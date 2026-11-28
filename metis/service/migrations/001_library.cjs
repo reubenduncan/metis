@@ -27,3 +27,9 @@ exports.up = async function (db) {
     });
   }
 };
+
+exports.down = async function (db) {
+  await db.schema.dropTableIfExists("metis_changes");
+  await db.schema.dropTableIfExists("metis_items");
+  await db.schema.dropTableIfExists("metis_libraries");
+};
