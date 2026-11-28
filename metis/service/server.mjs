@@ -1,4 +1,5 @@
 import {fileBlobs} from "./blobs.mjs";
+import {readFile} from "node:fs/promises";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {pipeline} from "node:stream/promises";
@@ -34,11 +35,24 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const blobs = fileBlobs(blobRoot, libraryId);
   const hash = value => createHash("sha256").update(value).digest();
+  const assets = new Map([
+    ["/", ["index.html", "text/html; charset=utf-8"]],
+    ["/library.css", ["library.css", "text/css"]],
+    ["/library.mjs", ["library.mjs", "text/javascript"]]
+  ]);
   const expected = hash("Bearer " + token);
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
     try {
+      const asset = assets.get(req.url);
+      if (req.method === "GET" && asset) {
+        res.setHeader("content-security-policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+        res.setHeader("x-content-type-options", "nosniff");
+        res.setHeader("content-type", asset[1]);
+        res.end(await readFile(new URL("../client/" + asset[0], import.meta.url)));
+        return;
+      }
       if (!timingSafeEqual(expected, hash(req.headers.authorization ?? ""))) throw new ApiError(401, "Unauthorized");
       const url = new URL(req.url, "http://localhost");
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
@@ -53,6 +67,8 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
         res.setHeader("content-disposition", "attachment");
         await pipeline(stream, res);
         return;
+      } else if (resource === "items" && !id && req.method === "GET") {
+        output = await library.list(url.searchParams.get("after"), url.searchParams.get("q") ?? "");
       } else if (resource === "items" && id && req.method === "GET") output = await library.get(id);
       else if (resource === "items" && id && req.method === "PUT") {
         const body = await readBody(req);
