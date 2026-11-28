@@ -1,4 +1,6 @@
+import {sharedNote} from "./notes.mjs";
 const el = id => document.getElementById(id);
+let noteSession;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce, pendingSave;
 
 async function api(path, options = {}) {
@@ -39,6 +41,8 @@ async function browse(append = false) {
   for (const item of result.items) {
     const row = button(item.title, async () => {
       const ticket = ++selection;
+      el("inspector").hidden = true;
+      noteSession?.abort();
       const record = await json("/items/" + item.id);
       if (ticket === selection) inspect(record);
     });
@@ -50,6 +54,20 @@ async function browse(append = false) {
   el("status").textContent = list.children.length ? "" : "No matching references.";
 }
 function inspect(record) {
+  noteSession?.abort();
+  noteSession = new AbortController();
+  const signal = noteSession.signal;
+  el("notes").hidden = !record.revision;
+  el("note").disabled = true;
+  el("note").value = "";
+  if (record.revision) {
+    sharedNote({base: session.base, token: session.token, itemId: record.id,
+      editor: el("note"), status: el("noteStatus"), signal}).then(() => {
+      if (!signal.aborted) el("note").disabled = false;
+    }).catch(() => {
+      if (!signal.aborted) el("noteStatus").textContent = "Unable to open the local note.";
+    });
+  }
   selected = record;
   pendingSave = undefined;
   el("inspector").hidden = false;

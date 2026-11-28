@@ -9,7 +9,10 @@
   "scripts": {
     "start": "node service/server.mjs",
     "test": "node --test citations/*.test.mjs service/*.test.mjs",
-    "test:browser": "node --test client/library.browser.test.mjs"
+    "test:browser": "node --test client/library.browser.test.mjs",
+    "build:client": "esbuild client/library.mjs --bundle --format=esm --outfile=client/build/library.mjs",
+    "prestart": "npm run build:client",
+    "pretest:browser": "npm run build:client"
   },
   "dependencies": {
     "knex": "3.1.0",
@@ -17,7 +20,8 @@
     "pg": "8.16.3",
     "yjs": "13.6.27",
     "ws": "8.18.3",
-    "citeproc": "2.4.63"
+    "citeproc": "2.4.63",
+    "esbuild": "0.25.12"
   },
   "devDependencies": {
     "playwright": "1.56.1"

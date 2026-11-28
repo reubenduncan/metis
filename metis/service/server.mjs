@@ -38,7 +38,7 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   const assets = new Map([
     ["/", ["index.html", "text/html; charset=utf-8"]],
     ["/library.css", ["library.css", "text/css"]],
-    ["/library.mjs", ["library.mjs", "text/javascript"]]
+    ["/library.mjs", ["build/library.mjs", "text/javascript"]]
   ]);
   const expected = hash("Bearer " + token);
   const server = http.createServer(async (req, res) => {

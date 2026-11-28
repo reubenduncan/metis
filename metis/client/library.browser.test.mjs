@@ -39,6 +39,18 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("button", {name: "Coastal Ecology Revised", exact: true}).waitFor();
     await page.getByRole("button", {name: "Generate APA citation"}).click();
     await page.waitForFunction(() => document.querySelector("output").textContent.includes("Coastal Ecology Revised"));
+    const peer = await browser.newPage();
+    await peer.goto(page.url());
+    await peer.getByLabel("Library ID").fill(scope);
+    await peer.getByLabel("Access token").fill(token);
+    await peer.getByRole("button", {name: "Open library"}).click();
+    await peer.getByRole("button", {name: "Coastal Ecology Revised"}).click();
+    await peer.getByText("Connected", {exact: true}).waitFor();
+    await page.getByLabel("Shared note").fill("Check the field measurements.");
+    await peer.waitForFunction(() => document.querySelector("#note").value === "Check the field measurements.");
+    await peer.getByLabel("Shared note").fill("Checked both field measurements.");
+    await page.waitForFunction(() => document.querySelector("#note").value === "Checked both field measurements.");
+    await peer.close();
     await page.setViewportSize({width: 390, height: 844});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByRole("button", {name: "Disconnect"}).click();
