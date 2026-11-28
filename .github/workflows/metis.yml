@@ -59,3 +59,13 @@ jobs:
         working-directory: metis
         env:
           DATABASE_URL: ${{ matrix.url }}
+      - name: Install Chromium
+        if: matrix.backend == 'postgres'
+        run: npx playwright install --with-deps chromium
+        working-directory: metis
+      - name: Exercise the browser client
+        if: matrix.backend == 'postgres'
+        run: npm run test:browser
+        working-directory: metis
+        env:
+          DATABASE_URL: ${{ matrix.url }}
