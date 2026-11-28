@@ -3,6 +3,7 @@ import {readFile} from "node:fs/promises";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {pipeline} from "node:stream/promises";
+import {assembleDocument, splitDocument} from "../citations/document.mjs";
 import {catalog, render} from "../citations/render.mjs";
 import {serveNotes} from "./notes.mjs";
 import http from "node:http";
@@ -91,6 +92,15 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
         const {marker} = await readBody(req);
         try { output = render(decodeTransfer(marker)); }
         catch { throw new ApiError(422, "Invalid transfer or unavailable citation style"); }
+      } else if (resource === "citations" && id === "refresh" && req.method === "POST") {
+        const {markers} = await readBody(req);
+        try {
+          const {manifest, repaired} = assembleDocument(markers);
+          const {citations, bibliography} = render(manifest);
+          const transfers = splitDocument(manifest);
+          output = {occurrences: citations.map((entry, index) => ({...entry, marker: transfers[index]})),
+            bibliography, repaired};
+        } catch (error) { throw new ApiError(422, error.message); }
       } else if (resource === "citations" && id === "decode" && req.method === "POST") {
         const {marker} = await readBody(req);
         try { output = decodeTransfer(marker); }

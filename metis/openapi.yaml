@@ -268,3 +268,31 @@ paths:
                       properties: {id: {type: string}, text: {type: string}}
                   bibliography: {type: array, items: {type: string}}
         default: {$ref: '#/components/responses/Error'}
+  /citations/refresh:
+    post:
+      operationId: refreshDocument
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [markers]
+              properties:
+                markers: {type: array, minItems: 1, items: {type: string}}
+      responses:
+        '200':
+          description: Updated citation text and portable markers in host document order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  occurrences:
+                    type: array
+                    items:
+                      type: object
+                      properties: {id: {type: string}, text: {type: string}, marker: {type: string}}
+                  bibliography: {type: array, items: {type: string}}
+                  repaired: {type: array, items: {type: integer}}
+        default: {$ref: '#/components/responses/Error'}

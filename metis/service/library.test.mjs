@@ -98,6 +98,14 @@ test("headless client edits, retries and exports a portable citation across rest
     method: "PUT", headers: {authorization: "Bearer " + token}, body: pdf
   })).status, 422);
   assert.equal((await request("blobs/" + wrong)).status, 404);
+  const catalog = await (await request("citations/styles")).json();
+  const anchored = await (await request("citations/export", "POST", {...doc, styleVersion: catalog.styleVersion,
+    localeVersion: catalog.localeVersion, locale: "en-US", clusters: [{id: "anchor", references: [{id: record.id}]}]})).json();
+  const refreshed = await (await request("citations/refresh", "POST", {markers: [anchored.marker, anchored.marker]})).json();
+  assert.deepEqual(refreshed.repaired, [1]);
+  assert.equal(refreshed.occurrences[0].id, "anchor");
+  assert.notEqual(refreshed.occurrences[1].id, "anchor");
+  assert.equal(refreshed.bibliography.length, 1);
   assert.equal(record.title, "Études");
   assert.equal(record.zotero.key, "ITEM0123");
   assert.deepEqual(record.author, [{literal: "Équipe"}, {family: "Li", given: "Ada"}]);
