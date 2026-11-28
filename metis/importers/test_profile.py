@@ -9,14 +9,21 @@ def create_fixture(path):
     schema = (Path(__file__).resolve().parents[2] / "resource/schema/userdata.sql").read_text()
     with sqlite3.connect(path) as db:
         for table in ["libraries", "items", "itemTypesCombined", "deletedItems", "fieldsCombined",
-                      "itemData", "itemDataValues", "itemCreators", "creators", "creatorTypes"]:
+                      "itemData", "itemDataValues", "itemCreators", "creators", "creatorTypes", "itemAttachments"]:
             statement = re.search(r"CREATE TABLE " + table + r"\s*\(.*?\);", schema, re.S)
             if not statement:
                 raise ValueError("Expected upstream table " + table)
             db.execute(statement.group())
         db.execute("INSERT INTO libraries(libraryID,type,editable,filesEditable) VALUES(1,'user',1,1)")
         db.execute("INSERT INTO itemTypesCombined VALUES(1,'journalArticle',2,0),(2,'attachment',2,0)")
-        db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(1,1,1,'ITEM0123'),(2,2,1,'FILE0001')")
+        db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(1,1,1,'ITEM0123'),(2,2,1,'FILE0001'),(3,2,1,'MISS0001')")
+        db.execute("""INSERT INTO itemAttachments(itemID,parentItemID,linkMode,path,contentType)
+                   VALUES(2,1,0,'storage:example.pdf','application/pdf'),
+                         (3,1,0,'storage:missing.pdf','application/pdf')""")
+        folder = Path(path).parent / "storage" / "FILE0001"
+        folder.mkdir(parents=True)
+        fixture = Path(__file__).resolve().parents[2] / "test/tests/data/test.pdf"
+        (folder / "example.pdf").write_bytes(fixture.read_bytes())
         db.execute("INSERT INTO fieldsCombined(fieldID,fieldName,custom) VALUES(1,'title',0),(2,'DOI',0)")
         db.execute("INSERT INTO itemDataValues(valueID,value) VALUES(1,'Études'),(2,'10.0000/fixture')")
         db.execute("INSERT INTO itemData VALUES(1,1,1),(1,2,2)")
