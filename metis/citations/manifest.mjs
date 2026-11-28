@@ -89,6 +89,10 @@ export function portableManifest(input) {
       return entry;
     });
     if (!references.length) throw new TypeError("empty citation cluster");
+    if (cluster.noteIndex !== undefined) {
+      if (!Number.isSafeInteger(cluster.noteIndex) || cluster.noteIndex < 0) throw new TypeError("invalid note index");
+      return {id, references, noteIndex: cluster.noteIndex};
+    }
     return {id, references};
   });
   return {
