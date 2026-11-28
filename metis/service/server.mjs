@@ -1,3 +1,7 @@
+import {fileBlobs} from "./blobs.mjs";
+import {homedir} from "node:os";
+import {join} from "node:path";
+import {pipeline} from "node:stream/promises";
 import {catalog, render} from "../citations/render.mjs";
 import {serveNotes} from "./notes.mjs";
 import http from "node:http";
@@ -26,8 +30,9 @@ async function readBody(req) {
   }
 }
 
-export function api(library, libraryId, token) {
+export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs")) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
+  const blobs = fileBlobs(blobRoot, libraryId);
   const hash = value => createHash("sha256").update(value).digest();
   const expected = hash("Bearer " + token);
   const server = http.createServer(async (req, res) => {
@@ -39,7 +44,16 @@ export function api(library, libraryId, token) {
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
       if (version !== "v1" || libraries !== "libraries" || scope !== libraryId || rest.length) throw new ApiError(404, "Unknown route");
       let output;
-      if (resource === "items" && id && req.method === "GET") output = await library.get(id);
+      if (resource === "blobs" && id && req.method === "PUT") {
+        output = await blobs.put(id, req);
+      } else if (resource === "blobs" && id && req.method === "GET") {
+        const {size, stream} = await blobs.open(id);
+        res.setHeader("content-type", "application/octet-stream");
+        res.setHeader("content-length", size);
+        res.setHeader("content-disposition", "attachment");
+        await pipeline(stream, res);
+        return;
+      } else if (resource === "items" && id && req.method === "GET") output = await library.get(id);
       else if (resource === "items" && id && req.method === "PUT") {
         const body = await readBody(req);
         output = await library.put(id, req.headers["idempotency-key"], body.baseRevision, body.data);
@@ -68,6 +82,7 @@ export function api(library, libraryId, token) {
       } else throw new ApiError(404, "Unknown route");
       res.end(JSON.stringify(output));
     } catch (error) {
+      if (res.headersSent || res.destroyed) return res.destroy();
       res.statusCode = error instanceof ApiError ? error.status : 500;
       res.end(JSON.stringify({error: res.statusCode === 500 ? "Internal service error" : error.message}));
     }
