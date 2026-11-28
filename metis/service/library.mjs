@@ -1,3 +1,4 @@
+import * as Y from "yjs";
 import knex from "knex";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,32 @@ export async function openLibrary(connection, libraryId) {
   const library = libraryId;
   return {
     close: () => db.destroy(),
+    async note(id) {
+      const row = await db("metis_notes").where({library, id: uuid(id)}).first("revision", "snapshot");
+      return row ?? {revision: 0, snapshot: "AAA="};
+    },
+    async mergeNote(id, update) {
+      uuid(id);
+      if (!Buffer.isBuffer(update) || !update.length || update.length > 256 * 1024) {
+        throw new ApiError(400, "Invalid note update size");
+      }
+      // Decode before taking the database lock. mergeUpdates retains offline
+      // operations whose dependencies have not arrived yet.
+      try { Y.decodeUpdate(update); }
+      catch { throw new ApiError(400, "Invalid Yjs update"); }
+      return db.transaction(async trx => {
+        await trx("metis_libraries").where({id: library}).forUpdate().first();
+        const row = await trx("metis_notes").where({library, id}).first();
+        const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
+        if (merged.length > 4 * 1024 * 1024) throw new ApiError(413, "Note exceeds snapshot limit");
+        const snapshot = Buffer.from(merged).toString("base64");
+        if (row && snapshot === row.snapshot) return row.revision;
+        const revision = (row?.revision ?? 0) + 1;
+        if (row) await trx("metis_notes").where({library, id}).update({revision, snapshot});
+        else await trx("metis_notes").insert({library, id, revision, snapshot});
+        return revision;
+      });
+    },
     async get(id) {
       const row = await db("metis_items").where({library, id: uuid(id)}).first();
       if (!row) throw new ApiError(404, "Item not found");
