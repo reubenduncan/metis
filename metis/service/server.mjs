@@ -1,3 +1,4 @@
+import {catalog, render} from "../citations/render.mjs";
 import {serveNotes} from "./notes.mjs";
 import http from "node:http";
 import {createHash, timingSafeEqual} from "node:crypto";
@@ -54,6 +55,12 @@ export function api(library, libraryId, token) {
         for (const itemId of ids) items.push((await library.get(itemId)).data);
         try { output = {marker: encodeTransfer({...body, items})}; }
         catch (error) { throw new ApiError(422, error.message); }
+      } else if (resource === "citations" && id === "styles" && req.method === "GET") {
+        output = catalog();
+      } else if (resource === "citations" && id === "render" && req.method === "POST") {
+        const {marker} = await readBody(req);
+        try { output = render(decodeTransfer(marker)); }
+        catch { throw new ApiError(422, "Invalid transfer or unavailable citation style"); }
       } else if (resource === "citations" && id === "decode" && req.method === "POST") {
         const {marker} = await readBody(req);
         try { output = decodeTransfer(marker); }
