@@ -1,0 +1,33 @@
+* {box-sizing:border-box}
+[hidden] {display:none !important}
+:root {font:16px/1.5 Inter,system-ui,sans-serif;color:#183a34;background:#f6f7f3}
+body {margin:0}
+header {display:flex;align-items:center;gap:1.5rem;background:#193f38;color:#f7faf2;padding:1rem max(5vw,1rem)}
+header a {color:inherit;font:2rem Georgia,serif;text-decoration:none}
+header span {border-left:1px solid #66877c;padding-left:1.5rem}
+header button {margin-left:auto;background:#edf3e9;color:#173d33}
+main {max-width:90rem;margin:0 auto;padding:clamp(1rem,4vw,4rem)}
+h1,h2 {font-family:Georgia,serif;line-height:1.12;font-weight:normal;overflow-wrap:anywhere}
+h1 {font-size:clamp(2.5rem,5vw,4.5rem);margin:.25em 0 .55em}
+h2 {font-size:2rem;margin:0 0 1.4rem}
+.heading {display:flex;align-items:center;justify-content:space-between;gap:1rem}
+button,input {font:inherit}
+button {border:1px solid transparent;background:#1e5247;color:white;padding:.55rem 1rem;border-radius:.35rem;cursor:pointer}
+button:hover {filter:brightness(.91)}
+button:disabled {opacity:.6;cursor:wait}
+:focus-visible {outline:3px solid #be781c;outline-offset:3px}
+input {display:block;width:100%;padding:.65rem .8rem;border:1px solid #93a79e;background:white;border-radius:.35rem;color:inherit}
+label {display:block;font-weight:600}
+form {display:grid;gap:1rem;justify-items:start}
+form label {width:100%}
+#connection {max-width:32rem}
+.panes {display:grid;grid-template-columns:minmax(16rem,1.25fr) minmax(16rem,1fr);gap:clamp(1rem,4vw,4rem);align-items:start}
+article {background:white;border:1px solid #c7d3ca;padding:clamp(1rem,2.5vw,2.5rem);border-radius:.5rem}
+ul {padding:0;list-style:none}
+#items li {border-bottom:1px solid #ced8cf}
+#items button {width:100%;text-align:left;color:inherit;background:transparent;padding:1rem .5rem;font-weight:550;overflow-wrap:anywhere}
+#items button:hover,#items button[aria-current=true] {background:#e2ebe1}
+#source {margin-top:1.5rem;border-top:1px solid #d2dcd3}
+#citation {display:block;white-space:pre-wrap;margin-top:1rem}
+#status {min-height:1.5em}
+@media(max-width:48rem) {.panes{grid-template-columns:1fr}header span{display:none}}
