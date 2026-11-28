@@ -1,0 +1,60 @@
+name: Metis database and API contracts
+on:
+  push:
+    paths:
+      - 'metis/**'
+      - '.github/workflows/metis.yml'
+  pull_request:
+    paths:
+      - 'metis/**'
+      - '.github/workflows/metis.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: mysql
+            image: mysql:8.4
+            port: 3306
+            url: mysql://metis:test_password@127.0.0.1:3306/metis
+            health: mysqladmin ping -h localhost
+          - backend: postgres
+            image: postgres:17
+            port: 5432
+            url: postgresql://metis:test_password@127.0.0.1:5432/metis
+            health: pg_isready -U metis
+    services:
+      database:
+        image: ${{ matrix.image }}
+        ports:
+          - ${{ matrix.port }}:${{ matrix.port }}
+        env:
+          MYSQL_DATABASE: metis
+          MYSQL_USER: metis
+          MYSQL_PASSWORD: test_password
+          MYSQL_ROOT_PASSWORD: local_test_only
+          POSTGRES_DB: metis
+          POSTGRES_USER: metis
+          POSTGRES_PASSWORD: test_password
+        options: >-
+          --health-cmd="${{ matrix.health }}"
+          --health-interval=5s --health-timeout=4s --health-retries=24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts
+        working-directory: metis
+      - run: npm test
+        working-directory: metis
+        env:
+          DATABASE_URL: ${{ matrix.url }}
