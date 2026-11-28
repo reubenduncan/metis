@@ -1,0 +1,270 @@
+openapi: 3.1.0
+info:
+  title: Metis Library API
+  version: 0.1.0
+servers:
+  - url: /v1/libraries/{library}
+    variables:
+      library:
+        default: 00000000-0000-0000-0000-000000000000
+        description: UUID of the authorized library.
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  parameters:
+    item:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    digest:
+      name: sha256
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+  schemas:
+    Record:
+      type: object
+      required: [title, type]
+      properties:
+        id: {type: string, format: uuid}
+        type: {type: string, minLength: 1}
+        title: {type: string, minLength: 1}
+      additionalProperties: true
+    Receipt:
+      type: object
+      required: [id, revision, cursor]
+      properties:
+        id: {type: string, format: uuid}
+        revision: {type: integer}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+    Transfer:
+      type: object
+      required: [marker]
+      properties:
+        marker: {type: string}
+    Cluster:
+      type: object
+      required: [id, references]
+      properties:
+        id: {type: string}
+        noteIndex: {type: integer, minimum: 0}
+        references:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: {type: string}
+              locator: {type: string}
+              label: {type: string}
+              prefix: {type: string}
+              suffix: {type: string}
+              suppress-author: {type: boolean}
+    Document:
+      type: object
+      required: [version, style, styleVersion, locale, localeVersion, clusters]
+      properties:
+        version: {const: 1}
+        style: {type: string}
+        styleVersion: {type: string}
+        locale: {type: string}
+        localeVersion: {type: string}
+        clusters:
+          type: array
+          items: {$ref: '#/components/schemas/Cluster'}
+    Manifest:
+      allOf:
+        - {$ref: '#/components/schemas/Document'}
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: {type: object}
+  responses:
+    Error:
+      description: Request rejected.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties: {error: {type: string}}
+  requestBodies:
+    Marker:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Transfer'}
+paths:
+  /items:
+    get:
+      operationId: listItems
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: q, in: query, schema: {type: string, maxLength: 500}}
+      responses:
+        '200':
+          description: Page of up to 50 items.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string, format: uuid}
+                        revision: {type: integer}
+                        title: {type: string}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: getItem
+      responses:
+        '200':
+          description: Current revision and source metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  revision: {type: integer}
+                  data: {$ref: '#/components/schemas/Record'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: putItem
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, data]
+              properties:
+                baseRevision: {type: integer, minimum: 0}
+                data: {$ref: '#/components/schemas/Record'}
+      responses:
+        '200':
+          description: Durable revision receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /changes:
+    get:
+      operationId: listChanges
+      parameters:
+        - {name: after, in: query, schema: {type: string, default: '0'}}
+      responses:
+        '200':
+          description: Up to 100 receipts in cursor order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changes:
+                    type: array
+                    items: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /blobs/{sha256}:
+    parameters: [{$ref: '#/components/parameters/digest'}]
+    put:
+      operationId: uploadBlob
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: Verified digest and size.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {digest: {type: string}, size: {type: integer}}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: downloadBlob
+      responses:
+        '200':
+          description: Attachment bytes.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/styles:
+    get:
+      operationId: listStyles
+      responses:
+        '200':
+          description: Pinned style and locale bundles.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  styles: {type: array, items: {type: string}}
+                  locales: {type: array, items: {type: string}}
+                  styleVersion: {type: string}
+                  localeVersion: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/export:
+    post:
+      operationId: exportCitations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Document'}
+      responses:
+        '200':
+          description: Self-contained transfer marker.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Transfer'}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/decode:
+    post:
+      operationId: decodeCitations
+      requestBody: {$ref: '#/components/requestBodies/Marker'}
+      responses:
+        '200':
+          description: Source snapshots and document settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Manifest'}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/render:
+    post:
+      operationId: renderCitations
+      requestBody: {$ref: '#/components/requestBodies/Marker'}
+      responses:
+        '200':
+          description: Rendered citation occurrences and bibliography entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  citations:
+                    type: array
+                    items:
+                      type: object
+                      properties: {id: {type: string}, text: {type: string}}
+                  bibliography: {type: array, items: {type: string}}
+        default: {$ref: '#/components/responses/Error'}
