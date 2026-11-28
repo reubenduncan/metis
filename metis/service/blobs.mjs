@@ -1,0 +1,51 @@
+import {randomUUID, createHash} from "node:crypto";
+import {createReadStream, createWriteStream} from "node:fs";
+import {mkdir, link, stat, unlink} from "node:fs/promises";
+import {join} from "node:path";
+import {Transform} from "node:stream";
+import {pipeline} from "node:stream/promises";
+import {ApiError, uuid} from "./library.mjs";
+
+export function fileBlobs(root, scope) {
+  const dir = join(root, uuid(scope));
+  function filename(digest) {
+    if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new ApiError(400, "Invalid SHA-256 digest");
+    return join(dir, digest);
+  }
+  return {
+    async put(digest, input) {
+      const destination = filename(digest);
+      await mkdir(dir, {recursive: true, mode: 0o700});
+      const temp = join(dir, ".upload-" + randomUUID());
+      const hash = createHash("sha256");
+      let size = 0;
+      const check = new Transform({
+        transform(chunk, encoding, next) {
+          size += chunk.length;
+          if (size > 512 * 1024 * 1024) return next(new ApiError(413, "Attachment exceeds 512 MiB"));
+          hash.update(chunk);
+          next(null, chunk);
+        }
+      });
+      try {
+        await pipeline(input, check, createWriteStream(temp, {flags: "wx", mode: 0o600, flush: true}));
+        if (hash.digest("hex") !== digest) throw new ApiError(422, "Attachment checksum mismatch");
+        try { await link(temp, destination); }
+        catch (error) { if (error.code !== "EEXIST") throw error; }
+        return {digest, size};
+      } finally {
+        await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
+      }
+    },
+    async open(digest) {
+      const file = filename(digest);
+      try {
+        const info = await stat(file);
+        return {size: info.size, stream: createReadStream(file)};
+      } catch (error) {
+        if (error.code === "ENOENT") throw new ApiError(404, "Attachment not found");
+        throw error;
+      }
+    }
+  };
+}
