@@ -52,6 +52,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
       - run: npm install --ignore-scripts
         working-directory: metis
       - run: npm test
