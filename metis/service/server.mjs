@@ -1,3 +1,4 @@
+import {serveNotes} from "./notes.mjs";
 import http from "node:http";
 import {createHash, timingSafeEqual} from "node:crypto";
 import {pathToFileURL} from "node:url";
@@ -28,7 +29,7 @@ export function api(library, libraryId, token) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const hash = value => createHash("sha256").update(value).digest();
   const expected = hash("Bearer " + token);
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
     try {
@@ -64,6 +65,8 @@ export function api(library, libraryId, token) {
       res.end(JSON.stringify({error: res.statusCode === 500 ? "Internal service error" : error.message}));
     }
   });
+  serveNotes(server, library, libraryId, token => timingSafeEqual(expected, hash("Bearer " + token)));
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
