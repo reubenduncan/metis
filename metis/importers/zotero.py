@@ -3,13 +3,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
 import uuid
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen, HTTPRedirectHandler, build_opener
+from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -34,6 +35,11 @@ def records(db, library_id, origin):
         ORDER BY i.itemID
     """, (library_id,))
     for item_id, key, kind in items:
+        if kind == "attachment" and db.execute(
+            "SELECT 1 FROM itemAttachments WHERE itemID=? AND parentItemID IS NOT NULL", (item_id,)
+        ).fetchone():
+            # Managed children travel with their bibliographic parent.
+            continue
         if kind not in TYPES:
             yield key, None, "unsupported item type " + kind
             continue
@@ -64,7 +70,54 @@ def records(db, library_id, origin):
                 name = {k: v for k, v in name.items() if v}
                 if name:
                     data.setdefault(role, []).append(name)
+        attachments = list(db.execute("""
+            SELECT i.key, a.linkMode, a.path, a.contentType FROM itemAttachments a
+            JOIN items i ON i.itemID = a.itemID
+            WHERE a.parentItemID = ? AND i.libraryID = ?
+              AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID = i.itemID)
+            ORDER BY i.key
+        """, (item_id, library_id)))
+        data["attachments"] = [{"key": k, "mode": mode, "path": path, "contentType": mime}
+                               for k, mode, path, mime in attachments]
         yield key, data, None
+
+
+def transfer_attachments(data, args, opener, token):
+    storage = args.profile.resolve().parent / "storage"
+    for entry in data["attachments"]:
+        path = entry.pop("path") or ""
+        key = entry["key"]
+        if entry["mode"] not in (0, 1) or not path.startswith("storage:"):
+            entry["status"] = "requires relink"
+            yield key, entry["status"]
+            continue
+        name = path[len("storage:"):]
+        if not re.fullmatch(r"[A-Za-z0-9]{8}", key) or not name or name in (".", "..") or "/" in name or chr(92) in name:
+            entry["status"] = "invalid storage location"
+            yield key, entry["status"]
+            continue
+        directory = storage / key
+        file = directory / name
+        if storage.is_symlink() or directory.is_symlink() or file.is_symlink() or not file.is_file():
+            entry["status"] = "missing managed file"
+            yield key, entry["status"]
+            continue
+        entry["name"] = name
+        with file.open("rb") as source:
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+            entry["size"] = source.tell()
+            entry["sha256"] = digest.hexdigest()
+            if not args.dry_run:
+                source.seek(0)
+                url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{entry['sha256']}"
+                req = Request(url, data=source, method="PUT", headers={
+                    "Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
+                    "Content-Length": str(entry["size"])})
+                with opener.open(req, timeout=120) as response:
+                    if json.load(response)["digest"] != entry["sha256"]:
+                        raise ValueError("Unexpected attachment digest")
 
 
 def run(args):
@@ -85,6 +138,14 @@ def run(args):
             if reason:
                 print(json.dumps({"key": key, "skipped": reason}))
                 counts["skipped"] += 1
+                continue
+            try:
+                for attachment_key, issue in transfer_attachments(data, args, opener, token):
+                    print(json.dumps({"key": attachment_key, "skipped": issue}))
+                    counts["skipped"] += 1
+            except (HTTPError, OSError) as error:
+                print(json.dumps({"key": key, "failed": str(error)}))
+                counts["failed"] += 1
                 continue
             if args.dry_run:
                 counts["ready"] += 1
