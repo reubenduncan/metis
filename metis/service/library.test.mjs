@@ -2,10 +2,10 @@ import * as Y from "yjs";
 import {WebSocket} from "ws";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, rm, readFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -19,12 +19,14 @@ test("headless client edits, retries and exports a portable citation across rest
   const token = randomUUID();
   const connection = process.env.DATABASE_URL;
   assert.ok(connection, "Set DATABASE_URL to a dedicated MySQL or PostgreSQL test database");
+  const blobRoot = await mkdtemp(join(tmpdir(), "metis-blobs-"));
+  t.after(() => rm(blobRoot, {recursive: true, force: true}));
   let library;
   let server;
   let origin;
   async function start() {
     library = await openLibrary(connection, scope);
-    server = api(library, scope, token);
+    server = api(library, scope, token, blobRoot);
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     origin = "http://127.0.0.1:" + server.address().port;
@@ -79,11 +81,23 @@ test("headless client edits, retries and exports a portable citation across rest
     .split("\n").map(line => JSON.parse(line));
   const preview = await run(["--dry-run"]);
   assert.deepEqual(preview.at(-1), {accepted: 0, ready: 1, skipped: 1, failed: 0});
-  assert.equal(preview[0].key, "FILE0001");
+  assert.equal(preview[0].key, "MISS0001");
   for (let i = 0; i < 2; i++) assert.equal((await run([])).at(-1).accepted, 1);
   const importedChanges = (await (await request("changes?after=2")).json()).changes;
   assert.equal(importedChanges.length, 1);
   const record = (await (await request("items/" + importedChanges[0].id)).json()).data;
+  const pdf = await readFile(join(dir, "storage", "FILE0001", "example.pdf"));
+  assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+  const hash = createHash("sha256").update(pdf).digest("hex");
+  assert.equal(record.attachments[0].sha256, hash);
+  const download = await request("blobs/" + hash);
+  assert.equal(download.status, 200);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), pdf);
+  const wrong = "0".repeat(64);
+  assert.equal((await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + wrong, {
+    method: "PUT", headers: {authorization: "Bearer " + token}, body: pdf
+  })).status, 422);
+  assert.equal((await request("blobs/" + wrong)).status, 404);
   assert.equal(record.title, "Études");
   assert.equal(record.zotero.key, "ITEM0123");
   assert.deepEqual(record.author, [{literal: "Équipe"}, {family: "Li", given: "Ada"}]);
