@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Metis · Library</title>
+  <link rel="stylesheet" href="/library.css">
+  <script type="module" src="/library.mjs"></script>
+</head>
+<body>
+  <header><a href="/">Metis</a><span>Research library</span><button id="disconnect" hidden>Disconnect</button></header>
+  <main>
+    <section id="connection">
+      <h1>Open your library</h1>
+      <form id="connect">
+        <label>Library ID <input id="scope" required spellcheck="false" autocomplete="off"></label>
+        <label>Access token <input id="token" type="password" required autocomplete="off"></label>
+        <button>Open library</button>
+      </form>
+    </section>
+    <section id="workspace" hidden>
+      <div class="heading"><h1>Library</h1><button id="new">Add reference</button></div>
+      <div class="panes">
+        <section aria-label="References">
+          <label for="search">Search titles</label>
+          <input id="search" type="search" autocomplete="off">
+          <ul id="items"></ul><button id="more" hidden>Load more</button>
+        </section>
+        <article id="inspector" aria-label="Reference details" hidden>
+          <h2 id="detail"></h2>
+          <form id="edit">
+            <label>Title <input id="title" required></label>
+            <label>CSL item type <input id="type" required list="types"></label>
+            <datalist id="types"><option>article-journal</option><option>book</option><option>chapter</option><option>report</option><option>thesis</option></datalist>
+            <button>Save reference</button>
+          </form>
+          <section id="source"><h3>Attachments</h3><ul id="files"></ul>
+            <button id="cite">Generate APA citation</button><output id="citation"></output>
+          </section>
+        </article>
+      </div>
+    </section>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>
