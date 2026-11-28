@@ -1,0 +1,75 @@
+import http from "node:http";
+import {createHash, timingSafeEqual} from "node:crypto";
+import {pathToFileURL} from "node:url";
+import {ApiError, openLibrary} from "./library.mjs";
+import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
+
+async function readBody(req) {
+  if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
+    throw new ApiError(415, "Expected application/json");
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 2_200_000) throw new ApiError(413, "Request exceeds size limit");
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
+    return value;
+  } catch {
+    throw new ApiError(400, "Invalid JSON object");
+  }
+}
+
+export function api(library, libraryId, token) {
+  if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
+  const hash = value => createHash("sha256").update(value).digest();
+  const expected = hash("Bearer " + token);
+  return http.createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json; charset=utf-8");
+    res.setHeader("cache-control", "no-store");
+    try {
+      if (!timingSafeEqual(expected, hash(req.headers.authorization ?? ""))) throw new ApiError(401, "Unauthorized");
+      const url = new URL(req.url, "http://localhost");
+      const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
+      if (version !== "v1" || libraries !== "libraries" || scope !== libraryId || rest.length) throw new ApiError(404, "Unknown route");
+      let output;
+      if (resource === "items" && id && req.method === "GET") output = await library.get(id);
+      else if (resource === "items" && id && req.method === "PUT") {
+        const body = await readBody(req);
+        output = await library.put(id, req.headers["idempotency-key"], body.baseRevision, body.data);
+      } else if (resource === "changes" && !id && req.method === "GET") {
+        output = {changes: await library.changes(url.searchParams.get("after") ?? "0")};
+      } else if (resource === "citations" && id === "export" && req.method === "POST") {
+        const body = await readBody(req);
+        if (!Array.isArray(body.clusters) || body.clusters.length > 1000 ||
+            body.clusters.some(cluster => !Array.isArray(cluster?.references))) throw new ApiError(400, "Invalid clusters");
+        const ids = new Set(body.clusters.flatMap(cluster => cluster.references.map(ref => ref?.id)));
+        if (ids.size > 1000) throw new ApiError(400, "Too many sources");
+        const items = [];
+        for (const itemId of ids) items.push((await library.get(itemId)).data);
+        try { output = {marker: encodeTransfer({...body, items})}; }
+        catch (error) { throw new ApiError(422, error.message); }
+      } else if (resource === "citations" && id === "decode" && req.method === "POST") {
+        const {marker} = await readBody(req);
+        try { output = decodeTransfer(marker); }
+        catch { throw new ApiError(422, "Invalid citation transfer"); }
+      } else throw new ApiError(404, "Unknown route");
+      res.end(JSON.stringify(output));
+    } catch (error) {
+      res.statusCode = error instanceof ApiError ? error.status : 500;
+      res.end(JSON.stringify({error: res.statusCode === 500 ? "Internal service error" : error.message}));
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const {DATABASE_URL, METIS_LIBRARY_ID, METIS_TOKEN} = process.env;
+  const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
+  const server = api(library, METIS_LIBRARY_ID, METIS_TOKEN);
+  server.listen(Number(process.env.PORT ?? 8091), process.env.METIS_BIND ?? "127.0.0.1");
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close(() => library.close()));
+}
