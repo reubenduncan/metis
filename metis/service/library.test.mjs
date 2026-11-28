@@ -1,3 +1,5 @@
+import * as Y from "yjs";
+import {WebSocket} from "ws";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
@@ -85,4 +87,79 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.equal(record.title, "Études");
   assert.equal(record.zotero.key, "ITEM0123");
   assert.deepEqual(record.author, [{literal: "Équipe"}, {family: "Li", given: "Ada"}]);
+});
+
+test("independent gateways converge offline note edits and recover the document after restart", {timeout: 20000}, async () => {
+  const scope = randomUUID(), note = randomUUID(), token = randomUUID();
+  const gateways = [];
+  const clients = [];
+  const docs = [new Y.Doc(), new Y.Doc()];
+  async function gateway() {
+    const db = await openLibrary(process.env.DATABASE_URL, scope);
+    const server = api(db, scope, token);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    gateways.push({db, server});
+    return "ws://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/notes/" + note;
+  }
+  async function connect(url, credential) {
+    const ws = new WebSocket(url);
+    clients.push(ws);
+    const queue = [];
+    let signal;
+    ws.on("message", raw => { queue.push(JSON.parse(raw)); signal?.(); });
+    await once(ws, "open");
+    ws.send(JSON.stringify({type: "auth", token: credential}));
+    return {
+      ws,
+      async until(predicate) {
+        const deadline = Date.now() + 4500;
+        while (Date.now() < deadline) {
+          while (queue.length) {
+            const message = queue.shift();
+            if (predicate(message)) return message;
+          }
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, 100);
+            signal = () => { clearTimeout(timer); resolve(); };
+          });
+          signal = undefined;
+        }
+        throw new Error("Timed out waiting for note message");
+      }
+    };
+  }
+  const snapshot = msg => msg.type === "snapshot";
+  const apply = (doc, msg) => Y.applyUpdate(doc, Buffer.from(msg.snapshot, "base64"));
+  try {
+    const first = await gateway(), second = await gateway();
+    const denied = await connect(first, "invalid");
+    assert.equal((await once(denied.ws, "close"))[0], 1008);
+    const editors = await Promise.all([connect(first, token), connect(second, token)]);
+    for (let i = 0; i < 2; i++) {
+      apply(docs[i], await editors[i].until(snapshot));
+      docs[i].getText("body").insert(0, ["alpha", "beta"][i]);
+    }
+    // Both edits were made against the same empty snapshot.
+    for (const i of [1, 0]) {
+      editors[i].ws.send(JSON.stringify({type: "update", update: Buffer.from(Y.encodeStateAsUpdate(docs[i])).toString("base64")}));
+      await editors[i].until(msg => msg.type === "ack");
+    }
+    for (let i = 0; i < 2; i++) {
+      apply(docs[i], await editors[i].until(msg => snapshot(msg) && msg.revision >= 2));
+    }
+    const body = docs[0].getText("body").toString();
+    assert.ok(body === "alphabeta" || body === "betaalpha");
+    assert.equal(docs[1].getText("body").toString(), body);
+    const fresh = await connect(await gateway(), token);
+    const restored = new Y.Doc();
+    apply(restored, await fresh.until(snapshot));
+    assert.equal(restored.getText("body").toString(), body);
+  } finally {
+    for (const ws of clients) ws.terminate();
+    for (const {server, db} of gateways) {
+      await new Promise(resolve => server.close(resolve));
+      await db.close();
+    }
+  }
 });
