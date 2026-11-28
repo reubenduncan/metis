@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {mkdtemp, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
 import {once} from "node:events";
 import {openLibrary} from "./library.mjs";
 import {api} from "./server.mjs";
@@ -58,4 +64,25 @@ test("headless client edits, retries and exports a portable citation across rest
   const decoded = await (await request("citations/decode", "POST", transfer)).json();
   assert.deepEqual(decoded.clusters, doc.clusters);
   assert.deepEqual(decoded.items, [{id, type: "book", title: "Revised title"}]);
+  const exec = promisify(execFile);
+  const dir = await mkdtemp(join(tmpdir(), "metis-import-"));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const sqlite = join(dir, "zotero.sqlite");
+  const importer = name => fileURLToPath(new URL("../importers/" + name, import.meta.url));
+  await exec("python3", [importer("test_profile.py"), sqlite]);
+  const args = [importer("zotero.py"), sqlite, "--origin", randomUUID(), "--library", "1",
+    "--destination", scope, "--api", origin];
+  const env = {...process.env, METIS_TOKEN: token};
+  const run = async extra => (await exec("python3", [...args, ...extra], {env})).stdout.trim()
+    .split("\n").map(line => JSON.parse(line));
+  const preview = await run(["--dry-run"]);
+  assert.deepEqual(preview.at(-1), {accepted: 0, ready: 1, skipped: 1, failed: 0});
+  assert.equal(preview[0].key, "FILE0001");
+  for (let i = 0; i < 2; i++) assert.equal((await run([])).at(-1).accepted, 1);
+  const importedChanges = (await (await request("changes?after=2")).json()).changes;
+  assert.equal(importedChanges.length, 1);
+  const record = (await (await request("items/" + importedChanges[0].id)).json()).data;
+  assert.equal(record.title, "Études");
+  assert.equal(record.zotero.key, "ITEM0123");
+  assert.deepEqual(record.author, [{literal: "Équipe"}, {family: "Li", given: "Ada"}]);
 });
