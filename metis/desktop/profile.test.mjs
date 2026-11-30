@@ -58,6 +58,12 @@ test("migrate existing desktop credentials and keep them sealed during port upda
   const rotated = await stored();
   assert.notEqual(rotated.protectedCredentials.ciphertext, sealed.protectedCredentials.ciphertext);
   assert.deepEqual(rotated, {library: legacy.library, port: 8756, protectedCredentials: rotated.protectedCredentials});
+  const nextLibrary = randomUUID();
+  await (await loadProfile(home, store)).adoptLibrary(nextLibrary);
+  const adopted = await loadProfile(home, store);
+  assert.equal(adopted.library, nextLibrary);
+  assert.equal(adopted.token, legacy.token);
+  assert.deepEqual(Object.keys(await stored()).sort(), ["library", "port", "protectedCredentials"]);
 });
 
 test("an unavailable system store or corrupt profile leaves existing credential bytes untouched", async t => {

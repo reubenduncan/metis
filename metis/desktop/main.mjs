@@ -1,4 +1,4 @@
-import {app, BrowserWindow, dialog, ipcMain, safeStorage} from "electron";
+import {app, BrowserWindow, dialog, ipcMain, Menu, safeStorage} from "electron";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {findMysql} from "./mysql-distribution.mjs";
@@ -7,7 +7,43 @@ import {systemCredentials} from "./system-credentials.mjs";
 
 app.setName("Metis");
 if (process.env.METIS_DESKTOP_PROFILE) app.setPath("userData", process.env.METIS_DESKTOP_PROFILE);
-let window, runtime, startup, exiting = false;
+let window, runtime, startup, archiveOperation, exiting = false;
+
+function runArchiveOperation(work) {
+  if (exiting || archiveOperation) return;
+  archiveOperation = work().catch(error => {
+    if (!exiting) dialog.showErrorBox("Metis could not complete the library operation", error.message);
+  }).finally(() => { archiveOperation = null; });
+}
+
+function installMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === "darwin" ? [{role: "appMenu"}] : []),
+    {label: "File", submenu: [
+      {id: "backup-library", label: "Back Up Library…", click: () => runArchiveOperation(async () => {
+        const {filePaths: [parent]} = await dialog.showOpenDialog(window, {title: "Select a folder for the library backup",
+          properties: ["openDirectory", "createDirectory"]});
+        if (!parent || exiting) return;
+        const directory = join(parent, "Metis library " + new Date().toISOString().replace(/[:.]/g, "-"));
+        await runtime.backup(directory);
+        if (!exiting) await dialog.showMessageBox(window, {type: "info", message: "Library backup saved", detail: directory});
+      })},
+      {id: "restore-library", label: "Restore Library…", click: () => runArchiveOperation(async () => {
+        const {filePaths: [directory]} = await dialog.showOpenDialog(window, {title: "Select an archive to restore into this empty library",
+          properties: ["openDirectory"]});
+        if (!directory || exiting) return;
+        await runtime.restore(directory);
+        if (!exiting) {
+          await dialog.showMessageBox(window, {type: "info", message: "Library restored", detail: "Metis will restart and open the restored library."});
+          app.relaunch();
+          app.quit();
+        }
+      })},
+      {type: "separator"}, {role: process.platform === "darwin" ? "close" : "quit"}
+    ]},
+    {role: "editMenu"}, {role: "viewMenu"}, {role: "windowMenu"}
+  ]));
+}
 
 async function openWindow() {
   const executable = process.platform === "win32" ? "mysqld.exe" : "mysqld";
@@ -31,6 +67,7 @@ async function openWindow() {
     return {library: runtime.library, token: runtime.token};
   });
   await window.loadURL(runtime.url);
+  installMenu();
   window.show();
 }
 
@@ -42,7 +79,7 @@ else {
     if (exiting) return;
     event.preventDefault();
     exiting = true;
-    Promise.resolve(startup).catch(() => {}).then(() => runtime?.close()).then(() => app.exit(0),
+    Promise.resolve(startup).catch(() => {}).then(() => archiveOperation).then(() => runtime?.close()).then(() => app.exit(0),
       error => { console.error(error.message); app.exit(1); });
   });
   app.whenReady().then(() => {

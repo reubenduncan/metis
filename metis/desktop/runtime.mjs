@@ -8,8 +8,10 @@ import {setTimeout as delay} from "node:timers/promises";
 import mysql from "mysql2/promise";
 import lockfile from "proper-lockfile";
 import {api} from "../service/server.mjs";
+import {backup, readArchiveManifest} from "../service/backup.mjs";
 import {openLibrary} from "../service/library.mjs";
 import {loadProfile} from "./profile.mjs";
+import {pendingLibraryRestore, recoverLibraryRestore, restoreDesktopLibrary} from "./library-transfer.mjs";
 
 async function socketFor(home) {
   const tag = "metis-" + createHash("sha256").update(home).digest("hex").slice(0, 32);
@@ -50,7 +52,12 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
   await mkdir(profile, {recursive: true, mode: 0o700});
   const home = await realpath(profile);
   const unlock = await lockfile.lock(home, {stale: 15000, update: 3000});
-  let db, server, daemon, daemonExit, adminOptions, owned = false, closed;
+  let db, server, daemon, daemonExit, adminOptions, owned = false, closed, transfer, restarting;
+  function transferLibrary(work) {
+    if (closed || transfer || restarting) throw new Error("Metis already has a library operation in progress");
+    transfer = Promise.resolve().then(work).finally(() => { transfer = null; });
+    return transfer;
+  }
   async function stop() {
     try {
       if (server?.listening) await server.shutdown();
@@ -128,13 +135,36 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
     connection.password = settings.password;
     connection.searchParams.set("socketPath", socket.client);
     connection.searchParams.set("allowPublicKeyRetrieval", "true");
-    db = await openLibrary(connection.href, settings.library);
-    server = api(db, settings.library, settings.token, join(home, "blobs"));
-    server.listen(port ?? settings.port ?? 0, "127.0.0.1");
-    await once(server, "listening");
-    await settings.savePort(server.address().port);
-    return {library: settings.library, token: settings.token, url: "http://127.0.0.1:" + server.address().port,
-      close: () => closed ??= stop()};
+    const library = await recoverLibraryRestore(connection.href, home, settings);
+    const blobs = join(home, "blobs");
+    db = await openLibrary(connection.href, library);
+    async function listen(localPort) {
+      server = api(db, library, settings.token, blobs);
+      server.listen(localPort, "127.0.0.1");
+      await once(server, "listening");
+      return server.address().port;
+    }
+    const localPort = await listen(port ?? settings.port ?? 0);
+    await settings.savePort(localPort);
+    return {
+      library, token: settings.token, url: "http://127.0.0.1:" + localPort,
+      backup: directory => transferLibrary(() => backup(connection.href, library, blobs, directory)),
+      restore: directory => transferLibrary(async () => {
+        const manifest = await readArchiveManifest(directory);
+        await server.shutdown();
+        try { await restoreDesktopLibrary(connection.href, home, library, directory, manifest.scope); }
+        catch (error) {
+          if (await pendingLibraryRestore(home)) {
+            restarting = true;
+            throw new Error("Restart Metis to check whether the library restore finished", {cause: error});
+          }
+          await listen(localPort);
+          throw error;
+        }
+        restarting = true;
+      }),
+      close: () => closed ??= Promise.resolve(transfer).catch(() => {}).then(stop)
+    };
   } catch (error) {
     if (!owned && daemon?.pid && daemon.exitCode === null) {
       daemon.kill();

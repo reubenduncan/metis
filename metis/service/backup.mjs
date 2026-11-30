@@ -119,13 +119,32 @@ export async function backup(connection, scope, storage, directory, {trackingMov
   } finally { await db.destroy(); }
 }
 
-export async function restore(connection, scope, storage, directory, {moveId, replayFrom = null} = {}) {
-  uuid(scope);
-  if (moveId) uuid(moveId);
+export async function readArchiveManifest(directory, scope) {
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (![1, 2, 3, 4, 5, 6, 7].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
+  if (!manifest || ![1, 2, 3, 4, 5, 6, 7].includes(manifest.version) ||
+      (scope !== undefined && manifest.scope !== scope) || typeof manifest.sha256 !== "string" || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
+  uuid(manifest.scope);
+  return manifest;
+}
+
+async function assertEmptyLibrary(tx, scope, cursor) {
+  if (String(cursor) !== "0") throw new Error("Destination library contains changes");
+  for (const name of Object.keys(archiveTables)) {
+    if (await tx("metis_" + name).where({library: scope}).first()) throw new Error("Destination library contains records");
+  }
+}
+
+export async function restore(connection, scope, storage, directory, {moveId, replayFrom = null, adoption} = {}) {
+  uuid(scope);
+  if (moveId) uuid(moveId);
+  if (adoption) {
+    uuid(adoption.previous);
+    uuid(adoption.id);
+    if (moveId) throw new Error("A library move and desktop restore cannot share a transaction");
+  }
+  const manifest = await readArchiveManifest(directory, scope);
   const archivedCounts = {
     ...(manifest.version < 5 ? {annotations: 0} : {}),
     ...(manifest.version < 4 ? {collections: 0, collection_items: 0} : {}),
@@ -137,6 +156,11 @@ export async function restore(connection, scope, storage, directory, {moveId, re
   try {
     if (!moveId) await db.migrate.latest();
     await db.transaction(async tx => {
+      if (adoption && adoption.previous !== scope) {
+        const current = await lockWritableLibrary(tx, adoption.previous);
+        if (current.tracking_move) throw new ApiError(503, "Library move is in progress");
+        await assertEmptyLibrary(tx, adoption.previous, current.cursor);
+      }
       const row = moveId ? {id: scope, write_fence: moveId, restore_id: moveId, move_replayed: replayFrom} : {id: scope};
       await tx("metis_libraries").insert(row).onConflict("id").ignore();
       const library = moveId
@@ -146,10 +170,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
         throw new Error("Destination is reserved by a different library copy");
       }
       if (!moveId && library.tracking_move) throw new ApiError(503, "Library move is in progress");
-      if (String(library.cursor) !== "0") throw new Error("Destination library contains changes");
-      for (const name of Object.keys(archiveTables)) {
-        if (await tx("metis_" + name).where({library: scope}).first()) throw new Error("Destination library contains records");
-      }
+      await assertEmptyLibrary(tx, scope, library.cursor);
       const source = fileBlobs(join(directory, "blobs"), scope);
       const destination = libraryBlobs(storage, scope);
       const hash = createHash("sha256"), counts = emptyCounts();
@@ -186,7 +207,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
       if (hash.digest("hex") !== manifest.sha256 || String(changeCursor) !== manifest.cursor ||
           Object.keys(counts).some(key => counts[key] !== archivedCounts[key])) throw new Error("Archive verification failed");
       await verifyCollectionTree(tx, scope);
-      await tx("metis_libraries").where({id: scope}).update({cursor: manifest.cursor});
+      await tx("metis_libraries").where({id: scope}).update({cursor: manifest.cursor, ...(adoption && {restore_id: adoption.id})});
     });
     return manifest;
   } finally { await db.destroy(); }

@@ -3,7 +3,7 @@ import {open, readFile, rename, rm} from "node:fs/promises";
 import {join} from "node:path";
 import {uuid} from "../service/errors.mjs";
 
-async function replaceSettings(path, document) {
+export async function replaceProfileFile(path, document) {
   const temporary = path + "." + randomUUID();
   const handle = await open(temporary, "wx", 0o600);
   try {
@@ -21,6 +21,15 @@ function credentialsFrom(document) {
     throw new Error("Invalid credentials in the Metis profile");
   }
   return {token, password, admin};
+}
+
+async function protectedDocument(library, port, credentials, store) {
+  if (!store) return null;
+  const value = JSON.stringify({library, ...credentials});
+  const sealed = await store.seal(value);
+  if (!sealed) return null;
+  if ((await store.open(sealed)).result !== value) throw new Error("Could not verify protected Metis credentials");
+  return {library, ...(port !== undefined && {port}), protectedCredentials: {version: 1, ciphertext: sealed.toString("base64")}};
 }
 
 export async function loadProfile(home, credentialStore) {
@@ -61,20 +70,26 @@ export async function loadProfile(home, credentialStore) {
   }
 
   // Commit the replacement only once the system store has produced a protected value.
-  const value = JSON.stringify({library, ...credentials});
-  const sealed = credentialStore && (!protectedCredentials || needsNewKey) ? await credentialStore.seal(value) : null;
-  if (sealed) {
-    const verified = await credentialStore.open(sealed);
-    if (verified.result !== value) throw new Error("Could not verify protected Metis credentials");
-    document = {library, ...(port !== undefined && {port}),
-      protectedCredentials: {version: 1, ciphertext: sealed.toString("base64")}};
-  }
-  if (fresh || sealed) await replaceSettings(path, document);
+  const sealed = !protectedCredentials || needsNewKey ? await protectedDocument(library, port, credentials, credentialStore) : null;
+  if (sealed) document = sealed;
+  if (fresh || sealed) await replaceProfileFile(path, document);
 
-  return {library, port, ...credentials, async savePort(nextPort) {
-    if (document.port === nextPort) return;
-    const next = {...document, port: nextPort};
-    await replaceSettings(path, next);
-    document = next;
-  }};
+  return {
+    library, port, ...credentials,
+    async savePort(nextPort) {
+      if (document.port === nextPort) return;
+      const next = {...document, port: nextPort};
+      await replaceProfileFile(path, next);
+      document = next;
+    },
+    async adoptLibrary(nextLibrary) {
+      uuid(nextLibrary);
+      if (document.library === nextLibrary) return;
+      const protectedNext = await protectedDocument(nextLibrary, document.port, credentials, credentialStore);
+      if (!protectedNext && document.protectedCredentials) throw new Error("Unlock the system credential store and reopen Metis");
+      const next = protectedNext ?? {...document, library: nextLibrary};
+      await replaceProfileFile(path, next);
+      document = next;
+    }
+  };
 }

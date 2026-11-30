@@ -8,6 +8,8 @@ The Electron desktop client starts the same API and a private MySQL instance in 
 
 Metis protects its local API token and MySQL credentials with macOS Keychain, Windows DPAPI, or a Linux Secret Service provider. On first open with an available provider it upgrades older settings in place, preserving the library ID, port and credentials. A failed unlock leaves the saved profile intact. Linux sessions without a system provider keep credentials in the user-only settings file and can migrate when a provider becomes available. Protected profiles depend on the original OS account and its credential store. [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage)
 
+To transfer a desktop library, sync pending edits, then choose **File → Back Up Library…** and select the parent folder for the new archive. Copy the entire archive to the other machine. In an empty Metis profile, choose **File → Restore Library…**, select that archive folder, and let Metis restart. The archive keeps the original library and reference IDs, member records, notes, annotations, managed PDFs and retry history. The new profile uses its own local API token and MySQL credentials. Keep the archive with your private research files. [Service backup and restore commands](#back-up-or-migrate-a-library)
+
 Build a Linux desktop package on the target architecture from the checkout root:
 
 ```sh

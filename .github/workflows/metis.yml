@@ -117,7 +117,7 @@ jobs:
       - run: metis/desktop/linux-mysql.sh "$RUNNER_TEMP/mysql"
       - name: Private database lifecycle
         working-directory: metis
-        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs
         env:
           METIS_MYSQLD: ${{ runner.temp }}/mysql/sbin/mysqld
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
@@ -178,7 +178,7 @@ jobs:
           node desktop/fetch-mysql.mjs "$METIS_MYSQL_HOME"
           echo "METIS_MYSQL_HOME=$METIS_MYSQL_HOME" >> "$GITHUB_ENV"
       - name: Verify private database lifecycle
-        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs
       - name: Build app and installer
         run: |
           npm run package:desktop

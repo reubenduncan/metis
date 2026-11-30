@@ -1,25 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {_electron} from "playwright";
 
+async function launchDesktop(profile, executablePath = process.env.METIS_PACKAGED_APP) {
+  const args = executablePath ? [] : [fileURLToPath(new URL("./main.mjs", import.meta.url))];
+  if (process.env.METIS_TEST_NO_SANDBOX === "1") args.unshift("--no-sandbox");
+  const env = {...process.env, METIS_DESKTOP_PROFILE: profile};
+  if (executablePath) {
+    for (const name of ["METIS_MYSQL_HOME", "METIS_MYSQLD", "METIS_MYSQL_MESSAGES"]) delete env[name];
+  }
+  return _electron.launch({args, executablePath, env});
+}
+
 test("a fresh desktop profile reads, annotates and extracts PDF text locally", {timeout: 180000}, async () => {
   const profile = await mkdtemp(join(tmpdir(), "metis-window-test-"));
   const previousApp = process.env.METIS_TEST_PREVIOUS_APP;
   const settings = async () => JSON.parse(await readFile(join(profile, "settings.json"), "utf8"));
-  async function launch(executablePath = process.env.METIS_PACKAGED_APP) {
-    const args = executablePath ? [] : [fileURLToPath(new URL("./main.mjs", import.meta.url))];
-    if (process.env.METIS_TEST_NO_SANDBOX === "1") args.unshift("--no-sandbox");
-    const env = {...process.env, METIS_DESKTOP_PROFILE: profile};
-    if (executablePath) {
-      for (const name of ["METIS_MYSQL_HOME", "METIS_MYSQLD", "METIS_MYSQL_MESSAGES"]) delete env[name];
-    }
-    return _electron.launch({args, executablePath, env});
-  }
+  const launch = executable => launchDesktop(profile, executable);
   let app;
   try {
     app = await launch(previousApp);
@@ -105,5 +107,60 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
   } finally {
     if (app) await app.close();
     await rm(profile, {recursive: true, force: true});
+  }
+});
+
+test("the desktop File menu restores an archive into a new local profile", {timeout: 120000}, async () => {
+  const root = await mkdtemp(join(tmpdir(), "metis-window-archive-"));
+  const source = join(root, "source"), destination = join(root, "destination");
+  await Promise.all([mkdir(source), mkdir(destination)]);
+  const settings = async profile => JSON.parse(await readFile(join(profile, "settings.json"), "utf8"));
+  let app;
+  try {
+    app = await launchDesktop(source);
+    const first = await app.firstWindow();
+    await first.getByRole("button", {name: "Add reference"}).click();
+    await first.getByLabel("Title", {exact: true}).fill("Reference moved from another desktop");
+    await first.getByRole("button", {name: "Save reference"}).click();
+    await first.getByRole("button", {name: "Reference moved from another desktop", exact: true}).waitFor();
+    const archive = await app.evaluate(({dialog, Menu}, parent) => new Promise((resolve, reject) => {
+      dialog.showOpenDialog = async () => ({filePaths: [parent]});
+      dialog.showMessageBox = async (_window, options) => { resolve(options.detail); return {response: 0}; };
+      dialog.showErrorBox = (_title, message) => reject(new Error(message));
+      Menu.getApplicationMenu().getMenuItemById("backup-library").click();
+    }), root);
+    const sourceId = (await settings(source)).library;
+    const manifest = JSON.parse(await readFile(join(archive, "manifest.json"), "utf8"));
+    assert.equal(manifest.scope, sourceId);
+    await app.close();
+    app = null;
+
+    app = await launchDesktop(destination);
+    const empty = await app.firstWindow();
+    await empty.getByRole("button", {name: "Add reference"}).waitFor();
+    const before = await settings(destination);
+    assert.notEqual(before.library, sourceId);
+    const exited = app.waitForEvent("close", {timeout: 30000});
+    await app.evaluate(({app, dialog, Menu}, path) => {
+      dialog.showOpenDialog = async () => ({filePaths: [path]});
+      dialog.showMessageBox = async () => ({response: 0});
+      app.relaunch = () => {};
+      Menu.getApplicationMenu().getMenuItemById("restore-library").click();
+    }, archive);
+    await exited;
+    app = null;
+
+    app = await launchDesktop(destination);
+    const restored = await app.firstWindow();
+    await restored.getByRole("button", {name: "Reference moved from another desktop", exact: true}).waitFor();
+    const after = await settings(destination);
+    assert.equal(after.library, sourceId);
+    if (before.protectedCredentials) {
+      assert.equal(after.protectedCredentials.version, 1);
+      assert.notEqual(after.protectedCredentials.ciphertext, before.protectedCredentials.ciphertext);
+    } else assert.equal(after.token, before.token);
+  } finally {
+    if (app) await app.close();
+    await rm(root, {recursive: true, force: true});
   }
 });
