@@ -2,7 +2,9 @@ import {researchJobs} from "./jobs.mjs";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
-import { createHash } from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
+import {captureMetadata} from "./capture.mjs";
+import {identifiers, indexItem} from "./identifiers.mjs";
 
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor, memberships} from "./members.mjs";
@@ -26,7 +28,8 @@ export async function openLibrary(connection, libraryId) {
     for (const {id, revision, snapshot} of rows) result.set(id, {revision, snapshot});
     return result;
   }
-  async function write(id, requestId, baseRevision, data, actor, patch = false) {
+  async function write(id, requestId, baseRevision, data, actor, mode = "put") {
+    const patch = mode === "patch", capture = mode === "capture";
     uuid(id);
     uuid(requestId);
     if (!Number.isSafeInteger(baseRevision) || baseRevision < (patch ? 1 : 0) ||
@@ -37,15 +40,32 @@ export async function openLibrary(connection, libraryId) {
       throw new ApiError(400, "Expected one or more fields other than the item ID");
     }
     if (!patch && data.id !== undefined && data.id !== id) throw new ApiError(400, "Item ID mismatch");
-    const command = patch ? ["patch", id, baseRevision, data] : [id, baseRevision, JSON.stringify({...data, id})];
+    const command = capture ? ["capture", data] : patch ? ["patch", id, baseRevision, data]
+      : [id, baseRevision, JSON.stringify({...data, id})];
     const digest = createHash("sha256").update(JSON.stringify(command)).digest("hex");
     return db.transaction(async trx => {
       const clock = await trx("metis_libraries").where({id: library}).forUpdate().first();
-      await assertEditor(trx, library, actor);
+      await assertEditor(trx, library, actor, capture);
       const prior = await trx("metis_changes").where({library, request_id: requestId}).first();
       if (prior) {
         if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different content");
         return JSON.parse(prior.result);
+      }
+      const cursor = String(BigInt(clock.cursor) + 1n);
+      async function recordChange(result) {
+        await trx("metis_libraries").where({id: library}).update({cursor});
+        await trx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
+        return result;
+      }
+      if (capture) {
+        // Prefer the DOI. A shared URL may host papers with distinct DOIs.
+        const [key] = identifiers(data);
+        const matches = await trx("metis_item_identifiers as identifiers")
+          .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
+          .where({"identifiers.library": library, "identifiers.kind": key.kind, "identifiers.digest": key.digest})
+          .select("items.id", "items.revision").limit(2);
+        if (matches.length > 1) throw new ApiError(409, "Multiple references already match this capture");
+        if (matches[0]) return recordChange({...matches[0], cursor, created: false});
       }
       const existing = await trx("metis_items").where({library, id}).first();
       const head = existing?.revision ?? 0;
@@ -82,13 +102,14 @@ export async function openLibrary(connection, libraryId) {
         }
       }
       const record = {revision, title: next.title, payload: JSON.stringify(next), field_revisions: JSON.stringify(state)};
-      const cursor = String(BigInt(clock.cursor) + 1n);
-      const result = {id, revision, cursor};
+      const result = {id, revision, cursor, ...(capture && {created: true})};
       if (existing) await trx("metis_items").where({library, id}).update(record);
       else await trx("metis_items").insert({library, id, ...record});
-      await trx("metis_libraries").where({id: library}).update({cursor});
-      await trx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
-      return result;
+      if (!existing || previous.DOI !== next.DOI || previous.URL !== next.URL) {
+        if (existing) await trx("metis_item_identifiers").where({library, item: id}).delete();
+        await indexItem(trx, library, id, next);
+      }
+      return recordChange(result);
     });
   }
   return {
@@ -162,6 +183,7 @@ export async function openLibrary(connection, libraryId) {
       });
     },
     put: (id, requestId, baseRevision, data, actor) => write(id, requestId, baseRevision, data, actor),
-    patch: (id, requestId, baseRevision, fields, actor) => write(id, requestId, baseRevision, fields, actor, true)
+    patch: (id, requestId, baseRevision, fields, actor) => write(id, requestId, baseRevision, fields, actor, "patch"),
+    capture: (requestId, data, actor) => write(randomUUID(), requestId, 0, captureMetadata(data), actor, "capture")
   };
 }

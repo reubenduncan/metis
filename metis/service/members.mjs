@@ -9,10 +9,10 @@ function activeRows(db, library) {
     .where(q => q.whereNull("expires_ms").orWhere("expires_ms", ">", Date.now()));
 }
 
-export async function assertEditor(db, library, actor) {
+export async function assertEditor(db, library, actor, capture = false) {
   // Trusted local callers and workers may use the repository directly.
   if (!actor || actor.role === "owner") return;
-  const member = await activeRows(db, library).where({id: actor.id, role: "editor"}).first("id");
+  const member = await activeRows(db, library).where({id: actor.id}).whereIn("role", capture ? ["editor", "capture"] : ["editor"]).first("id");
   if (!member) throw new ApiError(403, "Write access has ended");
 }
 
@@ -42,9 +42,9 @@ export function memberships(db, library) {
       const name = typeof body.name === "string" ? body.name.trim() : "";
       const now = Date.now();
       const expiresAt = body.expiresAt ?? null;
-      if (!name || name.length > 120 || !["reader", "editor"].includes(body.role) ||
+      if (!name || name.length > 120 || !["reader", "editor", "capture"].includes(body.role) ||
           (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= now))) {
-        throw new ApiError(400, "Expected a label, reader or editor role, and optional future expiry");
+        throw new ApiError(400, "Expected a label, reader, editor or capture role, and optional future expiry");
       }
       const token = randomBytes(32).toString("hex");
       const row = {id: randomUUID(), library, name, role: body.role, digest: tokenDigest(token),

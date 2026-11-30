@@ -20,7 +20,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const sourceFiles = join(root, "source"), restoredFiles = join(root, "destination"), archive = join(root, "backup");
   const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const data = {type: "book", title: "Travelling library", attachments: [{sha256: digest, name: "source.pdf"}],
+  const data = {type: "book", DOI: "10.5555/portable.backup", title: "Travelling library", attachments: [{sha256: digest, name: "source.pdf"}],
     zotero: {origin: randomUUID(), key: "ABCDEFGH"}};
   const source = await openLibrary(from, scope);
   t.after(() => source.close());
@@ -61,4 +61,8 @@ test("cross-engine restore preserves source identities, note state, retry receip
   assert.deepEqual(await readFile(join(restoredFiles, scope, digest)), bytes);
   const edit = await target.put(id, randomUUID(), 1, {...data, title: "Updated"});
   assert.equal(edit.cursor, "2");
+  const matched = await target.capture(randomUUID(), {type: "book", title: "Preserve the current title", DOI: "10.5555/PORTABLE.BACKUP"});
+  assert.equal(matched.id, id);
+  assert.equal(matched.created, false);
+  assert.equal((await target.get(id)).data.title, "Updated");
 });

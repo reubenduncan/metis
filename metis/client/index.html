@@ -24,12 +24,21 @@
       <ul id="editQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="discover">Discover sources</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <dialog id="discoveryDialog" aria-labelledby="discoveryHeading">
+        <div class="heading"><h2 id="discoveryHeading">Discover sources</h2><button id="closeDiscovery">Close</button></div>
+        <form id="findSources">
+          <label>DOI or bibliographic query <input id="sourceQuery" required maxlength="300"></label>
+          <button>Search Crossref</button>
+        </form>
+        <p id="discoveryStatus" role="status"></p>
+        <ul id="discoveryResults"></ul>
+      </dialog>
       <dialog id="teamDialog" aria-labelledby="teamHeading">
         <div class="heading"><h2 id="teamHeading">Team access</h2><button id="closeTeam">Close</button></div>
         <form id="addMember">
           <label>Credential label <input id="memberName" required maxlength="120"></label>
-          <label for="memberRole">Role</label><select id="memberRole"><option value="reader">Reader</option><option value="editor">Editor</option></select>
+          <label for="memberRole">Role</label><select id="memberRole"><option value="reader">Reader</option><option value="editor">Editor</option><option value="capture">Browser capture</option></select>
           <button>Create credential</button>
         </form>
         <label id="issuedCredential" hidden>Copy this token now <input id="issuedToken" readonly></label>

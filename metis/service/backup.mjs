@@ -8,6 +8,7 @@ import {pathToFileURL} from "node:url";
 import {database} from "./database.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {uuid} from "./library.mjs";
+import {indexItem} from "./identifiers.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 const tables = {
@@ -144,6 +145,7 @@ export async function restore(connection, scope, root, directory) {
               value.lease_until = 0;
             }
             await tx("metis_" + name).insert({...value, library: scope});
+            if (name === "items") await indexItem(tx, scope, value.id, JSON.parse(value.payload));
           }
           counts[name]++;
         }

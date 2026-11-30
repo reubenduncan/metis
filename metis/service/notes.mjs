@@ -69,7 +69,7 @@ export function serveNotes(server, library, libraryId, authenticate) {
             authenticating = true;
             const actor = await authenticate(msg.token);
             if (socket.readyState !== WebSocket.OPEN) return;
-            if (!actor) return socket.close(1008, "Unauthorized");
+            if (!actor || actor.role === "capture") return socket.close(1008, "Unauthorized");
             socket.actor = actor;
             clearTimeout(timeout);
             room = rooms.get(path[5]) ?? {id: path[5], sockets: new Set(), loading: false};

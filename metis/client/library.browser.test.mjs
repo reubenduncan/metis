@@ -12,7 +12,14 @@ import {api} from "../service/server.mjs";
 test("researcher can create, search, edit and cite through the web client", {timeout: 60000}, async t => {
   const scope = randomUUID(), token = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);
-  const server = api(db, scope, token);
+  const server = api(db, scope, token, undefined, null, async params => {
+    assert.equal(params.get("doi"), "10.5555/browser.fixture");
+    return {source: "crossref", results: [{
+      data: {title: "Discovered publication", type: "article-journal", DOI: "10.5555/browser.fixture",
+        URL: "https://doi.org/10.5555/browser.fixture"},
+      evidence: {provider: "Crossref", url: "https://api.crossref.org/works/10.5555%2Fbrowser.fixture"}
+    }]};
+  });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
@@ -86,6 +93,15 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await peer.getByText("Sync rejected. Local edits are retained.").waitFor();
     assert.equal(await peer.getByLabel("Shared note").inputValue(), "Checked both field measurements.");
     await peer.close();
+    await page.getByRole("button", {name: "Discover sources", exact: true}).click();
+    await page.getByLabel("DOI or bibliographic query").fill("10.5555/browser.fixture");
+    await page.getByRole("button", {name: "Search Crossref"}).click();
+    await page.getByRole("link", {name: "Discovered publication"}).waitFor();
+    await page.getByRole("button", {name: "Save to library"}).click();
+    await page.getByRole("button", {name: "Saved", exact: true}).waitFor();
+    await page.getByRole("button", {name: "Close", exact: true}).click();
+    await page.getByLabel("Search titles").fill("Discovered publication");
+    await page.getByRole("button", {name: "Discovered publication", exact: true}).waitFor();
     await page.setViewportSize({width: 390, height: 844});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByRole("button", {name: "Disconnect"}).click();

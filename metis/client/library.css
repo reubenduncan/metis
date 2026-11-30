@@ -42,8 +42,8 @@ ul {padding:0;list-style:none}
 #findings blockquote {margin:.5rem 0 1rem;border-left:2px solid #9fafa2;padding-left:.8rem}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
-#teamDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
-#teamDialog::backdrop {background:rgb(34 48 40 / .48)}
+#teamDialog,#discoveryDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
+#teamDialog::backdrop,#discoveryDialog::backdrop {background:rgb(34 48 40 / .48)}
 #issuedCredential {display:block;margin-top:1rem}
 #issuedToken {width:100%}
 #memberList {padding:0;list-style:none}
@@ -58,3 +58,7 @@ ul {padding:0;list-style:none}
 #editConflict {padding:1rem;border:1px solid #b4a47d;background:#fff9e9;border-radius:.4rem}
 #editConflict ul {padding-left:1.25rem}
 #editConflict button {margin:.2rem}
+
+#discoveryResults {padding:0;list-style:none;max-height:55vh;overflow:auto}
+#discoveryResults li {padding:.65rem 0;border-bottom:1px solid #d2dcd3}
+#discoveryResults p {margin:.25rem 0}

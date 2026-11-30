@@ -90,6 +90,14 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | PUT or GET /blobs/{sha256} | Upload or download immutable attachment bytes in this library. |
 | POST /citations/decode | Send a marker. Returns its validated manifest without fetching source items. |
 
+## Browser capture and source discovery
+
+In **Team access**, create a **Browser capture** credential. In Chromium's extensions page, turn on Developer mode and load the `metis/connector` directory as an unpacked extension. Open its settings, enter the Metis server origin, library ID and issued capture token, then choose **Connect library**. The toolbar button captures the active page. It displays **OK** when saved and **!** when capture fails. Hover over it for the outcome. The token can verify the connection and submit captures. Library contents, attachments, notes and research jobs require separate access.
+
+The connector reads the page’s embedded citation metadata, authors, date and identifiers, with the page title as a fallback. It sends the normalized reference to the configured origin when requested. This connector captures metadata. Publisher-specific translator integration and automatic PDF retrieval remain open.
+
+Enable `METIS_CROSSREF_ENABLED=1` to use **Discover sources** with a DOI or bibliographic query. Optionally configure METIS_CROSSREF_EMAIL as a contact address for the provider. The app displays Crossref candidates and lets editors save a selected result. Agents can use GET /discovery with either doi or q, then POST /capture with the candidate's data and an Idempotency-Key UUID. Both paths use the same capture command. Capture matches a normalized DOI when present and a canonical URL otherwise. A unique match preserves the existing record, and multiple matches return a conflict. [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) · [Chrome activeTab permissions](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
+
 ## Research jobs
 
 Configure a chat-completions-compatible model with METIS_AI_URL (the full completions endpoint) and METIS_AI_MODEL. A loopback provider keeps PDF text on the machine. A remote endpoint requires HTTPS and METIS_AI_ALLOW_REMOTE=true. METIS_AI_KEY supplies the provider credential when required. The application makes inference requests only after a library user submits a job.
@@ -102,7 +110,7 @@ Jobs persist in both SQL engines. An API process can run the worker locally. Set
 
 ## Team access
 
-Use **Team access** in the owner session to create reader and editor credentials. Share each library ID and its token over a private channel. Readers can browse, download sources, render citations and view live notes. Editors can also edit records and notes, upload files and submit research jobs. The owner can manage credentials and review the item write receipts.
+Use **Team access** in the owner session to create reader and editor credentials. Share each library ID and its token over a private channel. Readers can browse, download sources, render citations and view live notes. Editors can also edit records and notes, upload files and submit research jobs. The owner can manage credentials and review the item write receipts. Capture credentials accept new references through the connector.
 
 The API exposes identity at GET /session. The owner can use GET and POST /members, DELETE /members/{id}, and GET /audit?after=0. The issue response contains the bearer token once. For expiring credentials send expiresAt as Unix epoch milliseconds. Tokens are stored as hashes. Backups restore the membership state from the time of the archive. Review membership after restoring an older archive and revoke any credentials that should remain retired.
 

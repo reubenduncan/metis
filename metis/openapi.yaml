@@ -31,17 +31,31 @@ components:
       properties:
         id: {type: string}
         name: {type: string}
-        role: {enum: [owner, reader, editor]}
+        role: {enum: [owner, reader, editor, capture]}
     Member:
       type: object
       required: [id, name, role, createdAt, expiresAt, revokedAt]
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
-        role: {enum: [reader, editor]}
+        role: {enum: [reader, editor, capture]}
         createdAt: {type: integer}
         expiresAt: {type: [integer, 'null']}
         revokedAt: {type: [integer, 'null']}
+    CaptureMetadata:
+      type: object
+      required: [title, type]
+      anyOf:
+        - required: [DOI]
+        - required: [URL]
+      properties:
+        title: {type: string, minLength: 1}
+        type:
+          enum: [article-journal, article-magazine, article-newspaper, book, chapter, dataset, paper-conference, post-weblog, report, thesis, webpage, manuscript]
+        DOI: {type: string}
+        URL: {type: string, format: uri}
+        author: {type: array, items: {type: object}}
+        issued: {type: object}
     ResearchInput:
       type: object
       required: [mode, sources]
@@ -495,7 +509,7 @@ paths:
               required: [name, role]
               properties:
                 name: {type: string, minLength: 1, maxLength: 120}
-                role: {enum: [reader, editor]}
+                role: {enum: [reader, editor, capture]}
                 expiresAt: {type: [integer, 'null'], description: Expiry as Unix epoch milliseconds.}
       responses:
         '201':
@@ -542,4 +556,66 @@ paths:
                         - type: object
                           properties:
                             actor: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+
+  /capture:
+    post:
+      operationId: captureReference
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureMetadata'}
+      responses:
+        '200':
+          description: A single existing reference matched the DOI or URL.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    properties:
+                      created: {const: false}
+        '201':
+          description: A reference was created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    properties:
+                      created: {const: true}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /discovery:
+    get:
+      operationId: discoverReferences
+      description: Submit exactly one of q and doi. Crossref must be enabled for the deployment.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 300}}
+        - {name: doi, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: CSL metadata candidates and links to provider evidence.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source: {const: crossref}
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        data: {$ref: '#/components/schemas/CaptureMetadata'}
+                        evidence:
+                          type: object
+                          properties:
+                            provider: {const: Crossref}
+                            url: {type: string, format: uri}
         default: {$ref: '#/components/responses/Error'}

@@ -1,3 +1,4 @@
+import {crossrefCatalog} from "./discovery.mjs";
 import {owner} from "./members.mjs";
 import {startWorker} from "./worker.mjs";
 import {researchProvider} from "./research.mjs";
@@ -35,7 +36,7 @@ async function readBody(req) {
   }
 }
 
-export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider()) {
+export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog()) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const blobs = fileBlobs(blobRoot, libraryId);
   const worker = provider && process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, blobs, provider) : null;
@@ -76,11 +77,21 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
       if (version !== "v1" || libraries !== "libraries" || scope !== libraryId || (rest.length && !(resource === "jobs" && rest.length === 1 && rest[0] === "retry"))) throw new ApiError(404, "Unknown route");
       const method = req.method;
+      if (actor.role === "capture" && (id || !((method === "GET" && resource === "session") ||
+          (method === "POST" && resource === "capture")))) {
+        throw new ApiError(403, "This credential is limited to browser capture");
+      }
       const writes = method === "PATCH" || method === "PUT" || method === "DELETE" || (method === "POST" && resource !== "citations");
       if (writes && actor.role === "reader") throw new ApiError(403, "This credential is read-only");
       let output;
       if (resource === "session" && !id && method === "GET") {
         output = actor;
+      } else if (resource === "capture" && !id && method === "POST") {
+        output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
+        res.statusCode = output.created ? 201 : 200;
+      } else if (resource === "discovery" && !id && method === "GET") {
+        if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
+        output = await discover(url.searchParams);
       } else if (resource === "members") {
         if (actor.role !== "owner") throw new ApiError(403, "Membership management requires the installation owner");
         if (!id && method === "GET") output = {members: await library.members.list()};

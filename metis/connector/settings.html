@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Metis Connector</title>
+  <link rel="stylesheet" href="settings.css">
+  <script type="module" src="settings.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>Metis Connector</h1>
+    <form>
+      <label>Server origin <input id="origin" type="url" required value="http://127.0.0.1:8091"></label>
+      <label>Library ID <input id="library" required autocomplete="off" spellcheck="false"></label>
+      <label>Browser capture token <input id="token" type="password" required autocomplete="off"></label>
+      <div><button>Connect library</button> <button id="disconnect" type="button" hidden>Disconnect</button></div>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

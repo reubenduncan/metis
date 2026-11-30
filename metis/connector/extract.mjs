@@ -1,0 +1,51 @@
+// Chrome serializes this function into the page. Keep all dependencies local
+// to its body and return data only. The API credential stays in the worker.
+export function pageReference() {
+  const values = new Map();
+  for (const tag of document.head?.querySelectorAll("meta[content]") ?? []) {
+    const key = (tag.name || tag.getAttribute("property") || "").toLowerCase();
+    if (!/^(citation_|dc\.|dcterms\.|og:)/.test(key)) continue;
+    const value = tag.content.trim().slice(0, 4000);
+    if (value) {
+      const entries = values.get(key) ?? [];
+      if (entries.length < 100) entries.push(value);
+      values.set(key, entries);
+    }
+  }
+  function first(...keys) {
+    for (const key of keys) if (values.has(key)) return values.get(key)[0];
+  }
+  const data = {
+    title: first("citation_title", "dc.title", "dcterms.title", "og:title") || document.title || location.hostname,
+    type: first("citation_journal_title") ? "article-journal"
+      : first("citation_conference_title") ? "paper-conference" : first("citation_isbn") ? "book" : "webpage",
+    URL: location.href
+  };
+  const canonical = document.head?.querySelector('link[rel="canonical"]');
+  if (canonical?.href && new URL(canonical.href).origin === location.origin) data.URL = canonical.href;
+  for (const [target, keys] of Object.entries({
+    "container-title": ["citation_journal_title", "citation_conference_title"],
+    publisher: ["citation_publisher", "dc.publisher"],
+    DOI: ["citation_doi"],
+    ISBN: ["citation_isbn"],
+    ISSN: ["citation_issn"],
+    volume: ["citation_volume"],
+    issue: ["citation_issue"],
+    language: ["citation_language", "dc.language"]
+  })) {
+    const value = first(...keys);
+    if (value) data[target] = value;
+  }
+  if (!data.DOI) {
+    const identifier = first("dc.identifier", "dcterms.identifier");
+    if (identifier && /^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)?10\.\d{4,9}\//i.test(identifier)) data.DOI = identifier;
+  }
+  const firstPage = first("citation_firstpage"), lastPage = first("citation_lastpage");
+  if (firstPage) data.page = lastPage ? firstPage + "-" + lastPage : firstPage;
+  const authors = values.get("citation_author") ?? values.get("dc.creator") ?? values.get("dcterms.creator");
+  if (authors) data.author = authors.map(literal => ({literal}));
+  const date = first("citation_publication_date", "citation_date", "dc.date", "dcterms.issued");
+  const parts = date?.match(/^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?(?=T|\s|$)/);
+  if (parts) data.issued = {"date-parts": [parts.slice(1).filter(Boolean).map(Number)]};
+  return data;
+}

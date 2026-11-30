@@ -450,3 +450,47 @@ el("addMember").onsubmit = teamAction(async () => {
     await listMembers();
   } finally { submit.disabled = false; }
 });
+
+el("discover").onclick = () => el("discoveryDialog").showModal();
+el("closeDiscovery").onclick = () => el("discoveryDialog").close();
+el("findSources").onsubmit = async event => {
+  event.preventDefault();
+  const input = el("sourceQuery").value.trim();
+  const key = /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i.test(input) ? "doi" : "q";
+  const submit = event.currentTarget.querySelector("button");
+  const status = el("discoveryStatus"), results = el("discoveryResults");
+  results.replaceChildren();
+  status.textContent = "Searching Crossref…";
+  submit.disabled = true;
+  try {
+    const response = await json("/discovery?" + new URLSearchParams({[key]: input}));
+    for (const {data, evidence} of response.results) {
+      const row = document.createElement("li");
+      const source = document.createElement("a");
+      source.href = data.URL;
+      source.target = "_blank";
+      source.rel = "noopener noreferrer";
+      source.textContent = data.title;
+      const metadata = document.createElement("p");
+      metadata.textContent = [data["container-title"], data.issued?.["date-parts"]?.[0]?.[0], evidence.provider].filter(Boolean).join(" · ");
+      row.append(source, metadata);
+      if (session.actor.role !== "reader") {
+        const save = document.createElement("button");
+        save.textContent = "Save to library";
+        const id = crypto.randomUUID();
+        save.onclick = async () => {
+          save.disabled = true;
+          try {
+            const result = await json("/capture", {method: "POST", headers: {"idempotency-key": id}, body: JSON.stringify(data)});
+            save.textContent = result.created ? "Saved" : "Already in library";
+            await browse();
+          } catch (error) { status.textContent = error.message; save.disabled = false; }
+        };
+        row.append(save);
+      }
+      results.append(row);
+    }
+    status.textContent = response.results.length ? "" : "No matching sources.";
+  } catch (error) { status.textContent = error.message; }
+  finally { submit.disabled = false; }
+};

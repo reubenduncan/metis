@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {WebSocket} from "ws";
+import {once} from "node:events";
+import {openLibrary} from "./library.mjs";
+import {api} from "./server.mjs";
+import {crossrefCatalog} from "./discovery.mjs";
+
+const doi = "10.5555/metis.fixture";
+const work = {DOI: doi, title: ["A research article"], type: "journal-article",
+  author: [{given: "Ada", family: "Lovelace"}], "container-title": ["Example Journal"],
+  issued: {"date-parts": [[2020, 2, 29]]}};
+
+test("Crossref discovery and capture preserve existing references, retries and permissions", async t => {
+  const scope = randomUUID(), owner = randomUUID();
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const capture = await db.members.issue({name: "Local Chromium", role: "capture"});
+  const fetcher = async (url, options) => {
+    assert.equal(url.origin, "https://api.crossref.org");
+    assert.equal(options.redirect, "error");
+    if (url.pathname === "/works/" + encodeURIComponent(doi)) return Response.json({message: work});
+    assert.equal(url.searchParams.get("query.bibliographic"), "field studies");
+    return Response.json({message: {items: [work]}});
+  };
+  const server = api(db, scope, owner, undefined, null, crossrefCatalog({enabled: true, fetcher}));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await db.close(); });
+  const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  const request = (path, {token = owner, method = "GET", body, key = randomUUID()} = {}) => fetch(base + path, {
+    method, body: JSON.stringify(body),
+    headers: {authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": key}
+  });
+  const lookup = await request("/discovery?doi=" + encodeURIComponent("https://doi.org/10.5555/METIS.FIXTURE"));
+  assert.equal(lookup.status, 200);
+  const {results: [{data, evidence}]} = await lookup.json();
+  assert.equal(data.DOI, doi);
+  assert.deepEqual(data.author, [{family: "Lovelace", given: "Ada"}]);
+  assert.equal(evidence.provider, "Crossref");
+  assert.equal((await request("/discovery?q=field+studies")).status, 200);
+  assert.equal((await request("/discovery?doi=https%3A%2F%2Fexample.test")).status, 400);
+  assert.equal((await request("/session", {token: capture.token})).status, 200);
+  for (const route of ["/items", "/changes", "/discovery?q=field+studies", "/research/capabilities", "/members"]) {
+    assert.equal((await request(route, {token: capture.token})).status, 403);
+  }
+  const socket = new WebSocket(base.replace("http:", "ws:") + "/notes/" + randomUUID());
+  await once(socket, "open");
+  const denied = once(socket, "close");
+  socket.send(JSON.stringify({type: "auth", token: capture.token}));
+  assert.equal((await denied)[0], 1008);
+  assert.equal((await request("/capture", {token: capture.token, method: "POST", body: {...data, URL: "file:///tmp/secret"}})).status, 400);
+  const id = randomUUID();
+  await db.put(id, randomUUID(), 0, {title: "Curated record", type: "book", DOI: "10.5555/METIS.FIXTURE"});
+  const args = {token: capture.token, method: "POST", body: {...data, attachments: [{path: "/tmp/example"}]}, key: randomUUID()};
+  const matched = await request("/capture", args);
+  assert.equal(matched.status, 200);
+  const receipt = await matched.json();
+  assert.deepEqual(receipt, {created: false, id, revision: 1, cursor: "2"});
+  await db.patch(id, randomUUID(), 1, {DOI: "10.5555/updated"});
+  assert.deepEqual(await (await request("/capture", args)).json(), receipt);
+  assert.equal((await db.get(id)).data.title, "Curated record");
+
+  const calls = await Promise.all([request("/capture", {...args, key: randomUUID()}), request("/capture", {...args, key: randomUUID()})]);
+  const records = await Promise.all(calls.map(result => result.json()));
+  assert.deepEqual(calls.map(result => result.status).sort(), [200, 201]);
+  assert.equal(records[0].id, records[1].id);
+  assert.equal((await db.get(records[0].id)).data.attachments, undefined);
+  await db.put(randomUUID(), randomUUID(), 0, {type: "article-journal", title: "Duplicate", DOI: doi});
+  assert.equal((await request("/capture", {...args, key: randomUUID()})).status, 409);
+  await db.members.revoke(capture.id);
+  assert.equal((await request("/capture", {...args, key: randomUUID()})).status, 401);
+});
+
+test("live Crossref resolves a known DOI when enabled for integration testing", {
+  skip: process.env.METIS_TEST_LIVE_CROSSREF !== "1" && "Requires network access"
+}, async () => {
+  const discover = crossrefCatalog({enabled: true});
+  const {results} = await discover(new URLSearchParams({doi: "10.1038/nature12373"}));
+  assert.equal(results[0].data.DOI, "10.1038/nature12373");
+  assert.match(results[0].data.title, /thermometry/i);
+});
