@@ -30,7 +30,9 @@ async function profileSettings(home) {
 async function socketFor(home) {
   const tag = "metis-" + createHash("sha256").update(home).digest("hex").slice(0, 32);
   if (process.platform === "win32") return {server: tag, client: "\\\\.\\pipe\\" + tag};
-  const dir = join(tmpdir(), tag);
+  let dir = join(tmpdir(), tag);
+  const limit = process.platform === "darwin" ? 103 : 107;
+  if (Buffer.byteLength(join(dir, "mysql.sock")) > limit) dir = join("/tmp", tag);
   await mkdir(dir, {recursive: true, mode: 0o700});
   const st = await lstat(dir);
   if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077)) throw new Error("Private socket directory unavailable");
@@ -80,12 +82,17 @@ export async function startDesktop({profile, binary, basedir, messages, port}) {
           let admin;
           try {
             admin = await mysql.createConnection(adminOptions);
-            await admin.query("SHUTDOWN");
+            await admin.query({sql: "SHUTDOWN", timeout: 5000});
           } catch (error) {
-            if (daemon && daemon.exitCode === null && process.platform !== "win32") daemon.kill("SIGTERM");
-            else if (!["ECONNREFUSED", "ENOENT", "PROTOCOL_CONNECTION_LOST"].includes(error.code)) throw error;
+            if (!daemon && !["ECONNREFUSED", "ENOENT", "PROTOCOL_CONNECTION_LOST"].includes(error.code)) throw error;
           } finally { admin?.destroy(); }
-          if (daemonExit) await daemonExit;
+          if (daemonExit) {
+            const finished = await Promise.race([daemonExit.then(() => true), delay(10000, false, {ref: false})]);
+            if (!finished) {
+              if (!daemon.kill() && daemon.exitCode === null && daemon.signalCode === null) throw new Error("Private MySQL could not be stopped");
+              await daemonExit;
+            }
+          }
         }
       } finally { await unlock(); }
     }

@@ -19,11 +19,12 @@ const app = join(stage, "app");
 const moduleDir = join(app, "metis");
 const output = resolve(process.argv[2] ?? join(source, "build", "desktop"));
 const metadata = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
+const signIdentity = process.env.METIS_MAC_SIGN_IDENTITY;
 try {
   await mkdir(moduleDir, {recursive: true});
   for (const path of ["package.json", "package-lock.json", "openapi.yaml", "events.schema.json", "client", "citations", "service", "desktop"]) {
     await cp(join(source, path), join(moduleDir, path), {recursive: true,
-      filter: file => !file.endsWith(".test.mjs") && !["build", "package.mjs"].includes(basename(file))});
+      filter: file => !file.endsWith(".test.mjs") && !["build", "package.mjs", "fetch-mysql.mjs", "installer.mjs", "windows.iss"].includes(basename(file))});
   }
   // Keep the same relative paths that the source build uses to load CSL data.
   for (const path of ["styles", "chrome/content/zotero/locale/csl", "COPYING"]) {
@@ -40,6 +41,9 @@ try {
     version: metadata.version, main: "metis/desktop/main.mjs"}));
   const paths = await packager({dir: app, out: output, name: "Metis", appBundleId: "org.metis.reference-manager",
     electronVersion: metadata.devDependencies.electron, extraResource: [mysql], asar: false,
-    prune: false, platform: process.platform, arch: process.arch, quiet: true});
+    prune: false, platform: process.platform, arch: process.arch, quiet: true,
+    ...(process.platform === "darwin" && {osxSign: signIdentity ? {identity: signIdentity, continueOnError: false}
+      : {identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false,
+        optionsForFile: () => ({hardenedRuntime: false, timestamp: "none"})}})});
   console.log("Desktop bundle:", paths.join(", "));
 } finally { await rm(stage, {recursive: true, force: true}); }

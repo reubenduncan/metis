@@ -136,3 +136,66 @@ jobs:
         run: xvfb-run -a node --test desktop/window.test.mjs
         env:
           METIS_PACKAGED_APP: /opt/metis/Metis
+  desktop-native:
+    name: Desktop installer (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: macos-arm64
+          - runner: windows-2025
+            target: windows-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: metis
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
+        working-directory: .
+      - run: npm ci
+      - name: Download the verified MySQL runtime
+        shell: bash
+        env:
+          METIS_MYSQL_HOME: ${{ runner.temp }}/metis-mysql
+        run: |
+          node desktop/fetch-mysql.mjs "$METIS_MYSQL_HOME"
+          echo "METIS_MYSQL_HOME=$METIS_MYSQL_HOME" >> "$GITHUB_ENV"
+      - name: Verify private database lifecycle
+        run: node --test desktop/runtime.test.mjs
+      - name: Build app and installer
+        run: |
+          npm run package:desktop
+          node desktop/installer.mjs
+      - name: Open disk image and copy the app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/metis-volume" "$RUNNER_TEMP/Metis Installed"
+          hdiutil attach build/installers/*.dmg -readonly -nobrowse -mountpoint "$RUNNER_TEMP/metis-volume"
+          trap 'hdiutil detach "$RUNNER_TEMP/metis-volume"' EXIT
+          ditto "$RUNNER_TEMP/metis-volume/Metis.app" "$RUNNER_TEMP/Metis Installed/Metis.app"
+          echo "METIS_PACKAGED_APP=$RUNNER_TEMP/Metis Installed/Metis.app/Contents/MacOS/Metis" >> "$GITHUB_ENV"
+      - name: Run the per-user setup program
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-Item build/installers/*-setup.exe
+          $process = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Metis Setup exited with $($process.ExitCode)" }
+          "METIS_PACKAGED_APP=$env:LOCALAPPDATA\Programs\Metis\Metis.exe" >> $env:GITHUB_ENV
+          "METIS_TEST_INSTALLER=$($setup.FullName)" >> $env:GITHUB_ENV
+      - name: Exercise the installed desktop and restart the private library
+        run: node --test desktop/window.test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metis-${{ matrix.target }}-installer
+          path: metis/build/installers/*
+          if-no-files-found: error

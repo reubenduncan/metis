@@ -1,18 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import {mkdtemp, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {_electron} from "playwright";
 
-test("a fresh desktop profile reads, annotates and extracts PDF text locally", {timeout: 120000}, async () => {
+test("a fresh desktop profile reads, annotates and extracts PDF text locally", {timeout: 180000}, async () => {
   const profile = await mkdtemp(join(tmpdir(), "metis-window-test-"));
   async function launch() {
     const executablePath = process.env.METIS_PACKAGED_APP;
     const args = executablePath ? [] : [fileURLToPath(new URL("./main.mjs", import.meta.url))];
     if (process.env.METIS_TEST_NO_SANDBOX === "1") args.unshift("--no-sandbox");
-    return _electron.launch({args, executablePath, env: {...process.env, METIS_DESKTOP_PROFILE: profile}});
+    const env = {...process.env, METIS_DESKTOP_PROFILE: profile};
+    if (executablePath) {
+      for (const name of ["METIS_MYSQL_HOME", "METIS_MYSQLD", "METIS_MYSQL_MESSAGES"]) delete env[name];
+    }
+    return _electron.launch({args, executablePath, env});
   }
   let app;
   try {
@@ -45,6 +50,10 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByText("Saved locally on page two", {exact: true}).waitFor();
     await window.getByRole("button", {name: "Close reader"}).click();
     await app.close();
+    app = null;
+    if (process.platform === "win32" && process.env.METIS_TEST_INSTALLER) {
+      execFileSync(process.env.METIS_TEST_INSTALLER, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], {timeout: 90000});
+    }
     app = await launch();
     window = await app.firstWindow();
     await blockExternal(window);

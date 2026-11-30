@@ -1,8 +1,8 @@
 import {access, readdir} from "node:fs/promises";
 import {join} from "node:path";
 
-export async function findMysql(base) {
-  const name = process.platform === "win32" ? "mysqld.exe" : "mysqld";
+export async function findMysql(base, platform = process.platform) {
+  const name = platform === "win32" ? "mysqld.exe" : "mysqld";
   let binary;
   for (const dir of ["bin", "sbin", "libexec"]) {
     const candidate = join(base, dir, name);

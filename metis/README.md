@@ -19,7 +19,28 @@ desktop/debian.sh "build/desktop/Metis-linux-$(node -p 'process.arch')" build/me
 
 The staging script uses Docker at build time to extract the MySQL Community Server files and licenses. METIS_MYSQL_IMAGE can pin the official image by digest. A clean MySQL distribution with its server binary, shared libraries, message resources and licenses can also be supplied through METIS_MYSQL_HOME. Install the resulting Debian package to register Metis in the application menu and install its Chromium sandbox helper. Development launches can use `METIS_MYSQL_HOME=/path/to/mysql npm run desktop`. METIS_DESKTOP_PROFILE selects a separate profile for testing.
 
-Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port and recovery after killing the private database. macOS and Windows packaging, keychain integration, signing and upgrade testing remain open.
+On an Apple Silicon Mac, stage the pinned MySQL distribution, build the `.app` and create a disk image with an Applications shortcut. Run these commands from `metis` after installing its npm dependencies and the CSL submodules above.
+
+```sh
+node desktop/fetch-mysql.mjs build/mysql
+METIS_MYSQL_HOME="$PWD/build/mysql" npm run package:desktop
+node desktop/installer.mjs
+```
+
+On Windows x64, install Inno Setup 6.3 or newer and the Microsoft Visual C++ v14 x64 Redistributable. Use PowerShell from `metis` after setting up the same npm dependencies and CSL submodules. Setup installs Metis into the current user's Programs directory and registers a Start menu entry. The user profile lives separately from the installation. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
+
+```powershell
+node desktop/fetch-mysql.mjs build/mysql
+$env:METIS_MYSQL_HOME = Join-Path $PWD 'build\mysql'
+npm run package:desktop
+node desktop/installer.mjs
+```
+
+Installers are written to `metis/build/installers`. MySQL 8.4.13.1 archives are verified against pinned SHA-256 digests before extracting server binaries, libraries, messages and license notices. The staging script also accepts an existing copy as its third argument after `darwin-arm64` or `win32-x64`. [MySQL Community Server downloads](https://dev.mysql.com/downloads/mysql/8.4.html)
+
+For Mac release builds, set `METIS_MAC_SIGN_IDENTITY` before packaging and creating the disk image. Set `METIS_MAC_NOTARY_PROFILE` to an Xcode `notarytool` Keychain profile to submit the signed image and staple the ticket. For Windows release builds, set `METIS_WIN_CERT_THUMBPRINT` to an installed Authenticode certificate before creating the installer. A Windows SDK SignTool on `PATH` is used by default. `METIS_WIN_SIGNTOOL` and `METIS_ISCC` accept explicit tool paths. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
+
+Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port and recovery after killing the private database. The native CI jobs build and exercise the Mac disk image and Windows setup program, including reopening the Windows library after a reinstall. Native runner results, release signing, system credential-store integration and version-to-version upgrades remain open.
 
 ## Run the single-library service
 

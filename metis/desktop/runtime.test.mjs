@@ -6,12 +6,15 @@ import {join} from "node:path";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
 import net from "node:net";
+import {findMysql} from "./mysql-distribution.mjs";
 import {startDesktop} from "./runtime.mjs";
 
 test("private MySQL initializes, handles port conflicts and reopens durable reference data", {timeout: 120000}, async t => {
   const profile = await mkdtemp(join(tmpdir(), "metis-desktop-test-"));
-  const options = {profile, binary: process.env.METIS_MYSQLD ?? "mysqld", basedir: process.env.METIS_MYSQL_HOME,
-    messages: process.env.METIS_MYSQL_MESSAGES};
+  const basedir = process.env.METIS_MYSQL_HOME;
+  const distribution = basedir ? await findMysql(basedir) : {};
+  const options = {profile, binary: process.env.METIS_MYSQLD ?? distribution.binary ?? "mysqld", basedir,
+    messages: process.env.METIS_MYSQL_MESSAGES ?? distribution.messages};
   let runtime;
   t.after(async () => { if (runtime) await runtime.close(); await rm(profile, {recursive: true, force: true}); });
   runtime = await startDesktop(options);
