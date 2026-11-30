@@ -20,7 +20,7 @@ export const archiveTables = {
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result", "actor"]},
-  jobs: {key: "id", columns: ["id", "digest", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
+  jobs: {key: "id", columns: ["id", "digest", "mode", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
   members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms"]},
   notes: {key: "id", columns: ["id", "revision", "snapshot"]}
 };
@@ -108,7 +108,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 5, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 6, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -121,7 +121,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
   uuid(scope);
   if (moveId) uuid(moveId);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (![1, 2, 3, 4, 5].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
+  if (![1, 2, 3, 4, 5, 6].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
   const archivedCounts = {
@@ -166,6 +166,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
               if (name === "changes") value.actor = null;
               if (name === "items") value.field_revisions = null;
             }
+            if (manifest.version < 6 && name === "jobs") value.mode = JSON.parse(value.input).mode;
             const {columns} = archiveTables[name];
             if (Object.keys(value).length !== columns.length || columns.some(k => !Object.hasOwn(value, k))) {
               throw new Error("Invalid record columns in archive");

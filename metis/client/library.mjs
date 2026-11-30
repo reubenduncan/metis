@@ -276,7 +276,12 @@ el("connect").onsubmit = async event => {
     if (session !== active) return;
     el("new").hidden = actor.role === "reader";
     el("team").hidden = actor.role !== "owner";
-    researchEnabled = caps.enabled;
+    const allowed = caps.enabled ? caps.modes : caps.modes.filter(mode => mode === "extract");
+    researchEnabled = allowed.length > 0;
+    const mode = el("researchMode");
+    for (const option of mode.options) option.disabled = option.hidden = !allowed.includes(option.value);
+    if (!allowed.includes(mode.value)) mode.value = allowed[0] ?? "";
+    researchModeChanged();
     el("token").value = "";
     el("connection").hidden = true;
     el("workspace").hidden = false;
@@ -504,17 +509,35 @@ if (window.metisDesktop) {
   } catch { el("status").textContent = "Unable to open the desktop library."; }
 }
 
+function researchModeChanged() {
+  const extract = el("researchMode").value === "extract";
+  el("researchQuestionLabel").hidden = extract;
+  el("runResearch").textContent = extract ? "Extract text" : "Run analysis";
+}
+
+el("researchMode").onchange = researchModeChanged;
+
+function appendResearchPageLink(parent, record, evidence) {
+  const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
+  if (evidence.itemId !== record.id || !attachment || !pdfAttachment(attachment)) return;
+  const open = document.createElement("button");
+  open.textContent = "Read PDF page " + evidence.page;
+  open.onclick = action(() => readPdf(record, attachment, evidence.page));
+  parent.append(open);
+}
+
 el("researchForm").onsubmit = action(async () => {
   const record = selected;
   const id = crypto.randomUUID();
-  const submit = el("researchForm").querySelector("button");
+  const submit = el("runResearch");
+  const mode = el("researchMode").value;
   submit.disabled = true;
   el("findings").replaceChildren();
   el("researchState").textContent = "Submitting…";
   researchJob = id;
   try {
     let job = await json("/jobs", {method: "POST", headers: {"idempotency-key": id},
-      body: JSON.stringify({mode: el("researchMode").value, question: el("researchQuestion").value,
+      body: JSON.stringify({mode, question: mode === "extract" ? undefined : el("researchQuestion").value,
         sources: [{itemId: record.id, sha256: el("researchFile").value}]})});
     while (researchJob === id && selected === record) {
       const pending = job.state === "queued" || job.state === "running";
@@ -526,21 +549,30 @@ el("researchForm").onsubmit = action(async () => {
       job = await json("/jobs/" + id);
     }
     if (researchJob !== id || !job.result) return;
+    if (mode === "extract") {
+      const [source] = job.result.sources, [coverage] = job.result.coverage;
+      el("researchState").textContent = coverage.parsedPages + " of " + coverage.totalPages + " pages with text";
+      for (const page of source.pages.filter(page => page.text)) {
+        const li = document.createElement("li");
+        const label = document.createElement("strong");
+        label.textContent = "Page " + page.page + (page.method === "ocr" ? " · OCR" : "") + (page.truncated ? " · Partial text" : "");
+        const text = document.createElement("p");
+        text.textContent = page.text;
+        li.append(label, text);
+        appendResearchPageLink(li, record, {...source, page: page.page});
+        el("findings").append(li);
+      }
+      return;
+    }
     el("researchState").textContent = job.result.model + " · " + job.result.findings.length + " findings";
     for (const finding of job.result.findings) {
       const li = document.createElement("li");
       li.textContent = finding.field ? finding.field + " · " + finding.claim : finding.claim;
       for (const evidence of finding.evidence) {
         const quote = document.createElement("blockquote");
-        quote.textContent = "p. " + evidence.page + " · " + evidence.quote;
+        quote.textContent = "p. " + evidence.page + (evidence.method === "ocr" ? " · OCR" : "") + " · " + evidence.quote;
         li.append(quote);
-        const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
-        if (evidence.itemId === record.id && attachment && pdfAttachment(attachment)) {
-          const open = document.createElement("button");
-          open.textContent = "Read PDF page " + evidence.page;
-          open.onclick = action(() => readPdf(record, attachment, evidence.page));
-          li.append(open);
-        }
+        appendResearchPageLink(li, record, evidence);
       }
       el("findings").append(li);
     }

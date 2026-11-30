@@ -6,7 +6,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {_electron} from "playwright";
 
-test("a fresh desktop profile reads and annotates a local PDF without external requests and survives a relaunch", {timeout: 120000}, async () => {
+test("a fresh desktop profile reads, annotates and extracts PDF text locally", {timeout: 120000}, async () => {
   const profile = await mkdtemp(join(tmpdir(), "metis-window-test-"));
   async function launch() {
     const executablePath = process.env.METIS_PACKAGED_APP;
@@ -56,6 +56,18 @@ test("a fresh desktop profile reads and annotates a local PDF without external r
     assert.equal(await window.getByText("Saved locally on page two", {exact: true}).count(), 0);
     await window.getByRole("button", {name: "Next page"}).click();
     await window.getByText("Saved locally on page two", {exact: true}).waitFor();
+    await window.getByRole("button", {name: "Close reader"}).click();
+    const scan = new URL("../fixtures/mixed-scan.pdf", import.meta.url);
+    await window.getByLabel("PDF file").setInputFiles(fileURLToPath(scan));
+    await window.getByRole("button", {name: "Attach PDF", exact: true}).click();
+    await window.getByRole("button", {name: "Read mixed-scan.pdf", exact: true}).waitFor();
+    await window.locator("#researchFile").selectOption({label: "mixed-scan.pdf"});
+    await window.locator("#researchMode").selectOption("extract");
+    await window.getByRole("button", {name: "Extract text", exact: true}).click();
+    await window.getByText("2 of 2 pages with text", {exact: true}).waitFor();
+    await window.getByText(/Scanned evidence confirms the archive opened in 1974/).waitFor();
+    await window.getByRole("button", {name: "Read PDF page 2", exact: true}).click();
+    await window.waitForFunction(() => document.getElementById("readerPage").value === "2");
     assert.equal(externalRequests, 0);
   } finally {
     if (app) await app.close();

@@ -3,7 +3,7 @@ import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
 import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 
-const modes = new Set(["find", "parse", "summarise", "analyse"]);
+export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse"]);
 const leaseMs = 60_000;
 function publicJob(row) {
   return {id: row.id, state: row.state, attempts: row.attempts,
@@ -42,14 +42,20 @@ export function researchJobs(db, library) {
     job,
     async submit(id, body, actor) {
       uuid(id);
-      if (!modes.has(body.mode) || !Array.isArray(body.sources) || !body.sources.length || body.sources.length > 8 ||
+      if (!researchModes.includes(body.mode) || !Array.isArray(body.sources) || !body.sources.length || body.sources.length > 8 ||
           typeof (body.question ?? "") !== "string" || (body.question?.length ?? 0) > 2000) {
         throw new ApiError(400, "Expected a research mode, up to eight sources and an optional question");
       }
       const sources = body.sources.map(source => {
         const itemId = uuid(source?.itemId);
         if (typeof source.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(source.sha256)) throw new ApiError(400, "Invalid attachment digest");
-        return {itemId, sha256: source.sha256};
+        const {pageRange} = source;
+        if (pageRange === undefined) return {itemId, sha256: source.sha256};
+        if (!Number.isSafeInteger(pageRange?.from) || !Number.isSafeInteger(pageRange?.to) ||
+            pageRange.from < 1 || pageRange.to < pageRange.from || pageRange.to > 1_000_000) {
+          throw new ApiError(400, "Expected a valid PDF page range");
+        }
+        return {itemId, sha256: source.sha256, pageRange: {from: pageRange.from, to: pageRange.to}};
       });
       const input = {mode: body.mode, question: body.question?.trim() ?? "", sources};
       const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
@@ -68,7 +74,7 @@ export function researchJobs(db, library) {
           if (!data.attachments?.some(file => file?.sha256 === source.sha256)) throw new ApiError(404, "Attachment does not belong to source");
           Object.assign(source, {revision: item.revision, title: data.title});
         }
-        const row = {library, id, digest, state: "queued", created_ms: Date.now(), lease: null,
+        const row = {library, id, digest, mode: input.mode, state: "queued", created_ms: Date.now(), lease: null,
           lease_until: 0, attempts: 0, input: JSON.stringify(input), output: null, error: null};
         await tx("metis_jobs").insert(row);
         await recordMoveChanges(tx, library, clock, ["jobs", id]);
@@ -81,10 +87,12 @@ export function researchJobs(db, library) {
     async retry(id, actor) {
       return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null});
     },
-    async claim() {
+    async claim({localOnly = false} = {}) {
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
-        const row = await tx("metis_jobs").where({library})
+        const queue = tx("metis_jobs").where({library});
+        if (localOnly) queue.where({mode: "extract"});
+        const row = await queue
           .where(q => q.where("state", "queued").orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())))
           .orderBy("created_ms").orderBy("id").forUpdate().skipLocked().first();
         if (!row) return null;

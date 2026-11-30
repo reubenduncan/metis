@@ -74,6 +74,13 @@ test("one gateway routes isolated tenants to independent SQL and blob shards", r
   await assert.rejects(hosted.provision(east, "west", owner(east)), /different placement/);
   await assert.rejects(hosted.provision(randomUUID(), "west", owner(east)), /different placement/);
   await assert.rejects(hosted.provision(randomUUID(), "unconfigured", owner(west)), /Unknown destination/);
+  const competingToken = randomBytes(32).toString("hex");
+  const competingIds = [randomUUID(), randomUUID()];
+  const competing = await Promise.allSettled(competingIds.map(id => hosted.provision(id, "west", competingToken)));
+  assert.equal(competing.filter(result => result.status === "fulfilled").length, 1);
+  const rejected = competing.findIndex(result => result.status === "rejected");
+  assert.match(competing[rejected].reason.message, /different placement/);
+  assert.equal(await hosted.resolveLibrary(competingIds[rejected]), null);
 
   // Simulate a process dying after reserving an ID and before creating the row
   // on its shard. A gateway cannot open it until provisioning is completed.

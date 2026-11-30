@@ -3,6 +3,8 @@ import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {startWorker} from "./worker.mjs";
 import {researchProvider} from "./research.mjs";
+import {ocrSettings, pdfLimits} from "./extract.mjs";
+import {researchModes} from "./jobs.mjs";
 import {staticAsset} from "./assets.mjs";
 import {sendBlob} from "./blob-response.mjs";
 import {homedir} from "node:os";
@@ -40,13 +42,21 @@ async function readBody(req) {
 export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog()) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
-  const worker = provider && process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, context.blobs, provider) : null;
+  const ocr = ocrSettings();
+  const worker = process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, context.blobs, provider, ocr) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
-    ready: () => library.ready(), provider, discover, worker
+    ready: () => library.ready(), provider, discover, worker, ocr
   });
 }
 
-export function apiServer(resolveLibrary, {ready, provider = researchProvider(), discover = crossrefCatalog(), worker = null}) {
+export function apiServer(resolveLibrary, {
+  ready, provider = researchProvider(), discover = crossrefCatalog(), worker = null, ocr = ocrSettings()
+}) {
+  function requireProvider(mode) {
+    if (!provider && researchModes.includes(mode) && mode !== "extract") {
+      throw new ApiError(503, "Configure a research provider for this library");
+    }
+  }
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -99,10 +109,12 @@ export function apiServer(resolveLibrary, {ready, provider = researchProvider(),
         } else if (id && method === "DELETE") output = await library.members.revoke(id);
         else throw new ApiError(404, "Unknown route");
       } else if (resource === "research" && id === "capabilities" && req.method === "GET") {
-        output = {enabled: Boolean(provider), model: provider?.model ?? null, modes: ["find", "parse", "summarise", "analyse"]};
+        output = {enabled: Boolean(provider), model: provider?.model ?? null, modes: provider ? researchModes : ["extract"],
+          ocr: {languages: ocr.languages, ...pdfLimits}};
       } else if (resource === "jobs" && !id && req.method === "POST") {
-        if (!provider) throw new ApiError(503, "Configure a research provider for this library");
-        output = await library.jobs.submit(req.headers["idempotency-key"], await readBody(req), actor);
+        const input = await readBody(req);
+        requireProvider(input.mode);
+        output = await library.jobs.submit(req.headers["idempotency-key"], input, actor);
         worker?.wake();
         res.statusCode = 202;
       } else if (resource === "jobs" && id && !rest.length && req.method === "GET") {
@@ -110,7 +122,7 @@ export function apiServer(resolveLibrary, {ready, provider = researchProvider(),
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
         output = await library.jobs.cancel(id, actor);
       } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
-        if (!provider) throw new ApiError(503, "Configure a research provider for this library");
+        if (!provider) requireProvider((await library.jobs.job(id)).input.mode);
         output = await library.jobs.retry(id, actor);
         worker?.wake();
       } else if (resource === "blobs" && id && req.method === "PUT") {

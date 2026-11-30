@@ -135,9 +135,10 @@
               <label>Task <select id="researchMode">
                 <option value="summarise">Summarise</option><option value="find">Find passages</option>
                 <option value="parse">Extract fields</option><option value="analyse">Analyse</option>
+                <option value="extract">Extract text</option>
               </select></label>
-              <label>Research question <input id="researchQuestion" maxlength="2000"></label>
-              <button>Run analysis</button>
+              <label id="researchQuestionLabel">Research question <input id="researchQuestion" maxlength="2000"></label>
+              <button id="runResearch">Run analysis</button>
             </form>
             <p id="researchState" role="status"></p>
             <button id="cancelResearch" hidden>Cancel analysis</button>

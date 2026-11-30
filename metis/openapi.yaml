@@ -60,11 +60,17 @@ components:
         URL: {type: string, format: uri}
         author: {type: array, items: {type: object}}
         issued: {type: object}
+    PdfPageRange:
+      type: object
+      required: [from, to]
+      properties:
+        from: {type: integer, minimum: 1, maximum: 1000000}
+        to: {type: integer, minimum: 1, maximum: 1000000}
     ResearchInput:
       type: object
       required: [mode, sources]
       properties:
-        mode: {enum: [find, parse, summarise, analyse]}
+        mode: {enum: [extract, find, parse, summarise, analyse]}
         question: {type: string, maxLength: 2000}
         sources:
           type: array
@@ -76,6 +82,7 @@ components:
             properties:
               itemId: {type: string, format: uuid}
               sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+              pageRange: {$ref: '#/components/schemas/PdfPageRange'}
     ResearchJob:
       type: object
       properties:
@@ -91,7 +98,44 @@ components:
             promptVersion: {type: string}
             provider: {type: string}
             inputHash: {type: string}
-            coverage: {type: array, items: {type: object}}
+            ocrLanguages: {type: array, items: {type: string}}
+            coverage:
+              type: array
+              items:
+                type: object
+                properties:
+                  itemId: {type: string, format: uuid}
+                  sha256: {type: string}
+                  pageRange: {$ref: '#/components/schemas/PdfPageRange'}
+                  totalPages: {type: integer}
+                  examinedPages: {type: integer}
+                  parsedPages: {type: integer}
+                  suppliedPassages: {type: integer}
+                  truncatedPages: {type: array, items: {type: integer}}
+                  ocrPages: {type: array, items: {type: integer}}
+                  ocrSkippedPages: {type: array, items: {type: integer}}
+                  ocrFailedPages: {type: array, items: {type: integer}}
+                  unreadablePages: {type: array, items: {type: integer}}
+            sources:
+              description: Local page text returned by extract jobs.
+              type: array
+              items:
+                type: object
+                properties:
+                  itemId: {type: string, format: uuid}
+                  sha256: {type: string}
+                  pages:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        page: {type: integer, minimum: 1}
+                        text: {type: string}
+                        method: {enum: [pdf-text, ocr, null]}
+                        confidence: {type: number, minimum: 0, maximum: 100}
+                        truncated: {type: boolean}
+                        ocrSkipped: {type: boolean}
+                        ocrFailed: {type: boolean}
             findings:
               type: array
               items:
@@ -110,6 +154,7 @@ components:
                         start: {type: integer}
                         end: {type: integer}
                         quote: {type: string}
+                        method: {enum: [pdf-text, ocr]}
     Collection:
       type: object
       required: [id, name, revision]
@@ -501,9 +546,18 @@ paths:
               schema:
                 type: object
                 properties:
-                  enabled: {type: boolean}
+                  enabled: {type: boolean, description: Whether a chat model is configured.}
                   model: {type: [string, 'null']}
                   modes: {type: array, items: {type: string}}
+                  ocr:
+                    type: object
+                    properties:
+                      languages: {type: array, items: {type: string}}
+                      maxBytes: {type: integer}
+                      maxPages: {type: integer}
+                      maxOcrPages: {type: integer}
+                      maxPageCharacters: {type: integer}
+                      maxCharacters: {type: integer}
         default: {$ref: '#/components/responses/Error'}
   /jobs:
     post:

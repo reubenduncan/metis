@@ -95,16 +95,15 @@ export async function openHosted(topologyFile, env = process.env) {
     const shard = shards.get(target);
     if (!shard) throw new Error("Unknown destination shard");
     const owner_digest = tokenDigest(token);
-    const entry = await control.transaction(async tx => {
-      await tx(placements).insert({id, shard: target, owner_digest, state: "provisioning"})
-        .onConflict().ignore();
-      const found = await tx(placements).where({id}).forUpdate().first();
-      if (!found || found.shard !== target || found.owner_digest !== owner_digest) {
-        throw new Error("Library ID or owner credential is already bound to a different placement");
-      }
-      if (!["active", "provisioning"].includes(found.state)) throw new Error("Library move is in progress");
-      return found;
-    });
+    // Commit the insert before reading the reservation. On MySQL, concurrent
+    // inserts that hit a duplicate can otherwise deadlock upgrading their locks.
+    await control(placements).insert({id, shard: target, owner_digest, state: "provisioning"})
+      .onConflict().ignore();
+    const entry = await control(placements).where({id}).first();
+    if (!entry || entry.shard !== target || entry.owner_digest !== owner_digest) {
+      throw new Error("Library ID or owner credential is already bound to a different placement");
+    }
+    if (!["active", "provisioning"].includes(entry.state)) throw new Error("Library move is in progress");
     if (entry.state === "provisioning") {
       // A failed shard write leaves an invisible reservation. Repeating the
       // same command can finish it without creating or changing another tenant.
