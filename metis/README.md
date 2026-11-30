@@ -108,6 +108,12 @@ The API exposes identity at GET /session. The owner can use GET and POST /member
 
 Revocation and item or note commits serialize at the library. Live note sessions recheck membership and disconnect expired or revoked users. A disconnected editor can recover local text from the open note. Copies that a collaborator already downloaded remain on their device.
 
+## Offline reference edits
+
+When a reference is open, **Save reference** stores its title and type changes in IndexedDB before attempting to sync. The **Pending reference edits** list shows queued or blocked drafts. The app retries after reconnecting or signing in with the same credential from the same browser profile. Each retry uses the original idempotency key, including when a server committed an edit and the response was lost. Independent changes merge on replay. Review conflicts by opening the draft and choosing whether to submit your values against the displayed revision or discard the draft and load the current reference.
+
+A rejected draft stays on the device. To recover it after access is revoked, enter the original library ID and credential and download the draft from the sign-in screen. The browser stores the edit and a credential digest for lookup. It keeps the bearer token in memory. Opening the web library after a restart requires reaching the server. Offline editing of an already open reference, and restoring its queued changes after a restart, are covered by the browser tests.
+
 ## Live notes
 
 Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSON frame with type `auth` and the bearer credential in `token`. Apply received `snapshot` frames using Y.applyUpdate on their base64-decoded snapshot field. Send base64 Yjs updates in frames with type `update` and an `update` field. Keep unacknowledged updates locally and send one at a time. After reconnect, combine the authoritative snapshot with local edits. The server acknowledges after durable storage and distributes changes to connected clients across service instances.

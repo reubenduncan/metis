@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {mkdtemp, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {once} from "node:events";
 import {chromium} from "playwright";
 import {openLibrary} from "../service/library.mjs";
@@ -92,4 +95,102 @@ test("researcher can create, search, edit and cite through the web client", {tim
   } finally {
     await browser.close();
   }
+});
+
+test("metadata staged offline survives a browser restart, an ambiguous response and a conflict", {timeout: 60000}, async t => {
+  const profile = await mkdtemp(join(tmpdir(), "metis-offline-"));
+  const scope = randomUUID(), token = randomUUID(), id = randomUUID();
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  await db.put(id, randomUUID(), 0, {type: "book", title: "Shared library reference"});
+  const server = api(db, scope, token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  let context;
+  t.after(async () => {
+    await context?.close();
+    await rm(profile, {recursive: true, force: true});
+    await server.shutdown();
+    await db.close();
+  });
+  async function signIn(page, credential = token) {
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(credential);
+    await page.getByRole("button", {name: "Open library"}).click();
+  }
+  const title = page => page.getByLabel("Title", {exact: true});
+  context = await chromium.launchPersistentContext(profile);
+  const first = context.pages()[0];
+  await signIn(first);
+  await first.getByRole("button", {name: "Shared library reference"}).click();
+  await title(first).waitFor();
+  await context.setOffline(true);
+  await title(first).fill("Title written offline");
+  await first.getByRole("button", {name: "Save reference"}).click();
+  await first.getByText("Saved on this device. Waiting to sync.").waitFor();
+  await first.getByRole("heading", {name: "Pending reference edits"}).waitFor();
+  assert.equal((await db.get(id)).revision, 1);
+  await context.close();
+  await db.patch(id, randomUUID(), 1, {type: "report"});
+
+  context = await chromium.launchPersistentContext(profile);
+  const second = context.pages()[0];
+  const endpoint = "**/items/" + id;
+  let dropped = false;
+  await second.route(endpoint, async route => {
+    if (route.request().method() !== "PATCH" || dropped) return route.continue();
+    const committed = await route.fetch();
+    assert.equal(committed.status(), 200);
+    dropped = true;
+    await route.abort("connectionreset");
+  });
+  await signIn(second);
+  await second.getByText("Edits remain on this device.", {exact: false}).waitFor();
+  assert.equal(dropped, true);
+  assert.equal((await db.get(id)).revision, 3);
+  await second.getByRole("button", {name: "Retry sync"}).click();
+  await second.getByRole("heading", {name: "Pending reference edits"}).waitFor({state: "hidden"});
+  assert.equal((await db.get(id)).revision, 3);
+  await second.getByRole("button", {name: "Title written offline"}).click();
+  await title(second).waitFor();
+  assert.equal(await second.getByLabel("CSL item type").inputValue(), "report");
+
+  await context.setOffline(true);
+  await title(second).fill("Another offline draft");
+  await second.getByRole("button", {name: "Save reference"}).click();
+  await second.getByRole("heading", {name: "Pending reference edits"}).waitFor();
+  await db.patch(id, randomUUID(), 3, {title: "Concurrent server title"});
+  await context.setOffline(false);
+  await second.getByText("These fields changed while you were editing.").waitFor();
+  assert.match(await second.locator("#conflictFields").innerText(), /Concurrent server title.*Another offline draft/);
+  await signIn(second);
+  await second.getByRole("button", {name: "Open draft"}).click();
+  assert.equal(await title(second).inputValue(), "Another offline draft");
+  await second.getByRole("button", {name: "Use my values"}).click();
+  await second.getByRole("heading", {name: "Pending reference edits"}).waitFor({state: "hidden"});
+  assert.equal((await db.get(id)).data.title, "Another offline draft");
+
+  const editor = await db.members.issue({name: "Offline editor", role: "editor"});
+  await signIn(second, editor.token);
+  await second.getByRole("button", {name: "Another offline draft"}).click();
+  await title(second).waitFor();
+  await context.setOffline(true);
+  await title(second).fill("Draft after access was revoked");
+  await second.getByRole("button", {name: "Save reference"}).click();
+  await second.getByRole("heading", {name: "Pending reference edits"}).waitFor();
+  await db.members.revoke(editor.id);
+  await context.setOffline(false);
+  await second.getByText("Sync was refused. You can download your draft.").waitFor();
+  assert.equal((await db.get(id)).data.title, "Another offline draft");
+  await signIn(second, token);
+  await second.getByRole("button", {name: "Another offline draft"}).waitFor();
+  assert.equal(await second.getByRole("heading", {name: "Pending reference edits"}).isVisible(), false);
+  await signIn(second, editor.token);
+  const downloadPromise = second.waitForEvent("download");
+  await second.getByRole("button", {name: "Download draft"}).click();
+  const stream = await (await downloadPromise).createReadStream();
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  assert.equal(JSON.parse(Buffer.concat(chunks)).fields.title, "Draft after access was revoked");
 });

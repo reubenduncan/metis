@@ -1,7 +1,9 @@
+import {editQueue} from "./edit-queue.mjs";
 import {sharedNote} from "./notes.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
-let session, selected, nextPage, pageRequest = 0, selection = 0, debounce, pendingSave, conflictingRevision;
+let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
+let selectedEdit, edits, syncTask, saving = false;
 
 async function api(path, options = {}) {
   const active = session;
@@ -10,8 +12,8 @@ async function api(path, options = {}) {
   }});
   if (active !== session) throw new Error("Library connection changed");
   if (!response.ok) {
-    const message = await response.json();
-    const error = new Error(message.error ?? "Request failed");
+    const message = await response.json().catch(() => ({}));
+    const error = new Error(message.error ?? "Request failed (" + response.status + ")");
     error.status = response.status;
     error.details = message.details;
     throw error;
@@ -49,8 +51,9 @@ async function browse(append = false) {
       const ticket = ++selection;
       el("inspector").hidden = true;
       noteSession?.abort();
-      const record = await json("/items/" + item.id);
-      if (ticket === selection) inspect(record);
+      const pending = (await edits.list()).find(edit => edit.id === item.id);
+      const record = pending?.original ?? await json("/items/" + item.id);
+      if (ticket === selection) inspect(record, pending);
     });
     row.firstChild.dataset.id = item.id;
     list.append(row);
@@ -59,7 +62,7 @@ async function browse(append = false) {
   el("more").hidden = !nextPage;
   el("status").textContent = list.children.length ? "" : "No matching references.";
 }
-function inspect(record) {
+function inspect(record, pending = null) {
   noteSession?.abort();
   noteSession = new AbortController();
   const signal = noteSession.signal;
@@ -90,9 +93,7 @@ function inspect(record) {
   el("researchForm").querySelector("button").disabled = false;
   el("cancelResearch").hidden = true;
   el("findings").replaceChildren();
-  pendingSave = undefined;
-  conflictingRevision = undefined;
-  el("editConflict").hidden = true;
+  selectedEdit = null;
   el("inspector").hidden = false;
   el("detail").textContent = record.data.title || "New reference";
   el("title").value = record.data.title;
@@ -115,15 +116,23 @@ function inspect(record) {
   for (const node of el("items").querySelectorAll("button")) {
     node.setAttribute("aria-current", String(node.dataset.id === record.id));
   }
+  showEdit(pending);
   el("title").focus();
 }
 
 el("connect").onsubmit = async event => {
   event.preventDefault();
-  session = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim()), token: el("token").value};
+  const active = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim().toLowerCase()), token: el("token").value};
+  session = active;
+  edits = null;
+  el("queuedEdits").hidden = true;
   try {
+    const queue = await editQueue(active.base, active.token);
+    if (session !== active) return;
+    edits = queue;
     const [, caps, actor] = await Promise.all([browse(), json("/research/capabilities"), json("/session")]);
-    session.actor = actor;
+    if (session !== active) return;
+    active.actor = actor;
     el("new").hidden = actor.role === "reader";
     el("team").hidden = actor.role !== "owner";
     researchEnabled = caps.enabled;
@@ -132,7 +141,12 @@ el("connect").onsubmit = async event => {
     el("workspace").hidden = false;
     el("disconnect").hidden = Boolean(window.metisDesktop);
     el("search").focus();
-  } catch (error) { el("status").textContent = error.message; }
+    await replayEdits();
+  } catch (error) {
+    if (session !== active) return;
+    el("status").textContent = error.message;
+    if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
+  }
 };
 el("disconnect").onclick = () => location.reload();
 el("search").oninput = () => {
@@ -145,50 +159,188 @@ el("new").onclick = () => {
   ++selection;
   inspect({id: crypto.randomUUID(), revision: 0, data: {title: "", type: "article-journal"}});
 };
-async function saveReference(baseRevision) {
-  const record = selected;
-  const values = {title: el("title").value.trim(), type: el("type").value.trim()};
-  const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== record.data[key]));
-  const confirmConflict = baseRevision !== record.revision;
-  if (record.revision && !Object.keys(fields).length && !confirmConflict) return;
-  const method = record.revision ? "PATCH" : "PUT";
-  const path = "/items/" + record.id;
-  const body = JSON.stringify(record.revision ? {baseRevision, fields: confirmConflict ? {...fields, ...Object.fromEntries(pendingSave.conflicts.map(key => [key, values[key]]))} : fields}
-    : {baseRevision, data: {...record.data, ...values}});
-  if (pendingSave?.body !== body) pendingSave = {body, key: crypto.randomUUID()};
-  const submit = el("edit").querySelector("button");
-  submit.disabled = true;
-  try {
-    await json(path, {method, headers: {"idempotency-key": pendingSave.key}, body});
-    const current = await json(path);
-    await browse();
-    if (selected === record) {
-      inspect(current);
+function showEdit(entry) {
+  selectedEdit = entry;
+  const conflict = entry?.conflict;
+  const readonly = session.actor.role === "reader";
+  const values = entry ? JSON.parse(entry.body)[entry.method === "PUT" ? "data" : "fields"] : {};
+  for (const field of ["title", "type"]) {
+    if (Object.hasOwn(values, field)) el(field).value = values[field];
+    el(field).disabled = readonly || Boolean(entry && !conflict);
+  }
+  el("saveReference").disabled = readonly || Boolean(entry) || saving;
+  el("editStatus").hidden = !entry;
+  el("editStatus").textContent = entry?.error ?? (entry ? "Saved on this device. Waiting to sync." : "");
+  el("editConflict").hidden = !conflict;
+  const list = el("conflictFields");
+  list.replaceChildren();
+  for (const {field, proposed, remote} of conflict?.fields ?? []) {
+    const row = document.createElement("li");
+    row.textContent = field + " · Current: " + JSON.stringify(remote) + " · Yours: " + JSON.stringify(proposed);
+    list.append(row);
+  }
+}
+
+function downloadEdit(entry) {
+  const data = {reference: entry.id, ...JSON.parse(entry.body)};
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "metis-edit-" + entry.id + ".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function renderQueue(message) {
+  const active = session;
+  const queue = edits;
+  const entries = await queue.list();
+  if (active !== session) return entries;
+  el("queuedEdits").hidden = !entries.length;
+  el("syncEdits").hidden = !active.actor || active.actor.role === "reader";
+  if (message !== undefined) el("queueStatus").textContent = message;
+  const list = el("editQueue");
+  list.replaceChildren();
+  for (const entry of entries) {
+    const row = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = entry.title + " · " + (entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : "Waiting to sync");
+    row.append(label);
+    function addButton(text, run) {
+      const control = document.createElement("button");
+      control.textContent = text;
+      control.onclick = action(run);
+      row.append(control);
+    }
+    if (active.actor && active.actor.role !== "reader") {
+      addButton("Open draft", () => {
+        ++selection;
+        inspect(entry.original, entry);
+      });
+    }
+    addButton("Download draft", () => downloadEdit(entry));
+    addButton("Discard", async () => {
+      if (!confirm("Discard the pending edit for " + entry.title + "?")) return;
+      if (await queue.remove(entry) && selectedEdit?.key === entry.key) {
+        el("inspector").hidden = true;
+        noteSession?.abort();
+        selected = null;
+        selectedEdit = null;
+      }
+      await renderQueue();
+    });
+    list.append(row);
+  }
+  return entries;
+}
+
+function replayEdits(retryBlocked = false) {
+  if (!edits || !session?.actor || session.actor.role === "reader") return Promise.resolve();
+  if (syncTask) return syncTask;
+  const active = session;
+  const queue = edits;
+  syncTask = (async () => {
+    const entries = await queue.list();
+    let changed = false, notice = "";
+    for (const entry of entries) {
+      if (active !== session) return;
+      if (entry.conflict || (entry.error && !retryBlocked)) continue;
+      const path = "/items/" + entry.id;
+      const outcome = await queue.withPending(entry, retryBlocked, async (acknowledge, block) => {
+        if (active !== session) return;
+        try {
+          await json(path, {method: entry.method, body: entry.body,
+            headers: {"idempotency-key": entry.key}, signal: AbortSignal.timeout(10000)});
+        } catch (error) {
+          if (active !== session) return;
+          if (!error.status || error.status >= 500 || [408, 425, 429].includes(error.status)) {
+            return {pause: "Edits remain on this device. Sync will retry when the library is reachable."};
+          }
+          const conflict = error.details?.fields ? error.details : null;
+          if (await block(error.message, conflict) && selectedEdit?.key === entry.key) {
+            showEdit({...entry, error: error.message, conflict});
+          }
+          if (error.status === 401 || error.status === 403) {
+            return {pause: "Sync was refused. You can download your draft."};
+          }
+          return;
+        }
+        return {saved: await acknowledge()};
+      });
+      if (outcome?.pause) { notice = outcome.pause; break; }
+      if (!outcome?.saved) continue;
+      changed = true;
+      if (selectedEdit?.key === entry.key) {
+        try {
+          const current = await json(path, {signal: AbortSignal.timeout(10000)});
+          if (selectedEdit?.key === entry.key) inspect(current);
+        } catch {
+          if (selectedEdit?.key === entry.key) {
+            el("inspector").hidden = true;
+            noteSession?.abort();
+            selected = null;
+            selectedEdit = null;
+          }
+        }
+      }
+    }
+    if (active !== session) return;
+    if (changed) {
+      try { await browse(); } catch {}
       el("status").textContent = "Reference saved.";
     }
-  } catch (error) {
-    if (selected !== record || !error.details?.fields) throw error;
-    conflictingRevision = error.details.revision;
-    pendingSave.conflicts = [];
-    const list = el("conflictFields");
-    list.replaceChildren();
-    for (const {field, proposed, remote} of error.details.fields) {
-      const row = document.createElement("li");
-      row.textContent = field + " · Current: " + JSON.stringify(remote) + " · Yours: " + JSON.stringify(proposed);
-      list.append(row);
-      pendingSave.conflicts.push(field);
-    }
-    el("editConflict").hidden = false;
-    el("status").textContent = "Review the conflicting fields.";
-  } finally { if (selected === record) submit.disabled = false; }
+    await renderQueue(notice);
+  })().finally(() => { syncTask = null; });
+  return syncTask;
 }
-el("edit").onsubmit = action(() => saveReference(selected.revision));
-el("useDraft").onclick = action(() => saveReference(conflictingRevision));
-el("reloadReference").onclick = action(async () => {
+
+async function saveReference() {
+  if (saving || !selected) return;
+  if (selectedEdit && !selectedEdit.conflict) return;
   const record = selected;
-  const current = await json("/items/" + record.id);
-  if (selected === record) inspect(current);
+  const pending = selectedEdit;
+  const baseRevision = pending?.conflict?.revision ?? record.revision;
+  const values = {title: el("title").value.trim(), type: el("type").value.trim()};
+  if (!values.title || !values.type) return;
+  const previousPatch = pending ? JSON.parse(pending.body).fields : {};
+  const fields = Object.fromEntries(Object.entries(values)
+    .filter(([key, value]) => Object.hasOwn(previousPatch, key) || value !== record.data[key]));
+  if (record.revision && !Object.keys(fields).length) return;
+  const method = record.revision ? "PATCH" : "PUT";
+  const body = JSON.stringify(record.revision ? {baseRevision, fields} : {baseRevision, data: values});
+  const original = {id: record.id, revision: record.revision, data: {title: record.data.title, type: record.data.type}};
+  const entry = {id: record.id, title: values.title, original, method, body, key: crypto.randomUUID(), created: Date.now()};
+  saving = true;
+  el("saveReference").disabled = true;
+  try {
+    if (!await edits.stage(entry, pending?.key)) {
+      await renderQueue("This reference has a draft in another tab. Open that draft to continue.");
+      return;
+    }
+    if (selected === record) showEdit(entry);
+    await replayEdits();
+    // A sync already running may have taken its queue snapshot before this edit was staged.
+    if (selectedEdit?.key === entry.key && !selectedEdit.error) await renderQueue();
+  } finally {
+    saving = false;
+    if (selected === record && !selectedEdit) el("saveReference").disabled = false;
+    if (selected !== record && selected && !selectedEdit && session.actor.role !== "reader") el("saveReference").disabled = false;
+  }
+}
+el("edit").onsubmit = action(saveReference);
+el("useDraft").onclick = action(saveReference);
+el("reloadReference").onclick = action(async () => {
+  const entry = selectedEdit;
+  if (!entry?.conflict) return;
+  const current = await json("/items/" + entry.id);
+  if (selectedEdit?.key !== entry.key) return;
+  if (!await edits.remove(entry)) throw new Error("The draft changed in another tab. Open it from the pending list.");
+  inspect(current);
+  await renderQueue();
 });
+el("syncEdits").onclick = action(() => replayEdits(true));
+window.addEventListener("online", action(() => replayEdits()));
+setInterval(() => { if (navigator.onLine) void replayEdits().catch(() => {}); }, 5000);
 el("cite").onclick = action(async () => {
   const record = selected;
   const {styleVersion, localeVersion} = await json("/citations/styles");

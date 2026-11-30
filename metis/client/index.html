@@ -18,6 +18,11 @@
         <button>Open library</button>
       </form>
     </section>
+    <section id="queuedEdits" aria-labelledby="queuedHeading" hidden>
+      <div class="heading"><h2 id="queuedHeading">Pending reference edits</h2><button id="syncEdits" hidden>Retry sync</button></div>
+      <p id="queueStatus" role="status"></p>
+      <ul id="editQueue"></ul>
+    </section>
     <section id="workspace" hidden>
       <div class="heading"><h1>Library</h1><div class="library-actions"><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
       <dialog id="teamDialog" aria-labelledby="teamHeading">
@@ -43,12 +48,13 @@
             <label>Title <input id="title" required></label>
             <label>CSL item type <input id="type" required list="types"></label>
             <datalist id="types"><option>article-journal</option><option>book</option><option>chapter</option><option>report</option><option>thesis</option></datalist>
-            <button>Save reference</button>
+            <button id="saveReference">Save reference</button>
+            <p id="editStatus" role="status" hidden></p>
             <div id="editConflict" hidden>
               <p>These fields changed while you were editing.</p>
               <ul id="conflictFields"></ul>
               <button id="useDraft" type="button">Use my values</button>
-              <button id="reloadReference" type="button">Load current reference</button>
+              <button id="reloadReference" type="button">Discard draft and load current reference</button>
             </div>
           </form>
           <section id="source"><h3>Attachments</h3><ul id="files"></ul>
