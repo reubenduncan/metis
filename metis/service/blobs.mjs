@@ -31,7 +31,12 @@ export function fileBlobs(root, scope) {
         await pipeline(input, check, createWriteStream(temp, {flags: "wx", mode: 0o600, flush: true}));
         if (hash.digest("hex") !== digest) throw new ApiError(422, "Attachment checksum mismatch");
         try { await link(temp, destination); }
-        catch (error) { if (error.code !== "EEXIST") throw error; }
+        catch (error) {
+          if (error.code !== "EEXIST") throw error;
+          const existing = createHash("sha256");
+          for await (const chunk of createReadStream(destination)) existing.update(chunk);
+          if (existing.digest("hex") !== digest) throw new ApiError(409, "Stored attachment checksum mismatch");
+        }
         return {digest, size};
       } finally {
         await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });

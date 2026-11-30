@@ -1,7 +1,6 @@
 import * as Y from "yjs";
-import knex from "knex";
+import {database} from "./database.mjs";
 import { createHash } from "node:crypto";
-import { fileURLToPath } from "node:url";
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -19,13 +18,7 @@ export function uuid(value) {
 
 export async function openLibrary(connection, libraryId) {
   uuid(libraryId);
-  const protocol = new URL(connection).protocol;
-  const client = { "postgres:": "pg", "postgresql:": "pg", "mysql:": "mysql2" }[protocol];
-  if (!client) throw new Error("Expected a MySQL or PostgreSQL connection URL");
-  const db = knex({client, connection, migrations: {
-    directory: fileURLToPath(new URL("./migrations/", import.meta.url)), loadExtensions: [".cjs"],
-    tableName: "metis_migrations"
-  }});
+  const db = database(connection);
   try {
     await db.migrate.latest();
     await db("metis_libraries").insert({id: libraryId}).onConflict("id").ignore();
@@ -36,6 +29,7 @@ export async function openLibrary(connection, libraryId) {
   const library = libraryId;
   return {
     close: () => db.destroy(),
+    ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),
     async note(id) {
       const row = await db("metis_notes").where({library, id: uuid(id)}).first("revision", "snapshot");
       return row ?? {revision: 0, snapshot: "AAA="};

@@ -1,0 +1,40 @@
+services:
+  database:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: metis
+      POSTGRES_USER: metis
+      POSTGRES_PASSWORD: ${METIS_DB_PASSWORD:?Run init.mjs first}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metis -d metis"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ../..
+      dockerfile: metis/deploy/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://metis:${METIS_DB_PASSWORD}@database:5432/metis
+      METIS_LIBRARY_ID: ${METIS_LIBRARY_ID:?Run init.mjs first}
+      METIS_TOKEN: ${METIS_TOKEN:?Run init.mjs first}
+    ports:
+      - "127.0.0.1:${METIS_PORT:-8091}:8091"
+    volumes:
+      - files:/data
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8091/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+    restart: unless-stopped
+volumes:
+  database:
+  files:

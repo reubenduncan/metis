@@ -9,7 +9,7 @@ Use Node 22 or later and a dedicated database. The database account needs permis
 ```sh
 cd metis
 git submodule update --init ../styles ../chrome/content/zotero/locale/csl
-npm install
+npm ci
 export DATABASE_URL='mysql://metis:password@127.0.0.1:3306/metis'
 export METIS_LIBRARY_ID="$(node -p 'crypto.randomUUID()')"
 export METIS_TOKEN="$(node -p 'crypto.randomBytes(32).toString("hex")')"
@@ -19,6 +19,29 @@ npm start
 Open http://127.0.0.1:8091 in a browser and enter the library ID and token. Use the library to search titles, edit references, download managed files and generate an APA citation.
 
 Keep the library ID and token for subsequent launches. PostgreSQL accepts a connection URL beginning with `postgresql://`. The service listens on loopback port 8091 by default. The token grants read and write access to the configured library.
+
+## Self-host with Compose
+
+From the checkout root, initialize the pinned citation bundles and create installation credentials once.
+
+```sh
+git submodule update --init styles chrome/content/zotero/locale/csl
+node metis/deploy/init.mjs
+docker compose -f metis/deploy/compose.yaml up -d --build --wait
+```
+
+Open http://127.0.0.1:8091 and sign in using the library ID and token in the private `metis/deploy/.env` file. Compose runs PostgreSQL and the application in separate containers with persistent database and file volumes. Set METIS_PORT to choose another loopback port. For an internal network, put an HTTPS reverse proxy with WebSocket upgrade support in front of the API. This deployment currently grants full library access to its credential holder.
+
+## Back up or migrate a library
+
+Using the service environment, run `node service/backup.mjs backup /path/to/new-archive` from the package directory. Keep the entire archive together. It contains private library data including note text and files. Copy it off the service host along with a separately protected copy of the installation settings. For the Compose installation, create the archive under /data, then copy it to the host:
+
+```sh
+docker compose -f metis/deploy/compose.yaml exec -T api node service/backup.mjs backup /data/library-backup
+docker compose -f metis/deploy/compose.yaml cp api:/data/library-backup ./library-backup
+```
+
+Restore with `node service/backup.mjs restore /path/to/archive` using a destination database URL, writable blob root, and the archived library ID. Restore into a fresh installation. The operation verifies record and file checksums before committing library metadata and refuses to overwrite existing records. A failed restore can leave verified, unreferenced file bytes that a retry can reuse. The archive covers items, scoped Zotero IDs, change cursors, idempotency receipts, Yjs notes and managed files. For a migration with active users, stop writers before taking the final backup. Live change replay and cutover remain open.
 
 ## Import a library
 

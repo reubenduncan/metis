@@ -1,0 +1,149 @@
+import {createHash} from "node:crypto";
+import {createReadStream} from "node:fs";
+import {mkdir, open, opendir, readFile, rm, writeFile} from "node:fs/promises";
+import {homedir} from "node:os";
+import {join} from "node:path";
+import {createInterface} from "node:readline";
+import {pathToFileURL} from "node:url";
+import {database} from "./database.mjs";
+import {fileBlobs} from "./blobs.mjs";
+import {uuid} from "./library.mjs";
+
+// Explicit versioned field lists prevent an archive from selecting SQL identifiers.
+const tables = {
+  items: {key: "id", columns: ["id", "revision", "payload", "title"]},
+  changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result"]},
+  notes: {key: "id", columns: ["id", "revision", "snapshot"]}
+};
+const sha256 = /^[a-f0-9]{64}$/;
+
+async function copyBlob(source, destination, digest) {
+  if (!sha256.test(digest)) throw new Error("Invalid archived attachment digest");
+  const {stream} = await source.open(digest);
+  await destination.put(digest, stream);
+}
+
+// The service publishes file content before committing references. Files are
+// immutable. Enumerating them after the SQL snapshot therefore includes every
+// committed file, including uploads whose metadata write is still pending.
+export async function backup(connection, scope, root, directory) {
+  uuid(scope);
+  const db = database(connection);
+  let created = false;
+  try {
+    await mkdir(directory, {mode: 0o700});
+    created = true;
+    const rows = await open(join(directory, "records.ndjson"), "wx", 0o600);
+    const hash = createHash("sha256");
+    const counts = {items: 0, changes: 0, notes: 0, blobs: 0};
+    async function emit(name, row) {
+      const line = JSON.stringify([name, row]) + "\n";
+      hash.update(line);
+      await rows.writeFile(line);
+      counts[name]++;
+    }
+    const referencedFiles = new Set();
+    let cursor;
+    try {
+      await db.transaction(async tx => {
+        const library = await tx("metis_libraries").where({id: scope}).first("cursor");
+        if (!library) throw new Error("Source library does not exist");
+        cursor = String(library.cursor);
+        for (const [name, {key, columns}] of Object.entries(tables)) {
+          let last;
+          while (true) {
+            const query = tx("metis_" + name).where({library: scope}).orderBy(key).limit(100).select(columns);
+            if (last !== undefined) query.where(key, ">", last);
+            const batch = await query;
+            if (!batch.length) break;
+            for (const row of batch) {
+              if (name === "changes") row.cursor = String(row.cursor);
+              if (name === "items") {
+                const files = JSON.parse(row.payload).attachments;
+                if (Array.isArray(files)) for (const file of files) if (file?.sha256) referencedFiles.add(file.sha256);
+              }
+              await emit(name, row);
+            }
+            last = batch.at(-1)[key];
+          }
+        }
+      }, {isolationLevel: "repeatable read"});
+      const source = fileBlobs(root, scope);
+      const target = fileBlobs(join(directory, "blobs"), scope);
+      let entries;
+      try { entries = await opendir(join(root, scope)); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      if (entries) for await (const entry of entries) {
+        if (entry.name.startsWith(".upload-")) continue;
+        if (!entry.isFile()) throw new Error("Unexpected attachment directory entry");
+        await copyBlob(source, target, entry.name);
+        await emit("blobs", entry.name);
+        referencedFiles.delete(entry.name);
+      }
+      if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
+      await rows.sync();
+    } finally { await rows.close(); }
+    const manifest = {version: 1, scope, cursor, counts, sha256: hash.digest("hex")};
+    await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
+    return manifest;
+  } catch (error) {
+    if (created) await rm(directory, {recursive: true, force: true});
+    throw error;
+  } finally { await db.destroy(); }
+}
+
+export async function restore(connection, scope, root, directory) {
+  uuid(scope);
+  const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
+  if (manifest.version !== 1 || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
+    throw new Error("Archive version, library ID or checksum is invalid");
+  }
+  const db = database(connection);
+  try {
+    await db.migrate.latest();
+    await db.transaction(async tx => {
+      await tx("metis_libraries").insert({id: scope}).onConflict("id").ignore();
+      const library = await tx("metis_libraries").where({id: scope}).forUpdate().first();
+      if (String(library.cursor) !== "0") throw new Error("Destination library contains changes");
+      for (const name of Object.keys(tables)) {
+        if (await tx("metis_" + name).where({library: scope}).first()) throw new Error("Destination library contains records");
+      }
+      const source = fileBlobs(join(directory, "blobs"), scope);
+      const destination = fileBlobs(root, scope);
+      const hash = createHash("sha256"), counts = {items: 0, changes: 0, notes: 0, blobs: 0};
+      let changeCursor = 0n;
+      const input = createReadStream(join(directory, "records.ndjson"));
+      input.on("data", chunk => hash.update(chunk));
+      const lines = createInterface({input, crlfDelay: Infinity});
+      try {
+        for await (const line of lines) {
+          const [name, value] = JSON.parse(line);
+          if (name === "blobs") {
+            await copyBlob(source, destination, value);
+          } else {
+            if (!Object.hasOwn(tables, name)) throw new Error("Unknown archive record");
+            const {columns} = tables[name];
+            if (Object.keys(value).length !== columns.length || columns.some(k => !Object.hasOwn(value, k))) {
+              throw new Error("Invalid record columns in archive");
+            }
+            if (name === "changes" && BigInt(value.cursor) !== ++changeCursor) throw new Error("Change cursor gap");
+            await tx("metis_" + name).insert({...value, library: scope});
+          }
+          counts[name]++;
+        }
+      } finally { lines.close(); input.destroy(); }
+      if (hash.digest("hex") !== manifest.sha256 || String(changeCursor) !== manifest.cursor ||
+          Object.keys(counts).some(key => counts[key] !== manifest.counts[key])) throw new Error("Archive verification failed");
+      await tx("metis_libraries").where({id: scope}).update({cursor: manifest.cursor});
+    });
+    return manifest;
+  } finally { await db.destroy(); }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [command, directory] = process.argv.slice(2);
+  if (!["backup", "restore"].includes(command) || !directory) throw new Error("Usage: node service/backup.mjs backup|restore DIRECTORY");
+  const {DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT} = process.env;
+  const operation = command === "backup" ? backup : restore;
+  console.log(JSON.stringify(await operation(DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), directory)));
+}

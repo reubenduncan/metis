@@ -46,6 +46,12 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
     try {
+      if (req.method === "GET" && req.url === "/ready") {
+        const ready = await library.ready().catch(() => false);
+        res.statusCode = ready ? 200 : 503;
+        res.end(JSON.stringify({ready}));
+        return;
+      }
       const asset = assets.get(req.url);
       if (req.method === "GET" && asset) {
         res.setHeader("content-security-policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
