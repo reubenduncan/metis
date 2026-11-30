@@ -53,7 +53,7 @@ Open http://127.0.0.1:8091 and sign in using the library ID and token in the pri
 
 ## Shared gateway for multiple libraries
 
-Hosted mode routes library requests and live connections through a SQL placement directory. Each placement binds a library UUID to a shard. Use `METIS_TOPOLOGY_FILE` to configure the directory connection, each shard’s database and file storage root, region label, and SQL pool size. Database connections come from environment variables named in the topology. The gateway shares one pool per configured shard. Use the same topology and shared file mounts for each gateway replica serving it.
+Hosted mode routes library requests and live connections through a SQL placement directory. Each placement binds a library UUID to a shard. Use `METIS_TOPOLOGY_FILE` to configure the directory connection, each shard’s database and attachment storage, region label, and SQL pool size. Database connections come from environment variables named in the topology. The gateway shares one pool per configured shard. Every replica uses the same topology and can reach the same attachment store for each shard.
 
 From the repository root, use the sample Compose topology to run two PostgreSQL shards locally. The directory, the two databases, and the managed files have separate persistent volumes.
 
@@ -75,6 +75,23 @@ Open http://127.0.0.1:8092 and sign in with either library ID and its matching o
 
 The sample uses a local Docker network. Geographic latency and regional failover still need deployment and validation.
 
+### Shared object storage for hosted attachments
+
+Replace a shard’s `blobRoot` with `objectStorage` to use a private S3 or S3-compatible bucket. All gateways and workers serving that shard use the same bucket and prefix. Desktop and filesystem-backed installations continue to use their local or mounted file roots.
+
+```json
+{
+  "bucket": "metis-library-data",
+  "region": "eu-west-2",
+  "prefix": "metis/west",
+  "endpointEnv": "METIS_OBJECT_ENDPOINT"
+}
+```
+
+Omit `endpointEnv` for standard AWS endpoints. The SDK can use workload credentials. For a custom credential pair, set `accessKeyEnv` and `secretKeyEnv` to the names of environment variables in the gateway, worker, and maintenance processes. Set `sessionTokenEnv` if the credentials include a session token. Custom endpoints use path-style addressing by default. Set `forcePathStyle` if your provider requires a different address style.
+
+Keep the bucket private. Grant the service identity bucket listing and read/write access to the configured prefix, plus delete permission for its `staging/` keys. Configure expiration for staging keys and keep published `libraries/` keys outside that rule. Metis verifies SHA-256 before it stages an upload, publishes only after the library write check, and streams authorized byte ranges through the gateway. The uploader uses temporary disk space for each in-flight attachment.
+
 ### Move a hosted library between shards
 
 Run the hosted migrations and upgrade every gateway and worker that writes to a shard before using the move command. Use the same SQL and file storage as the gateways. The mover needs enough private temporary disk space for a full library archive, including attachments.
@@ -89,7 +106,7 @@ The final handoff pauses requests to the affected library while the service fenc
 
 Repeat the same move command after an interruption. The directory remembers the destination and the mover can publish a committed, verified copy even when the source shard is offline. If storage verification failed, recover the affected source files before retrying. An existing library row at the destination, including a retained source copy from an earlier move, prevents reuse of that destination.
 
-If you run a per-library research worker, point it to the new shard database and blob root after cutover. The destination queues claims that were running at the time of the move. Cutover time depends on the records and attachments committed after the last replay, plus the latency of the shard and directory writes.
+Run the per-library research worker with `METIS_TOPOLOGY_FILE` and `METIS_LIBRARY_ID` in hosted mode. It resolves the current shard and its attachment storage before claiming a job. The destination queues claims that were running at the time of the move. Cutover time depends on the records and attachments committed after the last replay, plus the latency of the shard and directory writes.
 
 ## Back up or migrate a library
 
@@ -100,7 +117,7 @@ docker compose -f metis/deploy/compose.yaml exec -T api node service/backup.mjs 
 docker compose -f metis/deploy/compose.yaml cp api:/data/library-backup ./library-backup
 ```
 
-Restore with `node service/backup.mjs restore /path/to/archive` using a destination database URL, writable blob root, and the archived library ID. Restore into a fresh installation. The operation verifies record and file checksums before committing library metadata and refuses to overwrite existing records. A failed restore can leave verified, unreferenced file bytes that a retry can reuse. The archive covers items, scoped Zotero IDs, collections, memberships, tags, change cursors, idempotency receipts, Yjs notes and managed files. For a migration with active users, stop writers before taking the final backup. Live change replay and cutover remain open.
+Restore with `node service/backup.mjs restore /path/to/archive` using a destination database URL, writable blob root, and the archived library ID. In hosted mode, run the same backup and restore commands with `METIS_TOPOLOGY_FILE` and `METIS_LIBRARY_ID` to access the library’s configured shard storage. Provision an empty destination library with the archive’s UUID before restoring. The operation verifies record and file checksums before committing library metadata and refuses to overwrite existing records. A failed restore can leave verified, unreferenced file bytes that a retry can reuse. The archive covers items, scoped Zotero IDs, collections, memberships, tags, change cursors, idempotency receipts, Yjs notes and managed files. Use the hosted move command for migrations with online catch-up. For an offline migration using an archive, stop writers before taking the final backup.
 
 ## Import a library
 
@@ -191,6 +208,8 @@ Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSO
 ## Run tests
 
 `npm test` exercises the codec and starts real HTTP servers against the configured test database. Use a dedicated disposable database. CI runs the same contract on MySQL 8.4 and PostgreSQL 17. The standalone codec suite runs with `node --test citations/manifest.test.mjs` and requires no service. Use npm run test:browser with Chromium installed via Playwright to exercise the UI. The codec is an early exchange format. Word and Google Docs round trips require separate host verification.
+
+To exercise the object storage contract, set `METIS_TEST_S3_ENDPOINT` and the SDK credentials for a disposable S3-compatible service. The tests create and remove their own buckets. Set `DATABASE_URL` and `RESTORE_DATABASE_URL` to test hosted moves between object storage and a filesystem alongside the bucket contract.
 
 ## Large-library performance
 

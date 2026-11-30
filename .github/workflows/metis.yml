@@ -21,6 +21,9 @@ jobs:
     env:
       MYSQL_TEST_URL: mysql://metis:test_password@127.0.0.1:3306/metis?allowPublicKeyRetrieval=true
       POSTGRES_TEST_URL: postgresql://metis:test_password@127.0.0.1:5432/metis
+      METIS_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+      AWS_ACCESS_KEY_ID: METISCONTRACT
+      AWS_SECRET_ACCESS_KEY: metis-local-contract-password
     services:
       mysql:
         image: mysql:8.4
@@ -49,6 +52,19 @@ jobs:
       - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
       - run: npm ci
         working-directory: metis
+      - name: Start disposable S3 test service
+        run: |
+          docker run --detach --rm --name metis-s3-contract --publish 127.0.0.1:9000:9000 \
+            --env RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" \
+            --env RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
+            --env RUSTFS_CONSOLE_ENABLE=false \
+            rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c /data
+          for attempt in {1..30}; do
+            if curl --fail --silent "$METIS_TEST_S3_ENDPOINT/health/live" >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          docker logs metis-s3-contract
+          exit 1
       - name: MySQL contracts and restore into PostgreSQL
         run: npm test
         working-directory: metis

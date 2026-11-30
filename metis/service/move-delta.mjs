@@ -1,5 +1,5 @@
 import {archiveTables, copyBlob, indexRestoredItem, referencedBlobs, resetJobLease} from "./backup.mjs";
-import {fileBlobs} from "./blobs.mjs";
+import {libraryBlobs} from "./blobs.mjs";
 import {ApiError} from "./errors.mjs";
 import {libraryRow} from "./fence.mjs";
 
@@ -97,7 +97,7 @@ async function ensureBlob(source, target, digest) {
 
 export async function replayMove(source, target, library, moveId, checkpoint, {frozen = false} = {}) {
   let after = BigInt(checkpoint);
-  const from = fileBlobs(source.blobRoot, library), to = fileBlobs(target.blobRoot, library);
+  const from = libraryBlobs(source.storage, library), to = libraryBlobs(target.storage, library);
   for (;;) {
     const delta = await readDelta(source.db, library, moveId, after, frozen);
     if (delta.sequence !== after) {

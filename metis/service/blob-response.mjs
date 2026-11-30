@@ -25,6 +25,7 @@ export async function sendBlob(blobs, digest, req, res) {
       throw new ApiError(416, "Requested byte range is unavailable");
     }
   }
+  const body = req.method === "GET" ? await stream(range) : null;
   res.setHeader("content-type", "application/octet-stream");
   res.setHeader("content-disposition", "attachment");
   res.setHeader("x-content-type-options", "nosniff");
@@ -33,6 +34,6 @@ export async function sendBlob(blobs, digest, req, res) {
     res.statusCode = 206;
     res.setHeader("content-range", "bytes " + range.start + "-" + range.end + "/" + size);
   }
-  if (req.method === "HEAD") res.end();
-  else await pipeline(stream(range), res);
+  if (body) await pipeline(body, res);
+  else res.end();
 }

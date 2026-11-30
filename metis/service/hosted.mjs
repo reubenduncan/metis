@@ -7,6 +7,8 @@ import {libraryStore} from "./library.mjs";
 import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {moveLibrary, placements} from "./moves.mjs";
+import {objectStorage, objectStorageConfig} from "./object-storage.mjs";
+import {backup, restore} from "./backup.mjs";
 
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
@@ -23,14 +25,20 @@ function validate({directoryEnv, shards}, env) {
   if (!Array.isArray(shards) || !shards.length) throw new Error("Configure at least one shard");
   const seen = new Set();
   const validated = shards.map(definition => {
-    const {id, region, databaseEnv, blobRoot, maxConnections = 10} = definition;
+    const {id, region, databaseEnv, blobRoot, objectStorage: objectConfig, maxConnections = 10} = definition;
     if (typeof id !== "string" || !locationId.test(id) || typeof region !== "string" || !locationId.test(region) ||
-        seen.has(id) || typeof blobRoot !== "string" || !isAbsolute(blobRoot) ||
+        seen.has(id) ||
         !Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 200) {
-      throw new Error("Invalid shard name, region, storage root or pool size");
+      throw new Error("Invalid shard name, region or pool size");
     }
+    const fileStorage = typeof blobRoot === "string" && isAbsolute(blobRoot) && objectConfig === undefined;
+    const remoteStorage = blobRoot === undefined && objectConfig !== undefined;
+    if (!fileStorage && !remoteStorage) {
+      throw new Error("Configure one absolute blobRoot or objectStorage for each shard");
+    }
+    const storageConfig = objectConfig === undefined ? blobRoot : objectStorageConfig(objectConfig, env);
     seen.add(id);
-    return {id, region, url: environment(env, databaseEnv), blobRoot, maxConnections};
+    return {id, region, url: environment(env, databaseEnv), storageConfig, maxConnections};
   });
   return {directory: environment(env, directoryEnv), shards: validated};
 }
@@ -41,13 +49,17 @@ export async function openHosted(topologyFile, env = process.env) {
   const shards = new Map();
   let closing;
   function close() {
-    closing ??= Promise.all([control.destroy(), ...[...shards.values()].map(shard => shard.db.destroy())]);
+    closing ??= Promise.all([control.destroy(), ...[...shards.values()].map(async shard => {
+      shard.storage.close?.();
+      await shard.db.destroy();
+    })]);
     return closing;
   }
   try {
     for (const shard of config) {
       const db = database(shard.url, {maxConnections: shard.maxConnections});
-      shards.set(shard.id, {...shard, db});
+      const storage = typeof shard.storageConfig === "string" ? shard.storageConfig : objectStorage(shard.storageConfig);
+      shards.set(shard.id, {...shard, db, storage});
     }
   } catch (error) {
     await close();
@@ -61,7 +73,7 @@ export async function openHosted(topologyFile, env = process.env) {
     if (!["active", "copying"].includes(placement.state)) throw new ApiError(503, "Library placement is temporarily unavailable");
     const shard = shards.get(placement.shard);
     if (!shard) throw new ApiError(503, "Library placement is unavailable");
-    return {...libraryContext(libraryStore(shard.db, id), id, placement.owner_digest, shard.blobRoot), shard: shard.id};
+    return {...libraryContext(libraryStore(shard.db, id), id, placement.owner_digest, shard.storage), shard: shard.id};
   }
 
   async function migrate() {
@@ -101,7 +113,22 @@ export async function openHosted(topologyFile, env = process.env) {
     return {id, shard: target, region: shard.region};
   }
 
+  async function archive(id, directory, operation) {
+    uuid(id);
+    const run = async placement => {
+      const readable = operation === backup && placement?.state === "copying";
+      if (placement?.state !== "active" && !readable) throw new Error("Archive operations require a routable library placement");
+      const shard = shards.get(placement.shard);
+      if (!shard) throw new Error("Unknown archive storage shard");
+      return operation(shard.url, id, shard.storage, directory);
+    };
+    if (operation === backup) return run(await control(placements).where({id}).first());
+    return control.transaction(async tx => run(await tx(placements).where({id}).forUpdate().first()));
+  }
+
   return {resolveLibrary, close, migrate, provision,
+    backup: (id, directory) => archive(id, directory, backup),
+    restore: (id, directory) => archive(id, directory, restore),
     move: (id, target) => moveLibrary(control, shards, id, target),
     prepareMove: (id, target) => moveLibrary(control, shards, id, target, {prepareOnly: true}), ready: async () => {
     await control(placements).first("id");

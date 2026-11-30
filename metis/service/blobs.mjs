@@ -1,17 +1,52 @@
 import {randomUUID, createHash} from "node:crypto";
 import {createReadStream, createWriteStream} from "node:fs";
-import {mkdir, link, stat, unlink} from "node:fs/promises";
+import {mkdir, link, opendir, stat, unlink} from "node:fs/promises";
 import {join} from "node:path";
 import {Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
-import {ApiError, uuid} from "./library.mjs";
+import {ApiError, uuid} from "./errors.mjs";
+
+export function attachmentDigest(digest) {
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new ApiError(400, "Invalid SHA-256 digest");
+  return digest;
+}
+
+export async function withCheckedUpload(dir, digest, input, publish) {
+  await mkdir(dir, {recursive: true, mode: 0o700});
+  const temp = join(dir, ".upload-" + randomUUID());
+  const hash = createHash("sha256");
+  let size = 0;
+  const check = new Transform({
+    transform(chunk, encoding, next) {
+      size += chunk.length;
+      if (size > 512 * 1024 * 1024) return next(new ApiError(413, "Attachment exceeds 512 MiB"));
+      hash.update(chunk);
+      next(null, chunk);
+    }
+  });
+  try {
+    await pipeline(input, check, createWriteStream(temp, {flags: "wx", mode: 0o600, flush: true}));
+    if (hash.digest("hex") !== digest) throw new ApiError(422, "Attachment checksum mismatch");
+    await publish(temp, size);
+    return {digest, size};
+  } finally {
+    await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
+  }
+}
+
+export async function verifyAttachment(stream, digest) {
+  const hash = createHash("sha256");
+  for await (const chunk of stream) hash.update(chunk);
+  if (hash.digest("hex") !== digest) throw new ApiError(409, "Stored attachment checksum mismatch");
+}
+
+export function libraryBlobs(storage, scope) {
+  return typeof storage === "string" ? fileBlobs(storage, scope) : storage.forLibrary(scope);
+}
 
 export function fileBlobs(root, scope) {
   const dir = join(root, uuid(scope));
-  function filename(digest) {
-    if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new ApiError(400, "Invalid SHA-256 digest");
-    return join(dir, digest);
-  }
+  const filename = digest => join(dir, attachmentDigest(digest));
   async function describe(digest) {
     const file = filename(digest);
     try {
@@ -24,36 +59,28 @@ export function fileBlobs(root, scope) {
     }
   }
   return {
+    async *list() {
+      let entries;
+      try { entries = await opendir(dir); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      if (!entries) return;
+      for await (const entry of entries) {
+        if (entry.name.startsWith(".upload-")) continue;
+        if (!entry.isFile()) throw new Error("Unexpected attachment directory entry");
+        yield entry.name;
+      }
+    },
     async put(digest, input, publish = commit => commit()) {
       const destination = filename(digest);
-      await mkdir(dir, {recursive: true, mode: 0o700});
-      const temp = join(dir, ".upload-" + randomUUID());
-      const hash = createHash("sha256");
-      let size = 0;
-      const check = new Transform({
-        transform(chunk, encoding, next) {
-          size += chunk.length;
-          if (size > 512 * 1024 * 1024) return next(new ApiError(413, "Attachment exceeds 512 MiB"));
-          hash.update(chunk);
-          next(null, chunk);
-        }
-      });
-      try {
-        await pipeline(input, check, createWriteStream(temp, {flags: "wx", mode: 0o600, flush: true}));
-        if (hash.digest("hex") !== digest) throw new ApiError(422, "Attachment checksum mismatch");
+      return withCheckedUpload(dir, digest, input, async temp => {
         await publish(async () => {
           try { await link(temp, destination); }
           catch (error) {
             if (error.code !== "EEXIST") throw error;
-            const existing = createHash("sha256");
-            for await (const chunk of createReadStream(destination)) existing.update(chunk);
-            if (existing.digest("hex") !== digest) throw new ApiError(409, "Stored attachment checksum mismatch");
+            await verifyAttachment(createReadStream(destination), digest);
           }
         });
-        return {digest, size};
-      } finally {
-        await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
-      }
+      });
     },
     describe,
     async open(digest) {

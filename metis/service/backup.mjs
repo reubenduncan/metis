@@ -1,12 +1,12 @@
 import {createHash} from "node:crypto";
 import {createReadStream} from "node:fs";
-import {mkdir, open, opendir, readFile, rm, writeFile} from "node:fs/promises";
+import {mkdir, open, readFile, rm, writeFile} from "node:fs/promises";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 import {database} from "./database.mjs";
-import {fileBlobs} from "./blobs.mjs";
+import {fileBlobs, libraryBlobs} from "./blobs.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {verifyCollectionTree} from "./collections.mjs";
 import {tagRows} from "./tags.mjs";
@@ -54,7 +54,7 @@ export async function indexRestoredItem(tx, scope, row) {
 // The service publishes file content before committing references. Files are
 // immutable. Enumerating them after the SQL snapshot therefore includes every
 // committed file, including uploads whose metadata write is still pending.
-export async function backup(connection, scope, root, directory, {trackingMove} = {}) {
+export async function backup(connection, scope, storage, directory, {trackingMove} = {}) {
   uuid(scope);
   const db = database(connection);
   let created = false;
@@ -98,17 +98,12 @@ export async function backup(connection, scope, root, directory, {trackingMove} 
           }
         }
       }, {isolationLevel: "repeatable read"});
-      const source = fileBlobs(root, scope);
+      const source = libraryBlobs(storage, scope);
       const target = fileBlobs(join(directory, "blobs"), scope);
-      let entries;
-      try { entries = await opendir(join(root, scope)); }
-      catch (error) { if (error.code !== "ENOENT") throw error; }
-      if (entries) for await (const entry of entries) {
-        if (entry.name.startsWith(".upload-")) continue;
-        if (!entry.isFile()) throw new Error("Unexpected attachment directory entry");
-        await copyBlob(source, target, entry.name);
-        await emit("blobs", entry.name);
-        referencedFiles.delete(entry.name);
+      for await (const digest of source.list()) {
+        await copyBlob(source, target, digest);
+        await emit("blobs", digest);
+        referencedFiles.delete(digest);
       }
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
@@ -122,7 +117,7 @@ export async function backup(connection, scope, root, directory, {trackingMove} 
   } finally { await db.destroy(); }
 }
 
-export async function restore(connection, scope, root, directory, {moveId, replayFrom = null} = {}) {
+export async function restore(connection, scope, storage, directory, {moveId, replayFrom = null} = {}) {
   uuid(scope);
   if (moveId) uuid(moveId);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
@@ -154,7 +149,7 @@ export async function restore(connection, scope, root, directory, {moveId, repla
         if (await tx("metis_" + name).where({library: scope}).first()) throw new Error("Destination library contains records");
       }
       const source = fileBlobs(join(directory, "blobs"), scope);
-      const destination = fileBlobs(root, scope);
+      const destination = libraryBlobs(storage, scope);
       const hash = createHash("sha256"), counts = emptyCounts();
       let changeCursor = 0n;
       const input = createReadStream(join(directory, "records.ndjson"));
@@ -195,7 +190,16 @@ export async function restore(connection, scope, root, directory, {moveId, repla
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, directory] = process.argv.slice(2);
   if (!["backup", "restore"].includes(command) || !directory) throw new Error("Usage: node service/backup.mjs backup|restore DIRECTORY");
-  const {DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT} = process.env;
-  const operation = command === "backup" ? backup : restore;
-  console.log(JSON.stringify(await operation(DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), directory)));
+  const {DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT, METIS_TOPOLOGY_FILE} = process.env;
+  let result;
+  if (METIS_TOPOLOGY_FILE) {
+    const {openHosted} = await import("./hosted.mjs");
+    const hosted = await openHosted(METIS_TOPOLOGY_FILE);
+    try { result = await hosted[command](METIS_LIBRARY_ID, directory); }
+    finally { await hosted.close(); }
+  } else {
+    const operation = command === "backup" ? backup : restore;
+    result = await operation(DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), directory);
+  }
+  console.log(JSON.stringify(result));
 }

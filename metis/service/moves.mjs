@@ -31,8 +31,8 @@ async function archiveCopy(source, target, id, operation, online = false) {
   const work = await mkdtemp(join(tmpdir(), "metis-move-"));
   try {
     const archive = join(work, "archive");
-    const {sequence} = await backup(source.url, id, source.blobRoot, archive, {trackingMove: online ? operation : undefined});
-    await restore(target.url, id, target.blobRoot, archive, {moveId: operation, replayFrom: sequence});
+    const {sequence} = await backup(source.url, id, source.storage, archive, {trackingMove: online ? operation : undefined});
+    await restore(target.url, id, target.storage, archive, {moveId: operation, replayFrom: sequence});
     return sequence;
   } finally { await rm(work, {recursive: true, force: true}); }
 }
