@@ -66,6 +66,36 @@ async function browse(append = false) {
   el("more").hidden = !nextPage;
   el("status").textContent = list.children.length ? "" : "No matching references.";
 }
+function objectList(value) {
+  return Array.isArray(value) ? value.filter(entry => entry && typeof entry === "object") : [];
+}
+function showImportedEvidence(record) {
+  const list = el("importedEvidenceList");
+  list.replaceChildren();
+  function evidence(title, text, remark) {
+    const entry = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = title;
+    entry.append(summary);
+    for (const body of [text, remark]) {
+      if (!body) continue;
+      const paragraph = document.createElement("p");
+      paragraph.textContent = body;
+      entry.append(paragraph);
+    }
+    list.append(entry);
+  }
+  for (const note of objectList(record.data.zotero?.notes)) evidence(note.title || "Zotero note", note.text);
+  for (const file of objectList(record.data.attachments)) {
+    const name = file.name ?? file.key ?? "Attachment";
+    if (file.note) evidence(file.note.title || name, file.note.text);
+    for (const annotation of objectList(file.annotations)) {
+      evidence([name, annotation.pageLabel ? "p. " + annotation.pageLabel : "", annotation.author].filter(Boolean).join(" · "),
+        annotation.text, annotation.comment);
+    }
+  }
+  el("importedEvidence").hidden = !list.childElementCount;
+}
 function inspect(record, pending = null) {
   noteSession?.abort();
   noteSession = new AbortController();
@@ -85,7 +115,7 @@ function inspect(record, pending = null) {
   researchJob = null;
   const fileSelect = el("researchFile");
   fileSelect.replaceChildren();
-  for (const file of record.data.attachments ?? []) {
+  for (const file of objectList(record.data.attachments)) {
     if (file.sha256 && (file.contentType === "application/pdf" || /\.pdf$/i.test(file.name ?? ""))) {
       fileSelect.add(new Option(file.name ?? "PDF", file.sha256));
     }
@@ -106,7 +136,7 @@ function inspect(record, pending = null) {
   el("source").hidden = !record.revision;
   el("citation").textContent = "";
   el("files").replaceChildren();
-  for (const file of record.data.attachments ?? []) {
+  for (const file of objectList(record.data.attachments)) {
     if (!file.sha256) continue;
     el("files").append(button(file.name ?? "Download attachment", async () => {
       const response = await api("/blobs/" + encodeURIComponent(file.sha256));
@@ -121,6 +151,7 @@ function inspect(record, pending = null) {
   for (const node of el("items").querySelectorAll("button")) {
     node.setAttribute("aria-current", String(node.dataset.id === record.id));
   }
+  showImportedEvidence(record);
   showEdit(pending);
   void organization.memberships(record).catch(() => {});
   el("title").focus();

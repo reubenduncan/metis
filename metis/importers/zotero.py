@@ -1,5 +1,6 @@
 """Import bibliographic records from a consistent Zotero SQLite profile copy."""
 from collections import defaultdict, deque
+from html.parser import HTMLParser
 import argparse
 import hashlib
 import json
@@ -70,17 +71,96 @@ def portable_tags(raw):
     return list(clean.values())[:200]
 
 
+class NoteText(HTMLParser):
+    blocks = {"p", "div", "li", "blockquote", "h1", "h2", "h3", "pre", "tr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.hidden = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style"}:
+            self.hidden.append(tag)
+        if not self.hidden and tag == "br":
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if self.hidden and self.hidden[-1] == tag:
+            self.hidden.pop()
+        if not self.hidden and tag in self.blocks:
+            self.parts.append("\n")
+
+    def handle_data(self, text):
+        if not self.hidden:
+            self.parts.append(text)
+
+    def value(self):
+        return "".join(self.parts).strip()
+
+
+def archive_note(key, title, html, stable_id):
+    parser = NoteText()
+    parser.feed(html or "")
+    parser.close()
+    return {"id": stable_id(key), "key": key, "title": title or "", "text": parser.value(), "html": html or ""}
+
+
+def child_notes(db, library, item_id, stable_id):
+    return [archive_note(*row, stable_id) for row in db.execute("""
+        SELECT i.key,n.title,n.note FROM itemNotes n JOIN items i ON i.itemID=n.itemID
+        JOIN itemTypesCombined t USING (itemTypeID)
+        WHERE n.parentItemID=? AND i.libraryID=? AND t.typeName='note'
+          AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID=i.itemID)
+        ORDER BY i.key
+    """, (item_id, library))]
+
+
+def attachment_annotations(db, library, attachment_id, stable_id):
+    for (key, kind, author, text, comment, color, label, sort_index, position, external) in db.execute("""
+        SELECT i.key,a.type,a.authorName,a.text,a.comment,a.color,a.pageLabel,a.sortIndex,a.position,a.isExternal
+        FROM itemAnnotations a JOIN items i ON i.itemID=a.itemID
+        WHERE a.parentItemID=? AND i.libraryID=?
+          AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID=i.itemID)
+        ORDER BY a.sortIndex,i.key
+    """, (attachment_id, library)):
+        yield {"id": stable_id(key), "key": key, "type": kind, "author": author, "text": text,
+               "comment": comment, "color": color, "pageLabel": label, "sortIndex": sort_index,
+               "position": position, "external": bool(external)}
+
+
+def reference_parent(db, library, item_id, kind):
+    if kind == "attachment":
+        parent = "SELECT parentItemID FROM itemAttachments WHERE itemID=?"
+    elif kind == "note":
+        parent = "SELECT parentItemID FROM itemNotes WHERE itemID=?"
+    elif kind == "annotation":
+        parent = """SELECT a.parentItemID FROM itemAnnotations n
+                    JOIN itemAttachments a ON a.itemID=n.parentItemID WHERE n.itemID=?
+                    AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID=a.itemID)"""
+    else:
+        return False
+    row = db.execute(f"""
+        SELECT t.typeName FROM items i JOIN itemTypesCombined t USING (itemTypeID)
+        JOIN itemData d USING (itemID) JOIN fieldsCombined f USING (fieldID)
+        JOIN itemDataValues v USING (valueID) WHERE i.itemID=({parent}) AND i.libraryID=?
+          AND f.fieldName='title' AND v.value IS NOT NULL AND v.value<>''
+          AND NOT EXISTS (SELECT 1 FROM deletedItems x WHERE x.itemID=i.itemID)
+    """, (item_id, library)).fetchone()
+    return row is not None and row[0] in TYPES
+
+
 def records(db, library_id, origin):
     items = db.execute("""
         SELECT i.itemID, i.key, t.typeName FROM items i JOIN itemTypesCombined t USING (itemTypeID)
         WHERE i.libraryID = ? AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID = i.itemID)
         ORDER BY i.itemID
     """, (library_id,))
+    def stable_id(key):
+        return str(uuid.uuid5(origin, f"{library_id}/{key}"))
+
     for item_id, key, kind in items:
-        if kind == "attachment" and db.execute(
-            "SELECT 1 FROM itemAttachments WHERE itemID=? AND parentItemID IS NOT NULL", (item_id,)
-        ).fetchone():
-            # Managed children travel with their bibliographic parent.
+        if reference_parent(db, library_id, item_id, kind):
             continue
         if kind not in TYPES:
             yield key, None, "unsupported item type " + kind, []
@@ -92,15 +172,17 @@ def records(db, library_id, origin):
         if not fields.get("title"):
             yield key, None, "missing title", []
             continue
-        creators = list(db.execute("""
+        creators = [list(row) for row in db.execute("""
             SELECT t.creatorType, c.firstName, c.lastName, c.fieldMode
             FROM itemCreators x JOIN creators c USING (creatorID) JOIN creatorTypes t USING (creatorTypeID)
             WHERE x.itemID = ? ORDER BY x.orderIndex
-        """, (item_id,)))
-        stable_id = str(uuid.uuid5(origin, f"{library_id}/{key}"))
-        data = {"id": stable_id, "type": TYPES[kind], "zotero": {
+        """, (item_id,))]
+        data = {"id": stable_id(key), "type": TYPES[kind], "zotero": {
             "origin": str(origin), "library": library_id, "key": key, "type": kind,
             "fields": fields, "creators": creators}}
+        notes = child_notes(db, library_id, item_id, stable_id)
+        if notes:
+            data["zotero"]["notes"] = notes
         raw_tags = item_tags(db, item_id)
         if raw_tags:
             data["zotero"]["tags"] = raw_tags
@@ -117,14 +199,22 @@ def records(db, library_id, origin):
                 if name:
                     data.setdefault(role, []).append(name)
         attachments = list(db.execute("""
-            SELECT i.key, a.linkMode, a.path, a.contentType FROM itemAttachments a
+            SELECT i.itemID, i.key, a.linkMode, a.path, a.contentType FROM itemAttachments a
             JOIN items i ON i.itemID = a.itemID
             WHERE a.parentItemID = ? AND i.libraryID = ?
               AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID = i.itemID)
             ORDER BY i.key
         """, (item_id, library_id)))
-        data["attachments"] = [{"key": k, "mode": mode, "path": path, "contentType": mime}
-                               for k, mode, path, mime in attachments]
+        data["attachments"] = []
+        for attachment_id, attachment_key, mode, path, media in attachments:
+            entry = {"key": attachment_key, "mode": mode, "path": path, "contentType": media}
+            annotations = list(attachment_annotations(db, library_id, attachment_id, stable_id))
+            if annotations:
+                entry["annotations"] = annotations
+            note = db.execute("SELECT title,note FROM itemNotes WHERE itemID=?", (attachment_id,)).fetchone()
+            if note and (note[0] or note[1]):
+                entry["note"] = archive_note(attachment_key, *note, stable_id)
+            data["attachments"].append(entry)
         membership = [row[0] for row in db.execute("""
             SELECT c.collectionID FROM collectionItems ci JOIN collections c USING (collectionID)
             WHERE ci.itemID=? AND c.libraryID=? AND NOT EXISTS (
@@ -189,25 +279,42 @@ def send_item(args, opener, token, data):
     try:
         return api_json(args, opener, token, path, "PUT", {"baseRevision": 0, "data": data}, identity)
     except HTTPError as conflict:
-        if conflict.code != 409 or "tags" not in data:
+        if conflict.code != 409:
             raise
         current = api_json(args, opener, token, path)
         previous = current["data"]
         old_source = previous.get("zotero")
-        new_source = {key: value for key, value in data["zotero"].items() if key != "tags"}
-        if previous.get("attachments") != data["attachments"]:
-            raise
-        if old_source == data["zotero"]:
-            return current
+        new_source = data["zotero"]
+        old_files, new_files = previous.get("attachments"), data["attachments"]
+        if not extends_archive(old_source, new_source, {"tags", "notes"}):
+            raise OSError("Existing Zotero metadata differs from this profile") from conflict
+        if (not isinstance(old_files, list) or len(old_files) != len(new_files)
+                or not all(extends_archive(before, after, {"annotations", "note"})
+                           for before, after in zip(old_files, new_files))):
+            raise OSError("Existing Zotero attachments differ from this profile") from conflict
+        fields = {}
         if old_source != new_source:
-            raise
-        # Extend records imported before tag support. Keep existing local
-        # metadata and manual tags. Concurrent tag edits surface as conflicts.
-        local_tags = previous.get("tags")
-        local_tags = local_tags if isinstance(local_tags, list) else []
-        merged = portable_tags([{"label": name} for name in local_tags if isinstance(name, str)] + data["zotero"]["tags"])
-        body = {"baseRevision": current["revision"], "fields": {"tags": merged, "zotero": data["zotero"]}}
+            fields["zotero"] = new_source
+        if old_files != new_files:
+            fields["attachments"] = new_files
+        if "tags" in new_source and "tags" not in old_source:
+            # Keep any tags assigned locally before the profile was reimported.
+            local_tags = previous.get("tags")
+            local_tags = local_tags if isinstance(local_tags, list) else []
+            fields["tags"] = portable_tags([{"label": name} for name in local_tags if isinstance(name, str)]
+                                           + new_source["tags"])
+        if not fields:
+            return current
+        body = {"baseRevision": current["revision"], "fields": fields}
         return api_json(args, opener, token, path, "PATCH", body, identity)
+
+
+def extends_archive(previous, current, extensions):
+    if not isinstance(previous, dict):
+        return False
+    raw_previous = {key: value for key, value in previous.items() if key not in extensions}
+    raw_current = {key: value for key, value in current.items() if key not in extensions}
+    return raw_previous == raw_current and all(previous[key] == current.get(key) for key in previous.keys() & extensions)
 
 
 def run(args):
@@ -220,7 +327,7 @@ def run(args):
     opener = build_opener(NoRedirect)
     db = sqlite3.connect(args.profile.resolve().as_uri() + "?mode=ro", uri=True)
     counts = {"accepted": 0, "ready": 0, "skipped": 0, "failed": 0,
-              "collections": 0, "memberships": 0, "tags": 0}
+              "collections": 0, "memberships": 0, "tags": 0, "notes": 0, "annotations": 0}
     try:
         db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM libraries WHERE libraryID = ?", (args.library,)).fetchone():
@@ -259,6 +366,9 @@ def run(args):
                         raise ValueError("Unexpected destination item ID")
                     counts["accepted"] += 1
                 counts["tags"] += len(data.get("tags", []))
+                counts["notes"] += len(data["zotero"].get("notes", [])) + sum(
+                    "note" in attachment for attachment in data["attachments"])
+                counts["annotations"] += sum(len(attachment.get("annotations", [])) for attachment in data["attachments"])
                 for source in memberships:
                     target = collection_ids.get(source)
                     if not target:

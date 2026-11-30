@@ -69,3 +69,7 @@ ul {padding:0;list-style:none}
 #collectionMemberships li {display:flex;gap:.45rem;align-items:center;margin:.35rem 0}
 #itemCollections {border-top:1px solid #d2dcd3;margin-top:1rem}
 #tags {display:block;width:100%;padding:.35rem;font:inherit}
+
+#importedEvidence {border-top:1px solid #d2dcd3;margin-top:1rem}
+#importedEvidence details {padding:.35rem 0;overflow-wrap:anywhere}
+#importedEvidence p {white-space:pre-wrap;margin:.35rem 0}

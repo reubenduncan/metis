@@ -127,7 +127,20 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("button", {name: "Saved", exact: true}).waitFor();
     await page.getByRole("button", {name: "Close", exact: true}).click();
     await page.getByLabel("Search titles").fill("Discovered publication");
-    await page.getByRole("button", {name: "Discovered publication", exact: true}).waitFor();
+    const publication = page.getByRole("button", {name: "Discovered publication", exact: true});
+    await publication.waitFor();
+    const [record] = (await db.list(null, "Discovered publication")).items;
+    await db.patch(record.id, randomUUID(), record.revision, {
+      zotero: {notes: [{title: "Zotero field note", text: "Field journal entry", html: "<script>window.unsafeImport = true</script>"}]},
+      attachments: [{name: "Field copy.pdf", annotations: [{pageLabel: "4", text: "Quoted result", comment: "Review this measure"}]}]
+    });
+    await publication.click();
+    await page.getByText("Zotero field note", {exact: true}).click();
+    await page.getByText("Field journal entry", {exact: true}).waitFor();
+    await page.getByText("Field copy.pdf · p. 4", {exact: true}).click();
+    await page.getByText("Review this measure", {exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => window.unsafeImport), undefined);
+    assert.equal(await page.locator("#importedEvidence script").count(), 0);
     await page.setViewportSize({width: 390, height: 844});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByRole("button", {name: "Disconnect"}).click();

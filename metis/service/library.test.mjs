@@ -80,7 +80,7 @@ test("headless client edits, retries and exports a portable citation across rest
   const run = async extra => (await exec("python3", [...args, ...extra], {env})).stdout.trim()
     .split("\n").map(line => JSON.parse(line));
   const preview = await run(["--dry-run"]);
-  assert.deepEqual(preview.at(-1), {accepted: 0, ready: 1, skipped: 1, failed: 0, collections: 2, memberships: 1, tags: 2});
+  assert.deepEqual(preview.at(-1), {accepted: 0, ready: 1, skipped: 1, failed: 0, collections: 2, memberships: 1, tags: 2, notes: 1, annotations: 1});
   assert.equal(preview[0].key, "MISS0001");
   for (let i = 0; i < 2; i++) assert.equal((await run([])).at(-1).accepted, 1);
   const importedChanges = (await (await request("changes?after=2")).json()).changes;
@@ -99,6 +99,14 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
   const hash = createHash("sha256").update(pdf).digest("hex");
   assert.equal(record.attachments[0].sha256, hash);
+  const [note] = record.zotero.notes;
+  assert.equal(note.title, "Field journal");
+  assert.equal(note.text, "First & second\nConclusion");
+  assert.match(note.html, /<script>/);
+  const [annotation] = record.attachments[0].annotations;
+  assert.equal(annotation.key, "MARK0001");
+  assert.equal(annotation.comment, "Field remark");
+  assert.deepEqual(JSON.parse(annotation.position), {pageIndex: 0, rects: [[1, 2, 10, 15]]});
   const download = await request("blobs/" + hash);
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), pdf);
@@ -118,6 +126,31 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.equal(record.title, "Études");
   assert.equal(record.zotero.key, "ITEM0123");
   assert.deepEqual(record.author, [{literal: "Équipe"}, {family: "Li", given: "Ada"}]);
+
+  // Upgrading a previously imported item keeps manually corrected metadata.
+  const legacyOrigin = randomUUID();
+  const deriveId = "import sys, uuid;print(uuid.uuid5(uuid.UUID(sys.argv[1]), '1/ITEM0123'))";
+  const legacyId = (await exec("python3", ["-c", deriveId, legacyOrigin])).stdout.trim();
+  const previous = structuredClone(record);
+  previous.id = legacyId;
+  previous.title = "Locally corrected title";
+  previous.zotero.origin = legacyOrigin;
+  delete previous.zotero.notes;
+  delete previous.zotero.tags;
+  previous.tags = ["Local tag"];
+  for (const attachment of previous.attachments) delete attachment.annotations;
+  assert.equal((await request("items/" + legacyId, "PUT", {baseRevision: 0, data: previous}, randomUUID())).status, 200);
+  const legacyArgs = args.map((value, index) => args[index - 1] === "--origin" ? legacyOrigin : value);
+  for (let i = 0; i < 2; i++) {
+    const result = (await exec("python3", [...legacyArgs], {env})).stdout.trim().split("\n");
+    assert.equal(JSON.parse(result.at(-1)).accepted, 1);
+  }
+  const migrated = await (await request("items/" + legacyId)).json();
+  assert.equal(migrated.revision, 2);
+  assert.equal(migrated.data.title, "Locally corrected title");
+  assert.deepEqual(migrated.data.tags, ["Local tag", "Field work", "Géologie"]);
+  assert.deepEqual(migrated.data.zotero.notes.map(note => note.key), ["NOTE0001"]);
+  assert.deepEqual(migrated.data.attachments[0].annotations.map(mark => mark.key), ["MARK0001"]);
 });
 
 test("independent gateways converge offline note edits and recover the document after restart", {timeout: 20000}, async () => {
