@@ -1,0 +1,174 @@
+x-etcd-env: &etcd-env
+  ETCD_DATA_DIR: /var/lib/etcd
+  ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+  ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+  ETCD_INITIAL_CLUSTER: witness-a=http://witness-a:2380,witness-b=http://witness-b:2380,witness-c=http://witness-c:2380
+  ETCD_INITIAL_CLUSTER_STATE: new
+  ETCD_INITIAL_CLUSTER_TOKEN: metis-hosted-ha
+
+x-etcd: &etcd
+  image: gcr.io/etcd-development/etcd:v3.6.17@sha256:f84fa13db51b1458a5a51d7eb3fa303c179dd28f5d337935418a5bae4a305e5f
+
+x-pg-env: &pg-env
+  PATRONI_SUPERUSER_USERNAME: postgres
+  PATRONI_SUPERUSER_PASSWORD: ${METIS_HA_SUPERUSER_PASSWORD:?Run ha/init.mjs first}
+  PATRONI_REPLICATION_USERNAME: replicator
+  PATRONI_REPLICATION_PASSWORD: ${METIS_HA_REPLICATION_PASSWORD:?Run ha/init.mjs first}
+
+x-pg: &pg
+  image: metis-patroni:pg17
+  init: true
+  depends_on: [witness-a, witness-b, witness-c]
+
+services:
+  witness-a:
+    <<: *etcd
+    environment:
+      <<: *etcd-env
+      ETCD_NAME: witness-a
+      ETCD_ADVERTISE_CLIENT_URLS: http://witness-a:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://witness-a:2380
+    volumes: [witness-a:/var/lib/etcd]
+  witness-b:
+    <<: *etcd
+    environment:
+      <<: *etcd-env
+      ETCD_NAME: witness-b
+      ETCD_ADVERTISE_CLIENT_URLS: http://witness-b:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://witness-b:2380
+    volumes: [witness-b:/var/lib/etcd]
+  witness-c:
+    <<: *etcd
+    environment:
+      <<: *etcd-env
+      ETCD_NAME: witness-c
+      ETCD_ADVERTISE_CLIENT_URLS: http://witness-c:2379
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://witness-c:2380
+    volumes: [witness-c:/var/lib/etcd]
+  directory-a:
+    <<: *pg
+    build: ./ha
+    environment:
+      <<: *pg-env
+      PATRONI_SCOPE: directory
+      PATRONI_NAME: directory-a
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: directory-a:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: directory-a:8008
+    volumes: [./ha/patroni.yml:/etc/patroni.yml:ro, directory-a:/var/lib/postgresql/data]
+  directory-b:
+    <<: *pg
+    environment:
+      <<: *pg-env
+      PATRONI_SCOPE: directory
+      PATRONI_NAME: directory-b
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: directory-b:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: directory-b:8008
+    volumes: [./ha/patroni.yml:/etc/patroni.yml:ro, directory-b:/var/lib/postgresql/data]
+  directory-c:
+    <<: *pg
+    environment:
+      <<: *pg-env
+      PATRONI_SCOPE: directory
+      PATRONI_NAME: directory-c
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: directory-c:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: directory-c:8008
+    volumes: [./ha/patroni.yml:/etc/patroni.yml:ro, directory-c:/var/lib/postgresql/data]
+  west-a:
+    <<: *pg
+    environment:
+      <<: *pg-env
+      PATRONI_SCOPE: west
+      PATRONI_NAME: west-a
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: west-a:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: west-a:8008
+    volumes: [./ha/patroni.yml:/etc/patroni.yml:ro, west-a:/var/lib/postgresql/data]
+  west-b:
+    <<: *pg
+    environment:
+      <<: *pg-env
+      PATRONI_SCOPE: west
+      PATRONI_NAME: west-b
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: west-b:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: west-b:8008
+    volumes: [./ha/patroni.yml:/etc/patroni.yml:ro, west-b:/var/lib/postgresql/data]
+  west-c:
+    <<: *pg
+    environment:
+      <<: *pg-env
+      PATRONI_SCOPE: west
+      PATRONI_NAME: west-c
+      PATRONI_POSTGRESQL_CONNECT_ADDRESS: west-c:5432
+      PATRONI_RESTAPI_CONNECT_ADDRESS: west-c:8008
+    volumes: [./ha/patroni.yml:/etc/patroni.yml:ro, west-c:/var/lib/postgresql/data]
+  router:
+    image: haproxy:3.2-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
+    depends_on: [directory-a, directory-b, directory-c, west-a, west-b, west-c]
+    volumes: [./ha/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
+  east:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: metis
+      POSTGRES_USER: metis
+      POSTGRES_PASSWORD: ${METIS_HA_SQL_PASSWORD:?Run ha/init.mjs first}
+    healthcheck:
+      test: [CMD, pg_isready, -U, metis, -d, metis]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+    volumes: [east:/var/lib/postgresql/data]
+  objects:
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    command: [/data]
+    environment:
+      RUSTFS_ACCESS_KEY: METISHAOBJECTS
+      RUSTFS_SECRET_KEY: ${METIS_HA_OBJECT_PASSWORD:?Run ha/init.mjs first}
+      RUSTFS_CONSOLE_ENABLE: "false"
+    volumes: [objects:/data]
+  db-init:
+    image: postgres:17
+    profiles: [operator]
+    entrypoint: [sh, /init-database.sh]
+    environment:
+      PGPASSWORD: ${METIS_HA_SUPERUSER_PASSWORD:?Run ha/init.mjs first}
+      METIS_HA_SQL_PASSWORD: ${METIS_HA_SQL_PASSWORD:?Run ha/init.mjs first}
+    volumes: [./ha/init-database.sh:/init-database.sh:ro]
+  api:
+    build:
+      context: ../..
+      dockerfile: metis/deploy/Dockerfile
+    depends_on:
+      router:
+        condition: service_started
+      east:
+        condition: service_healthy
+      objects:
+        condition: service_started
+    ports: ["127.0.0.1:${METIS_HA_PORT-8093}:8091"]
+    environment:
+      METIS_TOPOLOGY_FILE: /etc/metis/topology.json
+      METIS_DIRECTORY_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@router:5432/metis?connect_timeout=3
+      METIS_WEST_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@router:5433/metis?connect_timeout=3
+      METIS_EAST_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@east:5432/metis?connect_timeout=3
+      METIS_OBJECT_ENDPOINT: http://objects:9000
+      AWS_ACCESS_KEY_ID: METISHAOBJECTS
+      AWS_SECRET_ACCESS_KEY: ${METIS_HA_OBJECT_PASSWORD:?Run ha/init.mjs first}
+    volumes: [./ha/topology.json:/etc/metis/topology.json:ro, east-files:/data]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8091/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 2s
+      timeout: 4s
+      retries: 30
+
+volumes:
+  witness-a: {}
+  witness-b: {}
+  witness-c: {}
+  directory-a: {}
+  directory-b: {}
+  directory-c: {}
+  west-a: {}
+  west-b: {}
+  west-c: {}
+  east: {}
+  objects: {}
+  east-files: {}

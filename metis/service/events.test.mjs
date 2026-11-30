@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {WebSocket} from "ws";
-import {api} from "./server.mjs";
+import {api, apiServer} from "./server.mjs";
 import {openLibrary} from "./library.mjs";
 
 test("live library events resume from a cursor across replicas and disconnect revoked members", {timeout: 20000}, async t => {
@@ -79,4 +79,32 @@ test("live library events resume from a cursor across replicas and disconnect re
   assert.deepEqual(await reconnect.take(), {type: "ready", cursor: "5"});
   assert.deepEqual(await reconnect.take(), {type: "changes", cursor: "105", changes: backlog.slice(0, 100)});
   assert.deepEqual(await reconnect.take(), {type: "changes", cursor: "108", changes: backlog.slice(100)});
+});
+
+test("a directory stall during WebSocket authentication leaves both feeds reconnectable", {timeout: 10000}, async t => {
+  const scope = randomUUID(), token = randomUUID();
+  const pending = Promise.withResolvers();
+  const connections = [];
+  const server = apiServer(() => pending.promise, {ready: async () => false, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    pending.resolve(null);
+    for (const socket of connections) socket.terminate();
+    await server.shutdown();
+  });
+  const origin = "ws://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  async function closeCode(path, sendAuth) {
+    const socket = new WebSocket(origin + path);
+    connections.push(socket);
+    await once(socket, "open");
+    const closed = once(socket, "close");
+    if (sendAuth) socket.send(JSON.stringify({type: "auth", token}));
+    return (await closed)[0];
+  }
+  assert.deepEqual(await Promise.all([
+    closeCode("/events", true),
+    closeCode("/notes/" + randomUUID(), true),
+    closeCode("/events", false)
+  ]), [1013, 1013, 1008]);
 });

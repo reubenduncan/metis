@@ -14,6 +14,7 @@ import {serveNotes} from "./notes.mjs";
 import http from "node:http";
 import {pathToFileURL} from "node:url";
 import {ApiError, openLibrary} from "./library.mjs";
+import {databaseUnavailable} from "./database.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
 
 async function readBody(req) {
@@ -188,8 +189,11 @@ export function apiServer(resolveLibrary, {ready, provider = researchProvider(),
       res.end(JSON.stringify(output));
     } catch (error) {
       if (res.headersSent || res.destroyed) return res.destroy();
-      res.statusCode = error instanceof ApiError ? error.status : 500;
-      const message = res.statusCode === 500 ? "Internal service error" : error.message;
+      const storageOutage = databaseUnavailable(error);
+      res.statusCode = error instanceof ApiError ? error.status : storageOutage ? 503 : 500;
+      if (storageOutage) res.setHeader("retry-after", "1");
+      const message = error instanceof ApiError ? error.message
+        : storageOutage ? "Library database is temporarily unavailable" : "Internal service error";
       const details = error instanceof ApiError ? error.details : undefined;
       res.end(JSON.stringify({error: message, details}));
     }

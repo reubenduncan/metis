@@ -85,6 +85,22 @@ jobs:
         working-directory: metis
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
+  hosted-failover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
+      - run: npm ci
+        working-directory: metis
+      - name: Verify automatic shard and directory leader recovery
+        run: npm run test:ha
+        working-directory: metis
   desktop-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

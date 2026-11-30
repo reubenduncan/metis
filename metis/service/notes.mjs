@@ -58,7 +58,10 @@ export function serveNotes(server, resolveLibrary) {
     sockets.handleUpgrade(req, stream, head, socket => {
       let room, group, key;
       let writing = false, authenticating = false;
-      const timeout = setTimeout(() => socket.close(1008, "Authentication required"), 5000);
+      const timeout = setTimeout(() => {
+        if (authenticating) socket.close(1013, "Library authentication is temporarily unavailable");
+        else socket.close(1008, "Authentication required");
+      }, 5000);
       socket.on("error", () => socket.terminate());
       socket.on("close", () => {
         clearTimeout(timeout);

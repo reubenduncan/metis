@@ -45,7 +45,8 @@ function validate({directoryEnv, shards}, env) {
 
 export async function openHosted(topologyFile, env = process.env) {
   const {directory, shards: config} = validate(JSON.parse(await readFile(topologyFile, "utf8")), env);
-  const control = database(directory, {directory: "./directory-migrations/", tableName: "metis_placement_migrations"});
+  const control = database(directory, {directory: "./directory-migrations/", tableName: "metis_placement_migrations",
+    acquireConnectionTimeout: 5000});
   const shards = new Map();
   let closing;
   function close() {
@@ -57,7 +58,7 @@ export async function openHosted(topologyFile, env = process.env) {
   }
   try {
     for (const shard of config) {
-      const db = database(shard.url, {maxConnections: shard.maxConnections});
+      const db = database(shard.url, {maxConnections: shard.maxConnections, acquireConnectionTimeout: 5000});
       const storage = typeof shard.storageConfig === "string" ? shard.storageConfig : objectStorage(shard.storageConfig);
       shards.set(shard.id, {...shard, db, storage});
     }

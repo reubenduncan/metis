@@ -73,7 +73,17 @@ hosted up -d --wait
 
 Open http://127.0.0.1:8092 and sign in with either library ID and its matching owner token. Protect the generated settings and directory backups. The placement directory stores a digest for each owner credential. Provisioning reserves a library before creating its shard entry and publishes it once complete. Repeat the same provision command to finish an interrupted reservation. The command rejects using the same owner token for two placements. Hosted gateway readiness checks the directory. A failed shard can affect its own library requests while other shards remain routable. Run migrations before deploying a new application version.
 
-The sample uses a local Docker network. Geographic latency and regional failover still need deployment and validation.
+The sample uses a local Docker network. Use the HA fixture to exercise automatic PostgreSQL writer recovery.
+
+### PostgreSQL writer failover
+
+Run `npm run test:ha` from `metis` with Docker Compose and the CSL submodules available. The test creates its own project and removes its temporary volumes when finished. The [Compose fixture](deploy/hosted-ha.compose.yaml) runs separate three-node PostgreSQL clusters for the placement directory and one shard, with three etcd witnesses. A second shard uses an independent database. The fixture keeps attachments for the replicated shard in shared object storage.
+
+Patroni uses quorum-based synchronous replication and requires an eligible synchronous standby for writes. HAProxy sends PostgreSQL connections to the holder of the writable leader lock and closes sessions when that endpoint loses leadership. Metis reconnects through the same writer endpoint. Clients can receive HTTP 503 with `Retry-After` during recovery. Resubmit journaled mutations with their original idempotency keys and reconnect WebSocket feeds from their last applied cursor. [Patroni replication modes](https://patroni.readthedocs.io/en/latest/replication_modes.html), [Patroni health checks](https://patroni.readthedocs.io/en/latest/rest_api.html), [HAProxy server options](https://docs.haproxy.org/3.2/configuration.html#5.2)
+
+The drill kills the active shard primary and one etcd witness. It checks that another shard continues serving traffic, that the affected shard preserves acknowledged writes and note updates, and that its former leader rejoins as a replica. It isolates a writable primary from the network and checks its local PostgreSQL endpoint loses write access. It also kills the directory primary and verifies recovery through the original gateway process.
+
+For an HA deployment, give the directory and each shard a stable writable endpoint that follows the current primary. Place database replicas, consensus members, and gateways across independent failure domains. Configure durable, reachable attachment storage separately. The Compose drill validates recovery on one Docker host. Region-level network latency, gateway routing, and object-store failover require a multi-region deployment and drill.
 
 ### Shared object storage for hosted attachments
 

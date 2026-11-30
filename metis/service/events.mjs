@@ -67,7 +67,10 @@ export function serveEvents(server, resolveLibrary) {
     sockets.handleUpgrade(req, stream, head, socket => {
       let group, key, authenticating = false;
       socket.alive = true;
-      const timeout = setTimeout(() => socket.close(1008, "Authentication required"), 5000);
+      const timeout = setTimeout(() => {
+        if (authenticating) socket.close(1013, "Library authentication is temporarily unavailable");
+        else socket.close(1008, "Authentication required");
+      }, 5000);
       socket.on("error", () => socket.terminate());
       socket.on("pong", () => { socket.alive = true; });
       socket.on("close", () => {

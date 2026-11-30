@@ -1,0 +1,17 @@
+{
+  "directoryEnv": "METIS_DIRECTORY_URL",
+  "shards": [
+    {
+      "id": "west",
+      "region": "west",
+      "databaseEnv": "METIS_WEST_URL",
+      "objectStorage": {
+        "bucket": "metis-attachments",
+        "region": "us-east-1",
+        "prefix": "west",
+        "endpointEnv": "METIS_OBJECT_ENDPOINT"
+      }
+    },
+    {"id": "east", "region": "east", "databaseEnv": "METIS_EAST_URL", "blobRoot": "/data/east"}
+  ]
+}

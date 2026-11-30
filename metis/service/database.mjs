@@ -1,7 +1,21 @@
 import knex from "knex";
 import {fileURLToPath} from "node:url";
 
-export function database(connection, {directory = "./migrations/", tableName = "metis_migrations", maxConnections = 10} = {}) {
+const unavailableCodes = new Set([
+  "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT", "EAI_AGAIN", "EPIPE",
+  "PROTOCOL_CONNECTION_LOST", "57P01", "57P02", "57P03", "25006", "53300"
+]);
+
+export function databaseUnavailable(error) {
+  return error instanceof knex.KnexTimeoutError || unavailableCodes.has(error?.code) ||
+    /^08[A-Z0-9]{3}$/.test(error?.code) ||
+    ["Connection terminated unexpectedly", "Connection terminated", "timeout expired",
+      "Client has encountered a connection error and is not queryable"].includes(error?.message);
+}
+
+export function database(connection, {
+  directory = "./migrations/", tableName = "metis_migrations", maxConnections = 10, acquireConnectionTimeout
+} = {}) {
   const protocol = new URL(connection).protocol;
   const client = { "postgres:": "pg", "postgresql:": "pg", "mysql:": "mysql2" }[protocol];
   if (!client) throw new Error("Expected a MySQL or PostgreSQL connection URL");
@@ -11,7 +25,7 @@ export function database(connection, {directory = "./migrations/", tableName = "
     options.searchParams.set("supportBigNumbers", "true");
     options.searchParams.set("bigNumberStrings", "true");
   }
-  return knex({client, connection: options?.href ?? connection,
+  return knex({client, connection: options?.href ?? connection, acquireConnectionTimeout,
     pool: {min: 0, max: maxConnections},
     migrations: {
       directory: fileURLToPath(new URL(directory, import.meta.url)),

@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import {createHash, randomBytes, randomUUID} from "node:crypto";
+import {once, on} from "node:events";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
+import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
+import {WebSocket} from "ws";
+import * as Y from "yjs";
+
+const execute = promisify(execFile);
+const root = await mkdtemp(join(tmpdir(), "metis-ha-"));
+const envFile = join(root, "credentials.env");
+const project = "metis-ha-check-" + randomBytes(5).toString("hex");
+const definition = fileURLToPath(new URL("../hosted-ha.compose.yaml", import.meta.url));
+const composeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("METIS_HA_")));
+composeEnv.METIS_HA_PORT = "";
+const sockets = new Set();
+
+async function compose(args, env = {}) {
+  const {stdout} = await execute("docker", ["compose", "--progress", "plain",
+    "-p", project, "--env-file", envFile, "-f", definition, ...args],
+  {env: {...composeEnv, ...env}, timeout: 300000, maxBuffer: 4 * 1024 * 1024});
+  return stdout.trim();
+}
+
+async function eventually(name, check, seconds = 55) {
+  const end = Date.now() + seconds * 1000;
+  while (Date.now() < end) {
+    const value = await check();
+    if (value) return value;
+    await delay(350);
+  }
+  throw new Error("Timed out " + name);
+}
+
+async function patroniStatus(name, path) {
+  const code = await compose(["exec", "-T", "api", "node", "-e",
+    "fetch(process.argv[1], {signal: AbortSignal.timeout(1200)}).then(r => console.log(r.status)).catch(() => console.log(0))",
+    "http://" + name + ":8008/" + path]);
+  return Number(code);
+}
+
+async function fencedInside(name) {
+  const role = await compose(["exec", "-T", name, "sh", "-c", `
+    role=$(psql -U postgres -h /tmp -qAtX -d postgres -c 'SELECT pg_is_in_recovery()' 2>/dev/null) || role=stopped
+    printf '%s' "$role"
+  `]);
+  assert.ok(["f", "t", "stopped"].includes(role), "Unexpected local PostgreSQL state");
+  return role !== "f";
+}
+
+async function primary(scope) {
+  const names = ["a", "b", "c"].map(suffix => scope + "-" + suffix);
+  const checks = await Promise.all(names.map(name => patroniStatus(name, "primary")));
+  const leaders = names.filter((_, index) => checks[index] === 200);
+  assert.ok(leaders.length <= 1, "More than one writable " + scope + " primary");
+  return leaders[0];
+}
+
+async function connect(http, scope, token, path, cursor) {
+  const socket = new WebSocket(http.replace("http:", "ws:") + "/v1/libraries/" + scope + path);
+  sockets.add(socket);
+  socket.once("close", () => sockets.delete(socket));
+  const messages = on(socket, "message", {signal: AbortSignal.timeout(75000), close: ["close"]});
+  const closed = once(socket, "close", {signal: AbortSignal.timeout(75000)});
+  // Failure to connect is handled by the opening promise.
+  closed.catch(() => {});
+  await once(socket, "open", {signal: AbortSignal.timeout(5000)});
+  socket.send(JSON.stringify({type: "auth", token, after: cursor}));
+  async function frame(type) {
+    for (;;) {
+      const {value, done} = await messages.next();
+      if (done) throw new Error("Connection closed before " + type);
+      const message = JSON.parse(value[0].toString());
+      if (message.type === type) return message;
+    }
+  }
+  return {socket, frame, closed};
+}
+
+async function init() {
+  await execute(process.execPath, [fileURLToPath(new URL("./init.mjs", import.meta.url)), envFile]);
+  console.log("Starting the isolated HA fixture");
+  await compose(["build", "directory-a", "api"]);
+  await compose(["up", "-d", "router", "east", "objects"]);
+  await compose(["run", "--rm", "--no-deps", "db-init"]);
+  await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
+  await compose(["up", "-d", "--wait", "api"]);
+  await compose(["exec", "-T", "api", "node", "--input-type=module", "-e", `
+    import {S3Client, CreateBucketCommand} from "@aws-sdk/client-s3";
+    const client = new S3Client({region: "us-east-1", endpoint: process.env.METIS_OBJECT_ENDPOINT, forcePathStyle: true});
+    try { await client.send(new CreateBucketCommand({Bucket: "metis-attachments"})); }
+    finally { client.destroy(); }
+  `]);
+  const env = Object.fromEntries((await readFile(envFile, "utf8")).trim().split("\n").map(line => line.split("=")));
+  const west = {id: randomUUID(), token: env.METIS_HA_WEST_TOKEN};
+  const east = {id: randomUUID(), token: env.METIS_HA_EAST_TOKEN};
+  for (const [shard, {id, token}] of [["west", west], ["east", east]]) {
+    await compose(["exec", "-T", "-e", "METIS_TOKEN", "api", "node", "service/hosted.mjs", "provision", id, shard],
+      {METIS_TOKEN: token});
+  }
+  const address = await compose(["port", "api", "8091"]);
+  return {http: "http://" + address, west, east};
+}
+
+async function verify({http, west, east}) {
+  function request(library, path, {method = "GET", body, key = randomUUID()} = {}) {
+    return fetch(http + "/v1/libraries/" + library.id + path, {method, signal: AbortSignal.timeout(8000),
+      body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
+      headers: {authorization: "Bearer " + library.token, "content-type": "application/json", "idempotency-key": key}});
+  }
+  const gateway = await compose(["ps", "-q", "api"]);
+  const item = randomUUID(), note = randomUUID(), receiptKey = randomUUID();
+  const blob = Buffer.from("An independently stored attachment");
+  const digest = createHash("sha256").update(blob).digest("hex");
+  const blobPath = "/blobs/" + digest;
+  assert.equal((await request(west, blobPath, {method: "PUT", body: blob})).status, 200);
+  const write = {method: "PUT", key: receiptKey,
+    body: {baseRevision: 0, data: {type: "book", title: "Acknowledged before failover", attachments: [{sha256: digest}]}}};
+  const first = await request(west, "/items/" + item, write);
+  assert.equal(first.status, 200);
+  const receipt = await first.json();
+
+  const feed = await connect(http, west.id, west.token, "/events", receipt.cursor);
+  assert.equal((await feed.frame("ready")).cursor, receipt.cursor);
+  const openNote = () => connect(http, west.id, west.token, "/notes/" + note);
+  const notes = await openNote();
+  assert.equal((await notes.frame("snapshot")).revision, 0);
+  const doc = new Y.Doc(), body = doc.getText("body");
+  body.insert(0, "Before the primary stopped");
+  const sendNote = connection => connection.socket.send(JSON.stringify({type: "update",
+    update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")}));
+  sendNote(notes);
+  assert.equal((await notes.frame("ack")).revision, 1);
+
+  const oldWest = await primary("west");
+  assert.ok(oldWest);
+  const lostWitness = oldWest.replace("west-", "witness-");
+  const shardStart = performance.now();
+  await compose(["kill", "-s", "SIGKILL", oldWest, lostWitness]);
+  const unavailable = await request(west, "/items/" + item);
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("retry-after"), "1");
+  assert.equal((await request(east, "/items")).status, 200);
+  assert.ok([1011, 1012, 1013].includes((await feed.closed)[0]));
+  assert.ok([1011, 1012, 1013].includes((await notes.closed)[0]));
+
+  const during = {method: "PATCH", key: randomUUID(),
+    body: {baseRevision: 1, fields: {title: "Written after automatic promotion"}}};
+  const changed = await eventually("waiting for shard writes", async () => {
+    const response = await request(west, "/items/" + item, during);
+    assert.ok([200, 503].includes(response.status));
+    return response.ok && response.json();
+  });
+  const shardRecoverySeconds = (performance.now() - shardStart) / 1000;
+  assert.equal(BigInt(changed.cursor), BigInt(receipt.cursor) + 1n);
+  const promoted = await primary("west");
+  assert.ok(promoted && promoted !== oldWest);
+  assert.deepEqual(await (await request(west, "/items/" + item, write)).json(), receipt);
+  assert.deepEqual(Buffer.from(await (await request(west, blobPath)).arrayBuffer()), blob);
+
+  const resumed = await connect(http, west.id, west.token, "/events", receipt.cursor);
+  assert.equal((await resumed.frame("changes")).cursor, changed.cursor);
+  const resumedNote = await openNote();
+  const snapshot = await resumedNote.frame("snapshot");
+  assert.equal(snapshot.revision, 1);
+  const fromStandby = new Y.Doc();
+  Y.applyUpdate(fromStandby, Buffer.from(snapshot.snapshot, "base64"));
+  assert.equal(fromStandby.getText("body").toString(), body.toString());
+  body.insert(body.length, " and after it");
+  sendNote(resumedNote);
+  assert.equal((await resumedNote.frame("ack")).revision, 2);
+
+  await compose(["start", oldWest, lostWitness]);
+  await eventually("waiting for the former primary to rejoin as a replica",
+    async () => await patroniStatus(oldWest, "replica") === 200);
+  assert.equal(await primary("west"), promoted);
+
+  const partitioned = await compose(["ps", "-q", promoted]);
+  assert.equal(await fencedInside(promoted), false);
+  const partitionStart = performance.now();
+  await execute("docker", ["network", "disconnect", project + "_default", partitioned]);
+  await eventually("waiting for the isolated primary to fence its SQL endpoint", () => fencedInside(promoted));
+  const partitionChange = {method: "PATCH", key: randomUUID(),
+    body: {baseRevision: 2, fields: {title: "Written after network isolation"}}};
+  const recovered = await eventually("waiting for writes after network isolation", async () => {
+    const response = await request(west, "/items/" + item, partitionChange);
+    assert.ok([200, 503].includes(response.status));
+    return response.ok && response.json();
+  });
+  const partitionRecoverySeconds = (performance.now() - partitionStart) / 1000;
+  assert.equal(BigInt(recovered.cursor), BigInt(changed.cursor) + 1n);
+  const partitionLeader = await primary("west");
+  assert.ok(partitionLeader && partitionLeader !== promoted);
+  assert.ok(await fencedInside(promoted));
+  await execute("docker", ["network", "connect", "--alias", promoted, project + "_default", partitioned]);
+  await eventually("waiting for the isolated node to rejoin as a replica",
+    async () => await patroniStatus(promoted, "replica") === 200);
+  assert.equal(await primary("west"), partitionLeader);
+
+  const oldDirectory = await primary("directory");
+  assert.ok(oldDirectory);
+  const directoryStart = performance.now();
+  await compose(["kill", "-s", "SIGKILL", oldDirectory]);
+  const readiness = () => fetch(http + "/ready", {signal: AbortSignal.timeout(8000)});
+  assert.equal((await readiness()).status, 503);
+  await eventually("waiting for the directory", async () => (await readiness()).status === 200);
+  const directoryRecoverySeconds = (performance.now() - directoryStart) / 1000;
+  const newDirectory = await primary("directory");
+  assert.ok(newDirectory && newDirectory !== oldDirectory);
+  assert.deepEqual(await (await request(west, "/items/" + item, during)).json(), changed);
+  assert.deepEqual(await (await request(west, "/items/" + item, partitionChange)).json(), recovered);
+  assert.equal((await request(east, "/items")).status, 200);
+  assert.equal(await compose(["ps", "-q", "api"]), gateway);
+  console.log(JSON.stringify({shardRecoverySeconds, partitionRecoverySeconds, directoryRecoverySeconds, acknowledgedReceiptsPreserved: 3,
+    liveNoteRevisionsPreserved: 2, originalGateway: true}));
+}
+
+try {
+  await verify(await init());
+} catch (error) {
+  console.error("HA smoke failed", error.message);
+  if (error.stderr) console.error(error.stderr);
+  console.error(await compose(["ps", "-a"]).catch(() => ""));
+  process.exitCode = 1;
+} finally {
+  for (const socket of sockets) socket.terminate();
+  await compose(["down", "--volumes", "--remove-orphans"]).catch(error => {
+    console.error("Fixture cleanup failed for " + project, error.message);
+    process.exitCode = 1;
+  });
+  await rm(root, {recursive: true, force: true});
+}
