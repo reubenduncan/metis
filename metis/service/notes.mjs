@@ -1,5 +1,5 @@
 import {WebSocketServer, WebSocket} from "ws";
-import {uuid} from "./errors.mjs";
+import {ApiError, uuid} from "./errors.mjs";
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
@@ -11,13 +11,17 @@ export function serveNotes(server, resolveLibrary) {
     if (socket.bufferedAmount > 6_000_000) return socket.close(1013, "Reconnect to resync");
     socket.send(JSON.stringify(message));
   }
-  async function refresh(library, roomsToRefresh) {
+  async function refresh({library, hosted}, roomsToRefresh) {
     const batch = roomsToRefresh.filter(room => !room.loading && room.sockets.size);
     if (!batch.length) return;
     const clients = [...new Set(batch.flatMap(room => [...room.sockets]))];
     const ids = new Set(clients.filter(client => client.actor.role !== "owner").map(client => client.actor.id));
     for (const room of batch) room.loading = true;
     try {
+      if (hosted && !await library.writable()) {
+        for (const client of clients) client.close(1012, "Reconnect to the library");
+        return;
+      }
       const [revisions, active] = await Promise.all([
         library.noteRevisions(batch.map(room => room.id)),
         library.members.active([...ids])
@@ -52,7 +56,7 @@ export function serveNotes(server, resolveLibrary) {
     try { uuid(path[3]); uuid(path[5]); } catch { return stream.destroy(); }
     const [, , , libraryId, , noteId] = path;
     sockets.handleUpgrade(req, stream, head, socket => {
-      let room, group;
+      let room, group, key;
       let writing = false, authenticating = false;
       const timeout = setTimeout(() => socket.close(1008, "Authentication required"), 5000);
       socket.on("error", () => socket.terminate());
@@ -60,7 +64,7 @@ export function serveNotes(server, resolveLibrary) {
         clearTimeout(timeout);
         room?.sockets.delete(socket);
         if (room && !room.sockets.size) group.rooms.delete(room.id);
-        if (group && !group.rooms.size) groups.delete(libraryId);
+        if (group && !group.rooms.size) groups.delete(key);
       });
       socket.on("message", async bytes => {
         try {
@@ -77,12 +81,13 @@ export function serveNotes(server, resolveLibrary) {
             if (!actor || actor.role === "capture") return socket.close(1008, "Unauthorized");
             socket.actor = actor;
             clearTimeout(timeout);
-            group = groups.get(libraryId) ?? {library: context.library, rooms: new Map()};
-            groups.set(libraryId, group);
+            key = (context.shard ?? "") + "/" + libraryId;
+            group = groups.get(key) ?? {library: context.library, hosted: Boolean(context.shard), rooms: new Map()};
+            groups.set(key, group);
             room = group.rooms.get(noteId) ?? {id: noteId, sockets: new Set(), loading: false};
             group.rooms.set(noteId, room);
             room.sockets.add(socket);
-            await refresh(group.library, [room]);
+            await refresh(group, [room]);
           } else if (msg.type === "update" && typeof msg.update === "string" && !writing) {
             if (socket.actor.role === "reader") {
               send(socket, {type: "rejected", reason: "This credential is read-only"});
@@ -92,21 +97,23 @@ export function serveNotes(server, resolveLibrary) {
             const revision = await group.library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
             writing = false;
             send(socket, {type: "ack", revision});
-            await refresh(group.library, [room]);
+            await refresh(group, [room]);
           } else {
             socket.close(1008, "Expected one update at a time");
           }
-        } catch {
-          socket.close(1008, "Invalid message or rejected update");
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 503) socket.close(1012, "Reconnect to the library");
+          else if (error instanceof ApiError || error instanceof SyntaxError) socket.close(1008, "Invalid message or rejected update");
+          else socket.close(1011, "Storage unavailable");
         }
       });
     });
   });
   // Observe writes handled by other service replicas and repair missed notifications.
   const poll = setInterval(() => {
-    for (const {library, rooms} of groups.values()) {
-      const active = [...rooms.values()];
-      for (let i = 0; i < active.length; i += 200) void refresh(library, active.slice(i, i + 200));
+    for (const group of groups.values()) {
+      const active = [...group.rooms.values()];
+      for (let i = 0; i < active.length; i += 200) void refresh(group, active.slice(i, i + 200));
     }
   }, 175);
   poll.unref();

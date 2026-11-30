@@ -73,7 +73,21 @@ hosted up -d --wait
 
 Open http://127.0.0.1:8092 and sign in with either library ID and its matching owner token. Protect the generated settings and directory backups. The placement directory stores a digest for each owner credential. Provisioning reserves a library before creating its shard entry and publishes it once complete. Repeat the same provision command to finish an interrupted reservation. The command rejects using the same owner token for two placements. Hosted gateway readiness checks the directory. A failed shard can affect its own library requests while other shards remain routable. Run migrations before deploying a new application version.
 
-The sample uses a local Docker network. Geographic placement, live shard moves and region failover still require separate implementation and validation. A hosted research worker can use the existing per-library worker entry point with that library’s shard database and blob root.
+The sample uses a local Docker network. Geographic latency and regional failover still need deployment and validation.
+
+### Move a hosted library between shards
+
+Run the hosted migrations and upgrade every gateway and worker that writes to a shard before using the move command. Use the same SQL and file storage as the gateways. The mover needs enough private temporary disk space for a full library archive, including attachments.
+
+```sh
+hosted run --rm api node service/hosted.mjs move "$METIS_WEST_LIBRARY" east
+```
+
+The move pauses requests for the affected library during the verified copy. Other libraries can continue serving traffic. Existing note and event connections reconnect on WebSocket close code 1012. Reuse the same idempotency keys when retrying HTTP writes that receive 503. Change cursors, note history, member credentials, and attachment digests carry over. The source remains available to operators for backup with its write fence in place.
+
+Repeat the same move command after an interruption. The directory remembers the destination and the mover can publish a committed, verified copy even when the source shard is offline. If storage verification failed, recover the affected source files before retrying. An existing library row at the destination, including a retained source copy from an earlier move, prevents reuse of that destination.
+
+If you run a per-library research worker, point it to the new shard database and blob root after cutover. The destination queues claims that were running at the time of the move. Write downtime currently grows with the time it takes to archive and verify the library. Online copy with incremental catch-up remains open.
 
 ## Back up or migrate a library
 

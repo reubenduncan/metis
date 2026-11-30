@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
+import {lockWritableLibrary} from "./fence.mjs";
 
 export function parseCursor(value) {
   if (typeof value !== "string" || !/^\d{1,19}$/.test(value) || BigInt(value) > 9223372036854775807n) {
@@ -13,7 +14,7 @@ export function libraryChange(db, library, requestId, payload, actor, apply, {ca
   uuid(requestId);
   const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
   return db.transaction(async tx => {
-    const clock = await tx("metis_libraries").where({id: library}).forUpdate().first("cursor");
+    const clock = await lockWritableLibrary(tx, library);
     await assertEditor(tx, library, actor, capture);
     const prior = await tx("metis_changes").where({library, request_id: requestId}).first();
     if (prior) {

@@ -1,5 +1,6 @@
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {ApiError, uuid} from "./errors.mjs";
+import {lockWritableLibrary} from "./fence.mjs";
 
 export const owner = Object.freeze({id: "owner", role: "owner", name: "Installation owner"});
 export const tokenDigest = token => createHash("sha256").update(token).digest("hex");
@@ -49,14 +50,17 @@ export function memberships(db, library) {
       const token = randomBytes(32).toString("hex");
       const row = {id: randomUUID(), library, name, role: body.role, digest: tokenDigest(token),
         created_ms: now, expires_ms: expiresAt, revoked_ms: null};
-      await db("metis_members").insert(row);
+      await db.transaction(async tx => {
+        await lockWritableLibrary(tx, library);
+        await tx("metis_members").insert(row);
+      });
       return {...details(row), token};
     },
     async revoke(id) {
       uuid(id);
       return db.transaction(async tx => {
         // The same lock gates commits made by a member, including queued note edits.
-        await tx("metis_libraries").where({id: library}).forUpdate().first("id");
+        await lockWritableLibrary(tx, library);
         const rows = tx("metis_members").where({library, id});
         const entry = await rows.clone().first();
         if (!entry) throw new ApiError(404, "Member not found");

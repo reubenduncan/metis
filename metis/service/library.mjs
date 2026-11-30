@@ -9,6 +9,7 @@ import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {identifiers, indexItem} from "./identifiers.mjs";
+import {libraryRow, lockWritableLibrary} from "./fence.mjs";
 
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor, memberships} from "./members.mjs";
@@ -121,10 +122,10 @@ export function libraryStore(db, library, close = async () => {}) {
     jobs: researchJobs(db, library),
     close,
     ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),
+    writable: async () => (await libraryRow(db, library).first("write_fence"))?.write_fence === null,
     async publishBlob(actor, publish) {
-      if (!actor || actor.role === "owner") return publish();
       return db.transaction(async tx => {
-        await tx("metis_libraries").where({id: library}).forUpdate().first("id");
+        await lockWritableLibrary(tx, library);
         await assertEditor(tx, library, actor);
         return publish();
       });
@@ -145,7 +146,7 @@ export function libraryStore(db, library, close = async () => {}) {
       try { Y.decodeUpdate(update); }
       catch { throw new ApiError(400, "Invalid Yjs update"); }
       return db.transaction(async trx => {
-        await trx("metis_libraries").where({id: library}).forUpdate().first();
+        await lockWritableLibrary(trx, library);
         await assertEditor(trx, library, actor);
         const row = await trx("metis_notes").where({library, id}).first();
         const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;

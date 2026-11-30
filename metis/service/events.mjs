@@ -21,6 +21,10 @@ export function serveEvents(server, resolveLibrary) {
     group.running = true;
     try {
       const clients = [...group.clients];
+      if (group.hosted && !await group.library.writable()) {
+        for (const socket of clients) socket.close(1012, "Reconnect to the library");
+        return;
+      }
       const nonOwners = clients.filter(socket => socket.actor.role !== "owner");
       const active = await group.library.members.active([...new Set(nonOwners.map(socket => socket.actor.id))]);
       const ranges = new Map();
@@ -61,7 +65,7 @@ export function serveEvents(server, resolveLibrary) {
     try { uuid(libraryId); } catch { return stream.destroy(); }
 
     sockets.handleUpgrade(req, stream, head, socket => {
-      let group, authenticating = false;
+      let group, key, authenticating = false;
       socket.alive = true;
       const timeout = setTimeout(() => socket.close(1008, "Authentication required"), 5000);
       socket.on("error", () => socket.terminate());
@@ -69,7 +73,7 @@ export function serveEvents(server, resolveLibrary) {
       socket.on("close", () => {
         clearTimeout(timeout);
         group?.clients.delete(socket);
-        if (group && !group.clients.size) groups.delete(libraryId);
+        if (group && !group.clients.size) groups.delete(key);
       });
       socket.on("message", async raw => {
         try {
@@ -88,12 +92,16 @@ export function serveEvents(server, resolveLibrary) {
           clearTimeout(timeout);
           socket.actor = actor;
           socket.cursor = String(parseCursor(after));
-          group = groups.get(libraryId) ?? {library: context.library, clients: new Set(), offset: 0, running: false};
-          groups.set(libraryId, group);
+          key = (context.shard ?? "") + "/" + libraryId;
+          group = groups.get(key) ?? {library: context.library, hosted: Boolean(context.shard),
+            clients: new Set(), offset: 0, running: false};
+          groups.set(key, group);
           group.clients.add(socket);
           void pump(group);
         } catch (error) {
-          socket.close(error instanceof ApiError || error instanceof SyntaxError ? 1008 : 1011,
+          if (error instanceof ApiError && error.status === 503) return socket.close(1012, "Reconnect to the library");
+          const code = error instanceof ApiError || error instanceof SyntaxError ? 1008 : 1011;
+          socket.close(code,
             error instanceof ApiError ? error.message : "Unable to start change feed");
         }
       });

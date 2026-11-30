@@ -2,20 +2,23 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
+import {backup, restore} from "./backup.mjs";
 import {openHosted} from "./hosted.mjs";
 import {apiServer} from "./server.mjs";
 import {tokenDigest} from "./members.mjs";
 
-test("one gateway routes isolated tenants to independent SQL and blob shards", {
+const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
   timeout: 30000
-}, async t => {
+};
+
+async function hostedFixture(t) {
   const dir = await mkdtemp(join(tmpdir(), "metis-hosted-"));
   const leftUrl = process.env.DATABASE_URL, rightUrl = process.env.RESTORE_DATABASE_URL;
   const env = {DIRECTORY_URL: leftUrl, WEST_URL: leftUrl, EAST_URL: rightUrl};
@@ -39,6 +42,26 @@ test("one gateway routes isolated tenants to independent SQL and blob shards", {
   const hosted = await openHosted(file, env);
   runners.push({hosted});
   await hosted.migrate();
+  async function gateway() {
+    const frontend = await openHosted(file, env);
+    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider: null, discover: null});
+    runners.push({hosted: frontend, server});
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return "http://127.0.0.1:" + server.address().port;
+  }
+  return {hosted, gateway, sockets, leftUrl, rightUrl, westFiles, eastFiles, dir};
+}
+
+function request(origin, library, endpoint, {method = "GET", body, key = randomUUID(), token} = {}) {
+  return fetch(origin + "/v1/libraries/" + library + endpoint, {
+    method, body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
+    headers: {authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": key}
+  });
+}
+
+test("one gateway routes isolated tenants to independent SQL and blob shards", requiresShards, async t => {
+  const {hosted, gateway, sockets, leftUrl, rightUrl, westFiles} = await hostedFixture(t);
   const west = randomUUID(), east = randomUUID(), pending = randomUUID(), item = randomUUID(), note = randomUUID();
   const credentials = new Map([[west, randomBytes(32).toString("hex")], [east, randomBytes(32).toString("hex")],
     [pending, randomBytes(32).toString("hex")]]);
@@ -59,33 +82,20 @@ test("one gateway routes isolated tenants to independent SQL and blob shards", {
   } finally { await directory.destroy(); }
   assert.equal(await hosted.resolveLibrary(pending), null);
 
-  async function gateway() {
-    const frontend = await openHosted(file, env);
-    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider: null, discover: null});
-    runners.push({hosted: frontend, server});
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    return "http://127.0.0.1:" + server.address().port;
-  }
   const primary = await gateway(), replica = await gateway();
-  async function request(origin, library, endpoint, {method = "GET", body, key = randomUUID(), token = owner(library)} = {}) {
-    return fetch(origin + "/v1/libraries/" + library + endpoint, {
-      method, body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
-      headers: {authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": key}
-    });
-  }
+  const send = (origin, library, endpoint, options) => request(origin, library, endpoint, {token: owner(library), ...options});
   assert.equal((await fetch(primary + "/ready")).status, 200);
-  assert.equal((await request(primary, pending, "/items")).status, 401);
+  assert.equal((await send(primary, pending, "/items")).status, 401);
   assert.deepEqual(await hosted.provision(pending, "east", owner(pending)), {id: pending, shard: "east", region: "asia"});
-  assert.equal((await request(primary, pending, "/items")).status, 200);
-  assert.equal((await request(primary, east, "/items", {token: owner(west)})).status, 401);
-  assert.equal((await request(primary, randomUUID(), "/items", {token: owner(west)})).status, 401);
+  assert.equal((await send(primary, pending, "/items")).status, 200);
+  assert.equal((await send(primary, east, "/items", {token: owner(west)})).status, 401);
+  assert.equal((await send(primary, randomUUID(), "/items", {token: owner(west)})).status, 401);
 
   const key = randomUUID();
   for (const [library, title] of [[west, "Western catalogue"], [east, "Eastern catalogue"]]) {
-    assert.equal((await request(primary, library, "/items/" + item, {method: "PUT", key,
+    assert.equal((await send(primary, library, "/items/" + item, {method: "PUT", key,
       body: {baseRevision: 0, data: {type: "book", title}}})).status, 200);
-    assert.equal((await (await request(replica, library, "/items/" + item)).json()).data.title, title);
+    assert.equal((await (await send(replica, library, "/items/" + item)).json()).data.title, title);
   }
   for (const [url, local, remote] of [[leftUrl, west, east], [rightUrl, east, west]]) {
     const db = database(url);
@@ -114,14 +124,14 @@ test("one gateway routes isolated tenants to independent SQL and blob shards", {
   assert.equal((await refusedFeed)[0], 1008);
   const content = Buffer.from("western attachment");
   const hash = createHash("sha256").update(content).digest("hex");
-  assert.equal((await request(primary, west, "/blobs/" + hash, {method: "PUT", body: content})).status, 200);
-  assert.equal((await request(primary, east, "/blobs/" + hash)).status, 404);
+  assert.equal((await send(primary, west, "/blobs/" + hash, {method: "PUT", body: content})).status, 200);
+  assert.equal((await send(primary, east, "/blobs/" + hash)).status, 404);
   assert.deepEqual(await readFile(join(westFiles, west, hash)), content);
-  assert.equal(await (await request(replica, west, "/blobs/" + hash)).text(), content.toString());
+  assert.equal(await (await send(replica, west, "/blobs/" + hash)).text(), content.toString());
 
-  const {token: editor} = await (await request(primary, west, "/members", {method: "POST",
+  const {token: editor} = await (await send(primary, west, "/members", {method: "POST",
     body: {name: "Western editor", role: "editor"}})).json();
-  assert.equal((await request(replica, east, "/items", {token: editor})).status, 401);
+  assert.equal((await send(replica, east, "/items", {token: editor})).status, 401);
   async function connect(origin, library, token) {
     const url = origin.replace("http:", "ws:") + "/v1/libraries/" + library + "/notes/" + note;
     const socket = new WebSocket(url);
@@ -157,4 +167,141 @@ test("one gateway routes isolated tenants to independent SQL and blob shards", {
   assert.deepEqual(observed, []);
   assert.equal((await (await hosted.resolveLibrary(east)).library.note(note)).revision, 0);
   assert.equal((await (await hosted.resolveLibrary(west)).library.note(note)).revision, 1);
+});
+
+test("shard moves preserve commits and resume a verified destination after interruption", requiresShards, async t => {
+  const {hosted, gateway, sockets, leftUrl, rightUrl, westFiles, eastFiles, dir} = await hostedFixture(t);
+  const [id, other, item, note, job, key] = Array.from({length: 6}, randomUUID);
+  const owner = randomBytes(32).toString("hex"), otherOwner = randomBytes(32).toString("hex");
+  await hosted.provision(id, "west", owner);
+  await hosted.provision(other, "east", otherOwner);
+  const primary = await gateway(), replica = await gateway();
+  const old = (await hosted.resolveLibrary(id)).library;
+  const editor = await old.members.issue({name: "Editor", role: "editor"});
+  const revoked = await old.members.issue({name: "Former reader", role: "reader"});
+  await old.members.revoke(revoked.id);
+  const send = (origin, endpoint, options) => request(origin, id, endpoint, {token: editor.token, ...options});
+  const bytes = Buffer.from("Attachment recovered from the source volume");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const create = {data: {title: "Before the move", type: "book", attachments: [{sha256: digest}], tags: ["Migration"]},
+    baseRevision: 0};
+  assert.deepEqual(await (await send(primary, "/items/" + item, {method: "PUT", body: create, key})).json(),
+    {id: item, revision: 1, cursor: "1"});
+  const input = {mode: "summarise", sources: [{itemId: item, sha256: digest}]};
+  await old.jobs.submit(job, input);
+  const running = await old.jobs.claim();
+  assert.equal(running.id, job);
+
+  async function socketAt(origin, endpoint, auth) {
+    const socket = new WebSocket(origin.replace("http:", "ws:") + "/v1/libraries/" + id + endpoint);
+    sockets.push(socket);
+    await once(socket, "open");
+    socket.send(JSON.stringify({type: "auth", token: editor.token, ...auth}));
+    return socket;
+  }
+  async function frame(socket) {
+    const [message] = await once(socket, "message");
+    return JSON.parse(message.toString());
+  }
+  const notes = await socketAt(primary, "/notes/" + note);
+  assert.equal((await frame(notes)).revision, 0);
+  const doc = new Y.Doc();
+  const body = doc.getText("body");
+  body.insert(0, "Acknowledged before the fence");
+  const update = () => JSON.stringify({type: "update", update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")});
+  notes.send(update());
+  assert.deepEqual(await frame(notes), {type: "ack", revision: 1});
+  const events = await socketAt(replica, "/events", {after: "1"});
+  assert.deepEqual(await frame(events), {type: "ready", cursor: "1"});
+  const closed = Promise.all([once(notes, "close"), once(events, "close")]);
+
+  // The referenced blob is temporarily missing. The source stays fenced
+  // after the failed copy and other libraries remain available.
+  await assert.rejects(hosted.move(id, "east"), /Referenced attachment is missing/);
+  assert.deepEqual((await closed).map(([code]) => code), [1012, 1012]);
+  const waiting = await socketAt(primary, "/notes/" + note);
+  assert.equal((await once(waiting, "close"))[0], 1012);
+  assert.equal((await send(primary, "/items/" + item)).status, 503);
+  assert.equal((await request(primary, other, "/items", {token: otherOwner})).status, 200);
+  assert.equal((await fetch(replica + "/ready")).status, 200);
+  const rejectWrite = {status: 503};
+  await assert.rejects(old.patch(item, randomUUID(), 1, {title: "Stale source write"}), rejectWrite);
+  await assert.rejects(old.mergeNote(note, Buffer.from(Y.encodeStateAsUpdate(doc))), rejectWrite);
+  await assert.rejects(old.members.issue({role: "reader", name: "Stale invite"}), rejectWrite);
+  await assert.rejects(old.members.revoke(editor.id), rejectWrite);
+  await assert.rejects(old.jobs.submit(randomUUID(), input), rejectWrite);
+  await assert.rejects(old.jobs.claim(), rejectWrite);
+  await assert.rejects(old.jobs.renew(running), rejectWrite);
+  await assert.rejects(old.jobs.finish(running, {answer: "Stale result"}), rejectWrite);
+  await assert.rejects(old.publishBlob(undefined, () => assert.fail("stale upload reached file storage")), rejectWrite);
+
+  // Simulate a process exiting after the restore commits and before it can
+  // publish the new placement. Use the same durable operation identifier.
+  await mkdir(join(westFiles, id), {recursive: true});
+  await writeFile(join(westFiles, id, digest), bytes);
+  const archive = join(dir, "archive");
+  const control = database(leftUrl);
+  try {
+    const {move_id: moveId} = await control("metis_library_placements").where({id}).first("move_id");
+    await backup(leftUrl, id, westFiles, archive);
+    await restore(rightUrl, id, eastFiles, archive, {moveId});
+    await assert.rejects(restore(leftUrl, id, westFiles, archive), rejectWrite);
+  } finally { await control.destroy(); }
+  const placement = {id, shard: "east", region: "asia"};
+  assert.deepEqual(await Promise.all([hosted.move(id, "east"), hosted.move(id, "east")]), [placement, placement]);
+  await assert.rejects(hosted.move(id, "west"), /Destination already contains/);
+  assert.equal((await send(replica, "/items/" + item, {token: revoked.token})).status, 401);
+  assert.equal((await send(replica, "/items/" + item, {token: owner})).status, 200);
+  assert.deepEqual(Buffer.from(await (await send(replica, "/blobs/" + digest)).arrayBuffer()), bytes);
+  assert.deepEqual(await (await send(replica, "/items/" + item, {method: "PUT", body: create, key})).json(),
+    {id: item, revision: 1, cursor: "1"});
+
+  const current = (await hosted.resolveLibrary(id)).library;
+  assert.equal((await current.jobs.job(job)).state, "queued");
+  const reclaimed = await current.jobs.claim();
+  assert.equal(reclaimed.id, job);
+  assert.notEqual(reclaimed.lease, running.lease);
+  assert.equal(await current.jobs.finish(running, {answer: "Expired lease"}), false);
+  assert.equal(await current.jobs.finish(reclaimed, {answer: "Current result"}), true);
+  assert.deepEqual((await current.tags()).tags, ["Migration"]);
+  const resumedNotes = await socketAt(replica, "/notes/" + note);
+  const initial = await frame(resumedNotes);
+  const restoredNote = new Y.Doc();
+  Y.applyUpdate(restoredNote, Buffer.from(initial.snapshot, "base64"));
+  assert.equal(restoredNote.getText("body").toString(), body.toString());
+  body.insert(body.length, " and continued after it");
+  resumedNotes.send(update());
+  assert.deepEqual(await frame(resumedNotes), {type: "ack", revision: 2});
+  assert.equal((await old.note(note)).revision, 1);
+
+  const resumedEvents = await socketAt(primary, "/events", {after: "1"});
+  assert.deepEqual(await frame(resumedEvents), {type: "ready", cursor: "1"});
+  const received = frame(resumedEvents);
+  assert.equal((await send(replica, "/items/" + item, {method: "PATCH",
+    body: {baseRevision: 1, fields: {title: "After the move"}}})).status, 200);
+  assert.deepEqual(await received, {type: "changes", cursor: "2", changes: [{id: item, revision: 2, cursor: "2"}]});
+  assert.equal(await old.changeCursor(), "1");
+
+  // Also execute an uninterrupted move with both copy and activation under
+  // the command, in the opposite direction.
+  const otherItem = randomUUID();
+  await (await hosted.resolveLibrary(other)).library.put(otherItem, randomUUID(), 0, {title: "Other library", type: "book"});
+  const batch = Array.from({length: 12}, (_, index) => ({
+    id: randomUUID(), key: randomUUID(), body: {baseRevision: 0, data: {title: "Concurrent reference " + index, type: "book"}}
+  }));
+  const submit = ({id, key, body}) => request(primary, other, "/items/" + id, {method: "PUT", token: otherOwner, key, body});
+  const inFlight = Promise.all(batch.map(submit));
+  const [responses, completed] = await Promise.all([inFlight, hosted.move(other, "west")]);
+  assert.deepEqual(completed, {id: other, shard: "west", region: "europe"});
+  const moved = (await hosted.resolveLibrary(other)).library;
+  assert.equal((await moved.get(otherItem)).data.title, "Other library");
+  for (let i = 0; i < responses.length; i++) {
+    const response = responses[i], attempt = batch[i];
+    assert.ok([200, 503].includes(response.status), "Concurrent write status " + response.status);
+    if (response.ok) assert.equal((await moved.get(attempt.id)).data.title, attempt.body.data.title);
+    const retry = await submit(attempt);
+    assert.equal(retry.status, 200);
+    if (response.ok) assert.deepEqual(await retry.json(), await response.json());
+  }
+  assert.equal(await moved.changeCursor(), String(batch.length + 1));
 });

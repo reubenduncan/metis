@@ -1,6 +1,7 @@
 import {randomUUID, createHash} from "node:crypto";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
+import {lockWritableLibrary} from "./fence.mjs";
 
 const modes = new Set(["find", "parse", "summarise", "analyse"]);
 const leaseMs = 60_000;
@@ -11,6 +12,12 @@ function publicJob(row) {
 
 export function researchJobs(db, library) {
   const rows = () => db("metis_jobs").where({library});
+  function updateClaim({id, lease}, changes) {
+    return db.transaction(async tx => {
+      await lockWritableLibrary(tx, library);
+      return Boolean(await tx("metis_jobs").where({library, id, lease, state: "running"}).update(changes));
+    });
+  }
   async function job(id) {
     const row = await rows().where({id: uuid(id)}).first();
     if (!row) throw new ApiError(404, "Research job not found");
@@ -19,7 +26,7 @@ export function researchJobs(db, library) {
   async function transition(id, actor, from, changes) {
     uuid(id);
     return db.transaction(async tx => {
-      await tx("metis_libraries").where({id: library}).forUpdate().first("id");
+      await lockWritableLibrary(tx, library);
       await assertEditor(tx, library, actor);
       const query = tx("metis_jobs").where({library, id});
       await query.clone().whereIn("state", from).update({...changes, lease: null, lease_until: 0});
@@ -44,7 +51,7 @@ export function researchJobs(db, library) {
       const input = {mode: body.mode, question: body.question?.trim() ?? "", sources};
       const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
       return db.transaction(async tx => {
-        await tx("metis_libraries").where({id: library}).forUpdate().first();
+        await lockWritableLibrary(tx, library);
         await assertEditor(tx, library, actor);
         const prior = await tx("metis_jobs").where({library, id}).first();
         if (prior) {
@@ -72,6 +79,7 @@ export function researchJobs(db, library) {
     },
     async claim() {
       return db.transaction(async tx => {
+        await lockWritableLibrary(tx, library);
         const row = await tx("metis_jobs").where({library})
           .where(q => q.where("state", "queued").orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())))
           .orderBy("created_ms").orderBy("id").forUpdate().skipLocked().first();
@@ -83,12 +91,12 @@ export function researchJobs(db, library) {
         return {id: row.id, input: JSON.parse(row.input), lease};
       });
     },
-    async renew({id, lease}) {
-      return Boolean(await rows().where({id, lease, state: "running"}).update({lease_until: Date.now() + leaseMs}));
+    renew(claim) {
+      return updateClaim(claim, {lease_until: Date.now() + leaseMs});
     },
-    async finish({id, lease}, output, error = null) {
-      return Boolean(await rows().where({id, lease, state: "running"}).update({state: error ? "failed" : "succeeded",
-        output: output ? JSON.stringify(output) : null, error, lease: null, lease_until: 0}));
+    finish(claim, output, error = null) {
+      return updateClaim(claim, {state: error ? "failed" : "succeeded",
+        output: output ? JSON.stringify(output) : null, error, lease: null, lease_until: 0});
     }
   };
 }

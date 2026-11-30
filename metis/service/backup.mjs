@@ -11,6 +11,7 @@ import {uuid} from "./library.mjs";
 import {verifyCollectionTree} from "./collections.mjs";
 import {tagRows} from "./tags.mjs";
 import {indexItem} from "./identifiers.mjs";
+import {lockWritableLibrary} from "./fence.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 const tables = {
@@ -103,8 +104,9 @@ export async function backup(connection, scope, root, directory) {
   } finally { await db.destroy(); }
 }
 
-export async function restore(connection, scope, root, directory) {
+export async function restore(connection, scope, root, directory, {moveId} = {}) {
   uuid(scope);
+  if (moveId) uuid(moveId);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
   if (![1, 2, 3, 4, 5].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
@@ -118,10 +120,16 @@ export async function restore(connection, scope, root, directory) {
   };
   const db = database(connection);
   try {
-    await db.migrate.latest();
+    if (!moveId) await db.migrate.latest();
     await db.transaction(async tx => {
-      await tx("metis_libraries").insert({id: scope}).onConflict("id").ignore();
-      const library = await tx("metis_libraries").where({id: scope}).forUpdate().first();
+      const row = moveId ? {id: scope, write_fence: moveId, restore_id: moveId} : {id: scope};
+      await tx("metis_libraries").insert(row).onConflict("id").ignore();
+      const library = moveId
+        ? await tx("metis_libraries").where({id: scope}).forUpdate().first()
+        : await lockWritableLibrary(tx, scope);
+      if (moveId && (library.restore_id !== moveId || library.write_fence !== moveId)) {
+        throw new Error("Destination is reserved by a different library copy");
+      }
       if (String(library.cursor) !== "0") throw new Error("Destination library contains changes");
       for (const name of Object.keys(tables)) {
         if (await tx("metis_" + name).where({library: scope}).first()) throw new Error("Destination library contains records");

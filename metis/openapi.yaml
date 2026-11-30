@@ -2,6 +2,9 @@ openapi: 3.1.0
 info:
   title: Metis Library API
   version: 0.1.0
+  description: >
+    A hosted library can return 503 during a shard move. Retry these requests
+    with the original idempotency key where the operation accepts one.
 servers:
   - url: /v1/libraries/{library}
     variables:

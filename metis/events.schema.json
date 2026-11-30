@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Metis library change stream v1",
-  "description": "Frames for /v1/libraries/{library}/events. A client sends auth once, then receives ready and changes frames.",
+  "description": "Frames for /v1/libraries/{library}/events. A client sends auth once, then receives ready and changes frames. On close code 1012, reconnect and authenticate with the last applied cursor.",
   "oneOf": [
     {"$ref": "#/$defs/Auth"},
     {"$ref": "#/$defs/Ready"},
