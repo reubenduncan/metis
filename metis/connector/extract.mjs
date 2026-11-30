@@ -4,7 +4,7 @@ export function pageReference() {
   const values = new Map();
   for (const tag of document.head?.querySelectorAll("meta[content]") ?? []) {
     const key = (tag.name || tag.getAttribute("property") || "").toLowerCase();
-    if (!/^(citation_|dc\.|dcterms\.|og:)/.test(key)) continue;
+    if (!/^(citation_|dc\.|dcterms\.|eprints\.|og:)/.test(key)) continue;
     const value = tag.content.trim().slice(0, 4000);
     if (value) {
       const entries = values.get(key) ?? [];
@@ -21,8 +21,15 @@ export function pageReference() {
       : first("citation_conference_title") ? "paper-conference" : first("citation_isbn") ? "book" : "webpage",
     URL: location.href
   };
-  const canonical = document.head?.querySelector('link[rel="canonical"]');
-  if (canonical?.href && new URL(canonical.href).origin === location.origin) data.URL = canonical.href;
+  function sameOrigin(value) {
+    if (!value) return;
+    try {
+      const url = new URL(value, document.baseURI);
+      if (/^https?:$/.test(url.protocol) && url.origin === location.origin && !url.username && !url.password) return url.href;
+    } catch {}
+  }
+  const canonical = document.head?.querySelector('link[rel~="canonical"]')?.getAttribute("href");
+  data.URL = sameOrigin(canonical) ?? data.URL;
   for (const [target, keys] of Object.entries({
     "container-title": ["citation_journal_title", "citation_conference_title"],
     publisher: ["citation_publisher", "dc.publisher"],
@@ -47,5 +54,11 @@ export function pageReference() {
   const date = first("citation_publication_date", "citation_date", "dc.date", "dcterms.issued");
   const parts = date?.match(/^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?(?=T|\s|$)/);
   if (parts) data.issued = {"date-parts": [parts.slice(1).filter(Boolean).map(Number)]};
-  return data;
+  const links = [
+    ...(values.get("citation_pdf_url") ?? []),
+    ...(values.get("eprints.document_url") ?? []),
+    document.head?.querySelector('link[rel~="alternate"][type="application/pdf"]')?.getAttribute("href")
+  ];
+  const pdf = links.map(sameOrigin).find(Boolean);
+  return {reference: data, pdf, pdfAdvertised: links.some(Boolean), origin: location.origin};
 }

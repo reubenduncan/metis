@@ -42,6 +42,8 @@
           "properties": {"itemId": {"type": "string", "format": "uuid"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
         }},
         "created": {"type": "boolean"},
+        "attached": {"type": "boolean"},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "deleted": {"type": "boolean"},
         "item": {"type": "string", "format": "uuid"},
         "name": {"type": "string"},

@@ -46,6 +46,14 @@ components:
         createdAt: {type: integer}
         expiresAt: {type: [integer, 'null']}
         revokedAt: {type: [integer, 'null']}
+    CapturedPdfReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/Receipt'}
+        - type: object
+          required: [sha256, attached]
+          properties:
+            sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+            attached: {type: boolean}
     CaptureMetadata:
       type: object
       required: [title, type]
@@ -755,6 +763,32 @@ paths:
                     properties:
                       created: {const: true}
         '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /capture/{receiptId}/pdf/{sha256}:
+    put:
+      operationId: attachCapturedPdf
+      description: Attach a verified PDF to a reference from a metadata capture submitted by the same credential.
+      parameters:
+        - {name: receiptId, in: path, required: true, schema: {type: string, format: uuid}, description: The idempotency key sent with POST /capture.}
+        - {$ref: '#/components/parameters/digest'}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}, description: A separate key for the attachment operation.}
+        - {name: X-Metis-Filename, in: header, schema: {type: string}, description: Optional URI-encoded PDF filename.}
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: {type: string, format: binary, description: Up to 32 MiB. The SHA-256 of the bytes must match the path.}
+      responses:
+        '200':
+          description: The identical PDF was already attached.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '201':
+          description: The PDF was attached to the captured reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
         default: {$ref: '#/components/responses/Error'}
   /discovery:
     get:

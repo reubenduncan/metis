@@ -7,6 +7,8 @@ import {ocrSettings, pdfLimits} from "./extract.mjs";
 import {researchModes} from "./jobs.mjs";
 import {staticAsset} from "./assets.mjs";
 import {sendBlob} from "./blob-response.mjs";
+import {attachmentDigest} from "./blobs.mjs";
+import {capturedPdfBody, capturedPdfName} from "./capture-pdf.mjs";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {assembleDocument, splitDocument} from "../citations/document.mjs";
@@ -15,7 +17,7 @@ import {serveEvents} from "./events.mjs";
 import {serveNotes} from "./notes.mjs";
 import http from "node:http";
 import {pathToFileURL} from "node:url";
-import {ApiError, openLibrary} from "./library.mjs";
+import {ApiError, openLibrary, uuid} from "./library.mjs";
 import {databaseUnavailable} from "./database.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
 
@@ -81,12 +83,14 @@ export function apiServer(resolveLibrary, {
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
-      if (rest.length && !membership && !itemCollections && !itemAnnotations && !retryJob) {
+      const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
+      if (rest.length && !membership && !itemCollections && !itemAnnotations && !retryJob && !capturePdf) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
-      if (actor.role === "capture" && (id || !((method === "GET" && resource === "session") ||
-          (method === "POST" && resource === "capture")))) {
+      const captureAccess = capturePdf || (!id && ((method === "GET" && resource === "session") ||
+        (method === "POST" && resource === "capture")));
+      if (actor.role === "capture" && !captureAccess) {
         throw new ApiError(403, "This credential is limited to browser capture");
       }
       const writes = method === "PATCH" || method === "PUT" || method === "DELETE" || (method === "POST" && resource !== "citations");
@@ -97,6 +101,16 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
+      } else if (capturePdf) {
+        const requestId = uuid(req.headers["idempotency-key"]);
+        const sha256 = attachmentDigest(rest[1]);
+        const name = capturedPdfName(req.headers["x-metis-filename"]);
+        await library.checkCapture(id, actor);
+        await blobs.put(sha256, capturedPdfBody(req), async (publish, size) => {
+          output = await library.attachCapturedPdf(id, requestId, {sha256, name, size}, actor, publish);
+        });
+        worker?.wake();
+        res.statusCode = output.attached ? 201 : 200;
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
         output = await discover(url.searchParams);

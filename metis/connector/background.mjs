@@ -17,7 +17,10 @@ chrome.action.onClicked.addListener(async tab => {
     }
     const result = await captureTab(tab, connection);
     badge = "OK";
-    hint = result.created ? "Reference saved in Metis" : "Reference is already in Metis";
+    if (result.pdf === "attached") hint = "Reference and PDF saved in Metis";
+    else if (result.pdf === "existing") hint = "Reference and PDF are in Metis";
+    else if (result.pdf === "unavailable") hint = "Reference is in Metis. The publisher PDF could not be attached.";
+    else hint = result.created ? "Reference saved in Metis" : "Reference is already in Metis";
   } catch (error) {
     badge = "!";
     hint = "Metis: " + (error.message || "Capture failed");

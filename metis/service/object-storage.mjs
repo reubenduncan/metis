@@ -142,7 +142,7 @@ export function objectStorage({bucket, prefix, ...options}) {
                   }
                   return false;
                 }
-              });
+              }, size);
             } finally {
               Body.destroy();
               // Configure a lifecycle expiration for staging objects to

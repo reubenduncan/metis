@@ -11,11 +11,15 @@ export function destination(value) {
   return {origin: url.origin, library, token};
 }
 
-export async function request(config, path, options = {}) {
+export async function request(config, path, options = {}, timeout = 8000) {
   const endpoint = config.origin + "/v1/libraries/" + config.library + path;
-  const response = await fetch(endpoint, {...options, credentials: "omit", redirect: "error", signal: AbortSignal.timeout(8000),
+  const response = await fetch(endpoint, {...options, credentials: "omit", redirect: "error", signal: AbortSignal.timeout(timeout),
     headers: {authorization: "Bearer " + config.token, ...options.headers}});
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error ?? "Metis returned HTTP " + response.status);
+  if (!response.ok) {
+    const error = new Error(body.error ?? "Metis returned HTTP " + response.status);
+    error.status = response.status;
+    throw error;
+  }
   return body;
 }

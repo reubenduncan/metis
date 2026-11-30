@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Metis Connector",
   "version": "0.1.0",
-  "description": "Save a reference from the active page to a Metis library.",
+  "description": "Save a reference and an available PDF from the active page to a Metis library.",
   "action": {"default_title": "Save page to Metis"},
   "background": {"service_worker": "background.mjs", "type": "module"},
   "options_ui": {"page": "settings.html", "open_in_tab": true},

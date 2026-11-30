@@ -29,6 +29,7 @@ export function libraryChange(db, library, requestId, payload, actor, apply, {
     const prior = await tx("metis_changes").where({library, request_id: requestId}).first();
     if (prior) {
       if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different content");
+      if (capture && prior.actor !== (actor?.id ?? null)) throw new ApiError(409, "Idempotency key is already in use");
       return JSON.parse(prior.result);
     }
 

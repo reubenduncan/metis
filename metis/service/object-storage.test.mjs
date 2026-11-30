@@ -147,12 +147,27 @@ test("hosted replicas share protected object reads and carry attachments through
   assert.equal((await operator.backup(scope, archive)).counts.blobs, 1);
   assert.deepEqual(await readFile(join(archive, "blobs", scope, digest)), bytes);
   assert.equal((await operator.prepareMove(scope, "east")).state, "copying");
-  const tail = Buffer.from("New attachment uploaded to object storage during the move");
+  const {library: west} = await operator.resolveLibrary(scope);
+  const capture = await west.members.issue({name: "Publisher capture", role: "capture"});
+  const captureId = randomUUID();
+  const metadata = await request(replica, "/capture", {method: "POST", credential: capture.token,
+    headers: {"idempotency-key": captureId}, payload: {type: "article-journal", title: "Captured while moving", DOI: "10.5555/metis-storage"}});
+  assert.equal(metadata.status, 201);
+  const captured = await metadata.json();
+  const tail = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
   const tailDigest = hash(tail);
-  assert.equal((await request(replica, "/blobs/" + tailDigest, {method: "PUT", payload: tail})).status, 200);
+  const tailPath = "/capture/" + captureId + "/pdf/" + tailDigest;
+  const attach = {method: "PUT", credential: capture.token, payload: tail,
+    headers: {"content-type": "application/pdf", "idempotency-key": randomUUID()}};
+  const uploaded = await request(replica, tailPath, attach);
+  assert.equal(uploaded.status, 201);
+  const linked = await uploaded.json();
+  assert.equal(linked.id, captured.id);
   await operator.move(scope, "east");
   assert.deepEqual(await readFile(join(root, "east", scope, digest)), bytes);
   assert.deepEqual(await readFile(join(root, "east", scope, tailDigest)), tail);
+  assert.deepEqual(await (await request(replica, tailPath, attach)).json(), linked);
+  assert.equal((await (await request(replica, "/items/" + captured.id)).json()).data.attachments[0].sha256, tailDigest);
   assert.equal((await (await request(replica, "/items/" + item)).json()).data.title, "Shared PDF");
   await assert.rejects(operator.restore(scope, archive), /Destination library contains changes/);
 

@@ -72,7 +72,7 @@ export function fileBlobs(root, scope) {
     },
     async put(digest, input, publish = commit => commit()) {
       const destination = filename(digest);
-      return withCheckedUpload(dir, digest, input, async temp => {
+      return withCheckedUpload(dir, digest, input, async (temp, size) => {
         await publish(async () => {
           try {
             await link(temp, destination);
@@ -83,7 +83,7 @@ export function fileBlobs(root, scope) {
             await verifyAttachment(createReadStream(destination), digest);
             return false;
           }
-        });
+        }, size);
       });
     },
     describe,

@@ -3,25 +3,58 @@ import assert from "node:assert/strict";
 import {once} from "node:events";
 import {fileURLToPath} from "node:url";
 import http from "node:http";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {chromium} from "playwright";
 import {openLibrary} from "../service/library.mjs";
 import {api} from "../service/server.mjs";
 
-test("Chromium extension pairs with Metis and saves publisher metadata from a real page", {timeout: 30000}, async t => {
+test("Chromium extension saves a publisher PDF and falls back to metadata when the file is unavailable", {timeout: 30000}, async t => {
   const scope = randomUUID(), owner = randomUUID();
+  const fileRoot = await mkdtemp(join(tmpdir(), "metis-connector-test-"));
   const db = await openLibrary(process.env.DATABASE_URL, scope);
   const member = await db.members.issue({name: "Browser", role: "capture"});
-  const server = api(db, scope, owner);
+  const server = api(db, scope, owner, fileRoot, null, null);
+  const bytes = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const downloads = [];
+  let untrustedPdfRequests = 0;
   const publisher = http.createServer((req, res) => {
+    const route = new URL(req.url, "http://placeholder").pathname;
+    if (route === "/field-19.pdf") {
+      downloads.push({cookie: req.headers.cookie, authorization: req.headers.authorization, referer: req.headers.referer});
+      res.setHeader("content-type", "application/pdf");
+      return res.end(bytes);
+    }
+    if (route === "/private.pdf") {
+      res.setHeader("content-type", "text/html");
+      return res.end("<title>Sign in to read this paper</title>");
+    }
+    if (route === "/redirect.pdf") {
+      res.writeHead(302, {location: "/outside.pdf"});
+      return res.end();
+    }
+    if (route === "/outside.pdf") {
+      untrustedPdfRequests++;
+      res.setHeader("content-type", "application/pdf");
+      return res.end(bytes);
+    }
+    const field = route === "/art/19";
+    const pdf = route === "/art/foreign" ? "http://localhost:" + publisher.address().port + "/outside.pdf"
+      : field ? "field-19.pdf?download=1" : route === "/art/redirect" ? "/redirect.pdf" : "/private.pdf";
     res.setHeader("content-type", "text/html");
+    res.setHeader("set-cookie", "publisher_session=example; Path=/; SameSite=Lax");
     res.end(`<!doctype html><title>Publisher</title>
-      <link rel="canonical" href="/art/19">
-      <meta name="citation_title" content="Field measurements">
+      <base href="/">
+      <link rel="canonical" href="${route}">
+      <meta name="citation_title" content="${field ? "Field measurements" : "Different article"}">
+      <meta name="citation_pdf_url" content="${pdf}">
       <meta name="citation_journal_title" content="Example Journal">
       <meta name="citation_author" content="A. First">
       <meta name="citation_author" content="B. Second">
-      <meta name="citation_doi" content="10.5555/FIELD19">
+      <meta name="citation_doi" content="10.5555/${field ? "FIELD19" : route.at(-1)}">
       <meta name="citation_publication_date" content="2021-08-31">
       <meta name="citation_firstpage" content="102">
       <meta name="citation_lastpage" content="111">`);
@@ -33,6 +66,7 @@ test("Chromium extension pairs with Metis and saves publisher metadata from a re
     await server.shutdown();
     await new Promise(resolve => publisher.close(resolve));
     await db.close();
+    await rm(fileRoot, {recursive: true, force: true});
   });
   const extension = fileURLToPath(new URL("./", import.meta.url));
   const context = await chromium.launchPersistentContext("", {channel: "chromium",
@@ -50,26 +84,57 @@ test("Chromium extension pairs with Metis and saves publisher metadata from a re
     await settings.getByText("Connected.", {exact: false}).waitFor();
     assert.equal(await settings.getByLabel("Browser capture token").inputValue(), "");
     const source = await context.newPage();
-    const articleUrl = "http://127.0.0.1:" + publisher.address().port + "/art/19?campaign=1";
+    const publisherOrigin = "http://127.0.0.1:" + publisher.address().port;
+    const articleUrl = publisherOrigin + "/art/19?campaign=1";
     await source.goto(articleUrl);
-    const capturePage = () => settings.evaluate(async url => {
+    const capturePage = (pageUrl = articleUrl) => settings.evaluate(async url => {
       const tabs = await chrome.tabs.query({});
       const tab = tabs.find(entry => entry.url === url);
       const {connection} = await chrome.storage.local.get("connection");
       const {captureTab} = await import("./capture-tab.mjs");
       return captureTab(tab, connection);
-    }, articleUrl);
+    }, pageUrl);
+    let dropped = false;
+    await settings.route(/\/capture\/[^/]+\/pdf\/[a-f0-9]{64}$/, async route => {
+      if (dropped) return route.continue();
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      dropped = true;
+      await route.abort("connectionreset");
+    });
     const receipt = await capturePage();
+    assert.equal(dropped, true);
     assert.equal(receipt.created, true);
+    assert.equal(receipt.pdf, "attached");
+    assert.equal(receipt.sha256, sha256);
     assert.deepEqual((await db.get(receipt.id)).data, {
       id: receipt.id, type: "article-journal", title: "Field measurements",
-      URL: "http://127.0.0.1:" + publisher.address().port + "/art/19",
+      URL: publisherOrigin + "/art/19",
       DOI: "10.5555/field19", "container-title": "Example Journal", page: "102-111",
-      author: [{literal: "A. First"}, {literal: "B. Second"}], issued: {"date-parts": [[2021, 8, 31]]}
+      author: [{literal: "A. First"}, {literal: "B. Second"}], issued: {"date-parts": [[2021, 8, 31]]},
+      attachments: [{name: "field-19.pdf", sha256, size: bytes.length, contentType: "application/pdf", source: "browser-capture"}]
     });
     const duplicate = await capturePage();
     assert.equal(duplicate.created, false);
     assert.equal(duplicate.id, receipt.id);
+    assert.equal(duplicate.pdf, "existing");
+    assert.deepEqual(downloads, Array.from({length: 2}, () => ({cookie: undefined, authorization: undefined, referer: undefined})));
+    const stored = await fetch("http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/blobs/" + sha256,
+      {headers: {authorization: "Bearer " + owner}});
+    assert.deepEqual(Buffer.from(await stored.arrayBuffer()), bytes);
+    await settings.waitForFunction(async ({origin, scope, owner}) => {
+      const url = origin + "/v1/libraries/" + scope + "/search?q=archive+1974";
+      const response = await fetch(url, {headers: {authorization: "Bearer " + owner}});
+      return response.ok && (await response.json()).hits.some(hit => hit.page === 2 && hit.method === "ocr");
+    }, {origin: "http://127.0.0.1:" + server.address().port, scope, owner});
+    for (const path of ["/art/private", "/art/foreign", "/art/redirect"]) {
+      const url = publisherOrigin + path;
+      await source.goto(url);
+      const partial = await capturePage(url);
+      assert.equal(partial.pdf, "unavailable");
+      assert.equal((await db.get(partial.id)).data.attachments, undefined);
+    }
+    assert.equal(untrustedPdfRequests, 0);
     await settings.getByRole("button", {name: "Disconnect"}).click();
     assert.equal(await settings.evaluate(() => chrome.storage.local.get("connection").then(value => Object.hasOwn(value, "connection"))), false);
   } finally { await context.close(); }

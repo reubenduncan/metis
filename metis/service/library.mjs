@@ -38,6 +38,47 @@ export function libraryStore(db, library, close = async () => {}) {
     for (const {id, revision, snapshot} of rows) result.set(id, {revision, snapshot});
     return result;
   }
+  function fieldState(existing) {
+    // Older rows have no field history. Their revision is our merge floor.
+    return existing?.field_revisions ? JSON.parse(existing.field_revisions) : {floor: existing?.revision ?? 0, fields: {}};
+  }
+  async function saveItem(trx, id, existing, previous, next, state, recordChanged) {
+    const tagsChanged = !isDeepStrictEqual(previous.tags, next.tags);
+    const tags = tagsChanged && next.tags !== undefined ? tagRows(library, id, next.tags, {strict: true}) : [];
+    if (tagsChanged && next.tags !== undefined) next.tags = tags.map(({label}) => label);
+    const revision = (existing?.revision ?? 0) + 1;
+    for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+      if (Object.hasOwn(previous, key) !== Object.hasOwn(next, key) || !isDeepStrictEqual(previous[key], next[key])) {
+        Object.defineProperty(state.fields, key, {value: revision, enumerable: true, configurable: true, writable: true});
+      }
+    }
+    const record = {revision, title: next.title, payload: JSON.stringify(next), field_revisions: JSON.stringify(state)};
+    if (existing) await trx("metis_items").where({library, id}).update(record);
+    else await trx("metis_items").insert({library, id, ...record});
+    if (!existing || previous.DOI !== next.DOI || previous.URL !== next.URL) {
+      if (existing) await trx("metis_item_identifiers").where({library, item: id}).delete();
+      await indexItem(trx, library, id, next);
+    }
+    if (tagsChanged) {
+      if (existing) await trx("metis_item_tags").where({library, item: id}).delete();
+      if (tags.length) await trx("metis_item_tags").insert(tags);
+    }
+    if (!isDeepStrictEqual(previous.attachments, next.attachments)) {
+      await updatePdfLinks(trx, library, id, next, previous);
+      const before = managedPdfDigests(previous);
+      const newPdfs = [...managedPdfDigests(next)].filter(sha256 => !before.has(sha256));
+      const jobs = await queuePdfIndex(trx, library, newPdfs.map(sha256 => ({itemId: id, sha256, revision, title: next.title})));
+      for (const job of jobs) recordChanged("jobs", job);
+    }
+    return revision;
+  }
+  async function capturedReference(connection, requestId, actor) {
+    uuid(requestId);
+    const row = await connection("metis_changes").where({library, request_id: requestId, actor: actor.id}).first("result");
+    const receipt = row && JSON.parse(row.result);
+    if (typeof receipt?.created !== "boolean") throw new ApiError(404, "Capture receipt not found");
+    return receipt.id;
+  }
   async function write(id, requestId, baseRevision, data, actor, mode = "put") {
     const patch = mode === "patch", capture = mode === "capture";
     uuid(id);
@@ -69,9 +110,7 @@ export function libraryStore(db, library, close = async () => {}) {
       if (baseRevision > head || (!patch && head !== baseRevision)) throw new ApiError(409, "Item revision conflict");
 
       const previous = existing ? JSON.parse(existing.payload) : {};
-      // Older rows have no field history. Their current revision is the
-      // earliest revision against which we can safely merge a patch.
-      const state = existing?.field_revisions ? JSON.parse(existing.field_revisions) : {floor: head, fields: {}};
+      const state = fieldState(existing);
       if (patch && baseRevision < head) {
         const conflicts = Object.keys(data).filter(key => {
           const changed = Object.hasOwn(state.fields, key) ? state.fields[key] : state.floor;
@@ -91,35 +130,8 @@ export function libraryStore(db, library, close = async () => {}) {
           typeof next.title !== "string" || !next.title.trim()) {
         throw new ApiError(400, "Expected bibliographic data with type and title");
       }
-      const tagsChanged = !isDeepStrictEqual(previous.tags, next.tags);
-      const tags = tagsChanged && next.tags !== undefined ? tagRows(library, id, next.tags, {strict: true}) : [];
-      if (tagsChanged && next.tags !== undefined) next.tags = tags.map(({label}) => label);
-      const revision = head + 1;
-      for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
-        if (Object.hasOwn(previous, key) !== Object.hasOwn(next, key) || !isDeepStrictEqual(previous[key], next[key])) {
-          Object.defineProperty(state.fields, key, {value: revision, enumerable: true, configurable: true, writable: true});
-        }
-      }
-      const record = {revision, title: next.title, payload: JSON.stringify(next), field_revisions: JSON.stringify(state)};
-      const result = {id, revision, ...(capture && {created: true})};
-      if (existing) await trx("metis_items").where({library, id}).update(record);
-      else await trx("metis_items").insert({library, id, ...record});
-      if (!existing || previous.DOI !== next.DOI || previous.URL !== next.URL) {
-        if (existing) await trx("metis_item_identifiers").where({library, item: id}).delete();
-        await indexItem(trx, library, id, next);
-      }
-      if (tagsChanged) {
-        if (existing) await trx("metis_item_tags").where({library, item: id}).delete();
-        if (tags.length) await trx("metis_item_tags").insert(tags);
-      }
-      if (!isDeepStrictEqual(previous.attachments, next.attachments)) {
-        await updatePdfLinks(trx, library, id, next, previous);
-        const before = managedPdfDigests(previous);
-        const newPdfs = [...managedPdfDigests(next)].filter(sha256 => !before.has(sha256));
-        const jobs = await queuePdfIndex(trx, library, newPdfs.map(sha256 => ({itemId: id, sha256, revision, title: next.title})));
-        for (const job of jobs) recordChanged("jobs", job);
-      }
-      return result;
+      const revision = await saveItem(trx, id, existing, previous, next, state, recordChanged);
+      return {id, revision, ...(capture && {created: true})};
     }, {capture});
   }
   return {
@@ -127,6 +139,28 @@ export function libraryStore(db, library, close = async () => {}) {
     collections: collections(db, library),
     tags: after => listTags(db, library, after),
     searchPdfs: (query, options) => searchPdfs(db, library, query, options),
+    checkCapture: (receiptId, actor) => capturedReference(db, receiptId, actor),
+    attachCapturedPdf(receiptId, requestId, file, actor, publish) {
+      return libraryChange(db, library, requestId,
+        ["capture-pdf", receiptId, file.sha256, file.name], actor, async (tx, recordChanged) => {
+          const id = await capturedReference(tx, receiptId, actor);
+          const existing = await tx("metis_items").where({library, id}).first();
+          if (!existing) throw new ApiError(404, "Reference not found");
+          const previous = JSON.parse(existing.payload);
+          const files = Array.isArray(previous.attachments) ? previous.attachments : [];
+          const present = files.some(entry => entry?.sha256 === file.sha256);
+          const added = await publish();
+          recordChanged("blobs", file.sha256);
+          if (added === true) {
+            const requeued = await refreshPdfIndexOnUpload(tx, library, file.sha256);
+            if (requeued) recordChanged("jobs", requeued);
+          }
+          if (present) return {id, revision: existing.revision, sha256: file.sha256, attached: false};
+          const next = {...previous, attachments: [...files, {...file, contentType: "application/pdf", source: "browser-capture"}]};
+          const revision = await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
+          return {id, revision, sha256: file.sha256, attached: true};
+        }, {capture: true});
+    },
     async queuePdfBackfill(after, actor) {
       if (after != null) uuid(after);
       return db.transaction(async tx => {
