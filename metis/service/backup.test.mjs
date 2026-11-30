@@ -20,7 +20,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const sourceFiles = join(root, "source"), restoredFiles = join(root, "destination"), archive = join(root, "backup");
   const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const data = {type: "book", DOI: "10.5555/portable.backup", tags: ["Restored"], title: "Travelling library", attachments: [{sha256: digest, name: "source.pdf"}],
+  const data = {type: "book", DOI: "10.5555/portable.backup", tags: ["Restored"], title: "Travelling library", attachments: [{sha256: digest, name: "source"}],
     zotero: {origin: randomUUID(), key: "ABCDEFGH"}};
   const source = await openLibrary(from, scope);
   t.after(() => source.close());
@@ -89,6 +89,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
     if (name === "jobs") {
       if (row.id === extraction.id) continue;
       delete row.mode;
+      delete row.index_sha;
     }
     legacyRows.push(JSON.stringify([name, row]) + "\n");
   }

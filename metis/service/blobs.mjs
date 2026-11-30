@@ -74,10 +74,14 @@ export function fileBlobs(root, scope) {
       const destination = filename(digest);
       return withCheckedUpload(dir, digest, input, async temp => {
         await publish(async () => {
-          try { await link(temp, destination); }
+          try {
+            await link(temp, destination);
+            return true;
+          }
           catch (error) {
             if (error.code !== "EEXIST") throw error;
             await verifyAttachment(createReadStream(destination), digest);
+            return false;
           }
         });
       });

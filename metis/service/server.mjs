@@ -125,6 +125,13 @@ export function apiServer(resolveLibrary, {
         if (!provider) requireProvider((await library.jobs.job(id)).input.mode);
         output = await library.jobs.retry(id, actor);
         worker?.wake();
+      } else if (resource === "search" && !id && method === "GET") {
+        output = await library.searchPdfs(url.searchParams.get("q") ?? "", {after: url.searchParams.get("after"),
+          collection: url.searchParams.get("collection"), tag: url.searchParams.get("tag")});
+      } else if (resource === "search" && id === "index" && method === "POST") {
+        output = await library.queuePdfBackfill(url.searchParams.get("after"), actor);
+        worker?.wake();
+        res.statusCode = 202;
       } else if (resource === "blobs" && id && req.method === "PUT") {
         output = await blobs.put(id, req, publish => library.publishBlob(actor, publish, id));
       } else if (resource === "blobs" && id && (method === "GET" || method === "HEAD")) {

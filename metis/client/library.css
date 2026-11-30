@@ -27,6 +27,7 @@ ul {padding:0;list-style:none}
 #items li {border-bottom:1px solid #ced8cf}
 #items button {width:100%;text-align:left;color:inherit;background:transparent;padding:1rem .5rem;font-weight:550;overflow-wrap:anywhere}
 #items button:hover,#items button[aria-current=true] {background:#e2ebe1}
+.search-excerpt {margin:0 .5rem .8rem;font-size:.9rem;overflow-wrap:anywhere}
 #source {margin-top:1.5rem;border-top:1px solid #d2dcd3}
 #citation {display:block;white-space:pre-wrap;margin-top:1rem}
 #status {min-height:1.5em}

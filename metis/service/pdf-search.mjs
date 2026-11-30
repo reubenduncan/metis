@@ -1,0 +1,149 @@
+import {createHash} from "node:crypto";
+import {ApiError, uuid} from "./errors.mjs";
+import {tagDigest} from "./tags.mjs";
+
+const digestFormat = /^[a-f0-9]{64}$/;
+const segmenter = new Intl.Segmenter("und", {granularity: "word"});
+const normalise = word => word.normalize("NFKC").toLowerCase();
+const termDigest = word => createHash("sha256").update(word).digest("hex").slice(0, 32);
+const limit = 50;
+
+function* words(text) {
+  for (const {segment, index, isWordLike} of segmenter.segment(text)) {
+    if (isWordLike && segment.length <= 96) yield {word: normalise(segment), index};
+  }
+}
+
+export function managedPdfDigests(data) {
+  const result = new Set();
+  if (!Array.isArray(data.attachments)) return result;
+  for (const attachment of data.attachments) {
+    if (typeof attachment?.sha256 === "string" && digestFormat.test(attachment.sha256) &&
+        ((typeof attachment.contentType === "string" && attachment.contentType.toLowerCase() === "application/pdf") ||
+          [attachment.name, attachment.path].some(value => typeof value === "string" && /\.pdf$/i.test(value)))) {
+      result.add(attachment.sha256);
+    }
+  }
+  return result;
+}
+
+function attachmentDigests(data) {
+  if (!Array.isArray(data.attachments)) return new Set();
+  return new Set(data.attachments.map(file => file?.sha256).filter(hash => typeof hash === "string" && digestFormat.test(hash)));
+}
+
+export async function updatePdfLinks(tx, library, item, data, previous) {
+  const current = attachmentDigests(data);
+  const query = tx("metis_pdf_links").where({library, item});
+  const existing = previous ? attachmentDigests(previous) : new Set((await query.clone().select("sha256")).map(row => row.sha256));
+  const removed = [...existing].filter(sha256 => !current.has(sha256));
+  const added = [...current].filter(sha256 => !existing.has(sha256));
+  for (let offset = 0; offset < removed.length; offset += 500) {
+    await query.clone().whereIn("sha256", removed.slice(offset, offset + 500)).delete();
+  }
+  for (let offset = 0; offset < added.length; offset += 500) {
+    await tx("metis_pdf_links").insert(added.slice(offset, offset + 500).map(sha256 => ({library, item, sha256})));
+  }
+}
+
+export async function indexExtractedPages(tx, library, job) {
+  if (job.state !== "succeeded" || job.mode !== "extract" || !job.output) return [];
+  const indexed = new Map();
+  for (const source of JSON.parse(job.output).sources ?? []) {
+    const {sha256} = source;
+    for (const {page, text, method, truncated} of source.pages) {
+      if (!text) continue;
+      const key = {library, sha256, page};
+      const current = await tx("metis_pdf_pages").where(key).first("created_ms", "job", "truncated");
+      if (current) {
+        // Full text wins over truncated text. For equal coverage use a
+        // deterministic order so restore and shard replay agree.
+        const newer = Number(current.created_ms) - Number(job.created_ms) || current.job.localeCompare(job.id);
+        if ((!current.truncated && truncated) || (Boolean(current.truncated) === truncated && newer >= 0)) continue;
+        await tx("metis_pdf_terms").where(key).delete();
+      }
+      const passage = {...key, text, method, truncated, created_ms: job.created_ms, job: job.id};
+      await tx("metis_pdf_pages").insert(passage).onConflict(["library", "sha256", "page"])
+        .merge(["text", "method", "truncated", "created_ms", "job"]);
+      const terms = [...new Set(Array.from(words(text), entry => entry.word))];
+      for (let first = 0; first < terms.length; first += 500) {
+        await tx("metis_pdf_terms").insert(terms.slice(first, first + 500).map(word => ({...key, term: termDigest(word)})));
+      }
+      indexed.set(sha256, source.itemId);
+    }
+  }
+  return [...indexed].map(([sha256, itemId]) => ({sha256, itemId}));
+}
+
+function readCursor(value) {
+  if (!value || value.length > 250 || !/^[\w-]+$/.test(value)) throw new ApiError(400, "Invalid PDF search cursor");
+  try {
+    const key = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    if (!Array.isArray(key) || key.length !== 3 || typeof key[1] !== "string" || !digestFormat.test(key[1]) ||
+        !Number.isSafeInteger(key[2]) || key[2] < 1) throw new Error();
+    uuid(key[0]);
+    return key;
+  } catch { throw new ApiError(400, "Invalid PDF search cursor"); }
+}
+
+function excerpt(text, terms) {
+  let match = 0;
+  for (const {word, index} of words(text)) {
+    if (terms.has(word)) { match = index; break; }
+  }
+  const start = Math.max(0, match - 65);
+  const end = Math.min(text.length, start + 210);
+  return (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+}
+
+async function orderSearchTerms(db, library, terms) {
+  const hashes = [...terms].sort((a, b) => b.length - a.length).map(termDigest);
+  if (hashes.length === 1) return hashes;
+  // Small index-only samples let common terms follow selective terms
+  // without counting the entire library or relying on engine statistics.
+  const probes = hashes.map((term, position) => {
+    const sample = db("metis_pdf_terms").where({library, term}).limit(4096).select(db.raw("1")).as("sample");
+    return db.from(sample).select({position: db.raw("?", [position])}).count("* as count");
+  });
+  const counts = await db.unionAll(probes, true);
+  if (counts.some(row => Number(row.count) === 0)) return [];
+  return counts.sort((a, b) => Number(a.count) - Number(b.count) || Number(a.position) - Number(b.position))
+    .map(row => hashes[Number(row.position)]);
+}
+
+export async function searchPdfs(db, library, query, {after, collection, tag} = {}) {
+  if (typeof query !== "string" || query.length > 300) throw new ApiError(400, "PDF search text can contain up to 300 characters");
+  const terms = new Set(Array.from(words(query), entry => entry.word));
+  if (terms.size > 12) throw new ApiError(400, "Use up to 12 different PDF search terms");
+  const cursor = after == null ? null : readCursor(after);
+  const collectionId = collection ? uuid(collection) : null;
+  const tagHash = tag?.trim() ? tagDigest(tag) : null;
+  if (!terms.size) return {hits: [], next: null};
+  const [first, ...rest] = await orderSearchTerms(db, library, terms);
+  if (!first) return {hits: [], next: null};
+  const pages = db("metis_pdf_terms as term").where({"term.library": library, "term.term": first})
+    .join("metis_pdf_links as link", join => join.on("link.library", "term.library").on("link.sha256", "term.sha256"));
+  for (const term of rest) {
+    // Keep additional words as primary-key probes against the candidate
+    // pages, including when one of those words occurs throughout the library.
+    const lookup = db("metis_pdf_terms as more").where({"more.library": library, "more.term": term})
+      .whereColumn("more.sha256", "term.sha256").whereColumn("more.page", "term.page").select(db.raw("1")).limit(1);
+    pages.whereRaw("1 = (?)", [lookup]);
+  }
+  if (collectionId) pages.whereIn("link.item", db("metis_collection_items").where({library, collection: collectionId}).select("item"));
+  if (tagHash) pages.whereIn("link.item", db("metis_item_tags").where({library, digest: tagHash}).select("item"));
+  if (cursor) pages.whereRaw("(link.item, link.sha256, term.page) > (?, ?, ?)", cursor);
+  const pageKeys = pages.orderBy(["link.item", "link.sha256", "term.page"]).limit(limit + 1)
+    .select("link.library", "link.item", "link.sha256", "term.page").as("matches");
+  // Read page text only after applying the filters, ordering and limit.
+  const rows = await db.from(pageKeys)
+    .join("metis_items as item", join => join.on("item.library", "matches.library").on("item.id", "matches.item"))
+    .join("metis_pdf_pages as page", join => join.on("page.library", "matches.library")
+      .on("page.sha256", "matches.sha256").on("page.page", "matches.page"))
+    .orderBy(["matches.item", "matches.sha256", "matches.page"])
+    .select("matches.item as itemId", "item.title", "matches.sha256", "matches.page", "page.text", "page.method");
+  const hits = rows.slice(0, limit).map(({text, ...row}) => ({...row, snippet: excerpt(text, terms)}));
+  const last = hits.at(-1);
+  const next = rows.length > limit ? Buffer.from(JSON.stringify([last.itemId, last.sha256, last.page])).toString("base64url") : null;
+  return {hits, next};
+}

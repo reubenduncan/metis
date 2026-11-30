@@ -12,6 +12,7 @@ import {verifyCollectionTree} from "./collections.mjs";
 import {tagRows} from "./tags.mjs";
 import {indexItem} from "./identifiers.mjs";
 import {lockWritableLibrary} from "./fence.mjs";
+import {indexExtractedPages, updatePdfLinks} from "./pdf-search.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
@@ -20,7 +21,7 @@ export const archiveTables = {
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result", "actor"]},
-  jobs: {key: "id", columns: ["id", "digest", "mode", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
+  jobs: {key: "id", columns: ["id", "digest", "mode", "index_sha", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
   members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms"]},
   notes: {key: "id", columns: ["id", "revision", "snapshot"]}
 };
@@ -44,11 +45,12 @@ export function resetJobLease(row) {
   if (row.state === "running") Object.assign(row, {state: "queued", lease: null, lease_until: 0});
 }
 
-export async function indexRestoredItem(tx, scope, row) {
+export async function indexRestoredItem(tx, scope, row, {replace = false} = {}) {
   const data = JSON.parse(row.payload);
   await indexItem(tx, scope, row.id, data);
   const tags = tagRows(scope, row.id, data.tags);
   if (tags.length) await tx("metis_item_tags").insert(tags);
+  await updatePdfLinks(tx, scope, row.id, data, replace ? undefined : {});
 }
 
 // The service publishes file content before committing references. Files are
@@ -108,7 +110,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 6, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 7, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -121,7 +123,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
   uuid(scope);
   if (moveId) uuid(moveId);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (![1, 2, 3, 4, 5, 6].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
+  if (![1, 2, 3, 4, 5, 6, 7].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
   const archivedCounts = {
@@ -167,6 +169,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
               if (name === "items") value.field_revisions = null;
             }
             if (manifest.version < 6 && name === "jobs") value.mode = JSON.parse(value.input).mode;
+            if (manifest.version < 7 && name === "jobs") value.index_sha = null;
             const {columns} = archiveTables[name];
             if (Object.keys(value).length !== columns.length || columns.some(k => !Object.hasOwn(value, k))) {
               throw new Error("Invalid record columns in archive");
@@ -175,6 +178,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
             if (name === "jobs") resetJobLease(value);
             await tx("metis_" + name).insert({...value, library: scope});
             if (name === "items") await indexRestoredItem(tx, scope, value);
+            if (name === "jobs") await indexExtractedPages(tx, scope, value);
           }
           counts[name]++;
         }

@@ -14,6 +14,7 @@ import {fileBlobs} from "./blobs.mjs";
 import {openHosted} from "./hosted.mjs";
 import {apiServer} from "./server.mjs";
 import {tokenDigest} from "./members.mjs";
+import {runResearch} from "./research.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
@@ -416,4 +417,38 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + parkedDigest)).arrayBuffer()), parkedBytes);
   assert.equal(await source.writable(), false);
+});
+
+test("PDF search survives both the snapshot and live tail of a shard move", requiresShards, async t => {
+  const {hosted, westFiles} = await hostedFixture(t);
+  const id = randomUUID(), itemId = randomUUID(), token = randomBytes(32).toString("hex");
+  await hosted.provision(id, "west", token);
+  const bytes = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const blobs = fileBlobs(westFiles, id);
+  await blobs.put(sha256, Readable.from(bytes));
+  const {library: source} = await hosted.resolveLibrary(id);
+  await source.put(itemId, randomUUID(), 0, {title: "Movable report", type: "report", attachments: [{sha256}]});
+  async function extract(page) {
+    const {id: job} = await source.jobs.submit(randomUUID(), {mode: "extract", sources: [
+      {itemId, sha256, pageRange: {from: page, to: page}}
+    ]});
+    const claim = await source.jobs.claim({localOnly: true});
+    assert.equal(claim.id, job);
+    const result = await runResearch(claim.input, blobs, null, new AbortController().signal);
+    assert.equal(await source.jobs.finish(claim, result), true);
+  }
+  await extract(1);
+  assert.equal((await source.searchPdfs("native research")).hits[0].page, 1);
+  assert.equal((await hosted.prepareMove(id, "east")).state, "copying");
+  await extract(2);
+  const match = await source.searchPdfs("archive 1974");
+  assert.equal(match.hits[0].method, "ocr");
+  await hosted.move(id, "east");
+  const {library: target} = await hosted.resolveLibrary(id);
+  assert.deepEqual(await target.searchPdfs("archive 1974"), match);
+  assert.equal((await target.searchPdfs("native research")).hits[0].page, 1);
+  assert.deepEqual(await target.changes("0"), await source.changes("0"));
+  await target.patch(itemId, randomUUID(), 1, {attachments: []});
+  assert.deepEqual(await target.searchPdfs("archive 1974"), {hits: [], next: null});
 });

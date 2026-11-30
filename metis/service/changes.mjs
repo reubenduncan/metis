@@ -10,6 +10,14 @@ export function parseCursor(value) {
   return BigInt(value);
 }
 
+export async function appendReceipt(tx, library, clock, requestId, digest, actor, change) {
+  const cursor = String(BigInt(clock.cursor) + 1n);
+  const result = {...change, cursor};
+  await tx("metis_libraries").where({id: library}).update({cursor});
+  await tx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
+  return result;
+}
+
 export function libraryChange(db, library, requestId, payload, actor, apply, {
   capture = false, journal = result => ["items", result.id]
 } = {}) {
@@ -24,11 +32,10 @@ export function libraryChange(db, library, requestId, payload, actor, apply, {
       return JSON.parse(prior.result);
     }
 
-    const cursor = String(BigInt(clock.cursor) + 1n);
-    const result = {...await apply(tx), cursor};
-    await tx("metis_libraries").where({id: library}).update({cursor});
-    await tx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
-    await recordMoveChanges(tx, library, clock, journal(result), ["changes", cursor]);
+    const records = [];
+    const change = await apply(tx, (...keys) => records.push(keys));
+    const result = await appendReceipt(tx, library, clock, requestId, digest, actor, change);
+    await recordMoveChanges(tx, library, clock, journal(result), ["changes", result.cursor], ...records);
     return result;
   });
 }

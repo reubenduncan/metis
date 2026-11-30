@@ -45,33 +45,48 @@ function button(label, handler) {
 }
 async function browse(append = false, quiet = false) {
   const version = ++pageRequest;
+  const pdf = el("searchMode").value === "pdf";
   const params = new URLSearchParams({q: el("search").value,
     collection: el("collectionFilter").value, tag: el("tagFilter").value.trim()});
   if (append && nextPage) params.set("after", nextPage);
-  const result = await json("/items?" + params);
+  const result = await json((pdf ? "/search?" : "/items?") + params);
   if (version !== pageRequest) return;
   const list = el("items");
   const focused = document.activeElement?.dataset.id;
   if (!append) list.replaceChildren();
-  for (const item of result.items) {
-    const row = button(item.title, async () => {
+  for (const item of pdf ? result.hits : result.items) {
+    const id = pdf ? item.itemId : item.id;
+    const key = pdf ? [id, item.sha256, item.page].join("/") : id;
+    const title = pdf ? item.title + " · page " + item.page : item.title;
+    const row = button(title, async () => {
       const ticket = ++selection;
       el("inspector").hidden = true;
       noteSession?.abort();
-      const pending = (await edits.list()).find(edit => edit.id === item.id);
-      const record = pending?.original ?? await json("/items/" + item.id);
-      if (ticket === selection) inspect(record, pending);
+      const pending = (await edits.list()).find(edit => edit.id === id);
+      const record = pending?.original ?? await json("/items/" + id);
+      if (ticket !== selection) return;
+      inspect(record, pending);
+      if (pdf) {
+        const file = objectList(record.data.attachments).find(file => file.sha256 === item.sha256);
+        if (file) await readPdf(record, file, item.page);
+      }
     });
-    row.firstChild.dataset.id = item.id;
-    if (item.id === selected?.id) row.firstChild.setAttribute("aria-current", "true");
+    row.firstChild.dataset.id = key;
+    if (id === selected?.id) row.firstChild.setAttribute("aria-current", "true");
+    if (pdf) {
+      const excerpt = document.createElement("p");
+      excerpt.className = "search-excerpt";
+      excerpt.textContent = (item.method === "ocr" ? "OCR · " : "") + item.snippet;
+      row.append(excerpt);
+    }
     list.append(row);
-    if (item.id === focused) row.firstChild.focus({preventScroll: true});
+    if (key === focused) row.firstChild.focus({preventScroll: true});
   }
   nextPage = result.next;
   el("more").hidden = !nextPage;
   const status = el("status");
-  if (!quiet || status.textContent === "No matching references.") {
-    status.textContent = list.children.length ? "" : "No matching references.";
+  if (!quiet || ["No matching references.", "No matching PDF text."].includes(status.textContent)) {
+    status.textContent = list.children.length ? "" : pdf ? "No matching PDF text." : "No matching references.";
   }
 }
 function objectList(value) {
@@ -254,7 +269,8 @@ function trackLibrary(active) {
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
     const annotations = changes.filter(change => change.kind === "annotation");
     if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
-    if (collectionChanged || changes.some(change => !change.kind)) schedule(collectionChanged);
+    const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
+    if (collectionChanged || indexChanged || changes.some(change => !change.kind)) schedule(collectionChanged);
   }});
 }
 
@@ -301,6 +317,15 @@ el("search").oninput = el("tagFilter").oninput = () => {
   clearTimeout(debounce);
   debounce = setTimeout(action(() => browse()), 140);
 };
+el("searchMode").onchange = action(async () => {
+  clearTimeout(debounce);
+  nextPage = null;
+  el("more").hidden = true;
+  const pdf = el("searchMode").value === "pdf";
+  el("searchLabel").textContent = pdf ? "Search PDF text" : "Search titles";
+  el("search").maxLength = pdf ? 300 : 500;
+  await browse();
+});
 el("more").onclick = action(() => browse(true));
 el("new").onclick = () => {
   ++selection;

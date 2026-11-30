@@ -269,6 +269,54 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Transfer'}
 paths:
+  /search:
+    get:
+      operationId: searchPdfText
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 300}, description: Up to 12 distinct words which must all occur on the same page.}
+        - {name: after, in: query, schema: {type: string}, description: Opaque cursor from the previous page of results.}
+        - {name: collection, in: query, schema: {type: string, format: uuid}, description: Filter by direct collection membership.}
+        - {name: tag, in: query, schema: {type: string, maxLength: 150}}
+      responses:
+        '200':
+          description: Page of up to 50 searchable PDF page matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hits, next]
+                properties:
+                  hits:
+                    type: array
+                    items:
+                      type: object
+                      required: [itemId, title, sha256, page, method, snippet]
+                      properties:
+                        itemId: {type: string, format: uuid}
+                        title: {type: string}
+                        sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+                        page: {type: integer, minimum: 1}
+                        method: {enum: [pdf-text, ocr]}
+                        snippet: {type: string}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /search/index:
+    post:
+      operationId: queueExistingPdfIndex
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}, description: Cursor from the previous batch.}
+      responses:
+        '202':
+          description: Queues PDF attachments from the next 25 references and deduplicates existing background jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs, next]
+                properties:
+                  jobs: {type: array, items: {type: string, format: uuid}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
   /items:
     get:
       operationId: listItems

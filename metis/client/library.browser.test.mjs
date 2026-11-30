@@ -301,6 +301,11 @@ test("read an uploaded PDF, highlight selected text and recover annotations afte
   const {annotations} = await db.annotations.list(id, {page: 1, attachment});
   assert.equal(annotations.length, 2);
   assert.ok(annotations.find(entry => entry.kind === "highlight").quote.length > 0);
+  await page.getByRole("button", {name: "Close reader"}).click();
+  await page.getByLabel("Search in").selectOption("pdf");
+  await page.getByLabel("Search PDF text").fill("research sources");
+  await page.getByRole("button", {name: "PDF reader reference · page 1", exact: true}).click();
+  await page.getByText("Review this paper", {exact: true}).waitFor();
   assert.deepEqual(errors, []);
 });
 

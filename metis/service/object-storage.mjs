@@ -119,7 +119,7 @@ export function objectStorage({bucket, prefix, ...options}) {
                 // preconditions on CopyObject. Check under the write fence.
                 try {
                   await verifyExisting(digest);
-                  return;
+                  return false;
                 } catch (error) {
                   if (!(error instanceof ApiError) || error.status !== 404) throw error;
                 }
@@ -129,6 +129,7 @@ export function objectStorage({bucket, prefix, ...options}) {
                     CopySourceIfMatch: staged.ETag, IfNoneMatch: "*", ChecksumAlgorithm: "SHA256"}));
                   const received = copied.CopyObjectResult?.ChecksumSHA256;
                   if (received && received !== checksum) throw new ApiError(503, "Attachment storage returned the wrong checksum");
+                  return true;
                 } catch (error) {
                   if (error instanceof ApiError) throw error;
                   if (![409, 412].includes(error.$metadata?.httpStatusCode)) {
@@ -139,6 +140,7 @@ export function objectStorage({bucket, prefix, ...options}) {
                     if (!(verification instanceof ApiError) || verification.status !== 404) throw verification;
                     throw new ApiError(503, "Attachment publication should be retried");
                   }
+                  return false;
                 }
               });
             } finally {

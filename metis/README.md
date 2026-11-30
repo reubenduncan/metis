@@ -215,6 +215,14 @@ Connect to `/v1/libraries/{library}/events` over WebSocket and send one JSON mes
 
 The browser uses receipts to refresh the reference list, collections and the open PDF annotation page. An open metadata draft retains its edits and still uses the ordinary conflict workflow. Capture credentials cannot subscribe. Expired and revoked members are disconnected. Use GET /events.schema.json for the frame schema and GET /openapi.yaml for the HTTP contract.
 
+## Search inside PDFs
+
+Choose **PDF text** from **Search in**. All query words must occur on the same page. Results show an excerpt and open the matching page of the original attachment. The collection and tag filters apply to the reference linking that page.
+
+New managed PDF attachments are queued for local indexing. The worker uses embedded text and OCR with the same page and byte limits as extraction jobs. Extracting a specific page range can add further pages to the index. Existing extraction results are indexed during upgrade. To queue older attachments, call POST /search/index with an editor credential and follow its `next` cursor through the library. The API returns job IDs for newly queued work.
+
+Agents can call GET /search with `q`, `collection`, `tag`, and `after`. Results include the item ID, attachment digest, page, and extraction method. A `pdf-index` change signals that the result set may have changed. Backups and shard moves rebuild search data from stored extraction results. Removing a PDF from a reference hides its matches for that reference.
+
 ## Live notes
 
 Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSON frame with type `auth` and the bearer credential in `token`. Apply received `snapshot` frames using Y.applyUpdate on their base64-decoded snapshot field. Send base64 Yjs updates in frames with type `update` and an `update` field. Keep unacknowledged updates locally and send one at a time. After reconnect, combine the authoritative snapshot with local edits. The server acknowledges after durable storage and distributes changes to connected clients across service instances.
@@ -237,3 +245,5 @@ A local run on Linux ARM64 with Cortex-X925 and Cortex-A725 cores and Node 24.14
 | PostgreSQL 17.12 | 32.67 ms | 30.21 ms | 29.35 ms | 197.63 ms |
 
 The search benchmark measures HTTP time through JSON parsing. Local editor feedback, concurrent search load and regional deployment remain separate measurements.
+
+Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP search for common terms, selective terms, and no matches across 100,000 indexed PDF pages. The fixture seeds text and postings directly and reports retrieval latency separately from OCR time.

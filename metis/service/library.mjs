@@ -1,4 +1,4 @@
-import {researchJobs} from "./jobs.mjs";
+import {queuePdfIndex, refreshPdfIndexOnUpload, researchJobs} from "./jobs.mjs";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
@@ -10,6 +10,7 @@ import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {identifiers, indexItem} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
+import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor, memberships} from "./members.mjs";
@@ -51,7 +52,7 @@ export function libraryStore(db, library, close = async () => {}) {
     if (!patch && data.id !== undefined && data.id !== id) throw new ApiError(400, "Item ID mismatch");
     const command = capture ? ["capture", data] : patch ? ["patch", id, baseRevision, data]
       : [id, baseRevision, JSON.stringify({...data, id})];
-    return libraryChange(db, library, requestId, command, actor, async trx => {
+    return libraryChange(db, library, requestId, command, actor, async (trx, recordChanged) => {
       if (capture) {
         // Prefer the DOI. A shared URL may host papers with distinct DOIs.
         const [key] = identifiers(data);
@@ -111,6 +112,13 @@ export function libraryStore(db, library, close = async () => {}) {
         if (existing) await trx("metis_item_tags").where({library, item: id}).delete();
         if (tags.length) await trx("metis_item_tags").insert(tags);
       }
+      if (!isDeepStrictEqual(previous.attachments, next.attachments)) {
+        await updatePdfLinks(trx, library, id, next, previous);
+        const before = managedPdfDigests(previous);
+        const newPdfs = [...managedPdfDigests(next)].filter(sha256 => !before.has(sha256));
+        const jobs = await queuePdfIndex(trx, library, newPdfs.map(sha256 => ({itemId: id, sha256, revision, title: next.title})));
+        for (const job of jobs) recordChanged("jobs", job);
+      }
       return result;
     }, {capture});
   }
@@ -118,6 +126,28 @@ export function libraryStore(db, library, close = async () => {}) {
     annotations: annotations(db, library),
     collections: collections(db, library),
     tags: after => listTags(db, library, after),
+    searchPdfs: (query, options) => searchPdfs(db, library, query, options),
+    async queuePdfBackfill(after, actor) {
+      if (after != null) uuid(after);
+      return db.transaction(async tx => {
+        const clock = await lockWritableLibrary(tx, library);
+        await assertEditor(tx, library, actor);
+        const query = tx("metis_items").where({library}).orderBy("id").limit(26);
+        if (after) query.where("id", ">", after);
+        const rows = await query.select("id", "revision", "payload");
+        const items = rows.slice(0, 25);
+        const sources = [];
+        for (const {id, revision, payload} of items) {
+          const data = JSON.parse(payload);
+          for (const sha256 of managedPdfDigests(data)) {
+            sources.push({itemId: id, sha256, revision, title: data.title});
+          }
+        }
+        const jobs = await queuePdfIndex(tx, library, sources);
+        if (jobs.length) await recordMoveChanges(tx, library, clock, ...jobs.map(job => ["jobs", job]));
+        return {jobs, next: rows.length > 25 ? items.at(-1).id : null};
+      });
+    },
     members: memberships(db, library),
     jobs: researchJobs(db, library),
     close,
@@ -128,7 +158,12 @@ export function libraryStore(db, library, close = async () => {}) {
         const clock = await lockWritableLibrary(tx, library);
         await assertEditor(tx, library, actor);
         const result = await publish();
-        if (digest) await recordMoveChanges(tx, library, clock, ["blobs", digest]);
+        if (digest) {
+          const job = result === true && await refreshPdfIndexOnUpload(tx, library, digest);
+          const records = [["blobs", digest]];
+          if (job) records.push(["jobs", job]);
+          await recordMoveChanges(tx, library, clock, ...records);
+        }
         return result;
       });
     },

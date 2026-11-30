@@ -2,9 +2,39 @@ import {randomUUID, createHash} from "node:crypto";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
 import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
+import {indexExtractedPages} from "./pdf-search.mjs";
+import {appendReceipt} from "./changes.mjs";
 
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse"]);
 const leaseMs = 60_000;
+const inputDigest = input => createHash("sha256").update(JSON.stringify(input)).digest("hex");
+
+export async function queuePdfIndex(tx, library, sources) {
+  const unique = [...new Map(sources.map(source => [source.sha256, source])).values()];
+  const jobs = [];
+  for (let offset = 0; offset < unique.length; offset += 250) {
+    const batch = unique.slice(offset, offset + 250);
+    const existing = new Set((await tx("metis_jobs").where({library})
+      .whereIn("index_sha", batch.map(source => source.sha256)).select("index_sha")).map(row => row.index_sha));
+    const rows = batch.filter(source => !existing.has(source.sha256)).map(source => {
+      const input = {mode: "extract", question: "", sources: [source]};
+      return {library, id: randomUUID(), digest: inputDigest(input), mode: "extract", index_sha: source.sha256,
+        state: "queued", created_ms: Date.now(), lease: null, lease_until: 0, attempts: 0, input: JSON.stringify(input)};
+    });
+    if (!rows.length) continue;
+    await tx("metis_jobs").insert(rows);
+    jobs.push(...rows.map(row => row.id));
+  }
+  return jobs;
+}
+
+export async function refreshPdfIndexOnUpload(tx, library, digest) {
+  const row = await tx("metis_jobs").where({library, index_sha: digest}).whereIn("state", ["failed", "running"]).first("id");
+  if (!row) return null;
+  await tx("metis_jobs").where({library, id: row.id}).update({state: "queued", lease: null, lease_until: 0, error: null});
+  return row.id;
+}
+
 function publicJob(row) {
   return {id: row.id, state: row.state, attempts: row.attempts,
     input: JSON.parse(row.input), result: row.output ? JSON.parse(row.output) : null, error: row.error};
@@ -16,7 +46,18 @@ export function researchJobs(db, library) {
     return db.transaction(async tx => {
       const clock = await lockWritableLibrary(tx, library);
       const updated = await tx("metis_jobs").where({library, id, lease, state: "running"}).update(changes);
-      if (updated) await recordMoveChanges(tx, library, clock, ["jobs", id]);
+      if (!updated) return false;
+      const records = [["jobs", id]];
+      if (changes.state === "succeeded" && changes.output) {
+        const row = await tx("metis_jobs").where({library, id}).first("id", "mode", "created_ms");
+        const indexed = await indexExtractedPages(tx, library, {...row, ...changes});
+        if (indexed.length) {
+          const change = {kind: "pdf-index", id, attachments: indexed};
+          const receipt = await appendReceipt(tx, library, clock, randomUUID(), inputDigest(change), undefined, change);
+          records.push(["changes", receipt.cursor]);
+        }
+      }
+      await recordMoveChanges(tx, library, clock, ...records);
       return Boolean(updated);
     });
   }
@@ -58,7 +99,7 @@ export function researchJobs(db, library) {
         return {itemId, sha256: source.sha256, pageRange: {from: pageRange.from, to: pageRange.to}};
       });
       const input = {mode: body.mode, question: body.question?.trim() ?? "", sources};
-      const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+      const digest = inputDigest(input);
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
         await assertEditor(tx, library, actor);
@@ -94,6 +135,7 @@ export function researchJobs(db, library) {
         if (localOnly) queue.where({mode: "extract"});
         const row = await queue
           .where(q => q.where("state", "queued").orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())))
+          .orderByRaw("CASE WHEN index_sha IS NULL THEN 0 ELSE 1 END")
           .orderBy("created_ms").orderBy("id").forUpdate().skipLocked().first();
         if (!row) return null;
         const lease = randomUUID();

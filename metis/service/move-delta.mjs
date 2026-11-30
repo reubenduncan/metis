@@ -2,6 +2,7 @@ import {archiveTables, copyBlob, indexRestoredItem, referencedBlobs, resetJobLea
 import {libraryBlobs} from "./blobs.mjs";
 import {ApiError} from "./errors.mjs";
 import {libraryRow} from "./fence.mjs";
+import {indexExtractedPages} from "./pdf-search.mjs";
 
 const batchSize = 48;
 
@@ -76,10 +77,11 @@ async function applyDelta(target, library, moveId, after, delta) {
           if (received > cursor && received !== ++cursor) throw new Error("Change cursor gap during move");
         }
         await tx(table).insert({...row, library}).onConflict(["library", key]).merge(columns.filter(column => column !== key));
+        if (name === "jobs") await indexExtractedPages(tx, library, row);
         if (name === "items") {
           await tx("metis_item_identifiers").where({library, item: row.id}).delete();
           await tx("metis_item_tags").where({library, item: row.id}).delete();
-          await indexRestoredItem(tx, library, row);
+          await indexRestoredItem(tx, library, row, {replace: true});
         }
       }
     }

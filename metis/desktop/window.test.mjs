@@ -68,6 +68,11 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByText(/Scanned evidence confirms the archive opened in 1974/).waitFor();
     await window.getByRole("button", {name: "Read PDF page 2", exact: true}).click();
     await window.waitForFunction(() => document.getElementById("readerPage").value === "2");
+    await window.getByRole("button", {name: "Close reader"}).click();
+    await window.getByLabel("Search in").selectOption("pdf");
+    await window.getByLabel("Search PDF text").fill("archive 1974");
+    await window.getByRole("button", {name: "Desktop persistence · page 2", exact: true}).click();
+    await window.waitForFunction(() => document.getElementById("readerPage").value === "2");
     assert.equal(externalRequests, 0);
   } finally {
     if (app) await app.close();

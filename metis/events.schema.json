@@ -28,12 +28,19 @@
     },
     "Receipt": {
       "type": "object",
-      "required": ["id", "revision", "cursor"],
+      "required": ["id", "cursor"],
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "pdf-index"}}},
+      "then": {"required": ["attachments"]},
+      "else": {"required": ["revision"]},
       "properties": {
         "id": {"type": "string", "format": "uuid"},
         "revision": {"type": "integer"},
         "cursor": {"$ref": "#/$defs/Cursor"},
-        "kind": {"enum": ["collection", "collection-membership", "annotation"]},
+        "kind": {"enum": ["collection", "collection-membership", "annotation", "pdf-index"]},
+        "attachments": {"type": "array", "items": {
+          "type": "object", "required": ["itemId", "sha256"],
+          "properties": {"itemId": {"type": "string", "format": "uuid"}, "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
+        }},
         "created": {"type": "boolean"},
         "deleted": {"type": "boolean"},
         "item": {"type": "string", "format": "uuid"},

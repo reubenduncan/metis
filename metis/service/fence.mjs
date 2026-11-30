@@ -14,7 +14,13 @@ export async function lockWritableLibrary(tx, id) {
 // advance in the transaction that made the affected records visible.
 export async function recordMoveChanges(tx, library, clock, ...records) {
   if (!clock.tracking_move) return;
-  const sequence = String(BigInt(clock.move_sequence) + 1n);
-  await tx("metis_move_journal").insert({library, sequence, records: JSON.stringify(records)});
-  await libraryRow(tx, library).update({move_sequence: sequence});
+  let sequence = BigInt(clock.move_sequence);
+  const entries = [];
+  for (let offset = 0; offset < records.length; offset += 250) {
+    entries.push({library, sequence: String(++sequence), records: JSON.stringify(records.slice(offset, offset + 250))});
+  }
+  if (entries.length) {
+    await tx("metis_move_journal").insert(entries);
+    await libraryRow(tx, library).update({move_sequence: String(sequence)});
+  }
 }
