@@ -237,6 +237,12 @@ export async function openReader({record, file, session, json, startPage = 1}) {
   dialog.addEventListener("close", close, {once: true, signal});
   dialog.addEventListener("cancel", event => { event.preventDefault(); requestClose(); }, {signal});
   document.addEventListener("selectionchange", selectionChanged, {signal});
+  window.addEventListener("metis-annotation-changes", event => {
+    if (viewport && !writing && !painting && !next && event.detail.some(change =>
+      change.item === record.id && change.attachment === file.sha256 && change.page === page)) {
+      void refresh().catch(error => announce(error.message));
+    }
+  }, {signal});
   text.addEventListener("pointerdown", clearSelection, {signal});
   el("previousPage").onclick = () => renderPage(page - 1);
   el("nextPage").onclick = () => renderPage(page + 1);

@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {once} from "node:events";
+import {WebSocket} from "ws";
+import {api} from "./server.mjs";
+import {openLibrary} from "./library.mjs";
+
+test("live library events resume from a cursor across replicas and disconnect revoked members", {timeout: 20000}, async t => {
+  const scope = randomUUID(), token = randomUUID();
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const writer = await openLibrary(process.env.DATABASE_URL, scope);
+  const subscriber = await db.members.issue({name: "Observer", role: "reader"});
+  const capture = await db.members.issue({name: "Browser", role: "capture"});
+  const connections = [];
+  const server = api(db, scope, token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    for (const socket of connections) socket.terminate();
+    await server.shutdown();
+    await db.close();
+    await writer.close();
+  });
+  const origin = "ws://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/events";
+  async function connect(credential, after) {
+    const socket = new WebSocket(origin);
+    connections.push(socket);
+    const frames = [];
+    let pending;
+    socket.on("message", raw => {
+      frames.push(JSON.parse(raw.toString()));
+      pending?.();
+      pending = null;
+    });
+    await once(socket, "open");
+    const close = once(socket, "close");
+    socket.send(JSON.stringify({type: "auth", token: credential, after}));
+    return {socket, close, async take() {
+      if (!frames.length) await new Promise(resolve => { pending = resolve; });
+      return frames.shift();
+    }};
+  }
+
+  const item = randomUUID();
+  const first = await writer.put(item, randomUUID(), 0, {type: "book", title: "Initial"});
+  const second = await writer.patch(item, randomUUID(), 1, {title: "Second edit"});
+  const old = await connect(subscriber.token, "0");
+  assert.deepEqual(await old.take(), {type: "ready", cursor: "0"});
+  assert.deepEqual(await old.take(), {type: "changes", cursor: "2", changes: [first, second]});
+  old.socket.terminate();
+  await old.close;
+  const third = await writer.patch(item, randomUUID(), 2, {title: "Written while absent"});
+  const resumed = await connect(subscriber.token, "2");
+  assert.deepEqual(await resumed.take(), {type: "ready", cursor: "2"});
+  assert.deepEqual(await resumed.take(), {type: "changes", cursor: "3", changes: [third]});
+  const current = await connect(token);
+  assert.deepEqual(await current.take(), {type: "ready", cursor: "3"});
+  const collection = await writer.collections.put(randomUUID(), randomUUID(), {baseRevision: 0, name: "Library"});
+  for (const stream of [current, resumed]) {
+    assert.deepEqual(await stream.take(), {type: "changes", cursor: "4", changes: [collection]});
+  }
+  const invalid = await connect(token, "50");
+  assert.equal((await invalid.close)[0], 1008);
+  const denied = await connect(capture.token, "0");
+  assert.equal((await denied.close)[0], 1008);
+  await writer.members.revoke(subscriber.id);
+  assert.equal((await resumed.close)[0], 1008);
+  const later = await writer.patch(item, randomUUID(), 3, {title: "Only active sessions"});
+  assert.deepEqual(await current.take(), {type: "changes", cursor: "5", changes: [later]});
+  current.socket.terminate();
+  await current.close;
+
+  const backlog = [];
+  for (let i = 0; i < 103; i++) {
+    backlog.push(await writer.patch(item, randomUUID(), 4 + i, {title: "Offline metadata " + i}));
+  }
+  const reconnect = await connect(token, "5");
+  assert.deepEqual(await reconnect.take(), {type: "ready", cursor: "5"});
+  assert.deepEqual(await reconnect.take(), {type: "changes", cursor: "105", changes: backlog.slice(0, 100)});
+  assert.deepEqual(await reconnect.take(), {type: "changes", cursor: "108", changes: backlog.slice(100)});
+});

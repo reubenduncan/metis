@@ -303,3 +303,30 @@ test("read an uploaded PDF, highlight selected text and recover annotations afte
   assert.ok(annotations.find(entry => entry.kind === "highlight").quote.length > 0);
   assert.deepEqual(errors, []);
 });
+
+test("committed remote edits update the library list without replacing an open draft", {timeout: 15000}, async t => {
+  const scope = randomUUID(), token = randomUUID(), item = randomUUID();
+  const database = await openLibrary(process.env.DATABASE_URL, scope);
+  await database.put(item, randomUUID(), 0, {title: "Original reference", type: "book"});
+  const server = api(database, scope, token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await server.shutdown(); await database.close(); });
+  const page = await browser.newPage();
+  const stream = page.waitForEvent("websocket", socket => socket.url().endsWith("/events"));
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(token);
+  await page.getByRole("button", {name: "Open library"}).click();
+  await stream;
+  await page.getByRole("button", {name: "Original reference", exact: true}).click();
+  const input = page.getByLabel("Title", {exact: true});
+  await input.fill("Local unsaved draft");
+  await database.patch(item, randomUUID(), 1, {title: "Edited by a collaborator"});
+  await page.getByRole("button", {name: "Edited by a collaborator", exact: true}).waitFor();
+  assert.equal(await input.inputValue(), "Local unsaved draft");
+  await page.getByRole("button", {name: "Save reference", exact: true}).click();
+  await page.getByText("These fields changed while you were editing.").waitFor();
+  assert.match(await page.locator("#conflictFields").innerText(), /Edited by a collaborator.*Local unsaved draft/);
+});

@@ -1,3 +1,4 @@
+import {watchLibrary} from "./events.mjs";
 import {collectionControls} from "./collections.mjs";
 import {editQueue} from "./edit-queue.mjs";
 import {sharedNote} from "./notes.mjs";
@@ -5,6 +6,7 @@ const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
 let selectedEdit, edits, syncTask, saving = false;
+let closeEvents, listRefresh;
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
 const editableFields = ["title", "type", "tags"];
 
@@ -41,7 +43,7 @@ function button(label, handler) {
   li.append(control);
   return li;
 }
-async function browse(append = false) {
+async function browse(append = false, quiet = false) {
   const version = ++pageRequest;
   const params = new URLSearchParams({q: el("search").value,
     collection: el("collectionFilter").value, tag: el("tagFilter").value.trim()});
@@ -49,6 +51,7 @@ async function browse(append = false) {
   const result = await json("/items?" + params);
   if (version !== pageRequest) return;
   const list = el("items");
+  const focused = document.activeElement?.dataset.id;
   if (!append) list.replaceChildren();
   for (const item of result.items) {
     const row = button(item.title, async () => {
@@ -60,11 +63,16 @@ async function browse(append = false) {
       if (ticket === selection) inspect(record, pending);
     });
     row.firstChild.dataset.id = item.id;
+    if (item.id === selected?.id) row.firstChild.setAttribute("aria-current", "true");
     list.append(row);
+    if (item.id === focused) row.firstChild.focus({preventScroll: true});
   }
   nextPage = result.next;
   el("more").hidden = !nextPage;
-  el("status").textContent = list.children.length ? "" : "No matching references.";
+  const status = el("status");
+  if (!quiet || status.textContent === "No matching references.") {
+    status.textContent = list.children.length ? "" : "No matching references.";
+  }
 }
 function objectList(value) {
   return Array.isArray(value) ? value.filter(entry => entry && typeof entry === "object") : [];
@@ -219,9 +227,41 @@ function inspect(record, pending = null) {
   el("title").focus();
 }
 
+function trackLibrary(active) {
+  let refreshCollections = false;
+  const schedule = collections => {
+    refreshCollections ||= collections;
+    clearTimeout(listRefresh);
+    listRefresh = setTimeout(async () => {
+      if (session !== active) return;
+      const reloadCollections = refreshCollections;
+      refreshCollections = false;
+      try {
+        if (reloadCollections) {
+          await organization.load();
+          await organization.memberships(selected);
+        }
+        // Keep pages a reader has already expanded. The next explicit search
+        // or page request will obtain the updated results.
+        if (el("items").children.length <= 50) await browse(false, true);
+      } catch {
+        // The change socket can reconnect and the library remains usable.
+      }
+    }, 100);
+  };
+  return watchLibrary({...active, ready: () => schedule(true), receive(changes) {
+    if (session !== active) return;
+    const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
+    const annotations = changes.filter(change => change.kind === "annotation");
+    if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
+    if (collectionChanged || changes.some(change => !change.kind)) schedule(collectionChanged);
+  }});
+}
+
 el("connect").onsubmit = async event => {
   event.preventDefault();
   const active = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim().toLowerCase()), token: el("token").value};
+  closeEvents?.();
   session = active;
   edits = null;
   el("queuedEdits").hidden = true;
@@ -242,6 +282,7 @@ el("connect").onsubmit = async event => {
     el("workspace").hidden = false;
     el("disconnect").hidden = Boolean(window.metisDesktop);
     el("search").focus();
+    closeEvents = trackLibrary(active);
     await replayEdits();
   } catch (error) {
     if (session !== active) return;

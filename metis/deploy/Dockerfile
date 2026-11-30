@@ -11,7 +11,7 @@ COPY --from=build /opt/metis/metis/node_modules ./node_modules
 COPY --from=build /opt/metis/metis/client ./client
 COPY metis/service ./service
 COPY metis/citations ./citations
-COPY metis/package.json metis/openapi.yaml ./
+COPY metis/package.json metis/openapi.yaml metis/events.schema.json ./
 COPY styles /opt/metis/styles
 COPY chrome/content/zotero/locale/csl /opt/metis/chrome/content/zotero/locale/csl
 COPY COPYING /opt/metis/COPYING

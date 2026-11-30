@@ -4,7 +4,7 @@ import {database} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {randomUUID} from "node:crypto";
 import {annotations} from "./annotations.mjs";
-import {libraryChange} from "./changes.mjs";
+import {libraryChange, parseCursor} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
@@ -24,7 +24,11 @@ export async function openLibrary(connection, libraryId) {
     await db.destroy();
     throw error;
   }
-  const library = libraryId;
+  return libraryStore(db, libraryId, () => db.destroy());
+}
+
+export function libraryStore(db, library, close = async () => {}) {
+  uuid(library);
   async function readNotes(ids) {
     const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid))
       .select("id", "revision", "snapshot");
@@ -115,7 +119,7 @@ export async function openLibrary(connection, libraryId) {
     tags: after => listTags(db, library, after),
     members: memberships(db, library),
     jobs: researchJobs(db, library),
-    close: () => db.destroy(),
+    close,
     ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),
     async publishBlob(actor, publish) {
       if (!actor || actor.role === "owner") return publish();
@@ -173,10 +177,12 @@ export async function openLibrary(connection, libraryId) {
       if (!row) throw new ApiError(404, "Item not found");
       return {id, revision: row.revision, data: JSON.parse(row.payload)};
     },
+    async changeCursor() {
+      const row = await db("metis_libraries").where({id: library}).first("cursor");
+      return String(row.cursor);
+    },
     async changes(after, audit = false) {
-      if (!/^\d{1,19}$/.test(after) || BigInt(after) > 9223372036854775807n) {
-        throw new ApiError(400, "Invalid change cursor");
-      }
+      parseCursor(after);
       const rows = await db("metis_changes").where({library}).where("cursor", ">", after)
         .orderBy("cursor").limit(100).select("result", "actor");
       return rows.map(row => {

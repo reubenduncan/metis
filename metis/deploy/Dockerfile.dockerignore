@@ -2,6 +2,7 @@
 !metis/
 !metis/package*.json
 !metis/openapi.yaml
+!metis/events.schema.json
 !metis/client/
 !metis/client/**
 !metis/service/

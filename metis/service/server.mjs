@@ -1,17 +1,17 @@
 import {crossrefCatalog} from "./discovery.mjs";
-import {owner} from "./members.mjs";
+import {libraryContext} from "./context.mjs";
+import {tokenDigest} from "./members.mjs";
 import {startWorker} from "./worker.mjs";
 import {researchProvider} from "./research.mjs";
-import {fileBlobs} from "./blobs.mjs";
 import {staticAsset} from "./assets.mjs";
 import {sendBlob} from "./blob-response.mjs";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {assembleDocument, splitDocument} from "../citations/document.mjs";
 import {catalog, render} from "../citations/render.mjs";
+import {serveEvents} from "./events.mjs";
 import {serveNotes} from "./notes.mjs";
 import http from "node:http";
-import {createHash, timingSafeEqual} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import {ApiError, openLibrary} from "./library.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
@@ -38,38 +38,41 @@ async function readBody(req) {
 
 export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog()) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
-  const blobs = fileBlobs(blobRoot, libraryId);
-  const worker = provider && process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, blobs, provider) : null;
-  const hash = value => createHash("sha256").update(value).digest();
-  const expected = hash(token);
-  async function authenticate(value) {
-    if (!value) return null;
-    if (timingSafeEqual(expected, hash(value))) return owner;
-    return library.members.authenticate(value);
-  }
+  const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
+  const worker = provider && process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, context.blobs, provider) : null;
+  return apiServer(scope => scope === libraryId ? context : null, {
+    ready: () => library.ready(), provider, discover, worker
+  });
+}
+
+export function apiServer(resolveLibrary, {ready, provider = researchProvider(), discover = crossrefCatalog(), worker = null}) {
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
     try {
       if (req.method === "GET" && req.url === "/ready") {
-        const ready = await library.ready().catch(() => false);
-        res.statusCode = ready ? 200 : 503;
-        res.end(JSON.stringify({ready}));
+        const available = await ready().catch(() => false);
+        res.statusCode = available ? 200 : 503;
+        res.end(JSON.stringify({ready: available}));
         return;
       }
       if (req.method === "GET" && await staticAsset(req.url, res)) return;
       const credential = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
-      const actor = await authenticate(credential);
-      if (!actor) throw new ApiError(401, "Unauthorized");
+      if (!credential) throw new ApiError(401, "Unauthorized");
       const url = new URL(req.url, "http://localhost");
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
+      const context = version === "v1" && libraries === "libraries" ? await resolveLibrary(scope) : null;
+      const actor = await context?.authenticate(credential);
+      if (!actor) throw new ApiError(401, "Unauthorized");
+      const {library, blobs} = context;
       const membership = resource === "collections" && id && rest.length === 2 && rest[0] === "items" && rest[1];
       const itemCollections = resource === "items" && id && rest.length === 1 && rest[0] === "collections";
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
-      if (version !== "v1" || libraries !== "libraries" || scope !== libraryId ||
-          (rest.length && !membership && !itemCollections && !itemAnnotations && !retryJob)) throw new ApiError(404, "Unknown route");
+      if (rest.length && !membership && !itemCollections && !itemAnnotations && !retryJob) {
+        throw new ApiError(404, "Unknown route");
+      }
       const method = req.method;
       if (actor.role === "capture" && (id || !((method === "GET" && resource === "session") ||
           (method === "POST" && resource === "capture")))) {
@@ -191,11 +194,13 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
       res.end(JSON.stringify({error: message, details}));
     }
   });
-  const disconnectNotes = serveNotes(server, library, libraryId, authenticate);
+  const disconnectNotes = serveNotes(server, resolveLibrary);
+  const disconnectEvents = serveEvents(server, resolveLibrary);
   server.on("close", () => { void worker?.close(); });
   server.shutdown = async () => {
     await worker?.close();
     disconnectNotes();
+    disconnectEvents();
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   };
   return server;
@@ -203,8 +208,17 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const {DATABASE_URL, METIS_LIBRARY_ID, METIS_TOKEN} = process.env;
-  const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
-  const server = api(library, METIS_LIBRARY_ID, METIS_TOKEN);
+  let server, close;
+  if (process.env.METIS_TOPOLOGY_FILE) {
+    const {openHosted} = await import("./hosted.mjs");
+    const hosted = await openHosted(process.env.METIS_TOPOLOGY_FILE);
+    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready});
+    close = hosted.close;
+  } else {
+    const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
+    server = api(library, METIS_LIBRARY_ID, METIS_TOKEN);
+    close = () => library.close();
+  }
   server.listen(Number(process.env.PORT ?? 8091), process.env.METIS_BIND ?? "127.0.0.1");
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.shutdown().finally(() => library.close()));
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.shutdown().finally(close));
 }

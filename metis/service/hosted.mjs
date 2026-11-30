@@ -1,0 +1,124 @@
+import {readFile} from "node:fs/promises";
+import {isAbsolute} from "node:path";
+import {pathToFileURL} from "node:url";
+import {database} from "./database.mjs";
+import {ApiError, uuid} from "./errors.mjs";
+import {libraryStore} from "./library.mjs";
+import {libraryContext} from "./context.mjs";
+import {tokenDigest} from "./members.mjs";
+
+const placements = "metis_library_placements";
+const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const locationId = /^[a-z][a-z0-9-]{0,79}$/;
+const tokenFormat = /^[0-9a-f]{64}$/;
+
+function environment(env, key) {
+  if (typeof key !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(key) || !Object.hasOwn(env, key) || !env[key]) {
+    throw new Error("Configure the database environment variable named by the topology");
+  }
+  return env[key];
+}
+
+function validate({directoryEnv, shards}, env) {
+  if (!Array.isArray(shards) || !shards.length) throw new Error("Configure at least one shard");
+  const seen = new Set();
+  const validated = shards.map(definition => {
+    const {id, region, databaseEnv, blobRoot, maxConnections = 10} = definition;
+    if (typeof id !== "string" || !locationId.test(id) || typeof region !== "string" || !locationId.test(region) ||
+        seen.has(id) || typeof blobRoot !== "string" || !isAbsolute(blobRoot) ||
+        !Number.isInteger(maxConnections) || maxConnections < 1 || maxConnections > 200) {
+      throw new Error("Invalid shard name, region, storage root or pool size");
+    }
+    seen.add(id);
+    return {id, region, url: environment(env, databaseEnv), blobRoot, maxConnections};
+  });
+  return {directory: environment(env, directoryEnv), shards: validated};
+}
+
+export async function openHosted(topologyFile, env = process.env) {
+  const {directory, shards: config} = validate(JSON.parse(await readFile(topologyFile, "utf8")), env);
+  const control = database(directory, {directory: "./directory-migrations/", tableName: "metis_placement_migrations"});
+  const shards = new Map();
+  let closing;
+  function close() {
+    closing ??= Promise.all([control.destroy(), ...[...shards.values()].map(shard => shard.db.destroy())]);
+    return closing;
+  }
+  try {
+    for (const shard of config) {
+      const db = database(shard.url, {maxConnections: shard.maxConnections});
+      shards.set(shard.id, {...shard, db});
+    }
+  } catch (error) {
+    await close();
+    throw error;
+  }
+
+  async function resolveLibrary(id) {
+    if (typeof id !== "string" || !validId.test(id)) return null;
+    const placement = await control(placements).where({id, state: "active"}).first("shard", "owner_digest");
+    if (!placement) return null;
+    const shard = shards.get(placement.shard);
+    if (!shard) throw new ApiError(503, "Library placement is unavailable");
+    return libraryContext(libraryStore(shard.db, id), id, placement.owner_digest, shard.blobRoot);
+  }
+
+  async function migrate() {
+    await control.migrate.latest();
+    // Allow more than one shard on the same DB for small installations. Apply
+    // migrations in sequence so such shards never contend for the SQL lock.
+    const migrated = new Set();
+    for (const shard of shards.values()) {
+      if (migrated.has(shard.url)) continue;
+      await shard.db.migrate.latest();
+      migrated.add(shard.url);
+    }
+  }
+
+  async function provision(id, target, token) {
+    uuid(id);
+    if (typeof token !== "string" || !tokenFormat.test(token)) throw new Error("Set a separate 64-character hexadecimal owner token for the library");
+    const shard = shards.get(target);
+    if (!shard) throw new Error("Unknown destination shard");
+    const owner_digest = tokenDigest(token);
+    const entry = await control.transaction(async tx => {
+      await tx(placements).insert({id, shard: target, owner_digest, state: "provisioning"})
+        .onConflict().ignore();
+      const found = await tx(placements).where({id}).forUpdate().first();
+      if (!found || found.shard !== target || found.owner_digest !== owner_digest) {
+        throw new Error("Library ID or owner credential is already bound to a different placement");
+      }
+      return found;
+    });
+    if (entry.state === "provisioning") {
+      // A failed shard write leaves an invisible reservation. Repeating the
+      // same command can finish it without creating or changing another tenant.
+      await shard.db("metis_libraries").insert({id}).onConflict("id").ignore();
+      await control(placements).where({id, shard: target, owner_digest, state: "provisioning"}).update({state: "active"});
+    }
+    return {id, shard: target, region: shard.region};
+  }
+
+  return {resolveLibrary, close, migrate, provision, ready: async () => {
+    await control(placements).first("id");
+    return true;
+  }};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const topology = process.env.METIS_TOPOLOGY_FILE;
+  const [command, id, shard] = process.argv.slice(2);
+  if (!topology || !["migrate", "provision"].includes(command)) {
+    throw new Error("Set METIS_TOPOLOGY_FILE and run hosted.mjs migrate or hosted.mjs provision LIBRARY SHARD");
+  }
+  const hosted = await openHosted(topology);
+  try {
+    if (command === "migrate") await hosted.migrate();
+    else console.log(JSON.stringify(await hosted.provision(id, shard, process.env.METIS_TOKEN)));
+  } catch (error) {
+    // DB exceptions can include SQL and parameters. Keep credentials and
+    // digests out of the command output.
+    console.error(error.code ? "Database operation failed (" + error.code + ")" : error.message);
+    process.exitCode = 1;
+  } finally { await hosted.close(); }
+}

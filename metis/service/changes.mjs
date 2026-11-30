@@ -2,6 +2,13 @@ import {createHash} from "node:crypto";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
 
+export function parseCursor(value) {
+  if (typeof value !== "string" || !/^\d{1,19}$/.test(value) || BigInt(value) > 9223372036854775807n) {
+    throw new ApiError(400, "Invalid change cursor");
+  }
+  return BigInt(value);
+}
+
 export function libraryChange(db, library, requestId, payload, actor, apply, {capture = false} = {}) {
   uuid(requestId);
   const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex");

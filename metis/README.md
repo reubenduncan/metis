@@ -51,6 +51,30 @@ docker compose -f metis/deploy/compose.yaml up -d --build --wait
 
 Open http://127.0.0.1:8091 and sign in using the library ID and token in the private `metis/deploy/.env` file. Compose runs PostgreSQL and the application in separate containers with persistent database and file volumes. Set METIS_PORT to choose another loopback port. For an internal network, put an HTTPS reverse proxy with WebSocket upgrade support in front of the API. The installation token grants owner access. Issue separate credentials to collaborators and agents from **Team access**.
 
+## Shared gateway for multiple libraries
+
+Hosted mode routes library requests and live connections through a SQL placement directory. Each placement binds a library UUID to a shard. Use `METIS_TOPOLOGY_FILE` to configure the directory connection, each shard’s database and file storage root, region label, and SQL pool size. Database connections come from environment variables named in the topology. The gateway shares one pool per configured shard. Use the same topology and shared file mounts for each gateway replica serving it.
+
+From the repository root, use the sample Compose topology to run two PostgreSQL shards locally. The directory, the two databases, and the managed files have separate persistent volumes.
+
+```sh
+git submodule update --init styles chrome/content/zotero/locale/csl
+node metis/deploy/hosted-init.mjs
+set -a
+. ./metis/deploy/.env.hosted
+set +a
+hosted() { docker compose --env-file metis/deploy/.env.hosted -f metis/deploy/hosted.compose.yaml "$@"; }
+hosted build api
+hosted run --rm api node service/hosted.mjs migrate
+METIS_TOKEN="$METIS_WEST_OWNER_TOKEN" hosted run --rm -e METIS_TOKEN api node service/hosted.mjs provision "$METIS_WEST_LIBRARY" west
+METIS_TOKEN="$METIS_EAST_OWNER_TOKEN" hosted run --rm -e METIS_TOKEN api node service/hosted.mjs provision "$METIS_EAST_LIBRARY" east
+hosted up -d --wait
+```
+
+Open http://127.0.0.1:8092 and sign in with either library ID and its matching owner token. Protect the generated settings and directory backups. The placement directory stores a digest for each owner credential. Provisioning reserves a library before creating its shard entry and publishes it once complete. Repeat the same provision command to finish an interrupted reservation. The command rejects using the same owner token for two placements. Hosted gateway readiness checks the directory. A failed shard can affect its own library requests while other shards remain routable. Run migrations before deploying a new application version.
+
+The sample uses a local Docker network. Geographic placement, live shard moves and region failover still require separate implementation and validation. A hosted research worker can use the existing per-library worker entry point with that library’s shard database and blob root.
+
 ## Back up or migrate a library
 
 Using the service environment, run `node service/backup.mjs backup /path/to/new-archive` from the package directory. Keep the entire archive together. It contains private library data including note text and files. Copy it off the service host along with a separately protected copy of the installation settings. For the Compose installation, create the archive under /data, then copy it to the host:
@@ -137,6 +161,12 @@ Revocation and item or note commits serialize at the library. Live note sessions
 When a reference is open, **Save reference** stores its title, type and tag changes in IndexedDB before attempting to sync. The **Pending reference edits** list shows queued or blocked drafts. The app retries after reconnecting or signing in with the same credential from the same browser profile. Each retry uses the original idempotency key, including when a server committed an edit and the response was lost. Independent changes merge on replay. Review conflicts by opening the draft and choosing whether to submit your values against the displayed revision or discard the draft and load the current reference.
 
 A rejected draft stays on the device. To recover it after access is revoked, enter the original library ID and credential and download the draft from the sign-in screen. The browser stores the edit and a credential digest for lookup. It keeps the bearer token in memory. Opening the web library after a restart requires reaching the server. Offline editing of an already open reference, and restoring its queued changes after a restart, are covered by the browser tests.
+
+## Live library changes
+
+Connect to `/v1/libraries/{library}/events` over WebSocket and send one JSON message with type `auth`, a member or owner token, and optional `after`. Streams without `after` start at the current head. A `ready` frame gives the starting cursor. Subsequent `changes` frames carry ordered receipts and the last cursor. Persist the last successfully applied cursor and send it as `after` when reconnecting. Cursors are decimal strings. The HTTP change feed remains available for one-off reads.
+
+The browser uses receipts to refresh the reference list, collections and the open PDF annotation page. An open metadata draft retains its edits and still uses the ordinary conflict workflow. Capture credentials cannot subscribe. Expired and revoked members are disconnected. Use GET /events.schema.json for the frame schema and GET /openapi.yaml for the HTTP contract.
 
 ## Live notes
 

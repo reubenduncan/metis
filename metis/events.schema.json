@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Metis library change stream v1",
+  "description": "Frames for /v1/libraries/{library}/events. A client sends auth once, then receives ready and changes frames.",
+  "oneOf": [
+    {"$ref": "#/$defs/Auth"},
+    {"$ref": "#/$defs/Ready"},
+    {"$ref": "#/$defs/Changes"}
+  ],
+  "$defs": {
+    "Cursor": {"type": "string", "pattern": "^[0-9]{1,19}$", "description": "Unsigned decimal cursor bounded by the signed SQL BIGINT range."},
+    "Auth": {
+      "type": "object",
+      "required": ["type", "token"],
+      "properties": {
+        "type": {"const": "auth"},
+        "token": {"type": "string", "minLength": 32, "maxLength": 4096},
+        "after": {"$ref": "#/$defs/Cursor"}
+      }
+    },
+    "Ready": {
+      "type": "object",
+      "required": ["type", "cursor"],
+      "properties": {
+        "type": {"const": "ready"},
+        "cursor": {"$ref": "#/$defs/Cursor"}
+      }
+    },
+    "Receipt": {
+      "type": "object",
+      "required": ["id", "revision", "cursor"],
+      "properties": {
+        "id": {"type": "string", "format": "uuid"},
+        "revision": {"type": "integer"},
+        "cursor": {"$ref": "#/$defs/Cursor"},
+        "kind": {"enum": ["collection", "collection-membership", "annotation"]},
+        "created": {"type": "boolean"},
+        "deleted": {"type": "boolean"},
+        "item": {"type": "string", "format": "uuid"},
+        "name": {"type": "string"},
+        "parent": {"type": ["string", "null"], "format": "uuid"},
+        "present": {"type": "boolean"},
+        "attachment": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "page": {"type": "integer"}
+      }
+    },
+    "Changes": {
+      "type": "object",
+      "required": ["type", "cursor", "changes"],
+      "properties": {
+        "type": {"const": "changes"},
+        "cursor": {"$ref": "#/$defs/Cursor"},
+        "changes": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"$ref": "#/$defs/Receipt"}}
+      }
+    }
+  }
+}

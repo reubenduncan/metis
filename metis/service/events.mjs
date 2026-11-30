@@ -1,0 +1,117 @@
+import {WebSocket, WebSocketServer} from "ws";
+import {ApiError, uuid} from "./errors.mjs";
+import {parseCursor} from "./changes.mjs";
+
+export function serveEvents(server, resolveLibrary) {
+  const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
+  const groups = new Map();
+
+  function send(socket, message) {
+    if (socket.readyState !== WebSocket.OPEN) return false;
+    if (socket.bufferedAmount > 1_000_000) {
+      socket.close(1013, "Reconnect from the last cursor");
+      return false;
+    }
+    socket.send(JSON.stringify(message));
+    return true;
+  }
+
+  async function pump(group) {
+    if (group.running || !group.clients.size) return;
+    group.running = true;
+    try {
+      const clients = [...group.clients];
+      const nonOwners = clients.filter(socket => socket.actor.role !== "owner");
+      const active = await group.library.members.active([...new Set(nonOwners.map(socket => socket.actor.id))]);
+      const ranges = new Map();
+      for (const socket of clients) {
+        if (socket.readyState !== WebSocket.OPEN) continue;
+        if (socket.actor.role !== "owner" && !active.has(socket.actor.id)) {
+          socket.close(1008, "Library access has ended");
+          continue;
+        }
+        const key = socket.cursor;
+        if (!ranges.has(key)) ranges.set(key, []);
+        ranges.get(key).push(socket);
+      }
+      // Round robin for distinct cursors keeps a deep replay from holding up
+      // current subscribers. Clients with the same cursor share a SQL query.
+      const cursors = [...ranges.keys()];
+      const count = Math.min(8, cursors.length);
+      const start = group.offset % (cursors.length || 1);
+      group.offset = start + count;
+      for (let i = 0; i < count; i++) {
+        const after = cursors[(start + i) % cursors.length];
+        const events = await group.library.changes(after);
+        if (!events.length) continue;
+        const cursor = events.at(-1).cursor;
+        for (const socket of ranges.get(after)) {
+          if (send(socket, {type: "changes", cursor, changes: events})) socket.cursor = cursor;
+        }
+      }
+    } catch {
+      for (const socket of group.clients) socket.close(1011, "Change feed is unavailable");
+    } finally { group.running = false; }
+  }
+
+  server.on("upgrade", (req, stream, head) => {
+    const path = req.url?.split("/");
+    if (path?.length !== 5 || path[1] !== "v1" || path[2] !== "libraries" || path[4] !== "events") return;
+    const libraryId = path[3];
+    try { uuid(libraryId); } catch { return stream.destroy(); }
+
+    sockets.handleUpgrade(req, stream, head, socket => {
+      let group, authenticating = false;
+      socket.alive = true;
+      const timeout = setTimeout(() => socket.close(1008, "Authentication required"), 5000);
+      socket.on("error", () => socket.terminate());
+      socket.on("pong", () => { socket.alive = true; });
+      socket.on("close", () => {
+        clearTimeout(timeout);
+        group?.clients.delete(socket);
+        if (group && !group.clients.size) groups.delete(libraryId);
+      });
+      socket.on("message", async raw => {
+        try {
+          const message = JSON.parse(raw.toString());
+          if (authenticating || message.type !== "auth" || typeof message.token !== "string" ||
+              message.token.length < 32 || message.token.length > 4096) throw new ApiError(400, "Expected authentication");
+          authenticating = true;
+          const context = await resolveLibrary(libraryId);
+          const actor = await context?.authenticate(message.token);
+          if (!actor || actor.role === "capture") throw new ApiError(401, "Unauthorized");
+          const head = await context.library.changeCursor();
+          const after = message.after ?? head;
+          if (parseCursor(after) > parseCursor(head)) throw new ApiError(400, "Change cursor is ahead of this library");
+          if (!send(socket, {type: "ready", cursor: after})) return;
+
+          clearTimeout(timeout);
+          socket.actor = actor;
+          socket.cursor = String(parseCursor(after));
+          group = groups.get(libraryId) ?? {library: context.library, clients: new Set(), offset: 0, running: false};
+          groups.set(libraryId, group);
+          group.clients.add(socket);
+          void pump(group);
+        } catch (error) {
+          socket.close(error instanceof ApiError || error instanceof SyntaxError ? 1008 : 1011,
+            error instanceof ApiError ? error.message : "Unable to start change feed");
+        }
+      });
+    });
+  });
+
+  const ticker = setInterval(() => {
+    for (const group of groups.values()) void pump(group);
+  }, 250);
+  const heartbeat = setInterval(() => {
+    for (const socket of sockets.clients) {
+      if (!socket.alive) { socket.terminate(); continue; }
+      socket.alive = false;
+      if (socket.readyState === WebSocket.OPEN) socket.ping();
+    }
+  }, 30_000);
+  ticker.unref();
+  heartbeat.unref();
+  server.on("close", () => { clearInterval(ticker); clearInterval(heartbeat); sockets.close(); });
+  return () => { for (const socket of sockets.clients) socket.terminate(); };
+}

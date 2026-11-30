@@ -3,7 +3,7 @@ const el = id => document.getElementById(id);
 export function collectionControls({json, browse, session, reference}) {
   let entries = new Map();
   let names = new Map();
-  let request = 0, draft, writing = false;
+  let request = 0, draft, writing = false, membershipRef, membershipSignature;
 
   function options(select, placeholder, omitted = new Set()) {
     const previous = select.value;
@@ -55,12 +55,20 @@ export function collectionControls({json, browse, session, reference}) {
   async function memberships(record) {
     const current = ++request;
     const list = el("collectionMemberships");
-    list.replaceChildren();
-    el("itemCollections").hidden = true;
+    if (membershipRef !== record?.id || !record?.revision || !entries.size) {
+      membershipRef = record?.id;
+      membershipSignature = undefined;
+      list.replaceChildren();
+      el("itemCollections").hidden = true;
+    }
     if (!record?.revision || !entries.size) return;
     const {collections} = await json("/items/" + record.id + "/collections");
     if (current !== request || reference()?.id !== record.id) return;
     const writable = session().actor.role !== "reader";
+    const signature = JSON.stringify([writable, collections, [...names]]);
+    if (signature === membershipSignature) return;
+    membershipSignature = signature;
+    list.replaceChildren();
     for (const id of collections) {
       const row = document.createElement("li");
       const label = names.get(id) ?? "Collection " + id;

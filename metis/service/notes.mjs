@@ -3,15 +3,15 @@ import {uuid} from "./errors.mjs";
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
-export function serveNotes(server, library, libraryId, authenticate) {
+export function serveNotes(server, resolveLibrary) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
-  const rooms = new Map();
+  const groups = new Map();
   function send(socket, message) {
     if (socket.readyState !== WebSocket.OPEN) return;
     if (socket.bufferedAmount > 6_000_000) return socket.close(1013, "Reconnect to resync");
     socket.send(JSON.stringify(message));
   }
-  async function refresh(roomsToRefresh) {
+  async function refresh(library, roomsToRefresh) {
     const batch = roomsToRefresh.filter(room => !room.loading && room.sockets.size);
     if (!batch.length) return;
     const clients = [...new Set(batch.flatMap(room => [...room.sockets]))];
@@ -46,46 +46,53 @@ export function serveNotes(server, library, libraryId, authenticate) {
   }
   server.on("upgrade", (req, stream, head) => {
     const path = req.url?.split("/");
+    if (path?.length === 5 && path[1] === "v1" && path[2] === "libraries" && path[4] === "events") return;
     if (path?.length !== 6 || path[1] !== "v1" || path[2] !== "libraries" ||
-        path[3] !== libraryId || path[4] !== "notes") return stream.destroy();
-    try { uuid(path[5]); } catch { return stream.destroy(); }
+        path[4] !== "notes") return stream.destroy();
+    try { uuid(path[3]); uuid(path[5]); } catch { return stream.destroy(); }
+    const [, , , libraryId, , noteId] = path;
     sockets.handleUpgrade(req, stream, head, socket => {
-      let room;
+      let room, group;
       let writing = false, authenticating = false;
       const timeout = setTimeout(() => socket.close(1008, "Authentication required"), 5000);
       socket.on("error", () => socket.terminate());
       socket.on("close", () => {
         clearTimeout(timeout);
         room?.sockets.delete(socket);
-        if (room && !room.sockets.size) rooms.delete(room.id);
+        if (room && !room.sockets.size) group.rooms.delete(room.id);
+        if (group && !group.rooms.size) groups.delete(libraryId);
       });
       socket.on("message", async bytes => {
         try {
           const msg = JSON.parse(bytes.toString());
           if (!room) {
-            if (authenticating || msg.type !== "auth" || typeof msg.token !== "string") {
+            if (authenticating || msg.type !== "auth" || typeof msg.token !== "string" ||
+                msg.token.length < 32 || msg.token.length > 4096) {
               return socket.close(1008, "Unauthorized");
             }
             authenticating = true;
-            const actor = await authenticate(msg.token);
+            const context = await resolveLibrary(libraryId);
+            const actor = await context?.authenticate(msg.token);
             if (socket.readyState !== WebSocket.OPEN) return;
             if (!actor || actor.role === "capture") return socket.close(1008, "Unauthorized");
             socket.actor = actor;
             clearTimeout(timeout);
-            room = rooms.get(path[5]) ?? {id: path[5], sockets: new Set(), loading: false};
-            rooms.set(room.id, room);
+            group = groups.get(libraryId) ?? {library: context.library, rooms: new Map()};
+            groups.set(libraryId, group);
+            room = group.rooms.get(noteId) ?? {id: noteId, sockets: new Set(), loading: false};
+            group.rooms.set(noteId, room);
             room.sockets.add(socket);
-            await refresh([room]);
+            await refresh(group.library, [room]);
           } else if (msg.type === "update" && typeof msg.update === "string" && !writing) {
             if (socket.actor.role === "reader") {
               send(socket, {type: "rejected", reason: "This credential is read-only"});
               return;
             }
             writing = true;
-            const revision = await library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
+            const revision = await group.library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
             writing = false;
             send(socket, {type: "ack", revision});
-            await refresh([room]);
+            await refresh(group.library, [room]);
           } else {
             socket.close(1008, "Expected one update at a time");
           }
@@ -97,8 +104,10 @@ export function serveNotes(server, library, libraryId, authenticate) {
   });
   // Observe writes handled by other service replicas and repair missed notifications.
   const poll = setInterval(() => {
-    const active = [...rooms.values()];
-    for (let i = 0; i < active.length; i += 200) void refresh(active.slice(i, i + 200));
+    for (const {library, rooms} of groups.values()) {
+      const active = [...rooms.values()];
+      for (let i = 0; i < active.length; i += 200) void refresh(library, active.slice(i, i + 200));
+    }
   }, 175);
   poll.unref();
   server.on("close", () => { clearInterval(poll); sockets.close(); });

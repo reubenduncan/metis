@@ -3,6 +3,8 @@ import {readFile} from "node:fs/promises";
 const client = new URL("../client/", import.meta.url);
 const pdfjs = new URL("../node_modules/pdfjs-dist/", import.meta.url);
 const assets = new Map([
+  ["/openapi.yaml", [new URL("../openapi.yaml", import.meta.url), "application/yaml"]],
+  ["/events.schema.json", [new URL("../events.schema.json", import.meta.url), "application/schema+json"]],
   ["/", [new URL("index.html", client), "text/html; charset=utf-8"]],
   ["/library.css", [new URL("library.css", client), "text/css"]],
   ["/library.mjs", [new URL("build/library.mjs", client), "text/javascript"]],

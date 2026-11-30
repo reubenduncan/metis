@@ -1,7 +1,7 @@
 import knex from "knex";
 import {fileURLToPath} from "node:url";
 
-export function database(connection) {
+export function database(connection, {directory = "./migrations/", tableName = "metis_migrations", maxConnections = 10} = {}) {
   const protocol = new URL(connection).protocol;
   const client = { "postgres:": "pg", "postgresql:": "pg", "mysql:": "mysql2" }[protocol];
   if (!client) throw new Error("Expected a MySQL or PostgreSQL connection URL");
@@ -11,8 +11,12 @@ export function database(connection) {
     options.searchParams.set("supportBigNumbers", "true");
     options.searchParams.set("bigNumberStrings", "true");
   }
-  return knex({client, connection: options?.href ?? connection, migrations: {
-    directory: fileURLToPath(new URL("./migrations/", import.meta.url)), loadExtensions: [".cjs"],
-    tableName: "metis_migrations"
-  }});
+  return knex({client, connection: options?.href ?? connection,
+    pool: {min: 0, max: maxConnections},
+    migrations: {
+      directory: fileURLToPath(new URL(directory, import.meta.url)),
+      loadExtensions: [".cjs"],
+      tableName
+    }
+  });
 }
