@@ -5,10 +5,12 @@ import {once} from "node:events";
 import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Readable} from "node:stream";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
 import {backup, restore} from "./backup.mjs";
+import {fileBlobs} from "./blobs.mjs";
 import {openHosted} from "./hosted.mjs";
 import {apiServer} from "./server.mjs";
 import {tokenDigest} from "./members.mjs";
@@ -169,7 +171,7 @@ test("one gateway routes isolated tenants to independent SQL and blob shards", r
   assert.equal((await (await hosted.resolveLibrary(west)).library.note(note)).revision, 1);
 });
 
-test("shard moves preserve commits and resume a verified destination after interruption", requiresShards, async t => {
+test("an interrupted legacy shard move resumes and fences stale connections", requiresShards, async t => {
   const {hosted, gateway, sockets, leftUrl, rightUrl, westFiles, eastFiles, dir} = await hostedFixture(t);
   const [id, other, item, note, job, key] = Array.from({length: 6}, randomUUID);
   const owner = randomBytes(32).toString("hex"), otherOwner = randomBytes(32).toString("hex");
@@ -215,8 +217,11 @@ test("shard moves preserve commits and resume a verified destination after inter
   assert.deepEqual(await frame(events), {type: "ready", cursor: "1"});
   const closed = Promise.all([once(notes, "close"), once(events, "close")]);
 
-  // The referenced blob is temporarily missing. The source stays fenced
-  // after the failed copy and other libraries remain available.
+  // A move reserved by the previous version has already entered maintenance.
+  const control = database(leftUrl);
+  t.after(() => control.destroy());
+  const moveId = randomUUID();
+  await control("metis_library_placements").where({id}).update({state: "moving", move_id: moveId, move_target: "east"});
   await assert.rejects(hosted.move(id, "east"), /Referenced attachment is missing/);
   assert.deepEqual((await closed).map(([code]) => code), [1012, 1012]);
   const waiting = await socketAt(primary, "/notes/" + note);
@@ -240,13 +245,9 @@ test("shard moves preserve commits and resume a verified destination after inter
   await mkdir(join(westFiles, id), {recursive: true});
   await writeFile(join(westFiles, id, digest), bytes);
   const archive = join(dir, "archive");
-  const control = database(leftUrl);
-  try {
-    const {move_id: moveId} = await control("metis_library_placements").where({id}).first("move_id");
-    await backup(leftUrl, id, westFiles, archive);
-    await restore(rightUrl, id, eastFiles, archive, {moveId});
-    await assert.rejects(restore(leftUrl, id, westFiles, archive), rejectWrite);
-  } finally { await control.destroy(); }
+  await backup(leftUrl, id, westFiles, archive);
+  await restore(rightUrl, id, eastFiles, archive, {moveId});
+  await assert.rejects(restore(leftUrl, id, westFiles, archive), rejectWrite);
   const placement = {id, shard: "east", region: "asia"};
   assert.deepEqual(await Promise.all([hosted.move(id, "east"), hosted.move(id, "east")]), [placement, placement]);
   await assert.rejects(hosted.move(id, "west"), /Destination already contains/);
@@ -304,4 +305,108 @@ test("shard moves preserve commits and resume a verified destination after inter
     if (response.ok) assert.deepEqual(await retry.json(), await response.json());
   }
   assert.equal(await moved.changeCursor(), String(batch.length + 1));
+});
+
+test("online shard moves serve writes during snapshot and replay, then verify the fenced tail", requiresShards, async t => {
+  const {hosted, gateway, leftUrl, rightUrl, westFiles} = await hostedFixture(t);
+  const [id, item, collection, replacement, annotation, note, job] = Array.from({length: 7}, randomUUID);
+  const owner = randomBytes(32).toString("hex");
+  await hosted.provision(id, "west", owner);
+  const origin = await gateway();
+  const source = (await hosted.resolveLibrary(id)).library;
+  const control = database(leftUrl), destination = database(rightUrl);
+  t.after(() => Promise.all([control.destroy(), destination.destroy()]));
+  const placement = () => control("metis_library_placements").where({id}).first();
+  const staged = () => destination("metis_libraries").where({id}).first();
+  const send = (endpoint, options) => request(origin, id, endpoint, {token: owner, ...options});
+  const digestOf = bytes => createHash("sha256").update(bytes).digest("hex");
+  const baselineBytes = Buffer.from("present in the baseline");
+  const baselineDigest = digestOf(baselineBytes);
+  const upload = (digest, bytes) => send("/blobs/" + digest, {method: "PUT", body: bytes});
+
+  await source.put(item, randomUUID(), 0, {type: "book", title: "Online move", attachments: [{sha256: baselineDigest}]});
+  await source.collections.put(collection, randomUUID(), {name: "Old location", baseRevision: 0});
+  await source.collections.membership(collection, item, randomUUID(), true);
+  const revoked = await source.members.issue({role: "reader", name: "Revoke during the move"});
+  assert.equal((await send("/items/" + item, {token: revoked.token})).status, 200);
+
+  // Failure while taking the baseline leaves the source available, including
+  // for the upload that repairs the missing managed file.
+  await assert.rejects(hosted.prepareMove(id, "east"), /Referenced attachment is missing/);
+  assert.equal((await placement()).state, "copying");
+  assert.equal(await staged(), undefined);
+  assert.equal((await upload(baselineDigest, baselineBytes)).status, 200);
+  assert.equal((await hosted.prepareMove(id, "east")).state, "copying");
+  const firstCheckpoint = BigInt((await staged()).move_replayed);
+  assert.equal((await placement()).shard, "west");
+  assert.equal((await send("/items/" + item)).status, 200);
+
+  // Insert more than one journal batch after the snapshot. Put the missing
+  // file in the second batch so retry has a committed checkpoint to reuse.
+  let revision = 1;
+  for (let n = 0; n < 50; n++) {
+    const patch = await source.patch(item, randomUUID(), revision, {title: "Online edit " + n});
+    revision = patch.revision;
+  }
+  const liveBytes = Buffer.from("linked after the baseline");
+  const liveDigest = digestOf(liveBytes);
+  await source.put(randomUUID(), randomUUID(), 0, {title: "Pending attachment", type: "book", attachments: [{sha256: liveDigest}]});
+  await assert.rejects(hosted.prepareMove(id, "east"), {status: 404});
+  const checkpointAfterFailure = BigInt((await staged()).move_replayed);
+  assert.ok(checkpointAfterFailure > firstCheckpoint);
+  assert.equal((await placement()).state, "copying");
+  assert.equal((await upload(liveDigest, liveBytes)).status, 200);
+  await source.patch(item, randomUUID(), revision++, {tags: ["Moved live"], DOI: "10.1000/online-move",
+    attachments: [{sha256: liveDigest}]});
+
+  await source.collections.membership(collection, item, randomUUID(), false);
+  await source.collections.remove(collection, randomUUID(), {baseRevision: 1});
+  await source.collections.put(replacement, randomUUID(), {name: "Live location", baseRevision: 0});
+  await source.collections.membership(replacement, item, randomUUID(), true);
+  await source.collections.membership(replacement, item, randomUUID(), false);
+  await source.collections.membership(replacement, item, randomUUID(), true);
+  await source.annotations.write(item, annotation, randomUUID(), {baseRevision: 0, kind: "page-note", page: 1,
+    comment: "After the snapshot", attachment: liveDigest});
+  await source.members.revoke(revoked.id);
+  const editor = await source.members.issue({role: "editor", name: "Joined while copying"});
+  const doc = new Y.Doc();
+  doc.getText("body").insert(0, "Collaboration during online copy");
+  const noteUpdate = Buffer.from(Y.encodeStateAsUpdate(doc));
+  await source.mergeNote(note, noteUpdate);
+  await source.jobs.submit(job, {mode: "parse", sources: [{itemId: item, sha256: liveDigest}]});
+  const lease = await source.jobs.claim();
+  await source.jobs.renew(lease);
+  await source.jobs.finish(lease, {pages: 1});
+  assert.equal((await hosted.prepareMove(id, "east")).state, "copying");
+  assert.ok(BigInt((await staged()).move_replayed) > checkpointAfterFailure);
+  assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
+
+  // Resume from the start of cutover. A request already holding the source
+  // context can still commit until the shard lock installs the fence.
+  await control("metis_library_placements").where({id}).update({state: "moving"});
+  assert.equal((await send("/items/" + item)).status, 503);
+  const tailKey = randomUUID(), tail = {title: "Committed just before the fence"};
+  const receipt = await source.patch(item, tailKey, revision, tail);
+  const parkedBytes = Buffer.from("acknowledged after the snapshot with no item link");
+  const parkedDigest = digestOf(parkedBytes);
+  const blobs = fileBlobs(westFiles, id);
+  await blobs.put(parkedDigest, Readable.from(parkedBytes));
+  await blobs.put(parkedDigest, Readable.from(parkedBytes), publish => source.publishBlob(undefined, publish, parkedDigest));
+  assert.deepEqual(await hosted.move(id, "east"), {id, shard: "east", region: "asia"});
+  const moved = (await hosted.resolveLibrary(id)).library;
+  assert.equal(await moved.changeCursor(), receipt.cursor);
+  assert.deepEqual(await moved.patch(item, tailKey, revision, tail), receipt);
+  assert.equal((await moved.get(item)).data.title, tail.title);
+  assert.deepEqual((await moved.tags()).tags, ["Moved live"]);
+  assert.equal((await moved.capture(randomUUID(), {type: "book", DOI: "10.1000/online-move", title: "Duplicate"})).id, item);
+  assert.deepEqual(await moved.collections.forItem(item), [replacement]);
+  assert.deepEqual((await moved.collections.list()).collections.map(entry => entry.id), [replacement]);
+  assert.equal((await moved.annotations.list(item, {attachment: liveDigest})).annotations[0].comment, "After the snapshot");
+  assert.equal((await moved.note(note)).snapshot, noteUpdate.toString("base64"));
+  assert.deepEqual((await moved.jobs.job(job)).result, {pages: 1});
+  assert.equal((await send("/items/" + item, {token: revoked.token})).status, 401);
+  assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
+  assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);
+  assert.deepEqual(Buffer.from(await (await send("/blobs/" + parkedDigest)).arrayBuffer()), parkedBytes);
+  assert.equal(await source.writable(), false);
 });

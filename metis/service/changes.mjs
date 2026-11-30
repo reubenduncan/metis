@@ -1,7 +1,7 @@
 import {createHash} from "node:crypto";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
-import {lockWritableLibrary} from "./fence.mjs";
+import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 
 export function parseCursor(value) {
   if (typeof value !== "string" || !/^\d{1,19}$/.test(value) || BigInt(value) > 9223372036854775807n) {
@@ -10,7 +10,9 @@ export function parseCursor(value) {
   return BigInt(value);
 }
 
-export function libraryChange(db, library, requestId, payload, actor, apply, {capture = false} = {}) {
+export function libraryChange(db, library, requestId, payload, actor, apply, {
+  capture = false, journal = result => ["items", result.id]
+} = {}) {
   uuid(requestId);
   const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
   return db.transaction(async tx => {
@@ -26,6 +28,7 @@ export function libraryChange(db, library, requestId, payload, actor, apply, {ca
     const result = {...await apply(tx), cursor};
     await tx("metis_libraries").where({id: library}).update({cursor});
     await tx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
+    await recordMoveChanges(tx, library, clock, journal(result), ["changes", cursor]);
     return result;
   });
 }

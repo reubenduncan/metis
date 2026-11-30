@@ -58,7 +58,7 @@ export function collections(db, library) {
       if (existing) await rows.clone().where({id}).update(data);
       else await tx("metis_collections").insert({library, id, ...data});
       return {...receipt, name, parent};
-    });
+    }, {journal: () => ["collections", id]});
   }
 
   return {
@@ -87,7 +87,7 @@ export function collections(db, library) {
             .onConflict(["library", "collection", "item"]).ignore();
         } else await membershipRows(tx, library).where({collection: id, item}).delete();
         return {kind: "collection-membership", id, item, present, revision: collection.revision};
-      });
+      }, {journal: () => ["collection_items", id, item]});
     }
   };
 }

@@ -84,7 +84,7 @@ export function annotations(db, library) {
         if (existing) await query.update(record);
         else await tx("metis_annotations").insert({library, id, item, attachment, page, ...record});
         return {kind: "annotation", id, item, attachment, page, revision};
-      });
+      }, {journal: () => ["annotations", id]});
     }
   };
 }

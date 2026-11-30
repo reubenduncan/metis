@@ -58,7 +58,7 @@ export async function openHosted(topologyFile, env = process.env) {
     if (typeof id !== "string" || !validId.test(id)) return null;
     const placement = await control(placements).where({id}).first("shard", "owner_digest", "state");
     if (!placement || placement.state === "provisioning") return null;
-    if (placement.state !== "active") throw new ApiError(503, "Library placement is temporarily unavailable");
+    if (!["active", "copying"].includes(placement.state)) throw new ApiError(503, "Library placement is temporarily unavailable");
     const shard = shards.get(placement.shard);
     if (!shard) throw new ApiError(503, "Library placement is unavailable");
     return {...libraryContext(libraryStore(shard.db, id), id, placement.owner_digest, shard.blobRoot), shard: shard.id};
@@ -101,7 +101,9 @@ export async function openHosted(topologyFile, env = process.env) {
     return {id, shard: target, region: shard.region};
   }
 
-  return {resolveLibrary, close, migrate, provision, move: (id, target) => moveLibrary(control, shards, id, target), ready: async () => {
+  return {resolveLibrary, close, migrate, provision,
+    move: (id, target) => moveLibrary(control, shards, id, target),
+    prepareMove: (id, target) => moveLibrary(control, shards, id, target, {prepareOnly: true}), ready: async () => {
     await control(placements).first("id");
     return true;
   }};
@@ -110,13 +112,14 @@ export async function openHosted(topologyFile, env = process.env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const topology = process.env.METIS_TOPOLOGY_FILE;
   const [command, id, shard] = process.argv.slice(2);
-  if (!topology || !["migrate", "provision", "move"].includes(command)) {
-    throw new Error("Set METIS_TOPOLOGY_FILE and run hosted.mjs migrate, provision LIBRARY SHARD, or move LIBRARY SHARD");
+  if (!topology || !["migrate", "provision", "prepare-move", "move"].includes(command)) {
+    throw new Error("Set METIS_TOPOLOGY_FILE and run hosted.mjs migrate, provision, prepare-move or move with a library and shard");
   }
   const hosted = await openHosted(topology);
   try {
     if (command === "migrate") await hosted.migrate();
     else if (command === "move") console.log(JSON.stringify(await hosted.move(id, shard)));
+    else if (command === "prepare-move") console.log(JSON.stringify(await hosted.prepareMove(id, shard)));
     else console.log(JSON.stringify(await hosted.provision(id, shard, process.env.METIS_TOKEN)));
   } catch (error) {
     // DB exceptions can include SQL and parameters. Keep credentials and

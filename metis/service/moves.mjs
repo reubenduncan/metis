@@ -5,6 +5,7 @@ import {join} from "node:path";
 import {backup, restore} from "./backup.mjs";
 import {uuid} from "./errors.mjs";
 import {libraryRow, lockWritableLibrary} from "./fence.mjs";
+import {replayMove} from "./move-delta.mjs";
 
 export const placements = "metis_library_placements";
 
@@ -18,30 +19,60 @@ async function freeze(shard, id, operation) {
   });
 }
 
-async function freezeAndCopy(source, target, id, operation) {
-  const existing = await libraryRow(target.db, id).first("restore_id", "write_fence");
-  if (existing) {
-    // Restore inserts this marker with all verified records after the source
-    // was fenced. Recovery can use the copy even if the source is unavailable.
-    if (existing.restore_id === operation && existing.write_fence === operation) return;
+async function destinationCopy(target, id, operation) {
+  const row = await libraryRow(target.db, id).first("restore_id", "write_fence", "move_replayed");
+  if (row && (row.restore_id !== operation || row.write_fence !== operation)) {
     throw new Error("Destination already contains a library with this ID");
   }
-  await freeze(source, id, operation);
+  return row;
+}
+
+async function archiveCopy(source, target, id, operation, online = false) {
   const work = await mkdtemp(join(tmpdir(), "metis-move-"));
   try {
     const archive = join(work, "archive");
-    await backup(source.url, id, source.blobRoot, archive);
-    await restore(target.url, id, target.blobRoot, archive, {moveId: operation});
+    const {sequence} = await backup(source.url, id, source.blobRoot, archive, {trackingMove: online ? operation : undefined});
+    await restore(target.url, id, target.blobRoot, archive, {moveId: operation, replayFrom: sequence});
+    return sequence;
   } finally { await rm(work, {recursive: true, force: true}); }
 }
 
-export async function moveLibrary(control, shards, id, destination) {
+async function prepareCopy(source, target, id, operation) {
+  const existing = await destinationCopy(target, id, operation);
+  if (existing && existing.move_replayed == null) return;
+  let checkpoint = existing?.move_replayed;
+  if (!existing) {
+    await source.db.transaction(async tx => {
+      const clock = await lockWritableLibrary(tx, id);
+      if (clock.tracking_move && clock.tracking_move !== operation) throw new Error("Source is tracking another move");
+      if (!clock.tracking_move) await libraryRow(tx, id).update({tracking_move: operation});
+    });
+    checkpoint = await archiveCopy(source, target, id, operation, true);
+  }
+  await replayMove(source, target, id, operation, checkpoint);
+}
+
+async function freezeAndCopy(source, target, id, operation) {
+  const existing = await destinationCopy(target, id, operation);
+  if (existing) {
+    // A cleared checkpoint identifies a copy verified after the source fence.
+    // Recovery can activate it even if the old shard is unavailable.
+    if (existing.move_replayed == null) return;
+    await freeze(source, id, operation);
+    await replayMove(source, target, id, operation, existing.move_replayed, {frozen: true});
+    return;
+  }
+  // Finish moves reserved by the version that made a full copy after fencing.
+  await freeze(source, id, operation);
+  await archiveCopy(source, target, id, operation);
+}
+
+export async function moveLibrary(control, shards, id, destination, {prepareOnly = false} = {}) {
   uuid(id);
   const target = shards.get(destination);
   if (!target) throw new Error("Unknown destination shard");
 
-  // Publish the maintenance state separately so every gateway stops routing
-  // new requests before the source is fenced and copied.
+  // Reserve a destination while clients continue using the source.
   await control.transaction(async tx => {
     const query = tx(placements).where({id});
     const entry = await query.clone().forUpdate().first();
@@ -57,11 +88,24 @@ export async function moveLibrary(control, shards, id, destination) {
       throw new Error("Destination already contains a library with this ID");
     }
     await source.db.transaction(tx => lockWritableLibrary(tx, id));
-    await query.update({state: "moving", move_id: randomUUID(), move_target: destination});
+    await query.update({state: "copying", move_id: randomUUID(), move_target: destination});
   });
 
-  // A control row lock serializes operators. Shard locks protect data even
-  // when a gateway or worker resolved the old location before maintenance.
+  // The control lock serializes operators. Read-only placement lookups still
+  // see the committed copying state while the snapshot and replay run.
+  const prepared = await control.transaction(async tx => {
+    const query = tx(placements).where({id});
+    const entry = await query.clone().forUpdate().first();
+    if (entry.state !== "copying" || entry.move_target !== destination) return entry.state;
+    const source = shards.get(entry.shard);
+    if (!source) throw new Error("Unknown source shard");
+    await prepareCopy(source, target, id, entry.move_id);
+    if (!prepareOnly) await query.update({state: "moving"});
+    return "copying";
+  });
+  if (prepareOnly) return {id, shard: destination, region: target.region, state: prepared};
+
+  // Only the tail needs to be replayed with the source fenced.
   await control.transaction(async tx => {
     const query = tx(placements).where({id});
     const entry = await query.clone().forUpdate().first();
@@ -82,8 +126,9 @@ export async function moveLibrary(control, shards, id, destination) {
       // The directory has committed to the destination. The old copy stays
       // fenced. Activation can be repeated even if a process stopped here.
       await target.db.transaction(async db => {
-        const row = await libraryRow(db, id).forUpdate().first("restore_id", "write_fence");
-        if (row?.restore_id !== entry.move_id || (row.write_fence && row.write_fence !== entry.move_id)) {
+        const row = await libraryRow(db, id).forUpdate().first("restore_id", "write_fence", "move_replayed");
+        if (row?.restore_id !== entry.move_id || row.move_replayed != null ||
+            (row.write_fence && row.write_fence !== entry.move_id)) {
           throw new Error("Destination is missing or fenced by another operation");
         }
         if (row.write_fence) await libraryRow(db, id).update({write_fence: null});

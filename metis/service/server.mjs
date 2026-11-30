@@ -113,7 +113,7 @@ export function apiServer(resolveLibrary, {ready, provider = researchProvider(),
         output = await library.jobs.retry(id, actor);
         worker?.wake();
       } else if (resource === "blobs" && id && req.method === "PUT") {
-        output = await blobs.put(id, req, publish => library.publishBlob(actor, publish));
+        output = await blobs.put(id, req, publish => library.publishBlob(actor, publish, id));
       } else if (resource === "blobs" && id && (method === "GET" || method === "HEAD")) {
         await sendBlob(blobs, id, req, res);
         return;

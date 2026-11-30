@@ -7,14 +7,14 @@ import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 import {database} from "./database.mjs";
 import {fileBlobs} from "./blobs.mjs";
-import {uuid} from "./library.mjs";
+import {ApiError, uuid} from "./errors.mjs";
 import {verifyCollectionTree} from "./collections.mjs";
 import {tagRows} from "./tags.mjs";
 import {indexItem} from "./identifiers.mjs";
 import {lockWritableLibrary} from "./fence.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
-const tables = {
+export const archiveTables = {
   items: {key: "id", columns: ["id", "revision", "payload", "title", "field_revisions"]},
   annotations: {key: "id", columns: ["id", "item", "attachment", "page", "revision", "payload", "deleted"]},
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
@@ -24,19 +24,37 @@ const tables = {
   members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms"]},
   notes: {key: "id", columns: ["id", "revision", "snapshot"]}
 };
-const emptyCounts = () => Object.fromEntries([...Object.keys(tables), "blobs"].map(name => [name, 0]));
+const emptyCounts = () => Object.fromEntries([...Object.keys(archiveTables), "blobs"].map(name => [name, 0]));
 const sha256 = /^[a-f0-9]{64}$/;
 
-async function copyBlob(source, destination, digest) {
+export async function copyBlob(source, destination, digest) {
   if (!sha256.test(digest)) throw new Error("Invalid archived attachment digest");
   const {stream} = await source.open(digest);
   await destination.put(digest, stream);
 }
 
+export function referencedBlobs(name, row) {
+  if (name === "annotations" && !row.deleted) return [row.attachment];
+  if (name !== "items") return [];
+  const files = JSON.parse(row.payload).attachments;
+  return Array.isArray(files) ? files.map(file => file?.sha256).filter(Boolean) : [];
+}
+
+export function resetJobLease(row) {
+  if (row.state === "running") Object.assign(row, {state: "queued", lease: null, lease_until: 0});
+}
+
+export async function indexRestoredItem(tx, scope, row) {
+  const data = JSON.parse(row.payload);
+  await indexItem(tx, scope, row.id, data);
+  const tags = tagRows(scope, row.id, data.tags);
+  if (tags.length) await tx("metis_item_tags").insert(tags);
+}
+
 // The service publishes file content before committing references. Files are
 // immutable. Enumerating them after the SQL snapshot therefore includes every
 // committed file, including uploads whose metadata write is still pending.
-export async function backup(connection, scope, root, directory) {
+export async function backup(connection, scope, root, directory, {trackingMove} = {}) {
   uuid(scope);
   const db = database(connection);
   let created = false;
@@ -53,13 +71,17 @@ export async function backup(connection, scope, root, directory) {
       counts[name]++;
     }
     const referencedFiles = new Set();
-    let cursor;
+    let cursor, sequence;
     try {
       await db.transaction(async tx => {
-        const library = await tx("metis_libraries").where({id: scope}).first("cursor");
+        const library = await tx("metis_libraries").where({id: scope}).first("cursor", "tracking_move", "move_sequence");
         if (!library) throw new Error("Source library does not exist");
+        if (trackingMove) {
+          if (library.tracking_move !== trackingMove) throw new Error("Source move tracking is unavailable");
+          sequence = String(library.move_sequence);
+        }
         cursor = String(library.cursor);
-        for (const [name, {key, columns}] of Object.entries(tables)) {
+        for (const [name, {key, columns}] of Object.entries(archiveTables)) {
           let last;
           while (true) {
             const query = tx("metis_" + name).where({library: scope}).orderBy(key).limit(100).select(columns);
@@ -69,11 +91,7 @@ export async function backup(connection, scope, root, directory) {
             for (const row of batch) {
               if (name === "changes") row.cursor = String(row.cursor);
               if (name === "collections" || name === "annotations") row.deleted = Boolean(row.deleted);
-              if (name === "annotations" && !row.deleted) referencedFiles.add(row.attachment);
-              if (name === "items") {
-                const files = JSON.parse(row.payload).attachments;
-                if (Array.isArray(files)) for (const file of files) if (file?.sha256) referencedFiles.add(file.sha256);
-              }
+              for (const digest of referencedBlobs(name, row)) referencedFiles.add(digest);
               await emit(name, row);
             }
             last = batch.at(-1)[key];
@@ -97,14 +115,14 @@ export async function backup(connection, scope, root, directory) {
     } finally { await rows.close(); }
     const manifest = {version: 5, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
-    return manifest;
+    return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
     if (created) await rm(directory, {recursive: true, force: true});
     throw error;
   } finally { await db.destroy(); }
 }
 
-export async function restore(connection, scope, root, directory, {moveId} = {}) {
+export async function restore(connection, scope, root, directory, {moveId, replayFrom = null} = {}) {
   uuid(scope);
   if (moveId) uuid(moveId);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
@@ -122,7 +140,7 @@ export async function restore(connection, scope, root, directory, {moveId} = {})
   try {
     if (!moveId) await db.migrate.latest();
     await db.transaction(async tx => {
-      const row = moveId ? {id: scope, write_fence: moveId, restore_id: moveId} : {id: scope};
+      const row = moveId ? {id: scope, write_fence: moveId, restore_id: moveId, move_replayed: replayFrom} : {id: scope};
       await tx("metis_libraries").insert(row).onConflict("id").ignore();
       const library = moveId
         ? await tx("metis_libraries").where({id: scope}).forUpdate().first()
@@ -130,8 +148,9 @@ export async function restore(connection, scope, root, directory, {moveId} = {})
       if (moveId && (library.restore_id !== moveId || library.write_fence !== moveId)) {
         throw new Error("Destination is reserved by a different library copy");
       }
+      if (!moveId && library.tracking_move) throw new ApiError(503, "Library move is in progress");
       if (String(library.cursor) !== "0") throw new Error("Destination library contains changes");
-      for (const name of Object.keys(tables)) {
+      for (const name of Object.keys(archiveTables)) {
         if (await tx("metis_" + name).where({library: scope}).first()) throw new Error("Destination library contains records");
       }
       const source = fileBlobs(join(directory, "blobs"), scope);
@@ -147,28 +166,19 @@ export async function restore(connection, scope, root, directory, {moveId} = {})
           if (name === "blobs") {
             await copyBlob(source, destination, value);
           } else {
-            if (!Object.hasOwn(tables, name)) throw new Error("Unknown archive record");
+            if (!Object.hasOwn(archiveTables, name)) throw new Error("Unknown archive record");
             if (manifest.version < 3) {
               if (name === "changes") value.actor = null;
               if (name === "items") value.field_revisions = null;
             }
-            const {columns} = tables[name];
+            const {columns} = archiveTables[name];
             if (Object.keys(value).length !== columns.length || columns.some(k => !Object.hasOwn(value, k))) {
               throw new Error("Invalid record columns in archive");
             }
             if (name === "changes" && BigInt(value.cursor) !== ++changeCursor) throw new Error("Change cursor gap");
-            if (name === "jobs" && value.state === "running") {
-              value.state = "queued";
-              value.lease = null;
-              value.lease_until = 0;
-            }
+            if (name === "jobs") resetJobLease(value);
             await tx("metis_" + name).insert({...value, library: scope});
-            if (name === "items") {
-              const data = JSON.parse(value.payload);
-              await indexItem(tx, scope, value.id, data);
-              const tags = tagRows(scope, value.id, data.tags);
-              if (tags.length) await tx("metis_item_tags").insert(tags);
-            }
+            if (name === "items") await indexRestoredItem(tx, scope, value);
           }
           counts[name]++;
         }

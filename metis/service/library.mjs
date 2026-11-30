@@ -9,7 +9,7 @@ import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {identifiers, indexItem} from "./identifiers.mjs";
-import {libraryRow, lockWritableLibrary} from "./fence.mjs";
+import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor, memberships} from "./members.mjs";
@@ -123,11 +123,13 @@ export function libraryStore(db, library, close = async () => {}) {
     close,
     ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),
     writable: async () => (await libraryRow(db, library).first("write_fence"))?.write_fence === null,
-    async publishBlob(actor, publish) {
+    async publishBlob(actor, publish, digest) {
       return db.transaction(async tx => {
-        await lockWritableLibrary(tx, library);
+        const clock = await lockWritableLibrary(tx, library);
         await assertEditor(tx, library, actor);
-        return publish();
+        const result = await publish();
+        if (digest) await recordMoveChanges(tx, library, clock, ["blobs", digest]);
+        return result;
       });
     },
     notes: readNotes,
@@ -146,7 +148,7 @@ export function libraryStore(db, library, close = async () => {}) {
       try { Y.decodeUpdate(update); }
       catch { throw new ApiError(400, "Invalid Yjs update"); }
       return db.transaction(async trx => {
-        await lockWritableLibrary(trx, library);
+        const clock = await lockWritableLibrary(trx, library);
         await assertEditor(trx, library, actor);
         const row = await trx("metis_notes").where({library, id}).first();
         const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
@@ -156,6 +158,7 @@ export function libraryStore(db, library, close = async () => {}) {
         const revision = (row?.revision ?? 0) + 1;
         if (row) await trx("metis_notes").where({library, id}).update({revision, snapshot});
         else await trx("metis_notes").insert({library, id, revision, snapshot});
+        await recordMoveChanges(trx, library, clock, ["notes", id]);
         return revision;
       });
     },

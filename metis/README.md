@@ -83,11 +83,13 @@ Run the hosted migrations and upgrade every gateway and worker that writes to a 
 hosted run --rm api node service/hosted.mjs move "$METIS_WEST_LIBRARY" east
 ```
 
-The move pauses requests for the affected library during the verified copy. Other libraries can continue serving traffic. Existing note and event connections reconnect on WebSocket close code 1012. Reuse the same idempotency keys when retrying HTTP writes that receive 503. Change cursors, note history, member credentials, and attachment digests carry over. The source remains available to operators for backup with its write fence in place.
+The source serves reads and writes while the mover copies a snapshot and replays subsequent writes. Run `hosted run --rm api node service/hosted.mjs prepare-move "$METIS_WEST_LIBRARY" east` to stage and catch up a destination ahead of a scheduled cutover. The library remains on the source until `move` completes the handoff.
+
+The final handoff pauses requests to the affected library while the service fences the old shard and applies the remaining edits. Other libraries continue serving traffic. Existing note and event connections reconnect on WebSocket close code 1012. Reuse the original idempotency keys when retrying HTTP writes that receive 503. Change cursors, note history, member credentials, and attachment digests carry over. The source remains available to operators for backup with its write fence in place.
 
 Repeat the same move command after an interruption. The directory remembers the destination and the mover can publish a committed, verified copy even when the source shard is offline. If storage verification failed, recover the affected source files before retrying. An existing library row at the destination, including a retained source copy from an earlier move, prevents reuse of that destination.
 
-If you run a per-library research worker, point it to the new shard database and blob root after cutover. The destination queues claims that were running at the time of the move. Write downtime currently grows with the time it takes to archive and verify the library. Online copy with incremental catch-up remains open.
+If you run a per-library research worker, point it to the new shard database and blob root after cutover. The destination queues claims that were running at the time of the move. Cutover time depends on the records and attachments committed after the last replay, plus the latency of the shard and directory writes.
 
 ## Back up or migrate a library
 

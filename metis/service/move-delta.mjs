@@ -1,0 +1,116 @@
+import {archiveTables, copyBlob, indexRestoredItem, referencedBlobs, resetJobLease} from "./backup.mjs";
+import {fileBlobs} from "./blobs.mjs";
+import {ApiError} from "./errors.mjs";
+import {libraryRow} from "./fence.mjs";
+
+const batchSize = 48;
+
+async function readDelta(source, library, moveId, after, frozen) {
+  return source.transaction(async tx => {
+    const state = await libraryRow(tx, library).first("tracking_move", "move_sequence", "cursor", "write_fence");
+    if (state?.tracking_move !== moveId || (frozen && state.write_fence !== moveId)) {
+      throw new Error("Source library is unavailable for this move");
+    }
+    const journal = await tx("metis_move_journal").where({library}).where("sequence", ">", String(after))
+      .orderBy("sequence").limit(batchSize);
+    const records = new Map(), files = new Set();
+    let sequence = after;
+    for (const entry of journal) {
+      if (BigInt(entry.sequence) !== ++sequence) throw new Error("Move journal sequence gap");
+      for (const [name, ...key] of JSON.parse(entry.records)) {
+        if (name === "blobs") {
+          files.add(key[0]);
+          continue;
+        }
+        if (!Object.hasOwn(archiveTables, name)) throw new Error("Unknown move journal record");
+        if (!records.has(name)) records.set(name, new Map());
+        records.get(name).set(JSON.stringify(key), key);
+      }
+    }
+    const head = BigInt(state.move_sequence);
+    if (sequence > head || (journal.length < batchSize && sequence !== head)) {
+      throw new Error("Move journal does not match the source checkpoint");
+    }
+
+    // Use a single snapshot for the journal and the rows it identifies.
+    // A later batch can safely replace an overlapping row with its newer state.
+    const tables = [];
+    for (const [name, {key, columns}] of Object.entries(archiveTables)) {
+      if (!records.has(name)) continue;
+      const keys = [...records.get(name).values()];
+      const query = tx("metis_" + name).where({library}).select(columns);
+      const rows = name === "collection_items"
+        ? await query.whereIn(["collection", "item"], keys)
+        : await query.whereIn(key, keys.map(parts => parts[0]));
+      if (name !== "collection_items" && rows.length !== keys.length) throw new Error("A tracked library record is missing");
+      for (const row of rows) {
+        for (const digest of referencedBlobs(name, row)) files.add(digest);
+      }
+      tables.push({name, key, columns, keys, rows});
+    }
+    return {head, sequence, tables, files, cursor: String(state.cursor)};
+  }, {isolationLevel: "repeatable read"});
+}
+
+async function applyDelta(target, library, moveId, after, delta) {
+  await target.transaction(async tx => {
+    const current = await libraryRow(tx, library).forUpdate().first("restore_id", "write_fence", "move_replayed", "cursor");
+    if (current?.restore_id !== moveId || current.write_fence !== moveId ||
+        current.move_replayed == null || BigInt(current.move_replayed) !== after) {
+      throw new Error("Destination move checkpoint has changed");
+    }
+    let cursor = BigInt(current.cursor);
+    for (const {name, key, columns, keys, rows} of delta.tables) {
+      const table = "metis_" + name;
+      if (name === "collection_items") {
+        // Membership can be removed, then recreated with a new row ID.
+        await tx(table).where({library}).whereIn(["collection", "item"], keys).delete();
+        if (rows.length) await tx(table).insert(rows.map(row => ({...row, library})));
+        continue;
+      }
+      if (name === "changes") rows.sort((a, b) => BigInt(a.cursor) < BigInt(b.cursor) ? -1 : 1);
+      for (const row of rows) {
+        if (name === "jobs") resetJobLease(row);
+        if (name === "changes") {
+          const received = BigInt(row.cursor);
+          if (received > cursor && received !== ++cursor) throw new Error("Change cursor gap during move");
+        }
+        await tx(table).insert({...row, library}).onConflict(["library", key]).merge(columns.filter(column => column !== key));
+        if (name === "items") {
+          await tx("metis_item_identifiers").where({library, item: row.id}).delete();
+          await tx("metis_item_tags").where({library, item: row.id}).delete();
+          await indexRestoredItem(tx, library, row);
+        }
+      }
+    }
+    await libraryRow(tx, library).update({move_replayed: String(delta.sequence), cursor: String(cursor)});
+  });
+}
+
+async function ensureBlob(source, target, digest) {
+  try { await target.describe(digest); }
+  catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    await copyBlob(source, target, digest);
+  }
+}
+
+export async function replayMove(source, target, library, moveId, checkpoint, {frozen = false} = {}) {
+  let after = BigInt(checkpoint);
+  const from = fileBlobs(source.blobRoot, library), to = fileBlobs(target.blobRoot, library);
+  for (;;) {
+    const delta = await readDelta(source.db, library, moveId, after, frozen);
+    if (delta.sequence !== after) {
+      for (const digest of delta.files) await ensureBlob(from, to, digest);
+      await applyDelta(target.db, library, moveId, after, delta);
+      after = delta.sequence;
+    }
+    if (frozen && after === delta.head) {
+      const ready = await libraryRow(target.db, library).where({restore_id: moveId, write_fence: moveId,
+        move_replayed: String(after), cursor: delta.cursor}).update({move_replayed: null});
+      if (ready !== 1) throw new Error("Destination did not reach the frozen source checkpoint");
+      return;
+    }
+    if (!frozen && !delta.tables.length && !delta.files.size) return;
+  }
+}
