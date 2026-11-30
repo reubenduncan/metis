@@ -1,6 +1,6 @@
 import {sharedNote} from "./notes.mjs";
 const el = id => document.getElementById(id);
-let noteSession;
+let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce, pendingSave;
 
 async function api(path, options = {}) {
@@ -69,6 +69,19 @@ function inspect(record) {
     });
   }
   selected = record;
+  researchJob = null;
+  const fileSelect = el("researchFile");
+  fileSelect.replaceChildren();
+  for (const file of record.data.attachments ?? []) {
+    if (file.sha256 && (file.contentType === "application/pdf" || /\.pdf$/i.test(file.name ?? ""))) {
+      fileSelect.add(new Option(file.name ?? "PDF", file.sha256));
+    }
+  }
+  el("research").hidden = !researchEnabled || !fileSelect.options.length;
+  el("researchState").textContent = "";
+  el("researchForm").querySelector("button").disabled = false;
+  el("cancelResearch").hidden = true;
+  el("findings").replaceChildren();
   pendingSave = undefined;
   el("inspector").hidden = false;
   el("detail").textContent = record.data.title || "New reference";
@@ -99,7 +112,8 @@ el("connect").onsubmit = async event => {
   event.preventDefault();
   session = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim()), token: el("token").value};
   try {
-    await browse();
+    const [, caps] = await Promise.all([browse(), json("/research/capabilities")]);
+    researchEnabled = caps.enabled;
     el("token").value = "";
     el("connection").hidden = true;
     el("workspace").hidden = false;
@@ -149,3 +163,42 @@ if (window.metisDesktop) {
     el("connect").requestSubmit();
   } catch { el("status").textContent = "Unable to open the desktop library."; }
 }
+
+el("researchForm").onsubmit = action(async () => {
+  const record = selected;
+  const id = crypto.randomUUID();
+  const submit = el("researchForm").querySelector("button");
+  submit.disabled = true;
+  el("findings").replaceChildren();
+  el("researchState").textContent = "Submitting…";
+  researchJob = id;
+  try {
+    let job = await json("/jobs", {method: "POST", headers: {"idempotency-key": id},
+      body: JSON.stringify({mode: el("researchMode").value, question: el("researchQuestion").value,
+        sources: [{itemId: record.id, sha256: el("researchFile").value}]})});
+    while (researchJob === id && selected === record) {
+      const pending = job.state === "queued" || job.state === "running";
+      el("cancelResearch").hidden = !pending;
+      el("researchState").textContent = job.error ?? job.state;
+      if (!pending) break;
+      await new Promise(resolve => setTimeout(resolve, 500));
+      if (researchJob !== id) return;
+      job = await json("/jobs/" + id);
+    }
+    if (researchJob !== id || !job.result) return;
+    el("researchState").textContent = job.result.model + " · " + job.result.findings.length + " findings";
+    for (const finding of job.result.findings) {
+      const li = document.createElement("li");
+      li.textContent = finding.field ? finding.field + " · " + finding.claim : finding.claim;
+      for (const evidence of finding.evidence) {
+        const quote = document.createElement("blockquote");
+        quote.textContent = "p. " + evidence.page + " · " + evidence.quote;
+        li.append(quote);
+      }
+      el("findings").append(li);
+    }
+  } finally {
+    if (researchJob === id) { submit.disabled = false; el("cancelResearch").hidden = true; }
+  }
+});
+el("cancelResearch").onclick = action(() => json("/jobs/" + researchJob, {method: "DELETE"}));

@@ -22,6 +22,10 @@ services:
       DATABASE_URL: postgresql://metis:${METIS_DB_PASSWORD}@database:5432/metis
       METIS_LIBRARY_ID: ${METIS_LIBRARY_ID:?Run init.mjs first}
       METIS_TOKEN: ${METIS_TOKEN:?Run init.mjs first}
+      METIS_AI_URL: ${METIS_AI_URL:-}
+      METIS_AI_MODEL: ${METIS_AI_MODEL:-}
+      METIS_AI_KEY: ${METIS_AI_KEY:-}
+      METIS_AI_ALLOW_REMOTE: ${METIS_AI_ALLOW_REMOTE:-false}
     ports:
       - "127.0.0.1:${METIS_PORT:-8091}:8091"
     volumes:

@@ -25,6 +25,56 @@ components:
       required: true
       schema: {type: string, pattern: '^[0-9a-f]{64}$'}
   schemas:
+    ResearchInput:
+      type: object
+      required: [mode, sources]
+      properties:
+        mode: {enum: [find, parse, summarise, analyse]}
+        question: {type: string, maxLength: 2000}
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [itemId, sha256]
+            properties:
+              itemId: {type: string, format: uuid}
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    ResearchJob:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        state: {enum: [queued, running, succeeded, failed, cancelled]}
+        attempts: {type: integer}
+        input: {$ref: '#/components/schemas/ResearchInput'}
+        error: {type: [string, 'null']}
+        result:
+          type: [object, 'null']
+          properties:
+            model: {type: string}
+            promptVersion: {type: string}
+            provider: {type: string}
+            inputHash: {type: string}
+            coverage: {type: array, items: {type: object}}
+            findings:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: {type: string}
+                  claim: {type: string}
+                  evidence:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        itemId: {type: string, format: uuid}
+                        sha256: {type: string}
+                        page: {type: integer, minimum: 1}
+                        start: {type: integer}
+                        end: {type: integer}
+                        quote: {type: string}
     Record:
       type: object
       required: [title, type]
@@ -86,6 +136,11 @@ components:
               type: array
               items: {type: object}
   responses:
+    ResearchJob:
+      description: Current job state and any completed result.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ResearchJob'}
     Error:
       description: Request rejected.
       content:
@@ -295,4 +350,52 @@ paths:
                       properties: {id: {type: string}, text: {type: string}, marker: {type: string}}
                   bibliography: {type: array, items: {type: string}}
                   repaired: {type: array, items: {type: integer}}
+        default: {$ref: '#/components/responses/Error'}
+
+  /research/capabilities:
+    get:
+      operationId: researchCapabilities
+      responses:
+        '200':
+          description: Configured research capabilities for this library.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: {type: boolean}
+                  model: {type: [string, 'null']}
+                  modes: {type: array, items: {type: string}}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs:
+    post:
+      operationId: submitResearch
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResearchInput'}
+      responses:
+        '202': {$ref: '#/components/responses/ResearchJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: getResearchJob
+      responses:
+        '200': {$ref: '#/components/responses/ResearchJob'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: cancelResearchJob
+      responses:
+        '200': {$ref: '#/components/responses/ResearchJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs/{id}/retry:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    post:
+      operationId: retryResearchJob
+      responses:
+        '200': {$ref: '#/components/responses/ResearchJob'}
         default: {$ref: '#/components/responses/Error'}

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "start": "node service/server.mjs",
@@ -21,6 +21,7 @@
     "esbuild": "0.25.12",
     "knex": "3.1.0",
     "mysql2": "3.26.0",
+    "pdfjs-dist": "6.5.438",
     "pg": "8.16.3",
     "proper-lockfile": "4.1.2",
     "ws": "8.23.1",

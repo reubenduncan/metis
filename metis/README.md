@@ -89,6 +89,16 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | PUT or GET /blobs/{sha256} | Upload or download immutable attachment bytes in this library. |
 | POST /citations/decode | Send a marker. Returns its validated manifest without fetching source items. |
 
+## Research jobs
+
+Configure a chat-completions-compatible model with METIS_AI_URL (the full completions endpoint) and METIS_AI_MODEL. A loopback provider keeps PDF text on the machine. A remote endpoint requires HTTPS and METIS_AI_ALLOW_REMOTE=true. METIS_AI_KEY supplies the provider credential when required. The application makes inference requests only after a library user submits a job.
+
+Select a managed PDF in the inspector to summarise it, extract proposed fields or answer a question. Agents can send up to eight pinned attachments in one job for cross-source analysis. POST /jobs takes an Idempotency-Key UUID, a mode (find, parse, summarise or analyse), an optional question and an ordered sources array of objects with itemId and sha256. Poll GET /jobs/{id}, cancel with DELETE, and retry a failed or cancelled job with POST /jobs/{id}/retry.
+
+A worker extracts PDF text with page boundaries, selects passages, then checks each evidence quote against its cited passage. Results include the item ID, immutable attachment digest, page, offsets in normalized page text, model, input hash, prompt version and coverage. Field suggestions are returned for review. Page-text extraction currently requires a text layer. Image-only PDFs report that OCR is required. Quote checking establishes the passage and location. Evaluating whether the claim accurately represents it remains a separate quality test.
+
+Jobs persist in both SQL engines. An API process can run the worker locally. Set METIS_AI_WORKER=external to run the worker separately with `node service/worker.mjs` and the same library, storage and model configuration. Competing workers lease jobs. A cancelled or superseded worker cannot commit its result. Restoring a library requeues interrupted jobs.
+
 ## Live notes
 
 Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSON frame with type `auth` and the bearer credential in `token`. Apply received `snapshot` frames using Y.applyUpdate on their base64-decoded snapshot field. Send base64 Yjs updates in frames with type `update` and an `update` field. Keep unacknowledged updates locally and send one at a time. After reconnect, combine the authoritative snapshot with local edits. The server acknowledges after durable storage and distributes changes to connected clients across service instances.

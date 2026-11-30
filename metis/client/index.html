@@ -37,6 +37,21 @@
           <section id="source"><h3>Attachments</h3><ul id="files"></ul>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
           </section>
+          <section id="research" hidden>
+            <h3>Source analysis</h3>
+            <form id="researchForm">
+              <label>PDF <select id="researchFile"></select></label>
+              <label>Task <select id="researchMode">
+                <option value="summarise">Summarise</option><option value="find">Find passages</option>
+                <option value="parse">Extract fields</option><option value="analyse">Analyse</option>
+              </select></label>
+              <label>Research question <input id="researchQuestion" maxlength="2000"></label>
+              <button>Run analysis</button>
+            </form>
+            <p id="researchState" role="status"></p>
+            <button id="cancelResearch" hidden>Cancel analysis</button>
+            <ol id="findings"></ol>
+          </section>
           <section id="notes" hidden>
             <label for="note">Shared note</label>
             <textarea id="note" rows="5"></textarea>

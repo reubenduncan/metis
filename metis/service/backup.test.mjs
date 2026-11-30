@@ -30,8 +30,10 @@ test("cross-engine restore preserves source identities, note state, retry receip
   await source.mergeNote(noteId, Buffer.from(Y.encodeStateAsUpdate(doc)));
   await assert.rejects(backup(from, scope, sourceFiles, archive), /Referenced attachment/);
   await fileBlobs(sourceFiles, scope).put(digest, Readable.from([bytes]));
+  const submission = await source.jobs.submit(randomUUID(), {mode: "summarise", sources: [{itemId: id, sha256: digest}]});
+  await source.jobs.claim();
   const manifest = await backup(from, scope, sourceFiles, archive);
-  assert.deepEqual(manifest.counts, {items: 1, changes: 1, notes: 1, blobs: 1});
+  assert.deepEqual(manifest.counts, {items: 1, changes: 1, notes: 1, jobs: 1, blobs: 1});
   await assert.rejects(backup(from, scope, sourceFiles, archive), {code: "EEXIST"});
   const file = join(archive, "blobs", scope, digest);
   await writeFile(file, "corrupt");
@@ -46,6 +48,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   await assert.rejects(restore(to, scope, restoredFiles, archive), /contains changes/);
   const target = await openLibrary(to, scope);
   t.after(() => target.close());
+  assert.equal((await target.jobs.job(submission.id)).state, "queued");
   assert.deepEqual(await target.get(id), await source.get(id));
   assert.deepEqual(await target.put(id, requestId, 0, data), receipt);
   assert.deepEqual(await target.note(noteId), await source.note(noteId));

@@ -35,3 +35,8 @@ ul {padding:0;list-style:none}
 #notes {margin-top:1.5rem;border-top:1px solid #d2dcd3;padding-top:1rem}
 #note {width:100%;font:inherit;color:inherit;border:1px solid #93a79e;border-radius:.35rem;padding:.65rem;resize:vertical}
 #noteStatus {font-size:.9rem;color:#46645b}
+
+#research {margin-top:1.5rem;border-top:1px solid #d2dcd3}
+#research select {display:block;max-width:100%;padding:.4rem;font:inherit;color:inherit}
+#findings {padding-left:1.2rem}
+#findings blockquote {margin:.5rem 0 1rem;border-left:2px solid #9fafa2;padding-left:.8rem}

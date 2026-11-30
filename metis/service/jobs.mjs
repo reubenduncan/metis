@@ -1,0 +1,84 @@
+import {randomUUID, createHash} from "node:crypto";
+import {ApiError, uuid} from "./library.mjs";
+
+const modes = new Set(["find", "parse", "summarise", "analyse"]);
+const leaseMs = 60_000;
+function publicJob(row) {
+  return {id: row.id, state: row.state, attempts: row.attempts,
+    input: JSON.parse(row.input), result: row.output ? JSON.parse(row.output) : null, error: row.error};
+}
+
+export function researchJobs(db, library) {
+  const rows = () => db("metis_jobs").where({library});
+  async function job(id) {
+    const row = await rows().where({id: uuid(id)}).first();
+    if (!row) throw new ApiError(404, "Research job not found");
+    return publicJob(row);
+  }
+  return {
+    job,
+    async submit(id, body) {
+      uuid(id);
+      if (!modes.has(body.mode) || !Array.isArray(body.sources) || !body.sources.length || body.sources.length > 8 ||
+          typeof (body.question ?? "") !== "string" || (body.question?.length ?? 0) > 2000) {
+        throw new ApiError(400, "Expected a research mode, up to eight sources and an optional question");
+      }
+      const sources = body.sources.map(source => {
+        const itemId = uuid(source?.itemId);
+        if (typeof source.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(source.sha256)) throw new ApiError(400, "Invalid attachment digest");
+        return {itemId, sha256: source.sha256};
+      });
+      const input = {mode: body.mode, question: body.question?.trim() ?? "", sources};
+      const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+      return db.transaction(async tx => {
+        await tx("metis_libraries").where({id: library}).forUpdate().first();
+        const prior = await tx("metis_jobs").where({library, id}).first();
+        if (prior) {
+          if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different research input");
+          return publicJob(prior);
+        }
+        for (const source of sources) {
+          const item = await tx("metis_items").where({library, id: source.itemId}).first();
+          if (!item) throw new ApiError(404, "Source item not found");
+          const data = JSON.parse(item.payload);
+          if (!data.attachments?.some(file => file?.sha256 === source.sha256)) throw new ApiError(404, "Attachment does not belong to source");
+          Object.assign(source, {revision: item.revision, title: data.title});
+        }
+        const row = {library, id, digest, state: "queued", created_ms: Date.now(), lease: null,
+          lease_until: 0, attempts: 0, input: JSON.stringify(input), output: null, error: null};
+        await tx("metis_jobs").insert(row);
+        return publicJob(row);
+      });
+    },
+    async cancel(id) {
+      await rows().where({id: uuid(id)}).whereIn("state", ["queued", "running"])
+        .update({state: "cancelled", lease: null, lease_until: 0});
+      return job(id);
+    },
+    async retry(id) {
+      await rows().where({id: uuid(id)}).whereIn("state", ["failed", "cancelled"])
+        .update({state: "queued", error: null, lease: null, lease_until: 0});
+      return job(id);
+    },
+    async claim() {
+      return db.transaction(async tx => {
+        const row = await tx("metis_jobs").where({library})
+          .where(q => q.where("state", "queued").orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())))
+          .orderBy("created_ms").orderBy("id").forUpdate().skipLocked().first();
+        if (!row) return null;
+        const lease = randomUUID();
+        await tx("metis_jobs").where({library, id: row.id}).update({
+          lease, state: "running", lease_until: Date.now() + leaseMs, attempts: row.attempts + 1
+        });
+        return {id: row.id, input: JSON.parse(row.input), lease};
+      });
+    },
+    async renew({id, lease}) {
+      return Boolean(await rows().where({id, lease, state: "running"}).update({lease_until: Date.now() + leaseMs}));
+    },
+    async finish({id, lease}, output, error = null) {
+      return Boolean(await rows().where({id, lease, state: "running"}).update({state: error ? "failed" : "succeeded",
+        output: output ? JSON.stringify(output) : null, error, lease: null, lease_until: 0}));
+    }
+  };
+}

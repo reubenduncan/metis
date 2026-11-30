@@ -1,3 +1,4 @@
+import {researchJobs} from "./jobs.mjs";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
 import { createHash } from "node:crypto";
@@ -28,6 +29,7 @@ export async function openLibrary(connection, libraryId) {
   }
   const library = libraryId;
   return {
+    jobs: researchJobs(db, library),
     close: () => db.destroy(),
     ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),
     async note(id) {

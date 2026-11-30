@@ -1,3 +1,5 @@
+import {startWorker} from "./worker.mjs";
+import {researchProvider} from "./research.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {readFile} from "node:fs/promises";
 import {homedir} from "node:os";
@@ -32,9 +34,10 @@ async function readBody(req) {
   }
 }
 
-export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs")) {
+export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider()) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const blobs = fileBlobs(blobRoot, libraryId);
+  const worker = provider && process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, blobs, provider) : null;
   const hash = value => createHash("sha256").update(value).digest();
   const assets = new Map([
     ["/", ["index.html", "text/html; charset=utf-8"]],
@@ -63,9 +66,24 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
       if (!timingSafeEqual(expected, hash(req.headers.authorization ?? ""))) throw new ApiError(401, "Unauthorized");
       const url = new URL(req.url, "http://localhost");
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
-      if (version !== "v1" || libraries !== "libraries" || scope !== libraryId || rest.length) throw new ApiError(404, "Unknown route");
+      if (version !== "v1" || libraries !== "libraries" || scope !== libraryId || (rest.length && !(resource === "jobs" && rest.length === 1 && rest[0] === "retry"))) throw new ApiError(404, "Unknown route");
       let output;
-      if (resource === "blobs" && id && req.method === "PUT") {
+      if (resource === "research" && id === "capabilities" && req.method === "GET") {
+        output = {enabled: Boolean(provider), model: provider?.model ?? null, modes: ["find", "parse", "summarise", "analyse"]};
+      } else if (resource === "jobs" && !id && req.method === "POST") {
+        if (!provider) throw new ApiError(503, "Configure a research provider for this library");
+        output = await library.jobs.submit(req.headers["idempotency-key"], await readBody(req));
+        worker?.wake();
+        res.statusCode = 202;
+      } else if (resource === "jobs" && id && !rest.length && req.method === "GET") {
+        output = await library.jobs.job(id);
+      } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
+        output = await library.jobs.cancel(id);
+      } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
+        if (!provider) throw new ApiError(503, "Configure a research provider for this library");
+        output = await library.jobs.retry(id);
+        worker?.wake();
+      } else if (resource === "blobs" && id && req.method === "PUT") {
         output = await blobs.put(id, req);
       } else if (resource === "blobs" && id && req.method === "GET") {
         const {size, stream} = await blobs.open(id);
@@ -120,7 +138,9 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
     }
   });
   const disconnectNotes = serveNotes(server, library, libraryId, token => timingSafeEqual(expected, hash("Bearer " + token)));
-  server.shutdown = () => {
+  server.on("close", () => { void worker?.close(); });
+  server.shutdown = async () => {
+    await worker?.close();
     disconnectNotes();
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   };

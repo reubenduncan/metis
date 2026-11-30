@@ -13,6 +13,7 @@ import {uuid} from "./library.mjs";
 const tables = {
   items: {key: "id", columns: ["id", "revision", "payload", "title"]},
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result"]},
+  jobs: {key: "id", columns: ["id", "digest", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
   notes: {key: "id", columns: ["id", "revision", "snapshot"]}
 };
 const sha256 = /^[a-f0-9]{64}$/;
@@ -35,7 +36,7 @@ export async function backup(connection, scope, root, directory) {
     created = true;
     const rows = await open(join(directory, "records.ndjson"), "wx", 0o600);
     const hash = createHash("sha256");
-    const counts = {items: 0, changes: 0, notes: 0, blobs: 0};
+    const counts = {items: 0, changes: 0, notes: 0, jobs: 0, blobs: 0};
     async function emit(name, row) {
       const line = JSON.stringify([name, row]) + "\n";
       hash.update(line);
@@ -83,7 +84,7 @@ export async function backup(connection, scope, root, directory) {
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 1, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 2, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return manifest;
   } catch (error) {
@@ -95,7 +96,7 @@ export async function backup(connection, scope, root, directory) {
 export async function restore(connection, scope, root, directory) {
   uuid(scope);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (manifest.version !== 1 || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
+  if (![1, 2].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
   const db = database(connection);
@@ -110,7 +111,7 @@ export async function restore(connection, scope, root, directory) {
       }
       const source = fileBlobs(join(directory, "blobs"), scope);
       const destination = fileBlobs(root, scope);
-      const hash = createHash("sha256"), counts = {items: 0, changes: 0, notes: 0, blobs: 0};
+      const hash = createHash("sha256"), counts = {items: 0, changes: 0, notes: 0, jobs: 0, blobs: 0};
       let changeCursor = 0n;
       const input = createReadStream(join(directory, "records.ndjson"));
       input.on("data", chunk => hash.update(chunk));
@@ -127,13 +128,18 @@ export async function restore(connection, scope, root, directory) {
               throw new Error("Invalid record columns in archive");
             }
             if (name === "changes" && BigInt(value.cursor) !== ++changeCursor) throw new Error("Change cursor gap");
+            if (name === "jobs" && value.state === "running") {
+              value.state = "queued";
+              value.lease = null;
+              value.lease_until = 0;
+            }
             await tx("metis_" + name).insert({...value, library: scope});
           }
           counts[name]++;
         }
       } finally { lines.close(); input.destroy(); }
       if (hash.digest("hex") !== manifest.sha256 || String(changeCursor) !== manifest.cursor ||
-          Object.keys(counts).some(key => counts[key] !== manifest.counts[key])) throw new Error("Archive verification failed");
+          Object.keys(counts).some(key => counts[key] !== (manifest.version === 1 && key === "jobs" ? 0 : manifest.counts[key]))) throw new Error("Archive verification failed");
       await tx("metis_libraries").where({id: scope}).update({cursor: manifest.cursor});
     });
     return manifest;
