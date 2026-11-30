@@ -11,28 +11,37 @@ export function serveNotes(server, library, libraryId, authenticate) {
     if (socket.bufferedAmount > 6_000_000) return socket.close(1013, "Reconnect to resync");
     socket.send(JSON.stringify(message));
   }
-  async function refresh(room) {
-    if (room.loading || !room.sockets.size) return;
-    room.loading = true;
+  async function refresh(roomsToRefresh) {
+    const batch = roomsToRefresh.filter(room => !room.loading && room.sockets.size);
+    if (!batch.length) return;
+    const clients = [...new Set(batch.flatMap(room => [...room.sockets]))];
+    const ids = new Set(clients.filter(client => client.actor.role !== "owner").map(client => client.actor.id));
+    for (const room of batch) room.loading = true;
     try {
-      const state = await library.note(room.id);
-      const principals = [...room.sockets].map(client => client.actor);
-      const ids = [...new Set(principals.filter(actor => actor.role !== "owner").map(actor => actor.id))];
-      const active = await library.members.active(ids);
-      for (const client of room.sockets) {
-        if (client.actor.role !== "owner" && !active.has(client.actor.id)) {
-          // A new socket may have joined after the membership query began.
-          if (ids.includes(client.actor.id)) client.close(1008, "Library access has ended");
-          continue;
+      const [revisions, active] = await Promise.all([
+        library.noteRevisions(batch.map(room => room.id)),
+        library.members.active([...ids])
+      ]);
+      const changed = batch.filter(room => [...room.sockets]
+        .some(client => client.revision !== (revisions.get(room.id) ?? 0)));
+      const states = changed.length ? await library.notes(changed.map(room => room.id)) : new Map();
+      for (const room of batch) {
+        const state = states.get(room.id);
+        for (const client of room.sockets) {
+          if (client.actor.role !== "owner" && !active.has(client.actor.id)) {
+            // A new socket may have joined after the membership query began.
+            if (ids.has(client.actor.id)) client.close(1008, "Library access has ended");
+            continue;
+          }
+          if (!state || client.revision === state.revision) continue;
+          send(client, {type: "snapshot", ...state});
+          client.revision = state.revision;
         }
-        if (client.revision === state.revision) continue;
-        send(client, {type: "snapshot", ...state});
-        client.revision = state.revision;
       }
     } catch {
-      for (const client of room.sockets) client.close(1011, "Storage unavailable");
+      for (const room of batch) for (const client of room.sockets) client.close(1011, "Storage unavailable");
     } finally {
-      room.loading = false;
+      for (const room of batch) room.loading = false;
     }
   }
   server.on("upgrade", (req, stream, head) => {
@@ -66,7 +75,7 @@ export function serveNotes(server, library, libraryId, authenticate) {
             room = rooms.get(path[5]) ?? {id: path[5], sockets: new Set(), loading: false};
             rooms.set(room.id, room);
             room.sockets.add(socket);
-            await refresh(room);
+            await refresh([room]);
           } else if (msg.type === "update" && typeof msg.update === "string" && !writing) {
             if (socket.actor.role === "reader") {
               send(socket, {type: "rejected", reason: "This credential is read-only"});
@@ -76,7 +85,7 @@ export function serveNotes(server, library, libraryId, authenticate) {
             const revision = await library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
             writing = false;
             send(socket, {type: "ack", revision});
-            await refresh(room);
+            await refresh([room]);
           } else {
             socket.close(1008, "Expected one update at a time");
           }
@@ -87,7 +96,10 @@ export function serveNotes(server, library, libraryId, authenticate) {
     });
   });
   // Observe writes handled by other service replicas and repair missed notifications.
-  const poll = setInterval(() => { for (const room of rooms.values()) void refresh(room); }, 250);
+  const poll = setInterval(() => {
+    const active = [...rooms.values()];
+    for (let i = 0; i < active.length; i += 200) void refresh(active.slice(i, i + 200));
+  }, 175);
   poll.unref();
   server.on("close", () => { clearInterval(poll); sockets.close(); });
   return () => { for (const client of sockets.clients) client.terminate(); };

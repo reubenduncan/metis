@@ -19,6 +19,13 @@ export async function openLibrary(connection, libraryId) {
     throw error;
   }
   const library = libraryId;
+  async function readNotes(ids) {
+    const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid))
+      .select("id", "revision", "snapshot");
+    const result = new Map(ids.map(id => [id, {revision: 0, snapshot: "AAA="}]));
+    for (const {id, revision, snapshot} of rows) result.set(id, {revision, snapshot});
+    return result;
+  }
   async function write(id, requestId, baseRevision, data, actor, patch = false) {
     uuid(id);
     uuid(requestId);
@@ -97,10 +104,12 @@ export async function openLibrary(connection, libraryId) {
         return publish();
       });
     },
-    async note(id) {
-      const row = await db("metis_notes").where({library, id: uuid(id)}).first("revision", "snapshot");
-      return row ?? {revision: 0, snapshot: "AAA="};
+    notes: readNotes,
+    async noteRevisions(ids) {
+      const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid)).select("id", "revision");
+      return new Map(rows.map(({id, revision}) => [id, revision]));
     },
+    async note(id) { return (await readNotes([id])).get(id); },
     async mergeNote(id, update, actor) {
       uuid(id);
       if (!Buffer.isBuffer(update) || !update.length || update.length > 256 * 1024) {

@@ -115,3 +115,16 @@ Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSO
 ## Run tests
 
 `npm test` exercises the codec and starts real HTTP servers against the configured test database. Use a dedicated disposable database. CI runs the same contract on MySQL 8.4 and PostgreSQL 17. The standalone codec suite runs with `node --test citations/manifest.test.mjs` and requires no service. Use npm run test:browser with Chromium installed via Playwright to exercise the UI. The codec is an early exchange format. Word and Google Docs round trips require separate host verification.
+
+## Large-library performance
+
+Run `node bench/library.mjs` with DATABASE_URL pointing to a disposable database. The script seeds 100,000 items, warms and measures 80 sequential searches per term, then propagates 30 note edits among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. It measures the time until the last peer applies each update. The script removes its test library and exits with an error if the 250 ms search or 300 ms note propagation p95 budget is exceeded.
+
+A local run on Linux ARM64 with Cortex-X925 and Cortex-A725 cores and Node 24.14.0 produced these p95 values. SQL ran in containers on the same host.
+
+| Database | Common search | Rare search | No match | Note visible to all peers |
+| --- | ---: | ---: | ---: | ---: |
+| MySQL 8.4.13 | 1.46 ms | 66.29 ms | 66.04 ms | 103.46 ms |
+| PostgreSQL 17.12 | 32.67 ms | 30.21 ms | 29.35 ms | 197.63 ms |
+
+The search benchmark measures HTTP time through JSON parsing. Local editor feedback, concurrent search load and regional deployment remain separate measurements.
