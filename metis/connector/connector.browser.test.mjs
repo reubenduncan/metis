@@ -4,14 +4,14 @@ import {once} from "node:events";
 import {fileURLToPath} from "node:url";
 import http from "node:http";
 import {createHash, randomUUID} from "node:crypto";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {cp, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {chromium} from "playwright";
 import {openLibrary} from "../service/library.mjs";
 import {api} from "../service/server.mjs";
 
-test("Chromium extension saves a publisher PDF and falls back to metadata when the file is unavailable", {timeout: 30000}, async t => {
+test("Chromium extension captures publisher PDFs, preserves arXiv versions and keeps metadata on download failure", {timeout: 30000}, async t => {
   const scope = randomUUID(), owner = randomUUID();
   const fileRoot = await mkdtemp(join(tmpdir(), "metis-connector-test-"));
   const db = await openLibrary(process.env.DATABASE_URL, scope);
@@ -68,7 +68,12 @@ test("Chromium extension saves a publisher PDF and falls back to metadata when t
     await db.close();
     await rm(fileRoot, {recursive: true, force: true});
   });
-  const extension = fileURLToPath(new URL("./", import.meta.url));
+  const extension = join(fileRoot, "extension");
+  await cp(fileURLToPath(new URL("./", import.meta.url)), extension, {recursive: true});
+  const manifestPath = join(extension, "manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.host_permissions.push("https://arxiv.org/*");
+  await writeFile(manifestPath, JSON.stringify(manifest));
   const context = await chromium.launchPersistentContext("", {channel: "chromium",
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]});
   try {
@@ -135,6 +140,40 @@ test("Chromium extension saves a publisher PDF and falls back to metadata when t
       assert.equal((await db.get(partial.id)).data.attachments, undefined);
     }
     assert.equal(untrustedPdfRequests, 0);
+
+    const arxiv = "https://arxiv.org", number = "2401.12345", record = arxiv + "/abs/" + number;
+    const oldPdf = Buffer.concat([bytes, Buffer.from("\n% Older revision\n")]);
+    const arxivDownloads = [];
+    await context.route(arxiv + "/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path.startsWith("/abs/")) {
+        return route.fulfill({contentType: "text/html", body: `<!doctype html><title>arXiv</title>
+          <meta name="citation_title" content="A preprint on field measurements">
+          <meta name="citation_author" content="Example, Ari">
+          <meta name="citation_date" content="2024/01/10">
+          <meta name="citation_doi" content="10.5555/published-journal-version">
+          <meta name="citation_pdf_url" content="/pdf/${number}">
+          <div class="submission-history"><strong>[v4]</strong></div>`});
+      }
+      arxivDownloads.push(path);
+      return route.fulfill({contentType: "application/pdf", body: path.endsWith("v2") ? oldPdf : bytes});
+    });
+    await source.goto(record + "v2");
+    const older = await capturePage(record + "v2");
+    assert.equal(older.pdf, "attached");
+    await source.goto(record);
+    const current = await capturePage(record);
+    assert.equal(current.pdf, "attached");
+    assert.equal(current.id, older.id);
+    assert.deepEqual(arxivDownloads, ["/pdf/" + number + "v2", "/pdf/" + number + "v4"]);
+    const {attachments, ...preprint} = (await db.get(older.id)).data;
+    assert.deepEqual(preprint, {id: older.id, type: "article", genre: "Preprint", title: "A preprint on field measurements",
+      author: [{family: "Example", given: "Ari"}], issued: {"date-parts": [[2024, 1, 10]]},
+      publisher: "arXiv", number, URL: record, DOI: "10.48550/arxiv." + number});
+    assert.deepEqual(attachments.map(({name, sha256}) => ({name, sha256})), [
+      {name: `arXiv ${number}v2.pdf`, sha256: createHash("sha256").update(oldPdf).digest("hex")},
+      {name: `arXiv ${number}v4.pdf`, sha256}
+    ]);
     await settings.getByRole("button", {name: "Disconnect"}).click();
     assert.equal(await settings.evaluate(() => chrome.storage.local.get("connection").then(value => Object.hasOwn(value, "connection"))), false);
   } finally { await context.close(); }

@@ -104,7 +104,7 @@ export async function captureTab(tab, config) {
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
     const attached = await send(target, "/capture/" + captureId + "/pdf/" + sha256, {method: "PUT",
-      headers: {"content-type": "application/pdf", "x-metis-filename": encodeURIComponent(pdfName(pdf, extracted.reference.title)),
+      headers: {"content-type": "application/pdf", "x-metis-filename": encodeURIComponent(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title)),
         "idempotency-key": crypto.randomUUID()}, body: bytes}, 25000);
     return {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing", sha256};
   } catch {

@@ -72,6 +72,17 @@ test("Crossref discovery and capture preserve existing references, retries and p
   assert.equal((await db.get(records[0].id)).data.attachments, undefined);
   await db.put(randomUUID(), randomUUID(), 0, {type: "article-journal", title: "Duplicate", DOI: doi});
   assert.equal((await request("/capture", {...args, key: randomUUID()})).status, 409);
+
+  const arxivUrl = "https://arxiv.org/abs/hep-th/9901001";
+  const earlier = randomUUID();
+  await db.put(earlier, randomUUID(), 0, {type: "webpage", title: "Earlier URL-only capture", URL: arxivUrl});
+  await db.put(randomUUID(), randomUUID(), 0, {type: "article-journal", title: "A journal article",
+    URL: arxivUrl, DOI: "10.5555/published-journal-version"});
+  const savedPreprint = await request("/capture", {token: capture.token, method: "POST",
+    body: {type: "article", title: "A preprint", URL: arxivUrl, DOI: "10.48550/arxiv.hep-th/9901001"}});
+  assert.equal(savedPreprint.status, 200);
+  assert.equal((await savedPreprint.json()).id, earlier);
+  assert.equal((await db.get(earlier)).data.title, "Earlier URL-only capture");
   await db.members.revoke(capture.id);
   assert.equal((await request("/capture", {...args, key: randomUUID()})).status, 401);
 });

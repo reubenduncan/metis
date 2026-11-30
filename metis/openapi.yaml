@@ -63,9 +63,11 @@ components:
       properties:
         title: {type: string, minLength: 1}
         type:
-          enum: [article-journal, article-magazine, article-newspaper, book, chapter, dataset, paper-conference, post-weblog, report, thesis, webpage, manuscript]
+          enum: [article, article-journal, article-magazine, article-newspaper, book, chapter, dataset, paper-conference, post-weblog, report, thesis, webpage, manuscript]
         DOI: {type: string}
         URL: {type: string, format: uri}
+        number: {type: string}
+        genre: {type: string}
         author: {type: array, items: {type: object}}
         issued: {type: object}
     PdfPageRange:

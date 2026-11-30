@@ -95,12 +95,19 @@ export function libraryStore(db, library, close = async () => {}) {
       : [id, baseRevision, JSON.stringify({...data, id})];
     return libraryChange(db, library, requestId, command, actor, async (trx, recordChanged) => {
       if (capture) {
-        // Prefer the DOI. A shared URL may host papers with distinct DOIs.
-        const [key] = identifiers(data);
-        const matches = await trx("metis_item_identifiers as identifiers")
+        const [key, url] = identifiers(data);
+        const find = ({kind, digest}) => trx("metis_item_identifiers as identifiers")
           .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
-          .where({"identifiers.library": library, "identifiers.kind": key.kind, "identifiers.digest": key.digest})
+          .where({"identifiers.library": library, "identifiers.kind": kind, "identifiers.digest": digest})
           .select("items.id", "items.revision").limit(2);
+        let matches = await find(key);
+        // arXiv assigns both identifiers to the same preprint across versions.
+        const arxiv = "https://arxiv.org/abs/";
+        if (matches.length === 0 && url && data.URL.startsWith(arxiv) &&
+            data.DOI === "10.48550/arxiv." + data.URL.slice(arxiv.length).toLowerCase()) {
+          matches = await find(url).whereNotExists(trx("metis_item_identifiers as doi")
+            .where({"doi.library": library, "doi.kind": "doi"}).whereColumn("doi.item", "items.id"));
+        }
         if (matches.length > 1) throw new ApiError(409, "Multiple references already match this capture");
         if (matches[0]) return {...matches[0], created: false};
       }

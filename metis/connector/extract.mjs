@@ -54,6 +54,22 @@ export function pageReference() {
   const date = first("citation_publication_date", "citation_date", "dc.date", "dcterms.issued");
   const parts = date?.match(/^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?(?=T|\s|$)/);
   if (parts) data.issued = {"date-parts": [parts.slice(1).filter(Boolean).map(Number)]};
+
+  const arxiv = location.origin === "https://arxiv.org" && first("citation_title") &&
+    location.pathname.match(/^\/abs\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(v[1-9]\d*)?$/);
+  if (arxiv) {
+    const [, number, selectedVersion] = arxiv;
+    const label = document.querySelector(".submission-history > strong:last-of-type")?.textContent.trim();
+    const version = selectedVersion ?? label?.match(/^\[(v[1-9]\d*)\]$/)?.[1] ?? "";
+    const reference = {title: data.title, type: "article", genre: "Preprint", publisher: "arXiv", number,
+      DOI: "10.48550/arxiv." + number.toLowerCase(), URL: location.origin + "/abs/" + number, issued: data.issued};
+    if (authors) reference.author = authors.map(literal => {
+      const [, family, given] = literal.match(/^([^,]+),\s*([^,]+)$/) ?? [];
+      return family && given ? {family: family.trim(), given: given.trim()} : {literal};
+    });
+    return {reference, pdf: location.origin + "/pdf/" + number + version,
+      pdfTitle: "arXiv " + number.replace("/", "-") + version, pdfAdvertised: true, origin: location.origin};
+  }
   const links = [
     ...(values.get("citation_pdf_url") ?? []),
     ...(values.get("eprints.document_url") ?? []),
