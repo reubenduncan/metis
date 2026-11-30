@@ -1,0 +1,23 @@
+import {createHash} from "node:crypto";
+import {ApiError, uuid} from "./errors.mjs";
+import {assertEditor} from "./members.mjs";
+
+export function libraryChange(db, library, requestId, payload, actor, apply, {capture = false} = {}) {
+  uuid(requestId);
+  const digest = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  return db.transaction(async tx => {
+    const clock = await tx("metis_libraries").where({id: library}).forUpdate().first("cursor");
+    await assertEditor(tx, library, actor, capture);
+    const prior = await tx("metis_changes").where({library, request_id: requestId}).first();
+    if (prior) {
+      if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different content");
+      return JSON.parse(prior.result);
+    }
+
+    const cursor = String(BigInt(clock.cursor) + 1n);
+    const result = {...await apply(tx), cursor};
+    await tx("metis_libraries").where({id: library}).update({cursor});
+    await tx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
+    return result;
+  });
+}

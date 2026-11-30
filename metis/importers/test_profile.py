@@ -9,7 +9,8 @@ def create_fixture(path):
     schema = (Path(__file__).resolve().parents[2] / "resource/schema/userdata.sql").read_text()
     with sqlite3.connect(path) as db:
         for table in ["libraries", "items", "itemTypesCombined", "deletedItems", "fieldsCombined",
-                      "itemData", "itemDataValues", "itemCreators", "creators", "creatorTypes", "itemAttachments"]:
+                      "itemData", "itemDataValues", "itemCreators", "creators", "creatorTypes", "itemAttachments",
+                      "collections", "deletedCollections", "collectionItems", "tags", "itemTags"]:
             statement = re.search(r"CREATE TABLE " + table + r"\s*\(.*?\);", schema, re.S)
             if not statement:
                 raise ValueError("Expected upstream table " + table)
@@ -30,6 +31,13 @@ def create_fixture(path):
         db.execute("INSERT INTO creators(creatorID,firstName,lastName,fieldMode) VALUES(1,'Ada','Li',0),(2,'','Équipe',1)")
         db.execute("INSERT INTO creatorTypes VALUES(1,'author')")
         db.execute("INSERT INTO itemCreators VALUES(1,2,1,0),(1,1,1,1)")
+        db.execute("""INSERT INTO collections(collectionID,collectionName,parentCollectionID,libraryID,key)
+                   VALUES(2,'Field sources',1,1,'CHILD001'),(1,'Research',NULL,1,'ROOT0001'),
+                         (3,'Trashed',NULL,1,'TRASH001')""")
+        db.execute("INSERT INTO deletedCollections(collectionID) VALUES(3)")
+        db.execute("INSERT INTO collectionItems VALUES(2,1,0),(3,1,0)")
+        db.execute("INSERT INTO tags(tagID,name) VALUES(1,'Géologie'),(2,'Field work')")
+        db.execute("INSERT INTO itemTags VALUES(1,1,0),(1,2,1)")
 
 
 if __name__ == "__main__":

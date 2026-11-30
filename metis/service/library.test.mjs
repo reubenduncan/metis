@@ -80,12 +80,21 @@ test("headless client edits, retries and exports a portable citation across rest
   const run = async extra => (await exec("python3", [...args, ...extra], {env})).stdout.trim()
     .split("\n").map(line => JSON.parse(line));
   const preview = await run(["--dry-run"]);
-  assert.deepEqual(preview.at(-1), {accepted: 0, ready: 1, skipped: 1, failed: 0});
+  assert.deepEqual(preview.at(-1), {accepted: 0, ready: 1, skipped: 1, failed: 0, collections: 2, memberships: 1, tags: 2});
   assert.equal(preview[0].key, "MISS0001");
   for (let i = 0; i < 2; i++) assert.equal((await run([])).at(-1).accepted, 1);
   const importedChanges = (await (await request("changes?after=2")).json()).changes;
-  assert.equal(importedChanges.length, 1);
-  const record = (await (await request("items/" + importedChanges[0].id)).json()).data;
+  assert.equal(importedChanges.length, 4);
+  const record = (await (await request("items/" + importedChanges.find(entry => !entry.kind).id)).json()).data;
+  const {collections} = await (await request("collections")).json();
+  assert.equal(collections.length, 2);
+  const parent = collections.find(entry => entry.name === "Research");
+  const child = collections.find(entry => entry.name === "Field sources");
+  assert.equal(child.parent, parent.id);
+  const filtered = await (await request("items?" + new URLSearchParams({collection: child.id, tag: "GÉOLOGIE"}))).json();
+  assert.deepEqual(filtered.items.map(item => item.id), [record.id]);
+  assert.deepEqual(record.tags, ["Field work", "Géologie"]);
+  assert.deepEqual(record.zotero.tags, [{label: "Field work", type: 1}, {label: "Géologie", type: 0}]);
   const pdf = await readFile(join(dir, "storage", "FILE0001", "example.pdf"));
   assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
   const hash = createHash("sha256").update(pdf).digest("hex");

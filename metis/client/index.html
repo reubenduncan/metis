@@ -24,7 +24,17 @@
       <ul id="editQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="discover">Discover sources</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <dialog id="collectionDialog" aria-labelledby="collectionHeading">
+        <div class="heading"><h2 id="collectionHeading">Manage collections</h2><button id="closeCollections">Close</button></div>
+        <form id="collectionForm">
+          <label for="collectionRecord">Collection to edit</label><select id="collectionRecord"><option value="">New collection</option></select>
+          <label>Name <input id="collectionName" required maxlength="240"></label>
+          <label for="collectionParent">Parent collection</label><select id="collectionParent"><option value="">No parent</option></select>
+          <div><button>Save collection</button> <button id="deleteCollection" type="button" hidden>Delete collection</button></div>
+        </form>
+        <p id="collectionStatus" role="status"></p>
+      </dialog>
       <dialog id="discoveryDialog" aria-labelledby="discoveryHeading">
         <div class="heading"><h2 id="discoveryHeading">Discover sources</h2><button id="closeDiscovery">Close</button></div>
         <form id="findSources">
@@ -47,6 +57,10 @@
       </dialog>
       <div class="panes">
         <section aria-label="References">
+          <div class="list-filters">
+            <label for="collectionFilter">Collection</label><select id="collectionFilter"><option value="">All references</option></select>
+            <label>Filter by tag <input type="search" id="tagFilter" maxlength="150"></label>
+          </div>
           <label for="search">Search titles</label>
           <input id="search" type="search" autocomplete="off">
           <ul id="items"></ul><button id="more" hidden>Load more</button>
@@ -57,6 +71,7 @@
             <label>Title <input id="title" required></label>
             <label>CSL item type <input id="type" required list="types"></label>
             <datalist id="types"><option>article-journal</option><option>book</option><option>chapter</option><option>report</option><option>thesis</option></datalist>
+            <label>Tags, one per line <textarea id="tags" rows="3"></textarea></label>
             <button id="saveReference">Save reference</button>
             <p id="editStatus" role="status" hidden></p>
             <div id="editConflict" hidden>
@@ -66,6 +81,15 @@
               <button id="reloadReference" type="button">Discard draft and load current reference</button>
             </div>
           </form>
+          <section id="itemCollections" aria-labelledby="itemCollectionsHeading" hidden>
+            <h3 id="itemCollectionsHeading">Collections</h3>
+            <ul id="collectionMemberships"></ul>
+            <form id="addToCollection">
+              <label for="membershipTarget">Add to collection</label>
+              <select id="membershipTarget" required><option value="">Choose a collection</option></select>
+              <button>Add reference to collection</button>
+            </form>
+          </section>
           <section id="source"><h3>Attachments</h3><ul id="files"></ul>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
           </section>

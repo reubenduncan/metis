@@ -8,16 +8,21 @@ import {pathToFileURL} from "node:url";
 import {database} from "./database.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {uuid} from "./library.mjs";
+import {verifyCollectionTree} from "./collections.mjs";
+import {tagRows} from "./tags.mjs";
 import {indexItem} from "./identifiers.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 const tables = {
   items: {key: "id", columns: ["id", "revision", "payload", "title", "field_revisions"]},
+  collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
+  collection_items: {key: "id", columns: ["id", "collection", "item"]},
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result", "actor"]},
   jobs: {key: "id", columns: ["id", "digest", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
   members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms"]},
   notes: {key: "id", columns: ["id", "revision", "snapshot"]}
 };
+const emptyCounts = () => Object.fromEntries([...Object.keys(tables), "blobs"].map(name => [name, 0]));
 const sha256 = /^[a-f0-9]{64}$/;
 
 async function copyBlob(source, destination, digest) {
@@ -38,7 +43,7 @@ export async function backup(connection, scope, root, directory) {
     created = true;
     const rows = await open(join(directory, "records.ndjson"), "wx", 0o600);
     const hash = createHash("sha256");
-    const counts = {items: 0, changes: 0, notes: 0, jobs: 0, members: 0, blobs: 0};
+    const counts = emptyCounts();
     async function emit(name, row) {
       const line = JSON.stringify([name, row]) + "\n";
       hash.update(line);
@@ -61,6 +66,7 @@ export async function backup(connection, scope, root, directory) {
             if (!batch.length) break;
             for (const row of batch) {
               if (name === "changes") row.cursor = String(row.cursor);
+              if (name === "collections") row.deleted = Boolean(row.deleted);
               if (name === "items") {
                 const files = JSON.parse(row.payload).attachments;
                 if (Array.isArray(files)) for (const file of files) if (file?.sha256) referencedFiles.add(file.sha256);
@@ -86,7 +92,7 @@ export async function backup(connection, scope, root, directory) {
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 3, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 4, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return manifest;
   } catch (error) {
@@ -98,10 +104,11 @@ export async function backup(connection, scope, root, directory) {
 export async function restore(connection, scope, root, directory) {
   uuid(scope);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (![1, 2, 3].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
+  if (![1, 2, 3, 4].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
   const archivedCounts = {
+    ...(manifest.version < 4 ? {collections: 0, collection_items: 0} : {}),
     ...(manifest.version < 3 ? {members: 0} : {}),
     ...(manifest.version === 1 ? {jobs: 0} : {}),
     ...manifest.counts
@@ -118,7 +125,7 @@ export async function restore(connection, scope, root, directory) {
       }
       const source = fileBlobs(join(directory, "blobs"), scope);
       const destination = fileBlobs(root, scope);
-      const hash = createHash("sha256"), counts = {items: 0, changes: 0, notes: 0, jobs: 0, members: 0, blobs: 0};
+      const hash = createHash("sha256"), counts = emptyCounts();
       let changeCursor = 0n;
       const input = createReadStream(join(directory, "records.ndjson"));
       input.on("data", chunk => hash.update(chunk));
@@ -145,13 +152,19 @@ export async function restore(connection, scope, root, directory) {
               value.lease_until = 0;
             }
             await tx("metis_" + name).insert({...value, library: scope});
-            if (name === "items") await indexItem(tx, scope, value.id, JSON.parse(value.payload));
+            if (name === "items") {
+              const data = JSON.parse(value.payload);
+              await indexItem(tx, scope, value.id, data);
+              const tags = tagRows(scope, value.id, data.tags);
+              if (tags.length) await tx("metis_item_tags").insert(tags);
+            }
           }
           counts[name]++;
         }
       } finally { lines.close(); input.destroy(); }
       if (hash.digest("hex") !== manifest.sha256 || String(changeCursor) !== manifest.cursor ||
           Object.keys(counts).some(key => counts[key] !== archivedCounts[key])) throw new Error("Archive verification failed");
+      await verifyCollectionTree(tx, scope);
       await tx("metis_libraries").where({id: scope}).update({cursor: manifest.cursor});
     });
     return manifest;

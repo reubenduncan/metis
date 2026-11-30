@@ -20,7 +20,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const sourceFiles = join(root, "source"), restoredFiles = join(root, "destination"), archive = join(root, "backup");
   const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const data = {type: "book", DOI: "10.5555/portable.backup", title: "Travelling library", attachments: [{sha256: digest, name: "source.pdf"}],
+  const data = {type: "book", DOI: "10.5555/portable.backup", tags: ["Restored"], title: "Travelling library", attachments: [{sha256: digest, name: "source.pdf"}],
     zotero: {origin: randomUUID(), key: "ABCDEFGH"}};
   const source = await openLibrary(from, scope);
   t.after(() => source.close());
@@ -35,8 +35,12 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const reader = await source.members.issue({name: "Researcher", role: "reader"});
   const retired = await source.members.issue({name: "Former collaborator", role: "editor"});
   await source.members.revoke(retired.id);
+  const collection = randomUUID(), child = randomUUID();
+  await source.collections.put(collection, randomUUID(), {baseRevision: 0, name: "Research"});
+  await source.collections.put(child, randomUUID(), {baseRevision: 0, name: "Field studies", parent: collection});
+  await source.collections.membership(child, id, randomUUID(), true);
   const manifest = await backup(from, scope, sourceFiles, archive);
-  assert.deepEqual(manifest.counts, {items: 1, changes: 1, notes: 1, jobs: 1, members: 2, blobs: 1});
+  assert.deepEqual(manifest.counts, {items: 1, collections: 2, collection_items: 1, changes: 4, notes: 1, jobs: 1, members: 2, blobs: 1});
   await assert.rejects(backup(from, scope, sourceFiles, archive), {code: "EEXIST"});
   const file = join(archive, "blobs", scope, digest);
   await writeFile(file, "corrupt");
@@ -60,7 +64,10 @@ test("cross-engine restore preserves source identities, note state, retry receip
   assert.deepEqual(await target.changes("0"), await source.changes("0"));
   assert.deepEqual(await readFile(join(restoredFiles, scope, digest)), bytes);
   const edit = await target.put(id, randomUUID(), 1, {...data, title: "Updated"});
-  assert.equal(edit.cursor, "2");
+  assert.equal(edit.cursor, "5");
+  assert.deepEqual(await target.collections.list(), await source.collections.list());
+  assert.deepEqual(await target.collections.forItem(id), [child]);
+  assert.deepEqual((await target.list(null, "", {collection: child, tag: "restored"})).items.map(item => item.id), [id]);
   const matched = await target.capture(randomUUID(), {type: "book", title: "Preserve the current title", DOI: "10.5555/PORTABLE.BACKUP"});
   assert.equal(matched.id, id);
   assert.equal(matched.created, false);

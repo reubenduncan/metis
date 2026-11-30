@@ -42,8 +42,8 @@ ul {padding:0;list-style:none}
 #findings blockquote {margin:.5rem 0 1rem;border-left:2px solid #9fafa2;padding-left:.8rem}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
-#teamDialog,#discoveryDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
-#teamDialog::backdrop,#discoveryDialog::backdrop {background:rgb(34 48 40 / .48)}
+#teamDialog,#discoveryDialog,#collectionDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
+#teamDialog::backdrop,#discoveryDialog::backdrop,#collectionDialog::backdrop {background:rgb(34 48 40 / .48)}
 #issuedCredential {display:block;margin-top:1rem}
 #issuedToken {width:100%}
 #memberList {padding:0;list-style:none}
@@ -62,3 +62,10 @@ ul {padding:0;list-style:none}
 #discoveryResults {padding:0;list-style:none;max-height:55vh;overflow:auto}
 #discoveryResults li {padding:.65rem 0;border-bottom:1px solid #d2dcd3}
 #discoveryResults p {margin:.25rem 0}
+
+.list-filters {display:grid;gap:.4rem;margin-bottom:1rem}
+.list-filters select,#collectionDialog select,#itemCollections select {max-width:100%;padding:.35rem;font:inherit}
+#collectionMemberships {list-style:none;padding:0}
+#collectionMemberships li {display:flex;gap:.45rem;align-items:center;margin:.35rem 0}
+#itemCollections {border-top:1px solid #d2dcd3;margin-top:1rem}
+#tags {display:block;width:100%;padding:.35rem;font:inherit}

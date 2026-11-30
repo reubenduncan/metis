@@ -35,7 +35,7 @@ export METIS_TOKEN="$(node -p 'crypto.randomBytes(32).toString("hex")')"
 npm start
 ```
 
-Open http://127.0.0.1:8091 in a browser and enter the library ID and token. Use the library to search titles, edit references, download managed files and generate an APA citation.
+Open http://127.0.0.1:8091 in a browser and enter the library ID and token. Use the library to search titles, organize collections and tags, download managed files, and generate an APA citation.
 
 Keep the library ID and token for subsequent launches. PostgreSQL accepts a connection URL beginning with `postgresql://`. The service listens on loopback port 8091 by default. The token grants read and write access to the configured library.
 
@@ -60,7 +60,7 @@ docker compose -f metis/deploy/compose.yaml exec -T api node service/backup.mjs 
 docker compose -f metis/deploy/compose.yaml cp api:/data/library-backup ./library-backup
 ```
 
-Restore with `node service/backup.mjs restore /path/to/archive` using a destination database URL, writable blob root, and the archived library ID. Restore into a fresh installation. The operation verifies record and file checksums before committing library metadata and refuses to overwrite existing records. A failed restore can leave verified, unreferenced file bytes that a retry can reuse. The archive covers items, scoped Zotero IDs, change cursors, idempotency receipts, Yjs notes and managed files. For a migration with active users, stop writers before taking the final backup. Live change replay and cutover remain open.
+Restore with `node service/backup.mjs restore /path/to/archive` using a destination database URL, writable blob root, and the archived library ID. Restore into a fresh installation. The operation verifies record and file checksums before committing library metadata and refuses to overwrite existing records. A failed restore can leave verified, unreferenced file bytes that a retry can reuse. The archive covers items, scoped Zotero IDs, collections, memberships, tags, change cursors, idempotency receipts, Yjs notes and managed files. For a migration with active users, stop writers before taking the final backup. Live change replay and cutover remain open.
 
 ## Import a library
 
@@ -71,7 +71,7 @@ python3 importers/zotero.py /path/to/copy/zotero.sqlite \
   --origin "$SOURCE_PROFILE_UUID" --library 1 --destination "$METIS_LIBRARY_ID" --dry-run
 ```
 
-Remove `--dry-run` to submit records. The importer prints skipped item keys and reasons. It currently imports common bibliographic record types, preserving original field values, creator roles/order and scoped Zotero keys. Managed child attachments are streamed into the library blob store and verified by SHA-256. Put the copied storage directory beside zotero.sqlite. Missing files, linked files that need relinking, and unsupported item types appear in the report. METIS_BLOB_ROOT configures the managed storage directory. Unmodified retries reuse the same item and request IDs. A changed source record that collides with an existing record produces a conflict for review.
+Remove `--dry-run` to submit records. The importer prints skipped item keys and reasons. It currently imports common bibliographic record types, preserving original field values, creator roles and order, scoped Zotero keys, collection hierarchy and membership, and manual and automatic tag provenance. Managed child attachments are streamed into the library blob store and verified by SHA-256. Put the copied storage directory beside zotero.sqlite. Missing files, linked files that need relinking, and unsupported item types appear in the report. METIS_BLOB_ROOT configures the managed storage directory. Unmodified retries reuse the same item and request IDs. A changed source record that collides with an existing record produces a conflict for review.
 
 ## HTTP contract
 
@@ -89,6 +89,14 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | POST /citations/render | Send a transfer marker with installed bundle revisions and receive ordered citation strings and bibliography entries. |
 | PUT or GET /blobs/{sha256} | Upload or download immutable attachment bytes in this library. |
 | POST /citations/decode | Send a marker. Returns its validated manifest without fetching source items. |
+
+## Organize a library
+
+Use **Manage collections** to create a collection, rename it, or move it under another collection. Add or remove the selected reference from its inspector. A reference may appear in several collections. The collection filter uses direct membership. Move or remove child collections and references before deleting a collection.
+
+Enter tags one per line in the inspector. Tag filters ignore case and Unicode composition. You can combine title, tag, and collection filters. Tags are included in pending offline reference edits and use the same field conflict review.
+
+Agents can manage collections through GET /collections and PUT or DELETE /collections/{id}. Send the current baseRevision and an Idempotency-Key UUID for a mutation. PUT and DELETE /collections/{id}/items/{item} add or remove an association. GET /tags lists tag labels. Use collection and tag query parameters on GET /items to filter results. The change feed includes collection and collection-membership receipts with their kind.
 
 ## Browser capture and source discovery
 
@@ -118,7 +126,7 @@ Revocation and item or note commits serialize at the library. Live note sessions
 
 ## Offline reference edits
 
-When a reference is open, **Save reference** stores its title and type changes in IndexedDB before attempting to sync. The **Pending reference edits** list shows queued or blocked drafts. The app retries after reconnecting or signing in with the same credential from the same browser profile. Each retry uses the original idempotency key, including when a server committed an edit and the response was lost. Independent changes merge on replay. Review conflicts by opening the draft and choosing whether to submit your values against the displayed revision or discard the draft and load the current reference.
+When a reference is open, **Save reference** stores its title, type and tag changes in IndexedDB before attempting to sync. The **Pending reference edits** list shows queued or blocked drafts. The app retries after reconnecting or signing in with the same credential from the same browser profile. Each retry uses the original idempotency key, including when a server committed an edit and the response was lost. Independent changes merge on replay. Review conflicts by opening the draft and choosing whether to submit your values against the displayed revision or discard the draft and load the current reference.
 
 A rejected draft stays on the device. To recover it after access is revoked, enter the original library ID and credential and download the draft from the sign-in screen. The browser stores the edit and a credential digest for lookup. It keeps the bearer token in memory. Opening the web library after a restart requires reaching the server. Offline editing of an already open reference, and restoring its queued changes after a restart, are covered by the browser tests.
 

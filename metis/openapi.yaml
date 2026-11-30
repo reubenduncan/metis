@@ -106,6 +106,21 @@ components:
                         start: {type: integer}
                         end: {type: integer}
                         quote: {type: string}
+    Collection:
+      type: object
+      required: [id, name, revision]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, minLength: 1, maxLength: 240}
+        parent: {type: [string, 'null'], format: uuid}
+        revision: {type: integer, minimum: 1}
+    CollectionEdit:
+      type: object
+      required: [baseRevision, name]
+      properties:
+        baseRevision: {type: integer, minimum: 0}
+        name: {type: string, minLength: 1, maxLength: 240}
+        parent: {type: [string, 'null'], format: uuid}
     Record:
       type: object
       required: [title, type]
@@ -192,6 +207,8 @@ paths:
       operationId: listItems
       parameters:
         - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: collection, in: query, schema: {type: string, format: uuid}, description: Filter by direct collection membership.}
+        - {name: tag, in: query, schema: {type: string, maxLength: 150}, description: Filter by a normalized tag label.}
         - {name: q, in: query, schema: {type: string, maxLength: 500}}
       responses:
         '200':
@@ -618,4 +635,115 @@ paths:
                           properties:
                             provider: {const: Crossref}
                             url: {type: string, format: uri}
+        default: {$ref: '#/components/responses/Error'}
+
+  /collections:
+    get:
+      operationId: listCollections
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: A page of visible collections and a cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  collections: {type: array, items: {$ref: '#/components/schemas/Collection'}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /collections/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    put:
+      operationId: writeCollection
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CollectionEdit'}
+      responses:
+        '200':
+          description: Collection revision and its command receipt.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Collection'}
+                  - {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteEmptyCollection
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The empty collection was deleted. Its ID remains reserved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /collections/{id}/items/{item}:
+    parameters:
+      - {$ref: '#/components/parameters/item'}
+      - {name: item, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: addCollectionReference
+      responses:
+        '200':
+          description: Collection membership is present.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: removeCollectionReference
+      responses:
+        '200':
+          description: Collection membership is absent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/collections:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: listReferenceCollections
+      responses:
+        '200':
+          description: IDs of the collections directly containing this reference.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  collections: {type: array, items: {type: string, format: uuid}}
+        default: {$ref: '#/components/responses/Error'}
+  /tags:
+    get:
+      operationId: listLibraryTags
+      parameters:
+        - {name: after, in: query, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+      responses:
+        '200':
+          description: A page of tag labels and a cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tags: {type: array, items: {type: string}}
+                  next: {type: [string, 'null']}
         default: {$ref: '#/components/responses/Error'}

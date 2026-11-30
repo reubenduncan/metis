@@ -75,7 +75,11 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
       if (!actor) throw new ApiError(401, "Unauthorized");
       const url = new URL(req.url, "http://localhost");
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
-      if (version !== "v1" || libraries !== "libraries" || scope !== libraryId || (rest.length && !(resource === "jobs" && rest.length === 1 && rest[0] === "retry"))) throw new ApiError(404, "Unknown route");
+      const membership = resource === "collections" && id && rest.length === 2 && rest[0] === "items" && rest[1];
+      const itemCollections = resource === "items" && id && rest.length === 1 && rest[0] === "collections";
+      const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
+      if (version !== "v1" || libraries !== "libraries" || scope !== libraryId ||
+          (rest.length && !membership && !itemCollections && !retryJob)) throw new ApiError(404, "Unknown route");
       const method = req.method;
       if (actor.role === "capture" && (id || !((method === "GET" && resource === "session") ||
           (method === "POST" && resource === "capture")))) {
@@ -124,13 +128,28 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
         res.setHeader("content-disposition", "attachment");
         await pipeline(stream, res);
         return;
+      } else if (membership && (method === "PUT" || method === "DELETE")) {
+        output = await library.collections.membership(id, rest[1], req.headers["idempotency-key"], method === "PUT", actor);
+      } else if (resource === "collections" && !rest.length) {
+        const requestId = req.headers["idempotency-key"];
+        if (!id && method === "GET") output = await library.collections.list(url.searchParams.get("after"));
+        else if (id && method === "PUT") output = await library.collections.put(id, requestId, await readBody(req), actor);
+        else if (id && method === "DELETE") output = await library.collections.remove(id, requestId, await readBody(req), actor);
+        else throw new ApiError(404, "Unknown route");
+      } else if (resource === "tags" && !id && method === "GET") {
+        output = await library.tags(url.searchParams.get("after"));
+      } else if (itemCollections && method === "GET") {
+        await library.get(id);
+        output = {collections: await library.collections.forItem(id)};
       } else if (resource === "items" && !id && req.method === "GET") {
-        output = await library.list(url.searchParams.get("after"), url.searchParams.get("q") ?? "");
-      } else if (resource === "items" && id && req.method === "GET") output = await library.get(id);
-      else if (resource === "items" && id && req.method === "PUT") {
+        output = await library.list(url.searchParams.get("after"), url.searchParams.get("q") ?? "", {
+          collection: url.searchParams.get("collection"), tag: url.searchParams.get("tag")
+        });
+      } else if (resource === "items" && id && !rest.length && req.method === "GET") output = await library.get(id);
+      else if (resource === "items" && id && !rest.length && req.method === "PUT") {
         const body = await readBody(req);
         output = await library.put(id, req.headers["idempotency-key"], body.baseRevision, body.data, actor);
-      } else if (resource === "items" && id && method === "PATCH") {
+      } else if (resource === "items" && id && !rest.length && method === "PATCH") {
         const body = await readBody(req);
         output = await library.patch(id, req.headers["idempotency-key"], body.baseRevision, body.fields, actor);
       } else if (resource === "audit" && !id && method === "GET") {

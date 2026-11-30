@@ -2,7 +2,10 @@ import {researchJobs} from "./jobs.mjs";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
-import {createHash, randomUUID} from "node:crypto";
+import {randomUUID} from "node:crypto";
+import {libraryChange} from "./changes.mjs";
+import {collections} from "./collections.mjs";
+import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {identifiers, indexItem} from "./identifiers.mjs";
 
@@ -42,21 +45,7 @@ export async function openLibrary(connection, libraryId) {
     if (!patch && data.id !== undefined && data.id !== id) throw new ApiError(400, "Item ID mismatch");
     const command = capture ? ["capture", data] : patch ? ["patch", id, baseRevision, data]
       : [id, baseRevision, JSON.stringify({...data, id})];
-    const digest = createHash("sha256").update(JSON.stringify(command)).digest("hex");
-    return db.transaction(async trx => {
-      const clock = await trx("metis_libraries").where({id: library}).forUpdate().first();
-      await assertEditor(trx, library, actor, capture);
-      const prior = await trx("metis_changes").where({library, request_id: requestId}).first();
-      if (prior) {
-        if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different content");
-        return JSON.parse(prior.result);
-      }
-      const cursor = String(BigInt(clock.cursor) + 1n);
-      async function recordChange(result) {
-        await trx("metis_libraries").where({id: library}).update({cursor});
-        await trx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
-        return result;
-      }
+    return libraryChange(db, library, requestId, command, actor, async trx => {
       if (capture) {
         // Prefer the DOI. A shared URL may host papers with distinct DOIs.
         const [key] = identifiers(data);
@@ -65,7 +54,7 @@ export async function openLibrary(connection, libraryId) {
           .where({"identifiers.library": library, "identifiers.kind": key.kind, "identifiers.digest": key.digest})
           .select("items.id", "items.revision").limit(2);
         if (matches.length > 1) throw new ApiError(409, "Multiple references already match this capture");
-        if (matches[0]) return recordChange({...matches[0], cursor, created: false});
+        if (matches[0]) return {...matches[0], created: false};
       }
       const existing = await trx("metis_items").where({library, id}).first();
       const head = existing?.revision ?? 0;
@@ -95,6 +84,9 @@ export async function openLibrary(connection, libraryId) {
           typeof next.title !== "string" || !next.title.trim()) {
         throw new ApiError(400, "Expected bibliographic data with type and title");
       }
+      const tagsChanged = !isDeepStrictEqual(previous.tags, next.tags);
+      const tags = tagsChanged && next.tags !== undefined ? tagRows(library, id, next.tags, {strict: true}) : [];
+      if (tagsChanged && next.tags !== undefined) next.tags = tags.map(({label}) => label);
       const revision = head + 1;
       for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
         if (Object.hasOwn(previous, key) !== Object.hasOwn(next, key) || !isDeepStrictEqual(previous[key], next[key])) {
@@ -102,17 +94,23 @@ export async function openLibrary(connection, libraryId) {
         }
       }
       const record = {revision, title: next.title, payload: JSON.stringify(next), field_revisions: JSON.stringify(state)};
-      const result = {id, revision, cursor, ...(capture && {created: true})};
+      const result = {id, revision, ...(capture && {created: true})};
       if (existing) await trx("metis_items").where({library, id}).update(record);
       else await trx("metis_items").insert({library, id, ...record});
       if (!existing || previous.DOI !== next.DOI || previous.URL !== next.URL) {
         if (existing) await trx("metis_item_identifiers").where({library, item: id}).delete();
         await indexItem(trx, library, id, next);
       }
-      return recordChange(result);
-    });
+      if (tagsChanged) {
+        if (existing) await trx("metis_item_tags").where({library, item: id}).delete();
+        if (tags.length) await trx("metis_item_tags").insert(tags);
+      }
+      return result;
+    }, {capture});
   }
   return {
+    collections: collections(db, library),
+    tags: after => listTags(db, library, after),
     members: memberships(db, library),
     jobs: researchJobs(db, library),
     close: () => db.destroy(),
@@ -154,9 +152,11 @@ export async function openLibrary(connection, libraryId) {
         return revision;
       });
     },
-    async list(after, search) {
+    async list(after, search, {collection, tag} = {}) {
       const query = db("metis_items").where({library}).orderBy("id").limit(51);
       if (after) query.where("id", ">", uuid(after));
+      if (collection) query.whereIn("id", db("metis_collection_items").where({library, collection: uuid(collection)}).select("item"));
+      if (tag?.trim()) query.whereIn("id", db("metis_item_tags").where({library, digest: tagDigest(tag)}).select("item"));
       if (search.length > 500) throw new ApiError(400, "Search text is too long");
       if (search) {
         const literal = search.replace(/[!%_]/g, char => "!" + char);
