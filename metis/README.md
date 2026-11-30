@@ -2,6 +2,25 @@
 
 This branch starts at Zotero 10.0.2, commit `d9e553b60cf0a06aac3029e7117c5666b6cc1e6a`. The original desktop client remains at the repository root. Its Git tree pins the translators, reader, editor, styles and locales. The upstream test corpus includes `test/tests/data/book_and_child_note.ris`, `journalArticle.js`, `apa.csl`, annotated PDF samples and RTF scan documents. The Metis service lives in this directory.
 
+## Standalone desktop
+
+The Electron desktop client starts the same API and a private MySQL instance in the user profile. MySQL listens on a Unix socket or Windows named pipe. The library, database credentials and attachment store survive application restarts. The window signs in through Electron's isolated preload bridge. The packaged Linux app includes Electron, MySQL, the API and CSL bundles and runs without Node, Docker or an external database installation.
+
+Build a Linux desktop package on the target architecture from the checkout root:
+
+```sh
+git submodule update --init styles chrome/content/zotero/locale/csl
+cd metis
+npm ci
+desktop/linux-mysql.sh build-mysql
+METIS_MYSQL_HOME="$PWD/build-mysql" npm run package:desktop
+desktop/debian.sh "build/desktop/Metis-linux-$(node -p 'process.arch')" build/metis.deb
+```
+
+The staging script uses Docker at build time to extract the MySQL Community Server files and licenses. METIS_MYSQL_IMAGE can pin the official image by digest. A clean MySQL distribution with its server binary, shared libraries, message resources and licenses can also be supplied through METIS_MYSQL_HOME. Install the resulting Debian package to register Metis in the application menu and install its Chromium sandbox helper. Development launches can use `METIS_MYSQL_HOME=/path/to/mysql npm run desktop`. METIS_DESKTOP_PROFILE selects a separate profile for testing.
+
+Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port and recovery after killing the private database. macOS and Windows packaging, keychain integration, signing and upgrade testing remain open.
+
 ## Run the single-library service
 
 Use Node 22 or later and a dedicated database. The database account needs permission to create tables in that database. Startup applies versioned migrations.

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "start": "node service/server.mjs",
@@ -12,7 +12,9 @@
     "test:browser": "node --test client/library.browser.test.mjs",
     "build:client": "esbuild client/library.mjs --bundle --format=esm --outfile=client/build/library.mjs",
     "prestart": "npm run build:client",
-    "pretest:browser": "npm run build:client"
+    "pretest:browser": "npm run build:client",
+    "desktop": "npm run build:client && electron desktop/main.mjs",
+    "package:desktop": "node desktop/package.mjs"
   },
   "dependencies": {
     "citeproc": "2.4.63",
@@ -20,10 +22,13 @@
     "knex": "3.1.0",
     "mysql2": "3.26.0",
     "pg": "8.16.3",
+    "proper-lockfile": "4.1.2",
     "ws": "8.23.1",
     "yjs": "13.6.27"
   },
   "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0",
     "playwright": "1.56.1"
   }
 }

@@ -73,4 +73,5 @@ export function serveNotes(server, library, libraryId, validToken) {
   const poll = setInterval(() => { for (const room of rooms.values()) void refresh(room); }, 250);
   poll.unref();
   server.on("close", () => { clearInterval(poll); sockets.close(); });
+  return () => { for (const client of sockets.clients) client.terminate(); };
 }

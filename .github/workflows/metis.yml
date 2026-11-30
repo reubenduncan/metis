@@ -69,3 +69,38 @@ jobs:
         working-directory: metis
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
+  desktop-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
+      - run: npm ci
+        working-directory: metis
+      - run: metis/desktop/linux-mysql.sh "$RUNNER_TEMP/mysql"
+      - name: Private database lifecycle
+        working-directory: metis
+        run: node --test desktop/runtime.test.mjs
+        env:
+          METIS_MYSQLD: ${{ runner.temp }}/mysql/sbin/mysqld
+          METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
+          METIS_MYSQL_MESSAGES: ${{ runner.temp }}/mysql/share/mysql-8.4
+      - name: Build and install application
+        working-directory: metis
+        env:
+          METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
+        run: |
+          npm run package:desktop
+          desktop/debian.sh build/desktop/Metis-linux-x64 build/metis.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb ./build/metis.deb
+      - name: Exercise installed desktop
+        working-directory: metis
+        run: xvfb-run -a node --test desktop/window.test.mjs
+        env:
+          METIS_PACKAGED_APP: /opt/metis/Metis

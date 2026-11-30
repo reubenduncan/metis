@@ -103,7 +103,7 @@ el("connect").onsubmit = async event => {
     el("token").value = "";
     el("connection").hidden = true;
     el("workspace").hidden = false;
-    el("disconnect").hidden = false;
+    el("disconnect").hidden = Boolean(window.metisDesktop);
     el("search").focus();
   } catch (error) { el("status").textContent = error.message; }
 };
@@ -140,3 +140,12 @@ el("cite").onclick = action(async () => {
   const result = await post("/citations/render", transfer);
   if (selected === record) el("citation").textContent = [result.citations[0].text, ...result.bibliography].join("\n\n");
 });
+
+if (window.metisDesktop) {
+  try {
+    const credentials = await window.metisDesktop.session();
+    el("scope").value = credentials.library;
+    el("token").value = credentials.token;
+    el("connect").requestSubmit();
+  } catch { el("status").textContent = "Unable to open the desktop library."; }
+}

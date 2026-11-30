@@ -119,7 +119,11 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
       res.end(JSON.stringify({error: res.statusCode === 500 ? "Internal service error" : error.message}));
     }
   });
-  serveNotes(server, library, libraryId, token => timingSafeEqual(expected, hash("Bearer " + token)));
+  const disconnectNotes = serveNotes(server, library, libraryId, token => timingSafeEqual(expected, hash("Bearer " + token)));
+  server.shutdown = () => {
+    disconnectNotes();
+    return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  };
   return server;
 }
 
@@ -128,5 +132,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
   const server = api(library, METIS_LIBRARY_ID, METIS_TOKEN);
   server.listen(Number(process.env.PORT ?? 8091), process.env.METIS_BIND ?? "127.0.0.1");
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.close(() => library.close()));
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.shutdown().finally(() => library.close()));
 }
