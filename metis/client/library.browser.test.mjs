@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {fileURLToPath} from "node:url";
 import {mkdtemp, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -248,4 +249,57 @@ test("metadata staged offline survives a browser restart, an ambiguous response 
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);
   assert.equal(JSON.parse(Buffer.concat(chunks)).fields.title, "Draft after access was revoked");
+});
+
+test("read an uploaded PDF, highlight selected text and recover annotations after reopening", {timeout: 30000}, async t => {
+  const scope = randomUUID(), token = randomUUID(), id = randomUUID();
+  const files = await mkdtemp(join(tmpdir(), "metis-browser-pdf-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  await db.put(id, randomUUID(), 0, {type: "report", title: "PDF reader reference"});
+  const server = api(db, scope, token, files);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
+  });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(token);
+  await page.getByRole("button", {name: "Open library"}).click();
+  await page.getByRole("button", {name: "PDF reader reference", exact: true}).click();
+  const fixture = new URL("../../test/tests/data/test.pdf", import.meta.url);
+  await page.getByLabel("PDF file").waitFor({state: "visible"});
+  await page.getByLabel("PDF file").setInputFiles(fileURLToPath(fixture));
+  await page.getByRole("button", {name: "Attach PDF", exact: true}).click();
+  await page.getByRole("button", {name: "Read test.pdf", exact: true}).click();
+  await page.locator("#readerSheet").waitFor({state: "visible"});
+  assert.ok(await page.locator("#readerCanvas").evaluate(canvas => canvas.width > 100 && canvas.height > 100));
+  await page.getByRole("button", {name: "Add page note"}).click();
+  await page.getByLabel("Comment", {exact: true}).fill("Review this paper");
+  await page.getByRole("button", {name: "Save annotation"}).click();
+  await page.getByText("Review this paper", {exact: true}).waitFor();
+  await page.locator("#readerText span").first().evaluate(span => {
+    const selection = getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await page.getByRole("button", {name: "Highlight selection"}).click();
+  await page.getByRole("button", {name: "Save annotation"}).click();
+  await page.locator("#readerHighlights span").first().waitFor();
+  await page.getByRole("button", {name: "Close reader"}).click();
+  await page.getByRole("button", {name: "Read test.pdf", exact: true}).click();
+  await page.getByText("Review this paper", {exact: true}).waitFor();
+  await page.locator("#readerHighlights span").first().waitFor();
+  const attachment = (await db.get(id)).data.attachments[0].sha256;
+  const {annotations} = await db.annotations.list(id, {page: 1, attachment});
+  assert.equal(annotations.length, 2);
+  assert.ok(annotations.find(entry => entry.kind === "highlight").quote.length > 0);
+  assert.deepEqual(errors, []);
 });

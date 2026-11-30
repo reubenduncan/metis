@@ -129,6 +129,24 @@ components:
         type: {type: string, minLength: 1}
         title: {type: string, minLength: 1}
       additionalProperties: true
+    Annotation:
+      type: object
+      required: [attachment, page, kind]
+      properties:
+        id: {type: string, format: uuid}
+        item: {type: string, format: uuid}
+        revision: {type: integer, minimum: 1}
+        attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+        page: {type: integer, minimum: 1, maximum: 1000000}
+        kind: {enum: [highlight, page-note]}
+        quote: {type: string, maxLength: 10000}
+        comment: {type: string, maxLength: 10000}
+        rects:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: Highlight rectangles in PDF coordinates, each ordered x1, y1, x2, y2.
+          items: {type: array, minItems: 4, maxItems: 4, items: {type: number}}
     Receipt:
       type: object
       required: [id, revision, cursor]
@@ -347,13 +365,37 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     get:
       operationId: downloadBlob
+      parameters:
+        - {name: Range, in: header, schema: {type: string}, description: Optional single byte range.}
+        - {name: If-Range, in: header, schema: {type: string}, description: Strong ETag of the expected attachment.}
       responses:
         '200':
           description: Attachment bytes.
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
+        '206':
+          description: Requested byte range of the attachment.
+          headers:
+            Content-Range: {schema: {type: string}}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '416':
+          description: The requested byte range is unavailable.
+          headers:
+            Content-Range: {schema: {type: string}}
         default: {$ref: '#/components/responses/Error'}
+    head:
+      operationId: inspectBlob
+      responses:
+        '200':
+          description: Attachment length, digest ETag and supported range unit.
+          headers:
+            Content-Length: {schema: {type: integer}}
+            ETag: {schema: {type: string}}
+            Accept-Ranges: {schema: {type: string}}
+        default: {description: Attachment unavailable.}
   /citations/styles:
     get:
       operationId: listStyles
@@ -746,4 +788,79 @@ paths:
                 properties:
                   tags: {type: array, items: {type: string}}
                   next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+
+  /items/{id}/annotations:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: listAnnotations
+      parameters:
+        - {name: attachment, in: query, required: true, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: A page of annotations for this reference and attachment version.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  annotations: {type: array, items: {$ref: '#/components/schemas/Annotation'}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/annotations/{annotation}:
+    parameters:
+      - {$ref: '#/components/parameters/item'}
+      - {name: annotation, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: writeAnnotation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Annotation'}
+                - type: object
+                  required: [baseRevision]
+                  properties:
+                    baseRevision: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: The annotation revision and command receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: Revision conflict. An existing revision is returned in details.current when available.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  details:
+                    type: object
+                    properties:
+                      current: {$ref: '#/components/schemas/Annotation'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteAnnotation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The deleted annotation revision and command receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
         default: {$ref: '#/components/responses/Error'}

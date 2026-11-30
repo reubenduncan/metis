@@ -25,6 +25,37 @@
     </section>
     <section id="workspace" hidden>
       <div class="heading"><h1>Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <dialog id="readerDialog" aria-labelledby="readerTitle">
+        <header class="reader-header">
+          <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
+        </header>
+        <div class="reader-toolbar">
+          <button id="previousPage" aria-label="Previous page">‹</button>
+          <form id="readerPageForm"><label for="readerPage">Page</label><input id="readerPage" type="number" min="1" value="1"><span id="readerPageTotal"></span></form>
+          <button id="nextPage" aria-label="Next page">›</button>
+          <label for="readerZoom">Zoom</label><select id="readerZoom"><option value="fit">Fit width</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select>
+        </div>
+        <div class="reader-layout">
+          <div id="readerScroll" tabindex="0" aria-label="PDF page">
+            <div id="readerSheet"><canvas id="readerCanvas" aria-hidden="true"></canvas><div id="readerHighlights" aria-hidden="true"></div><div id="readerText" class="textLayer" aria-label="Page text"></div></div>
+          </div>
+          <aside id="readerAnnotations" aria-labelledby="readerAnnotationsHeading">
+            <h3 id="readerAnnotationsHeading">Page annotations</h3>
+            <div id="readerAnnotationActions" hidden>
+              <button id="highlightSelection" disabled>Highlight selection</button>
+              <button id="addPageNote">Add page note</button>
+            </div>
+            <form id="annotationForm" hidden>
+              <blockquote id="annotationQuote" hidden></blockquote>
+              <label>Comment <textarea id="annotationComment" maxlength="10000" rows="4"></textarea></label>
+              <button>Save annotation</button><button id="cancelAnnotation" type="button">Cancel</button>
+            </form>
+            <p id="readerStatus" role="status"></p>
+            <ul id="annotationList"></ul>
+            <button id="moreAnnotations" hidden>Load more annotations</button>
+          </aside>
+        </div>
+      </dialog>
       <dialog id="collectionDialog" aria-labelledby="collectionHeading">
         <div class="heading"><h2 id="collectionHeading">Manage collections</h2><button id="closeCollections">Close</button></div>
         <form id="collectionForm">
@@ -91,6 +122,10 @@
             </form>
           </section>
           <section id="source"><h3>Attachments</h3><ul id="files"></ul>
+            <form id="attachPdf" hidden>
+              <label>PDF file <input id="pdfFile" type="file" accept=".pdf,application/pdf" required></label>
+              <button>Attach PDF</button>
+            </form>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
           </section>
           <section id="research" hidden>

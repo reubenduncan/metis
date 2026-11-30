@@ -3,10 +3,10 @@ import {owner} from "./members.mjs";
 import {startWorker} from "./worker.mjs";
 import {researchProvider} from "./research.mjs";
 import {fileBlobs} from "./blobs.mjs";
-import {readFile} from "node:fs/promises";
+import {staticAsset} from "./assets.mjs";
+import {sendBlob} from "./blob-response.mjs";
 import {homedir} from "node:os";
 import {join} from "node:path";
-import {pipeline} from "node:stream/promises";
 import {assembleDocument, splitDocument} from "../citations/document.mjs";
 import {catalog, render} from "../citations/render.mjs";
 import {serveNotes} from "./notes.mjs";
@@ -41,11 +41,6 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   const blobs = fileBlobs(blobRoot, libraryId);
   const worker = provider && process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, blobs, provider) : null;
   const hash = value => createHash("sha256").update(value).digest();
-  const assets = new Map([
-    ["/", ["index.html", "text/html; charset=utf-8"]],
-    ["/library.css", ["library.css", "text/css"]],
-    ["/library.mjs", ["build/library.mjs", "text/javascript"]]
-  ]);
   const expected = hash(token);
   async function authenticate(value) {
     if (!value) return null;
@@ -62,14 +57,7 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
         res.end(JSON.stringify({ready}));
         return;
       }
-      const asset = assets.get(req.url);
-      if (req.method === "GET" && asset) {
-        res.setHeader("content-security-policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'");
-        res.setHeader("x-content-type-options", "nosniff");
-        res.setHeader("content-type", asset[1]);
-        res.end(await readFile(new URL("../client/" + asset[0], import.meta.url)));
-        return;
-      }
+      if (req.method === "GET" && await staticAsset(req.url, res)) return;
       const credential = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
       const actor = await authenticate(credential);
       if (!actor) throw new ApiError(401, "Unauthorized");
@@ -77,9 +65,11 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
       const membership = resource === "collections" && id && rest.length === 2 && rest[0] === "items" && rest[1];
       const itemCollections = resource === "items" && id && rest.length === 1 && rest[0] === "collections";
+      const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
+        (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
       if (version !== "v1" || libraries !== "libraries" || scope !== libraryId ||
-          (rest.length && !membership && !itemCollections && !retryJob)) throw new ApiError(404, "Unknown route");
+          (rest.length && !membership && !itemCollections && !itemAnnotations && !retryJob)) throw new ApiError(404, "Unknown route");
       const method = req.method;
       if (actor.role === "capture" && (id || !((method === "GET" && resource === "session") ||
           (method === "POST" && resource === "capture")))) {
@@ -121,12 +111,8 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
         worker?.wake();
       } else if (resource === "blobs" && id && req.method === "PUT") {
         output = await blobs.put(id, req, publish => library.publishBlob(actor, publish));
-      } else if (resource === "blobs" && id && req.method === "GET") {
-        const {size, stream} = await blobs.open(id);
-        res.setHeader("content-type", "application/octet-stream");
-        res.setHeader("content-length", size);
-        res.setHeader("content-disposition", "attachment");
-        await pipeline(stream, res);
+      } else if (resource === "blobs" && id && (method === "GET" || method === "HEAD")) {
+        await sendBlob(blobs, id, req, res);
         return;
       } else if (membership && (method === "PUT" || method === "DELETE")) {
         output = await library.collections.membership(id, rest[1], req.headers["idempotency-key"], method === "PUT", actor);
@@ -138,6 +124,15 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
         else throw new ApiError(404, "Unknown route");
       } else if (resource === "tags" && !id && method === "GET") {
         output = await library.tags(url.searchParams.get("after"));
+      } else if (itemAnnotations && rest.length === 1 && method === "GET") {
+        const page = url.searchParams.get("page");
+        output = await library.annotations.list(id, {attachment: url.searchParams.get("attachment"),
+          page: page === null ? null : Number(page), after: url.searchParams.get("after")});
+      } else if (itemAnnotations && rest.length === 2 && (method === "PUT" || method === "DELETE")) {
+        const input = await readBody(req);
+        output = await library.annotations.write(id, rest[1], req.headers["idempotency-key"], input, actor, {
+          remove: method === "DELETE", ensureFile: blobs.describe
+        });
       } else if (itemCollections && method === "GET") {
         await library.get(id);
         output = {collections: await library.collections.forItem(id)};

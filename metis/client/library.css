@@ -73,3 +73,43 @@ ul {padding:0;list-style:none}
 #importedEvidence {border-top:1px solid #d2dcd3;margin-top:1rem}
 #importedEvidence details {padding:.35rem 0;overflow-wrap:anywhere}
 #importedEvidence p {white-space:pre-wrap;margin:.35rem 0}
+
+#files li {display:flex;gap:.4rem;flex-wrap:wrap;margin:.35rem 0}
+#attachPdf {margin:.5rem 0 .8rem}
+#readerDialog {width:min(94vw,90rem);max-width:none;height:min(94vh,67rem);max-height:none;padding:0;border:1px solid #bac8bd;border-radius:.6rem;background:#f7f8f4;color:#19362b}
+#readerDialog[open] {display:grid;grid-template-rows:auto auto minmax(0,1fr)}
+#readerDialog::backdrop {background:rgb(23 36 29 / .62)}
+.reader-header {display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.7rem 1rem}
+.reader-header h2 {font-size:1.25rem;margin:0;overflow-wrap:anywhere}
+.reader-toolbar {display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;padding:.5rem 1rem;border-bottom:1px solid #c3cec3}
+#readerPageForm {display:flex;align-items:center;gap:.35rem}
+#readerPage {width:5.5rem}
+.reader-layout {display:grid;min-height:0;grid-template-columns:minmax(0,1fr) minmax(14rem,21rem)}
+#readerScroll,#readerAnnotations {overflow:auto;min-height:0;padding:1rem}
+#readerScroll {background:#e4e8e2}
+#readerSheet {position:relative;margin-inline:auto;background:white}
+#readerCanvas {display:block}
+#readerHighlights {position:absolute;inset:0;pointer-events:none}
+#readerHighlights span {position:absolute;background:rgba(255,213,70,.38)}
+#readerText {position:absolute;inset:0;overflow:clip;line-height:1;text-align:initial;transform-origin:0 0;text-size-adjust:none}
+#readerText :is(span,br) {color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0 0;user-select:text}
+#readerText .markedContent {display:contents}
+#readerText > :not(.markedContent),#readerText .markedContent span:not(.markedContent) {
+  font-size:calc(var(--total-scale-factor,1) * var(--font-height,0));
+  transform:rotate(var(--rotate,0deg)) scaleX(var(--scale-x,1))
+}
+#readerText ::selection {color:transparent;background:rgba(60,107,190,.4)}
+#readerAnnotations {border-left:1px solid #c3cec3}
+#readerAnnotations h3 {margin-top:0}
+#annotationList {list-style:none;padding:0}
+#annotationList li {border-bottom:1px solid #d5ded7;padding:.5rem 0}
+#annotationList p,#annotationList blockquote {margin:.35rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#annotationList button,#readerAnnotationActions button,#annotationForm button {margin:.15rem}
+#annotationForm textarea {display:block;width:100%;font:inherit}
+@media(max-width:50rem) {
+  .reader-layout {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(8rem,1fr) minmax(5rem,35%)}
+  #readerAnnotations {border-left:0;border-top:1px solid #c3cec3}
+}
+#readerText[data-main-rotation="90"] {transform:rotate(90deg) translateY(-100%)}
+#readerText[data-main-rotation="180"] {transform:rotate(180deg) translate(-100%,-100%)}
+#readerText[data-main-rotation="270"] {transform:rotate(270deg) translateX(-100%)}

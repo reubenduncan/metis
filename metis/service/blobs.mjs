@@ -12,6 +12,17 @@ export function fileBlobs(root, scope) {
     if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new ApiError(400, "Invalid SHA-256 digest");
     return join(dir, digest);
   }
+  async function describe(digest) {
+    const file = filename(digest);
+    try {
+      const info = await stat(file);
+      if (!info.isFile()) throw new ApiError(404, "Attachment not found");
+      return {size: info.size, stream: range => createReadStream(file, range)};
+    } catch (error) {
+      if (error.code === "ENOENT") throw new ApiError(404, "Attachment not found");
+      throw error;
+    }
+  }
   return {
     async put(digest, input, publish = commit => commit()) {
       const destination = filename(digest);
@@ -42,15 +53,10 @@ export function fileBlobs(root, scope) {
         await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
       }
     },
+    describe,
     async open(digest) {
-      const file = filename(digest);
-      try {
-        const info = await stat(file);
-        return {size: info.size, stream: createReadStream(file)};
-      } catch (error) {
-        if (error.code === "ENOENT") throw new ApiError(404, "Attachment not found");
-        throw error;
-      }
+      const file = await describe(digest);
+      return {size: file.size, stream: file.stream()};
     }
   };
 }

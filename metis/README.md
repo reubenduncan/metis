@@ -90,6 +90,14 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | PUT or GET /blobs/{sha256} | Upload or download immutable attachment bytes in this library. |
 | POST /citations/decode | Send a marker. Returns its validated manifest without fetching source items. |
 
+## Read and annotate PDFs
+
+Attach a PDF from a reference’s inspector or open one imported from Zotero with **Read**. The reader loads PDF.js and its worker from Metis on demand. Use the page controls and zoom, select text to highlight it, or add a page note. The desktop application serves its own files and annotation database, so reading and annotating a local PDF work without internet access. On a shared server, readers can view annotations and editors can create, edit and delete them. An open reader checks for updates to the displayed page.
+
+An annotation records the reference, immutable attachment digest, and one-based page number. Highlights also carry selected text and PDF-space coordinates. Replacing a file does not move the annotations to the replacement. Backups include the annotation records and their attachment bytes. A Zotero annotation with a stored page index can open the corresponding page from the inspector. Research evidence for a PDF opens the cited page when that attachment version is still on the reference.
+
+Agents can list page annotations with GET /items/{id}/annotations and the attachment and optional page query parameters. Send a UUID, Idempotency-Key, baseRevision and annotation data to PUT /items/{id}/annotations/{annotation}. Send the current revision to DELETE on the same path. Conflict responses can include the current annotation for review. Authenticated blob responses support HEAD and a single HTTP byte range. [PDF.js API](https://mozilla.github.io/pdf.js/api/draft/module-pdfjsLib.html)
+
 ## Organize a library
 
 Use **Manage collections** to create a collection, rename it, or move it under another collection. Add or remove the selected reference from its inspector. A reference may appear in several collections. The collection filter uses direct membership. Move or remove child collections and references before deleting a collection.

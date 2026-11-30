@@ -72,7 +72,7 @@ function objectList(value) {
 function showImportedEvidence(record) {
   const list = el("importedEvidenceList");
   list.replaceChildren();
-  function evidence(title, text, remark) {
+  function evidence(title, text, remark, open) {
     const entry = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = title;
@@ -83,6 +83,12 @@ function showImportedEvidence(record) {
       paragraph.textContent = body;
       entry.append(paragraph);
     }
+    if (open) {
+      const show = document.createElement("button");
+      show.textContent = "Open annotated page";
+      show.onclick = action(open);
+      entry.append(show);
+    }
     list.append(entry);
   }
   for (const note of objectList(record.data.zotero?.notes)) evidence(note.title || "Zotero note", note.text);
@@ -90,12 +96,66 @@ function showImportedEvidence(record) {
     const name = file.name ?? file.key ?? "Attachment";
     if (file.note) evidence(file.note.title || name, file.note.text);
     for (const annotation of objectList(file.annotations)) {
+      let page;
+      try {
+        const index = JSON.parse(annotation.position).pageIndex;
+        if (Number.isSafeInteger(index) && index >= 0) page = index + 1;
+      } catch {}
       evidence([name, annotation.pageLabel ? "p. " + annotation.pageLabel : "", annotation.author].filter(Boolean).join(" · "),
-        annotation.text, annotation.comment);
+        annotation.text, annotation.comment, page && file.sha256 && pdfAttachment(file) ? () => readPdf(record, file, page) : null);
     }
   }
   el("importedEvidence").hidden = !list.childElementCount;
 }
+function pdfAttachment(file) {
+  return file.contentType === "application/pdf" || /\.pdf$/i.test(file.name ?? "");
+}
+
+async function readPdf(record, file, page = 1) {
+  const active = session;
+  const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
+  if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page});
+}
+
+async function downloadAttachment(file) {
+  const response = await api("/blobs/" + encodeURIComponent(file.sha256));
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.name ?? "attachment";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+el("attachPdf").onsubmit = action(async event => {
+  const record = selected;
+  const file = el("pdfFile").files[0];
+  if (!record?.revision || !file) return;
+  if (file.size > 64 * 1024 * 1024) throw new Error("Attach files larger than 64 MiB with the file upload API.");
+  const submit = event.currentTarget.querySelector("button");
+  submit.disabled = true;
+  try {
+    const bytes = await file.arrayBuffer();
+    if (!new TextDecoder().decode(bytes.slice(0, 1024)).includes("%PDF-")) throw new Error("This file does not have a PDF header.");
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    if (selected !== record) return;
+    const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    if (objectList(record.data.attachments).some(existing => existing.sha256 === sha256)) {
+      el("status").textContent = "This PDF is already attached.";
+      return;
+    }
+    await api("/blobs/" + sha256, {method: "PUT", body: bytes, headers: {"content-type": "application/octet-stream"}});
+    await json("/items/" + record.id, {method: "PATCH", headers: {"idempotency-key": crypto.randomUUID()},
+      body: JSON.stringify({baseRevision: record.revision, fields: {attachments: [
+        ...objectList(record.data.attachments), {sha256, name: file.name, size: file.size, contentType: "application/pdf"}
+      ]}})});
+    if (selected === record) {
+      const current = await json("/items/" + record.id);
+      if (selected === record) inspect(current);
+      el("status").textContent = "PDF attached.";
+    }
+  } finally { submit.disabled = false; }
+});
 function inspect(record, pending = null) {
   noteSession?.abort();
   noteSession = new AbortController();
@@ -116,7 +176,7 @@ function inspect(record, pending = null) {
   const fileSelect = el("researchFile");
   fileSelect.replaceChildren();
   for (const file of objectList(record.data.attachments)) {
-    if (file.sha256 && (file.contentType === "application/pdf" || /\.pdf$/i.test(file.name ?? ""))) {
+    if (file.sha256 && pdfAttachment(file)) {
       fileSelect.add(new Option(file.name ?? "PDF", file.sha256));
     }
   }
@@ -136,17 +196,19 @@ function inspect(record, pending = null) {
   el("source").hidden = !record.revision;
   el("citation").textContent = "";
   el("files").replaceChildren();
+  el("attachPdf").hidden = readonly || !record.revision;
+  el("attachPdf").reset();
   for (const file of objectList(record.data.attachments)) {
     if (!file.sha256) continue;
-    el("files").append(button(file.name ?? "Download attachment", async () => {
-      const response = await api("/blobs/" + encodeURIComponent(file.sha256));
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = file.name ?? "attachment";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
-    }));
+    const name = file.name ?? "attachment";
+    const row = button("Download " + name, () => downloadAttachment(file));
+    if (pdfAttachment(file)) {
+      const open = document.createElement("button");
+      open.textContent = "Read " + name;
+      open.onclick = action(() => readPdf(record, file));
+      row.prepend(open);
+    }
+    el("files").append(row);
   }
   for (const node of el("items").querySelectorAll("button")) {
     node.setAttribute("aria-current", String(node.dataset.id === record.id));
@@ -431,6 +493,13 @@ el("researchForm").onsubmit = action(async () => {
         const quote = document.createElement("blockquote");
         quote.textContent = "p. " + evidence.page + " · " + evidence.quote;
         li.append(quote);
+        const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
+        if (evidence.itemId === record.id && attachment && pdfAttachment(attachment)) {
+          const open = document.createElement("button");
+          open.textContent = "Read PDF page " + evidence.page;
+          open.onclick = action(() => readPdf(record, attachment, evidence.page));
+          li.append(open);
+        }
       }
       el("findings").append(li);
     }

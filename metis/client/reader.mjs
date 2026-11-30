@@ -1,0 +1,298 @@
+import {getDocument, GlobalWorkerOptions, AnnotationMode, TextLayer} from "/pdfjs/pdf.min.mjs";
+
+GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
+const el = id => document.getElementById(id);
+
+function sortedRect(x1, y1, x2, y2) {
+  return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]
+    .map(number => Math.round(number * 1000) / 1000);
+}
+
+export async function openReader({record, file, session, json, startPage = 1}) {
+  const dialog = el("readerDialog");
+  if (dialog.open) return;
+  const writable = session.actor.role !== "reader";
+  const path = "/items/" + record.id + "/annotations";
+  const pane = el("readerScroll");
+  const sheet = el("readerSheet");
+  const text = el("readerText");
+  const highlights = el("readerHighlights");
+  const list = el("annotationList");
+  const status = el("readerStatus");
+  const form = el("annotationForm");
+  const abort = new AbortController();
+  const {signal} = abort;
+  let doc, viewport, page = 1, selected, draft, painting = false, writing = false, next;
+  let renderTask, textLayer, interval, visible = [], rendered;
+
+  el("readerTitle").textContent = file.name ?? record.data.title;
+  el("readerPageTotal").textContent = "";
+  el("readerZoom").value = "fit";
+  el("readerAnnotationActions").hidden = !writable;
+  el("moreAnnotations").hidden = true;
+  el("readerPage").value = 1;
+  sheet.hidden = true;
+  list.replaceChildren();
+  closeDraft();
+  dialog.showModal();
+
+  const task = getDocument({
+    url: session.base + "/blobs/" + encodeURIComponent(file.sha256),
+    httpHeaders: {authorization: "Bearer " + session.token},
+    disableAutoFetch: true, disableStream: true, rangeChunkSize: 131072, useWasm: false,
+    cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/"
+  });
+
+  function announce(message) {
+    if (!signal.aborted) status.textContent = message;
+  }
+
+  function clearSelection() {
+    selected = null;
+    el("highlightSelection").disabled = true;
+  }
+
+  function selectionChanged() {
+    const selection = globalThis.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed || !viewport) return;
+    if (!text.contains(selection.anchorNode) || !text.contains(selection.focusNode)) return;
+    const quote = selection.toString().trim();
+    if (!quote) return;
+    const origin = sheet.getBoundingClientRect();
+    const rects = [...selection.getRangeAt(0).getClientRects()].flatMap(rect => {
+      const [left, top, right, bottom] = [
+        Math.max(rect.left - origin.left, 0), Math.max(rect.top - origin.top, 0),
+        Math.min(rect.right - origin.left, viewport.width), Math.min(rect.bottom - origin.top, viewport.height)
+      ];
+      if (right <= left || bottom <= top) return [];
+      const result = sortedRect(...viewport.convertToPdfPoint(left, top), ...viewport.convertToPdfPoint(right, bottom));
+      return result[0] < result[2] && result[1] < result[3] ? [result] : [];
+    });
+    selected = rects.length ? {kind: "highlight", quote, rects} : null;
+    el("highlightSelection").disabled = !selected || painting;
+  }
+
+  function closeDraft() {
+    draft = null;
+    form.hidden = true;
+    form.reset();
+    el("annotationQuote").hidden = true;
+  }
+
+  function edit(annotation) {
+    if (painting || writing || signal.aborted || (draft && !confirm("Discard the current annotation draft?"))) return;
+    draft = {...annotation, key: null};
+    form.hidden = false;
+    const quote = el("annotationQuote");
+    quote.hidden = !annotation.quote;
+    quote.textContent = annotation.quote ?? "";
+    el("annotationComment").value = annotation.comment ?? "";
+    el("annotationComment").required = annotation.kind === "page-note";
+    el("annotationComment").focus();
+  }
+
+  function send(method, id, body, key) {
+    return json(path + "/" + id, {method, signal, body: JSON.stringify(body),
+      headers: {"idempotency-key": key}});
+  }
+
+  function updateList() {
+    const signature = JSON.stringify(visible);
+    if (signature === rendered) return;
+    rendered = signature;
+    list.replaceChildren();
+    highlights.replaceChildren();
+    for (const annotation of visible) {
+      const row = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = annotation.kind === "highlight" ? "Highlight" : "Page note";
+      row.append(label);
+      for (const [tag, value] of [["blockquote", annotation.quote], ["p", annotation.comment]]) {
+        if (!value) continue;
+        const body = document.createElement(tag);
+        body.textContent = value;
+        row.append(body);
+      }
+      for (const rect of annotation.rects ?? []) {
+        const [left, top, right, bottom] = sortedRect(...viewport.convertToViewportPoint(rect[0], rect[1]),
+          ...viewport.convertToViewportPoint(rect[2], rect[3]));
+        const mark = document.createElement("span");
+        Object.assign(mark.style, {left: left + "px", top: top + "px", width: right - left + "px", height: bottom - top + "px"});
+        highlights.append(mark);
+      }
+      if (writable) {
+        const change = document.createElement("button");
+        change.textContent = "Edit comment";
+        change.onclick = () => edit(annotation);
+        const remove = document.createElement("button");
+        remove.textContent = "Delete annotation";
+        const key = crypto.randomUUID();
+        remove.onclick = async () => {
+          if (writing || !confirm("Delete this annotation?")) return;
+          writing = true;
+          remove.disabled = true;
+          try {
+            await send("DELETE", annotation.id, {baseRevision: annotation.revision}, key);
+            if (draft?.id === annotation.id) closeDraft();
+            await refresh();
+            announce("Annotation deleted.");
+          } catch (error) { announce(error.message); }
+          finally { writing = false; remove.disabled = false; }
+        };
+        row.append(change, remove);
+      }
+      list.append(row);
+    }
+  }
+
+  let annotationRequest = 0;
+  async function refresh(append = false) {
+    const request = ++annotationRequest;
+    const response = await json(path + "?" + new URLSearchParams({attachment: file.sha256, page,
+      ...(append && next && {after: next})}), {signal});
+    if (signal.aborted || request !== annotationRequest) return;
+    visible = append ? visible.concat(response.annotations) : response.annotations;
+    next = response.next;
+    el("moreAnnotations").hidden = !next;
+    updateList();
+  }
+
+  function updateControls() {
+    el("previousPage").disabled = painting || page <= 1;
+    el("nextPage").disabled = painting || page >= (doc?.numPages ?? 1);
+    el("readerPage").disabled = painting || !doc;
+    el("readerZoom").disabled = painting || !doc;
+    el("addPageNote").disabled = painting || !viewport;
+    el("highlightSelection").disabled = painting || !selected;
+  }
+
+  async function renderPage(number) {
+    if (!doc || painting || writing || signal.aborted) return;
+    if (draft && !confirm("Discard the current annotation draft?")) {
+      el("readerPage").value = page;
+      return;
+    }
+    closeDraft();
+    clearSelection();
+    painting = true;
+    page = Math.max(1, Math.min(number, doc.numPages));
+    el("readerPage").value = page;
+    updateControls();
+    ++annotationRequest;
+    renderTask?.cancel();
+    textLayer?.cancel();
+    viewport = null;
+    next = null;
+    visible = [];
+    rendered = undefined;
+    highlights.replaceChildren();
+    text.replaceChildren();
+    list.replaceChildren();
+    el("moreAnnotations").hidden = true;
+    announce("Rendering page " + page + "…");
+    try {
+      const current = await doc.getPage(page);
+      if (signal.aborted) return;
+      const initial = current.getViewport({scale: 1});
+      const zoom = el("readerZoom").value;
+      const width = Math.max(120, pane.clientWidth - 36);
+      const scale = zoom === "fit" ? Math.min(2, width / initial.width) : Number(zoom);
+      const limit = Math.min(scale, Math.sqrt(16_000_000 / (initial.width * initial.height)));
+      viewport = current.getViewport({scale: limit});
+      const canvas = el("readerCanvas");
+      const pixels = Math.min(2, devicePixelRatio, Math.sqrt(16_000_000 / (viewport.width * viewport.height)));
+      sheet.style.width = canvas.style.width = viewport.width + "px";
+      sheet.style.height = canvas.style.height = viewport.height + "px";
+      sheet.style.setProperty("--total-scale-factor", viewport.scale * viewport.userUnit);
+      sheet.style.setProperty("--scale-round-x", "1px");
+      sheet.style.setProperty("--scale-round-y", "1px");
+      canvas.width = Math.max(1, Math.floor(viewport.width * pixels));
+      canvas.height = Math.max(1, Math.floor(viewport.height * pixels));
+      renderTask = current.render({canvas, viewport, transform: [pixels, 0, 0, pixels, 0, 0], annotationMode: AnnotationMode.DISABLE});
+      textLayer = new TextLayer({textContentSource: current.streamTextContent(), container: text, viewport});
+      await Promise.all([renderTask.promise, textLayer.render()]);
+      if (signal.aborted) return;
+      sheet.hidden = false;
+      pane.scrollTop = 0;
+      await refresh();
+      announce("");
+    } catch (error) { announce(error.message); }
+    finally { painting = false; if (!signal.aborted) updateControls(); }
+  }
+
+  function close() {
+    abort.abort();
+    clearInterval(interval);
+    renderTask?.cancel();
+    textLayer?.cancel();
+    void task.destroy().catch(() => {});
+    closeDraft();
+  }
+  const requestClose = () => {
+    if (writing || (draft && !confirm("Discard the current annotation draft?"))) return;
+    close();
+    dialog.close();
+  };
+  el("closeReader").onclick = requestClose;
+  dialog.addEventListener("close", close, {once: true, signal});
+  dialog.addEventListener("cancel", event => { event.preventDefault(); requestClose(); }, {signal});
+  document.addEventListener("selectionchange", selectionChanged, {signal});
+  text.addEventListener("pointerdown", clearSelection, {signal});
+  el("previousPage").onclick = () => renderPage(page - 1);
+  el("nextPage").onclick = () => renderPage(page + 1);
+  el("readerPageForm").onsubmit = event => { event.preventDefault(); void renderPage(Number(el("readerPage").value) || page); };
+  el("readerPage").onchange = () => renderPage(Number(el("readerPage").value) || page);
+  el("readerZoom").onchange = () => renderPage(page);
+  el("highlightSelection").onclick = () => {
+    if (!selected) return;
+    if (selected.quote.length > 10000 || selected.rects.length > 64) {
+      announce("Select a shorter passage.");
+      return;
+    }
+    edit(selected);
+  };
+  el("addPageNote").onclick = () => edit({kind: "page-note"});
+  el("cancelAnnotation").onclick = () => { if (!writing) closeDraft(); };
+  el("moreAnnotations").onclick = () => refresh(true).catch(error => announce(error.message));
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!draft || writing || !writable) return;
+    writing = true;
+    const save = form.querySelector("button");
+    save.disabled = true;
+    try {
+      draft.id ??= crypto.randomUUID();
+      const {kind, quote, rects} = draft;
+      const body = {kind, attachment: file.sha256, page, baseRevision: draft.revision ?? 0,
+        quote, rects, comment: el("annotationComment").value};
+      const signature = JSON.stringify(body);
+      if (draft.signature !== signature) { draft.signature = signature; draft.key = crypto.randomUUID(); }
+      await send("PUT", draft.id, body, draft.key);
+      closeDraft();
+      clearSelection();
+      await refresh();
+      announce("Annotation saved.");
+    } catch (error) {
+      if (error.details?.current) {
+        announce("This annotation changed. Copy your draft before opening the current version.");
+        await refresh().catch(() => {});
+      } else announce(error.message);
+    } finally { writing = false; save.disabled = false; }
+  };
+
+  updateControls();
+  announce("Opening PDF…");
+  try {
+    doc = await task.promise;
+    if (signal.aborted) return;
+    el("readerPage").max = doc.numPages;
+    el("readerPageTotal").textContent = "of " + doc.numPages;
+    await renderPage(startPage);
+    if (signal.aborted) return;
+    interval = setInterval(() => {
+      if (!painting && !writing && !next && !signal.aborted && viewport) {
+        void refresh().catch(error => { if (error.status === 401 || error.status === 403) announce(error.message); });
+      }
+    }, 2000);
+  } catch (error) { announce(error.message); }
+}

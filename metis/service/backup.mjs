@@ -15,6 +15,7 @@ import {indexItem} from "./identifiers.mjs";
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 const tables = {
   items: {key: "id", columns: ["id", "revision", "payload", "title", "field_revisions"]},
+  annotations: {key: "id", columns: ["id", "item", "attachment", "page", "revision", "payload", "deleted"]},
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result", "actor"]},
@@ -66,7 +67,8 @@ export async function backup(connection, scope, root, directory) {
             if (!batch.length) break;
             for (const row of batch) {
               if (name === "changes") row.cursor = String(row.cursor);
-              if (name === "collections") row.deleted = Boolean(row.deleted);
+              if (name === "collections" || name === "annotations") row.deleted = Boolean(row.deleted);
+              if (name === "annotations" && !row.deleted) referencedFiles.add(row.attachment);
               if (name === "items") {
                 const files = JSON.parse(row.payload).attachments;
                 if (Array.isArray(files)) for (const file of files) if (file?.sha256) referencedFiles.add(file.sha256);
@@ -92,7 +94,7 @@ export async function backup(connection, scope, root, directory) {
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 4, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 5, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return manifest;
   } catch (error) {
@@ -104,10 +106,11 @@ export async function backup(connection, scope, root, directory) {
 export async function restore(connection, scope, root, directory) {
   uuid(scope);
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (![1, 2, 3, 4].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
+  if (![1, 2, 3, 4, 5].includes(manifest.version) || manifest.scope !== scope || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
   const archivedCounts = {
+    ...(manifest.version < 5 ? {annotations: 0} : {}),
     ...(manifest.version < 4 ? {collections: 0, collection_items: 0} : {}),
     ...(manifest.version < 3 ? {members: 0} : {}),
     ...(manifest.version === 1 ? {jobs: 0} : {}),

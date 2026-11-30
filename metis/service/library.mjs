@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import {database} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {randomUUID} from "node:crypto";
+import {annotations} from "./annotations.mjs";
 import {libraryChange} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
@@ -109,6 +110,7 @@ export async function openLibrary(connection, libraryId) {
     }, {capture});
   }
   return {
+    annotations: annotations(db, library),
     collections: collections(db, library),
     tags: after => listTags(db, library, after),
     members: memberships(db, library),
