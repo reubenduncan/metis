@@ -117,7 +117,7 @@ jobs:
       - run: metis/desktop/linux-mysql.sh "$RUNNER_TEMP/mysql"
       - name: Private database lifecycle
         working-directory: metis
-        run: node --test desktop/runtime.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs
         env:
           METIS_MYSQLD: ${{ runner.temp }}/mysql/sbin/mysqld
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
@@ -130,12 +130,21 @@ jobs:
           npm run package:desktop
           desktop/debian.sh build/desktop/Metis-linux-x64 build/metis.deb
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb ./build/metis.deb
+          sudo apt-get install -y xvfb gnome-keyring ./build/metis.deb
       - name: Exercise installed desktop
         working-directory: metis
-        run: xvfb-run -a node --test desktop/window.test.mjs
+        run: |
+          credential_fixture=$(mktemp -d)
+          trap 'rm -rf "$credential_fixture"' EXIT
+          mkdir -m 700 "$credential_fixture/data" "$credential_fixture/runtime"
+          export XDG_DATA_HOME="$credential_fixture/data" XDG_RUNTIME_DIR="$credential_fixture/runtime" XDG_CURRENT_DESKTOP=GNOME
+          dbus-run-session -- bash -ec '
+            printf %s metis-test-only | gnome-keyring-daemon --unlock --components=secrets
+            xvfb-run -a node --test desktop/window.test.mjs
+          '
         env:
           METIS_PACKAGED_APP: /opt/metis/Metis
+          METIS_TEST_PROTECTED_CREDENTIALS: '1'
   desktop-native:
     name: Desktop installer (${{ matrix.target }})
     strategy:
@@ -169,7 +178,7 @@ jobs:
           node desktop/fetch-mysql.mjs "$METIS_MYSQL_HOME"
           echo "METIS_MYSQL_HOME=$METIS_MYSQL_HOME" >> "$GITHUB_ENV"
       - name: Verify private database lifecycle
-        run: node --test desktop/runtime.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs
       - name: Build app and installer
         run: |
           npm run package:desktop

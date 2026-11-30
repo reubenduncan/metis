@@ -6,6 +6,8 @@ This branch starts at Zotero 10.0.2, commit `d9e553b60cf0a06aac3029e7117c5666b6c
 
 The Electron desktop client starts the same API and a private MySQL instance in the user profile. MySQL listens on a Unix socket or Windows named pipe. The library, database credentials and attachment store survive application restarts. The window signs in through Electron's isolated preload bridge. The packaged Linux app includes Electron, MySQL, the API and CSL bundles and runs without Node, Docker or an external database installation.
 
+Metis protects its local API token and MySQL credentials with macOS Keychain, Windows DPAPI, or a Linux Secret Service provider. On first open with an available provider it upgrades older settings in place, preserving the library ID, port and credentials. A failed unlock leaves the saved profile intact. Linux sessions without a system provider keep credentials in the user-only settings file and can migrate when a provider becomes available. Protected profiles depend on the original OS account and its credential store. [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage)
+
 Build a Linux desktop package on the target architecture from the checkout root:
 
 ```sh
@@ -40,7 +42,7 @@ Installers are written to `metis/build/installers`. MySQL 8.4.13.1 archives are 
 
 For Mac release builds, set `METIS_MAC_SIGN_IDENTITY` before packaging and creating the disk image. Set `METIS_MAC_NOTARY_PROFILE` to an Xcode `notarytool` Keychain profile to submit the signed image and staple the ticket. For Windows release builds, set `METIS_WIN_CERT_THUMBPRINT` to an installed Authenticode certificate before creating the installer. A Windows SDK SignTool on `PATH` is used by default. `METIS_WIN_SIGNTOOL` and `METIS_ISCC` accept explicit tool paths. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 
-Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port and recovery after killing the private database. The native CI jobs build and exercise the Mac disk image and Windows setup program, including reopening the Windows library after a reinstall. Native runner results, release signing, system credential-store integration and version-to-version upgrades remain open.
+Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port, recovery after killing the private database, and upgrading an older packaged build to GNOME Keyring. The native CI jobs cover the Mac disk image, Windows setup program and system credential stores, including reopening the Windows library after a reinstall. Native runner results, release signing and upgrades between signed native builds remain open.
 
 ## Run the single-library service
 

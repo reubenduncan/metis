@@ -1,8 +1,9 @@
-import {app, BrowserWindow, dialog, ipcMain} from "electron";
+import {app, BrowserWindow, dialog, ipcMain, safeStorage} from "electron";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {findMysql} from "./mysql-distribution.mjs";
 import {startDesktop} from "./runtime.mjs";
+import {systemCredentials} from "./system-credentials.mjs";
 
 app.setName("Metis");
 if (process.env.METIS_DESKTOP_PROFILE) app.setPath("userData", process.env.METIS_DESKTOP_PROFILE);
@@ -14,7 +15,7 @@ async function openWindow() {
   const distribution = base ? await findMysql(base) : {};
   const binary = process.env.METIS_MYSQLD || distribution.binary || executable;
   runtime = await startDesktop({profile: app.getPath("userData"), binary, basedir: base,
-    messages: process.env.METIS_MYSQL_MESSAGES || distribution.messages});
+    messages: process.env.METIS_MYSQL_MESSAGES || distribution.messages, credentialStore: systemCredentials(safeStorage)});
   if (exiting) return;
   window = new BrowserWindow({width: 1200, height: 820, minWidth: 600, show: false,
     webPreferences: {preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
