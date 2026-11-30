@@ -152,6 +152,7 @@ services:
       METIS_OBJECT_ENDPOINT: http://objects:9000
       AWS_ACCESS_KEY_ID: METISHAOBJECTS
       AWS_SECRET_ACCESS_KEY: ${METIS_HA_OBJECT_PASSWORD:?Run ha/init.mjs first}
+      METIS_ZOTERO_TRANSLATOR_URL: ${METIS_ZOTERO_TRANSLATOR_URL:-}
     volumes: [./ha/topology.json:/etc/metis/topology.json:ro, east-files:/data]
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:8091/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]

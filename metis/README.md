@@ -179,7 +179,20 @@ In **Team access**, create a **Browser capture** credential. In Chromium's exten
 
 The connector reads the page’s embedded citation metadata, authors, date and identifiers, with the page title as a fallback. When a page advertises a same-origin PDF through citation or repository metadata, the connector tries to save it with the reference. It omits publisher cookies and credentials and accepts files up to 32 MiB. A blocked download, redirect, or unavailable PDF leaves the reference saved. Metis verifies the SHA-256 and stores the original bytes as a managed attachment, which the reader and text index can use even after the publisher URL changes. Different byte versions remain separate attachments.
 
-On an arXiv abstract page, the connector saves the stable preprint DOI and article URL, then uses the selected revision in the PDF link and filename. It reads the revision from the submission history when the page URL omits it. Repeated captures of different revisions share a reference and retain each distinct PDF. An older URL-only capture of the preprint can receive the PDFs with its existing metadata intact. Integration with the broader Zotero translator catalogue remains open. [arXiv identifier guide](https://info.arxiv.org/help/arxiv_identifier.html)
+On an arXiv abstract page, the connector saves the stable preprint DOI and article URL, then uses the selected revision in the PDF link and filename. It reads the revision from the submission history when the page URL omits it. Repeated captures of different revisions share a reference and retain each distinct PDF. An older URL-only capture of the preprint can receive the PDFs with its existing metadata intact. [arXiv identifier guide](https://info.arxiv.org/help/arxiv_identifier.html)
+
+Set `METIS_ZOTERO_TRANSLATOR_URL` to enable the Zotero web translator catalogue. This optional setting works in the desktop service and the server deployments. For desktop, a translator on the same machine can listen on `http://127.0.0.1:1969`. For Compose, use an origin that the Metis API container can reach over a private network. Run a maintained Translation Server with private-address and redirect checks and access limited to public destinations. The pinned upstream revision below reproduces development verification with Node 24.15. Its dependency audit reports unresolved advisories. [Zotero Translation Server setup](https://github.com/zotero/translation-server/tree/35d54072bf14a5be674640696a20e4e4095b590a)
+
+```sh
+git clone https://github.com/zotero/translation-server.git
+cd translation-server
+git checkout 35d54072bf14a5be674640696a20e4e4095b590a
+git submodule update --init
+npm ci --omit=dev
+NODE_CONFIG='{"host":"127.0.0.1","allowPrivateAddresses":false}' npm start
+```
+
+Reconnect the browser extension after enabling the service. When a user saves a page, Metis sends the public HTTPS URL to the translator after removing the query and fragment. For PLOS journal articles, it keeps the validated DOI in the query because the DOI identifies the article. The extension uses Zotero metadata when the translator identifies a reference. It keeps the embedded page metadata when translation is unavailable or yields several choices. The browser downloads any PDF it can retrieve from the original page origin. Agent and capture credentials can use `POST /capture/translate` with `{ "url": "https://…" }` to preview a reference. Send the preview's `reference` to `POST /capture` to save it. The preview returns `result: null` for pages with zero or multiple references.
 
 Enable `METIS_CROSSREF_ENABLED=1` to use **Discover sources** with a DOI or bibliographic query. Optionally configure METIS_CROSSREF_EMAIL as a contact address for the provider. The app displays Crossref candidates and lets editors save a selected result. Agents can use GET /discovery with either doi or q, then POST /capture with the candidate's data and an Idempotency-Key UUID. Both paths use the same capture command. Capture matches a normalized DOI when present and a canonical URL otherwise. A unique match preserves the existing record, and multiple matches return a conflict. [Crossref REST API](https://www.crossref.org/documentation/retrieve-metadata/rest-api/) · [Chrome activeTab permissions](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
 

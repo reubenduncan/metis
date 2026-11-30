@@ -23,15 +23,16 @@ export function captureMetadata(input) {
     const value = clean(input[field]);
     if (value) data[field] = value;
   }
-  if (Array.isArray(input.author)) {
-    const author = input.author.slice(0, 100).flatMap(name => {
+  for (const role of ["author", "editor", "translator"]) {
+    if (!Array.isArray(input[role])) continue;
+    const creators = input[role].slice(0, 100).flatMap(name => {
       const literal = clean(name?.literal, 500);
       const family = clean(name?.family, 500);
       const given = clean(name?.given, 500);
       if (literal) return [{literal}];
       return family || given ? [{...(family && {family}), ...(given && {given})}] : [];
     });
-    if (author.length) data.author = author;
+    if (creators.length) data[role] = creators;
   }
   const date = input.issued?.["date-parts"]?.[0];
   if (Array.isArray(date) && date.length >= 1 && date.length <= 3 && date.every(Number.isSafeInteger) &&

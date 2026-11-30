@@ -67,7 +67,7 @@ export function pageReference() {
       const [, family, given] = literal.match(/^([^,]+),\s*([^,]+)$/) ?? [];
       return family && given ? {family: family.trim(), given: given.trim()} : {literal};
     });
-    return {reference, pdf: location.origin + "/pdf/" + number + version,
+    return {reference, extractor: "arxiv", pdf: location.origin + "/pdf/" + number + version,
       pdfTitle: "arXiv " + number.replace("/", "-") + version, pdfAdvertised: true, origin: location.origin};
   }
   const links = [

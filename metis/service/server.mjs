@@ -1,4 +1,5 @@
 import {crossrefCatalog} from "./discovery.mjs";
+import {zoteroTranslator} from "./zotero-translation.mjs";
 import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {startWorker} from "./worker.mjs";
@@ -52,7 +53,7 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 }
 
 export function apiServer(resolveLibrary, {
-  ready, provider = researchProvider(), discover = crossrefCatalog(), worker = null, ocr = ocrSettings()
+  ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings()
 }) {
   function requireProvider(mode) {
     if (!provider && researchModes.includes(mode) && mode !== "extract") {
@@ -88,7 +89,8 @@ export function apiServer(resolveLibrary, {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
-      const captureAccess = capturePdf || (!id && ((method === "GET" && resource === "session") ||
+      const translateCapture = resource === "capture" && id === "translate" && !rest.length && method === "POST";
+      const captureAccess = capturePdf || translateCapture || (!id && ((method === "GET" && resource === "session") ||
         (method === "POST" && resource === "capture")));
       if (actor.role === "capture" && !captureAccess) {
         throw new ApiError(403, "This credential is limited to browser capture");
@@ -97,10 +99,13 @@ export function apiServer(resolveLibrary, {
       if (writes && actor.role === "reader") throw new ApiError(403, "This credential is read-only");
       let output;
       if (resource === "session" && !id && method === "GET") {
-        output = actor;
+        output = translate ? {...actor, zoteroTranslation: true} : actor;
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
+      } else if (translateCapture) {
+        if (!translate) throw new ApiError(503, "Zotero translation is disabled for this installation");
+        output = await translate((await readBody(req)).url);
       } else if (capturePdf) {
         const requestId = uuid(req.headers["idempotency-key"]);
         const sha256 = attachmentDigest(rest[1]);

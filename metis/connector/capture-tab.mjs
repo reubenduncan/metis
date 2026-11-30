@@ -90,6 +90,18 @@ export async function captureTab(tab, config) {
   }
   if (!extracted?.reference?.title || extracted.origin !== page.origin) throw new Error("No reference metadata was found on this page.");
   const target = destination(config), captureId = crypto.randomUUID();
+  if (config.zoteroTranslation === true && !direct && page.protocol === "https:" && extracted.extractor !== "arxiv") {
+    try {
+      const {result: translation} = await request(target, "/capture/translate", {method: "POST",
+        headers: {"content-type": "application/json"}, body: JSON.stringify({url: page.origin + page.pathname + page.search})}, 7000);
+      if (translation) {
+        extracted.reference = translation.reference.type === "webpage"
+          ? {...translation.reference, ...extracted.reference}
+          : {...extracted.reference, ...translation.reference};
+        extracted.pdf ??= translation.pdf;
+      }
+    } catch { /* The page metadata remains usable during a translator outage. */ }
+  }
   const result = await send(target, "/capture", {method: "POST",
     headers: {"content-type": "application/json", "idempotency-key": captureId},
     body: JSON.stringify(extracted.reference)});

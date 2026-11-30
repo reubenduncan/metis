@@ -28,6 +28,7 @@ form.onsubmit = async event => {
     }
     const actor = await request(config, "/session");
     if (actor.role !== "capture") throw new Error("Use a Browser capture credential from Team access.");
+    config.zoteroTranslation = actor.zoteroTranslation === true;
     await chrome.storage.local.set({connection: config});
     const oldHost = hostPermission(connection);
     connection = config;

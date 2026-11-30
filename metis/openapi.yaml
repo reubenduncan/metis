@@ -36,6 +36,7 @@ components:
         id: {type: string}
         name: {type: string}
         role: {enum: [owner, reader, editor, capture]}
+        zoteroTranslation: {type: boolean, description: The installation has configured a Zotero Translation Server.}
     Member:
       type: object
       required: [id, name, role, createdAt, expiresAt, revokedAt]
@@ -69,6 +70,8 @@ components:
         number: {type: string}
         genre: {type: string}
         author: {type: array, items: {type: object}}
+        editor: {type: array, items: {type: object}}
+        translator: {type: array, items: {type: object}}
         issued: {type: object}
     PdfPageRange:
       type: object
@@ -765,6 +768,37 @@ paths:
                     properties:
                       created: {const: true}
         '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /capture/translate:
+    post:
+      operationId: translateWebReference
+      description: Preview one reference from a public HTTPS page using the installation's configured Zotero Translation Server. Use POST /capture to save it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: {type: string, format: uri, description: Metis forwards only the public location and required article identifiers.}
+      responses:
+        '200':
+          description: Reference preview or a null result when the page yields zero or multiple references.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result]
+                properties:
+                  result:
+                    oneOf:
+                      - type: 'null'
+                      - type: object
+                        required: [reference]
+                        properties:
+                          reference: {$ref: '#/components/schemas/CaptureMetadata'}
+                          pdf: {type: string, format: uri, description: A same-origin PDF hint for browser download.}
         default: {$ref: '#/components/responses/Error'}
   /capture/{receiptId}/pdf/{sha256}:
     put:

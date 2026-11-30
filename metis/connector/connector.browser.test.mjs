@@ -11,18 +11,33 @@ import {chromium} from "playwright";
 import {openLibrary} from "../service/library.mjs";
 import {api} from "../service/server.mjs";
 
-test("Chromium extension captures publisher PDFs, preserves arXiv versions and keeps metadata on download failure", {timeout: 30000}, async t => {
+test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revisions and falls back during outages", {timeout: 30000}, async t => {
   const scope = randomUUID(), owner = randomUUID();
   const fileRoot = await mkdtemp(join(tmpdir(), "metis-connector-test-"));
   const db = await openLibrary(process.env.DATABASE_URL, scope);
   const member = await db.members.issue({name: "Browser", role: "capture"});
-  const server = api(db, scope, owner, fileRoot, null, null);
   const bytes = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const downloads = [];
   let untrustedPdfRequests = 0;
-  const publisher = http.createServer((req, res) => {
+  const external = "https://press.example.org";
+  const translations = [];
+  const publisher = http.createServer(async (req, res) => {
     const route = new URL(req.url, "http://placeholder").pathname;
+    if (route === "/web" && req.method === "POST") {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const url = Buffer.concat(chunks).toString("utf8");
+      translations.push(url);
+      if (url !== external + "/translated") {
+        res.writeHead(502);
+        return res.end();
+      }
+      res.setHeader("content-type", "application/json");
+      return res.end(JSON.stringify([{key: "WP62MAR5", itemType: "report", title: "Report found by Zotero", url,
+        creators: [{creatorType: "author", firstName: "Jen", lastName: "Rivera"}]},
+      {itemType: "attachment", parentItem: "WP62MAR5", contentType: "application/pdf", url: external + "/translated.pdf"}]));
+    }
     if (route === "/field-19.pdf") {
       downloads.push({cookie: req.headers.cookie, authorization: req.headers.authorization, referer: req.headers.referer});
       res.setHeader("content-type", "application/pdf");
@@ -59,9 +74,18 @@ test("Chromium extension captures publisher PDFs, preserves arXiv versions and k
       <meta name="citation_firstpage" content="102">
       <meta name="citation_lastpage" content="111">`);
   });
-  server.listen(0, "127.0.0.1");
   publisher.listen(0, "127.0.0.1");
-  await Promise.all([once(server, "listening"), once(publisher, "listening")]);
+  await once(publisher, "listening");
+  const priorTranslator = process.env.METIS_ZOTERO_TRANSLATOR_URL;
+  process.env.METIS_ZOTERO_TRANSLATOR_URL = "http://127.0.0.1:" + publisher.address().port;
+  let server;
+  try { server = api(db, scope, owner, fileRoot, null, null); }
+  finally {
+    if (priorTranslator === undefined) delete process.env.METIS_ZOTERO_TRANSLATOR_URL;
+    else process.env.METIS_ZOTERO_TRANSLATOR_URL = priorTranslator;
+  }
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
   t.after(async () => {
     await server.shutdown();
     await new Promise(resolve => publisher.close(resolve));
@@ -72,7 +96,7 @@ test("Chromium extension captures publisher PDFs, preserves arXiv versions and k
   await cp(fileURLToPath(new URL("./", import.meta.url)), extension, {recursive: true});
   const manifestPath = join(extension, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.host_permissions.push("https://arxiv.org/*");
+  manifest.host_permissions.push("https://arxiv.org/*", external + "/*");
   await writeFile(manifestPath, JSON.stringify(manifest));
   const context = await chromium.launchPersistentContext("", {channel: "chromium",
     args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]});
@@ -174,6 +198,22 @@ test("Chromium extension captures publisher PDFs, preserves arXiv versions and k
       {name: `arXiv ${number}v2.pdf`, sha256: createHash("sha256").update(oldPdf).digest("hex")},
       {name: `arXiv ${number}v4.pdf`, sha256}
     ]);
+
+    await context.route(external + "/**", route => new URL(route.request().url()).pathname === "/translated.pdf"
+      ? route.fulfill({contentType: "application/pdf", body: bytes})
+      : route.fulfill({contentType: "text/html", body: "<!doctype html><title>Fallback title from the page</title>"}));
+    const translatedPage = external + "/translated?utm_source=test#details";
+    await source.goto(translatedPage);
+    const translated = await capturePage(translatedPage);
+    assert.equal(translated.pdf, "attached");
+    const translatedRecord = (await db.get(translated.id)).data;
+    assert.equal(translatedRecord.title, "Report found by Zotero");
+    assert.deepEqual(translatedRecord.author, [{given: "Jen", family: "Rivera"}]);
+    assert.equal(translatedRecord.attachments[0].sha256, sha256);
+    await source.goto(external + "/unavailable");
+    const fallback = await capturePage(external + "/unavailable");
+    assert.equal((await db.get(fallback.id)).data.title, "Fallback title from the page");
+    assert.deepEqual(translations, [external + "/translated", external + "/unavailable"]);
     await settings.getByRole("button", {name: "Disconnect"}).click();
     assert.equal(await settings.evaluate(() => chrome.storage.local.get("connection").then(value => Object.hasOwn(value, "connection"))), false);
   } finally { await context.close(); }
