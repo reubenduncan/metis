@@ -1,3 +1,4 @@
+import {owner} from "./members.mjs";
 import {startWorker} from "./worker.mjs";
 import {researchProvider} from "./research.mjs";
 import {fileBlobs} from "./blobs.mjs";
@@ -44,7 +45,12 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
     ["/library.css", ["library.css", "text/css"]],
     ["/library.mjs", ["build/library.mjs", "text/javascript"]]
   ]);
-  const expected = hash("Bearer " + token);
+  const expected = hash(token);
+  async function authenticate(value) {
+    if (!value) return null;
+    if (timingSafeEqual(expected, hash(value))) return owner;
+    return library.members.authenticate(value);
+  }
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -63,28 +69,43 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
         res.end(await readFile(new URL("../client/" + asset[0], import.meta.url)));
         return;
       }
-      if (!timingSafeEqual(expected, hash(req.headers.authorization ?? ""))) throw new ApiError(401, "Unauthorized");
+      const credential = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
+      const actor = await authenticate(credential);
+      if (!actor) throw new ApiError(401, "Unauthorized");
       const url = new URL(req.url, "http://localhost");
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
       if (version !== "v1" || libraries !== "libraries" || scope !== libraryId || (rest.length && !(resource === "jobs" && rest.length === 1 && rest[0] === "retry"))) throw new ApiError(404, "Unknown route");
+      const method = req.method;
+      const writes = method === "PATCH" || method === "PUT" || method === "DELETE" || (method === "POST" && resource !== "citations");
+      if (writes && actor.role === "reader") throw new ApiError(403, "This credential is read-only");
       let output;
-      if (resource === "research" && id === "capabilities" && req.method === "GET") {
+      if (resource === "session" && !id && method === "GET") {
+        output = actor;
+      } else if (resource === "members") {
+        if (actor.role !== "owner") throw new ApiError(403, "Membership management requires the installation owner");
+        if (!id && method === "GET") output = {members: await library.members.list()};
+        else if (!id && method === "POST") {
+          output = await library.members.issue(await readBody(req));
+          res.statusCode = 201;
+        } else if (id && method === "DELETE") output = await library.members.revoke(id);
+        else throw new ApiError(404, "Unknown route");
+      } else if (resource === "research" && id === "capabilities" && req.method === "GET") {
         output = {enabled: Boolean(provider), model: provider?.model ?? null, modes: ["find", "parse", "summarise", "analyse"]};
       } else if (resource === "jobs" && !id && req.method === "POST") {
         if (!provider) throw new ApiError(503, "Configure a research provider for this library");
-        output = await library.jobs.submit(req.headers["idempotency-key"], await readBody(req));
+        output = await library.jobs.submit(req.headers["idempotency-key"], await readBody(req), actor);
         worker?.wake();
         res.statusCode = 202;
       } else if (resource === "jobs" && id && !rest.length && req.method === "GET") {
         output = await library.jobs.job(id);
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
-        output = await library.jobs.cancel(id);
+        output = await library.jobs.cancel(id, actor);
       } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
         if (!provider) throw new ApiError(503, "Configure a research provider for this library");
-        output = await library.jobs.retry(id);
+        output = await library.jobs.retry(id, actor);
         worker?.wake();
       } else if (resource === "blobs" && id && req.method === "PUT") {
-        output = await blobs.put(id, req);
+        output = await blobs.put(id, req, publish => library.publishBlob(actor, publish));
       } else if (resource === "blobs" && id && req.method === "GET") {
         const {size, stream} = await blobs.open(id);
         res.setHeader("content-type", "application/octet-stream");
@@ -97,7 +118,13 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
       } else if (resource === "items" && id && req.method === "GET") output = await library.get(id);
       else if (resource === "items" && id && req.method === "PUT") {
         const body = await readBody(req);
-        output = await library.put(id, req.headers["idempotency-key"], body.baseRevision, body.data);
+        output = await library.put(id, req.headers["idempotency-key"], body.baseRevision, body.data, actor);
+      } else if (resource === "items" && id && method === "PATCH") {
+        const body = await readBody(req);
+        output = await library.patch(id, req.headers["idempotency-key"], body.baseRevision, body.fields, actor);
+      } else if (resource === "audit" && !id && method === "GET") {
+        if (actor.role !== "owner") throw new ApiError(403, "Edit history requires the installation owner");
+        output = {changes: await library.changes(url.searchParams.get("after") ?? "0", true)};
       } else if (resource === "changes" && !id && req.method === "GET") {
         output = {changes: await library.changes(url.searchParams.get("after") ?? "0")};
       } else if (resource === "citations" && id === "export" && req.method === "POST") {
@@ -134,10 +161,12 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
     } catch (error) {
       if (res.headersSent || res.destroyed) return res.destroy();
       res.statusCode = error instanceof ApiError ? error.status : 500;
-      res.end(JSON.stringify({error: res.statusCode === 500 ? "Internal service error" : error.message}));
+      const message = res.statusCode === 500 ? "Internal service error" : error.message;
+      const details = error instanceof ApiError ? error.details : undefined;
+      res.end(JSON.stringify({error: message, details}));
     }
   });
-  const disconnectNotes = serveNotes(server, library, libraryId, token => timingSafeEqual(expected, hash("Bearer " + token)));
+  const disconnectNotes = serveNotes(server, library, libraryId, authenticate);
   server.on("close", () => { void worker?.close(); });
   server.shutdown = async () => {
     await worker?.close();

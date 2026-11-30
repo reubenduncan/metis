@@ -13,7 +13,7 @@ export function fileBlobs(root, scope) {
     return join(dir, digest);
   }
   return {
-    async put(digest, input) {
+    async put(digest, input, publish = commit => commit()) {
       const destination = filename(digest);
       await mkdir(dir, {recursive: true, mode: 0o700});
       const temp = join(dir, ".upload-" + randomUUID());
@@ -30,7 +30,7 @@ export function fileBlobs(root, scope) {
       try {
         await pipeline(input, check, createWriteStream(temp, {flags: "wx", mode: 0o600, flush: true}));
         if (hash.digest("hex") !== digest) throw new ApiError(422, "Attachment checksum mismatch");
-        try { await link(temp, destination); }
+        try { await publish(() => link(temp, destination)); }
         catch (error) {
           if (error.code !== "EEXIST") throw error;
           const existing = createHash("sha256");

@@ -25,6 +25,23 @@ components:
       required: true
       schema: {type: string, pattern: '^[0-9a-f]{64}$'}
   schemas:
+    Session:
+      type: object
+      required: [id, name, role]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        role: {enum: [owner, reader, editor]}
+    Member:
+      type: object
+      required: [id, name, role, createdAt, expiresAt, revokedAt]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        role: {enum: [reader, editor]}
+        createdAt: {type: integer}
+        expiresAt: {type: [integer, 'null']}
+        revokedAt: {type: [integer, 'null']}
     ResearchInput:
       type: object
       required: [mode, sources]
@@ -218,6 +235,50 @@ paths:
               schema: {$ref: '#/components/schemas/Receipt'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: patchItemFields
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, fields]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+                fields:
+                  type: object
+                  minProperties: 1
+                  description: Field values to replace. The item ID is immutable.
+      responses:
+        '200':
+          description: Durable revision receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: Revision or idempotency conflict. Concurrent field edits include the current revision and values.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  details:
+                    type: object
+                    properties:
+                      revision: {type: integer}
+                      fields:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            field: {type: string}
+                            remote: {}
+                            proposed: {}
+        default: {$ref: '#/components/responses/Error'}
   /changes:
     get:
       operationId: listChanges
@@ -398,4 +459,87 @@ paths:
       operationId: retryResearchJob
       responses:
         '200': {$ref: '#/components/responses/ResearchJob'}
+        default: {$ref: '#/components/responses/Error'}
+
+  /session:
+    get:
+      operationId: currentSession
+      responses:
+        '200':
+          description: Identity and library role of the credential.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /members:
+    get:
+      operationId: listMembers
+      responses:
+        '200':
+          description: Member records visible to the installation owner.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members: {type: array, items: {$ref: '#/components/schemas/Member'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: issueMember
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, role]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 120}
+                role: {enum: [reader, editor]}
+                expiresAt: {type: [integer, 'null'], description: Expiry as Unix epoch milliseconds.}
+      responses:
+        '201':
+          description: The new member and its bearer token, shown once to the owner.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Member'}
+                  - type: object
+                    required: [token]
+                    properties:
+                      token: {type: string, pattern: '^[0-9a-f]{64}$'}
+        default: {$ref: '#/components/responses/Error'}
+  /members/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    delete:
+      operationId: revokeMember
+      responses:
+        '200':
+          description: The revoked member.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Member'}
+        default: {$ref: '#/components/responses/Error'}
+  /audit:
+    get:
+      operationId: listItemWriteReceipts
+      parameters:
+        - {name: after, in: query, schema: {type: string, default: '0'}}
+      responses:
+        '200':
+          description: Item write receipts and actor IDs visible to the installation owner.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changes:
+                    type: array
+                    items:
+                      allOf:
+                        - {$ref: '#/components/schemas/Receipt'}
+                        - type: object
+                          properties:
+                            actor: {type: [string, 'null']}
         default: {$ref: '#/components/responses/Error'}

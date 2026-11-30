@@ -1,9 +1,9 @@
 import {WebSocketServer, WebSocket} from "ws";
-import {uuid} from "./library.mjs";
+import {uuid} from "./errors.mjs";
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
-export function serveNotes(server, library, libraryId, validToken) {
+export function serveNotes(server, library, libraryId, authenticate) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   const rooms = new Map();
   function send(socket, message) {
@@ -16,7 +16,15 @@ export function serveNotes(server, library, libraryId, validToken) {
     room.loading = true;
     try {
       const state = await library.note(room.id);
+      const principals = [...room.sockets].map(client => client.actor);
+      const ids = [...new Set(principals.filter(actor => actor.role !== "owner").map(actor => actor.id))];
+      const active = await library.members.active(ids);
       for (const client of room.sockets) {
+        if (client.actor.role !== "owner" && !active.has(client.actor.id)) {
+          // A new socket may have joined after the membership query began.
+          if (ids.includes(client.actor.id)) client.close(1008, "Library access has ended");
+          continue;
+        }
         if (client.revision === state.revision) continue;
         send(client, {type: "snapshot", ...state});
         client.revision = state.revision;
@@ -34,7 +42,7 @@ export function serveNotes(server, library, libraryId, validToken) {
     try { uuid(path[5]); } catch { return stream.destroy(); }
     sockets.handleUpgrade(req, stream, head, socket => {
       let room;
-      let writing = false;
+      let writing = false, authenticating = false;
       const timeout = setTimeout(() => socket.close(1008, "Authentication required"), 5000);
       socket.on("error", () => socket.terminate());
       socket.on("close", () => {
@@ -46,17 +54,26 @@ export function serveNotes(server, library, libraryId, validToken) {
         try {
           const msg = JSON.parse(bytes.toString());
           if (!room) {
-            if (msg.type !== "auth" || typeof msg.token !== "string" || !validToken(msg.token)) {
+            if (authenticating || msg.type !== "auth" || typeof msg.token !== "string") {
               return socket.close(1008, "Unauthorized");
             }
+            authenticating = true;
+            const actor = await authenticate(msg.token);
+            if (socket.readyState !== WebSocket.OPEN) return;
+            if (!actor) return socket.close(1008, "Unauthorized");
+            socket.actor = actor;
             clearTimeout(timeout);
             room = rooms.get(path[5]) ?? {id: path[5], sockets: new Set(), loading: false};
             rooms.set(room.id, room);
             room.sockets.add(socket);
             await refresh(room);
           } else if (msg.type === "update" && typeof msg.update === "string" && !writing) {
+            if (socket.actor.role === "reader") {
+              send(socket, {type: "rejected", reason: "This credential is read-only"});
+              return;
+            }
             writing = true;
-            const revision = await library.mergeNote(room.id, Buffer.from(msg.update, "base64"));
+            const revision = await library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
             writing = false;
             send(socket, {type: "ack", revision});
             await refresh(room);

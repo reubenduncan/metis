@@ -1,5 +1,6 @@
 import {randomUUID, createHash} from "node:crypto";
-import {ApiError, uuid} from "./library.mjs";
+import {ApiError, uuid} from "./errors.mjs";
+import {assertEditor} from "./members.mjs";
 
 const modes = new Set(["find", "parse", "summarise", "analyse"]);
 const leaseMs = 60_000;
@@ -15,9 +16,21 @@ export function researchJobs(db, library) {
     if (!row) throw new ApiError(404, "Research job not found");
     return publicJob(row);
   }
+  async function transition(id, actor, from, changes) {
+    uuid(id);
+    return db.transaction(async tx => {
+      await tx("metis_libraries").where({id: library}).forUpdate().first("id");
+      await assertEditor(tx, library, actor);
+      const query = tx("metis_jobs").where({library, id});
+      await query.clone().whereIn("state", from).update({...changes, lease: null, lease_until: 0});
+      const row = await query.first();
+      if (!row) throw new ApiError(404, "Research job not found");
+      return publicJob(row);
+    });
+  }
   return {
     job,
-    async submit(id, body) {
+    async submit(id, body, actor) {
       uuid(id);
       if (!modes.has(body.mode) || !Array.isArray(body.sources) || !body.sources.length || body.sources.length > 8 ||
           typeof (body.question ?? "") !== "string" || (body.question?.length ?? 0) > 2000) {
@@ -32,6 +45,7 @@ export function researchJobs(db, library) {
       const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
       return db.transaction(async tx => {
         await tx("metis_libraries").where({id: library}).forUpdate().first();
+        await assertEditor(tx, library, actor);
         const prior = await tx("metis_jobs").where({library, id}).first();
         if (prior) {
           if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different research input");
@@ -50,15 +64,11 @@ export function researchJobs(db, library) {
         return publicJob(row);
       });
     },
-    async cancel(id) {
-      await rows().where({id: uuid(id)}).whereIn("state", ["queued", "running"])
-        .update({state: "cancelled", lease: null, lease_until: 0});
-      return job(id);
+    async cancel(id, actor) {
+      return transition(id, actor, ["queued", "running"], {state: "cancelled"});
     },
-    async retry(id) {
-      await rows().where({id: uuid(id)}).whereIn("state", ["failed", "cancelled"])
-        .update({state: "queued", error: null, lease: null, lease_until: 0});
-      return job(id);
+    async retry(id, actor) {
+      return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null});
     },
     async claim() {
       return db.transaction(async tx => {

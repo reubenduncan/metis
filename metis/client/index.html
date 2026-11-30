@@ -19,7 +19,18 @@
       </form>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1>Library</h1><button id="new">Add reference</button></div>
+      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <dialog id="teamDialog" aria-labelledby="teamHeading">
+        <div class="heading"><h2 id="teamHeading">Team access</h2><button id="closeTeam">Close</button></div>
+        <form id="addMember">
+          <label>Credential label <input id="memberName" required maxlength="120"></label>
+          <label for="memberRole">Role</label><select id="memberRole"><option value="reader">Reader</option><option value="editor">Editor</option></select>
+          <button>Create credential</button>
+        </form>
+        <label id="issuedCredential" hidden>Copy this token now <input id="issuedToken" readonly></label>
+        <p id="teamStatus" role="status"></p>
+        <ul id="memberList"></ul>
+      </dialog>
       <div class="panes">
         <section aria-label="References">
           <label for="search">Search titles</label>
@@ -33,6 +44,12 @@
             <label>CSL item type <input id="type" required list="types"></label>
             <datalist id="types"><option>article-journal</option><option>book</option><option>chapter</option><option>report</option><option>thesis</option></datalist>
             <button>Save reference</button>
+            <div id="editConflict" hidden>
+              <p>These fields changed while you were editing.</p>
+              <ul id="conflictFields"></ul>
+              <button id="useDraft" type="button">Use my values</button>
+              <button id="reloadReference" type="button">Load current reference</button>
+            </div>
           </form>
           <section id="source"><h3>Attachments</h3><ul id="files"></ul>
             <button id="cite">Generate APA citation</button><output id="citation"></output>

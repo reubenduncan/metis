@@ -1,21 +1,12 @@
 import {researchJobs} from "./jobs.mjs";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
+import {isDeepStrictEqual} from "node:util";
 import { createHash } from "node:crypto";
 
-export class ApiError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-export function uuid(value) {
-  if (typeof value !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)) {
-    throw new ApiError(400, "Expected a lowercase UUID");
-  }
-  return value;
-}
+import {ApiError, uuid} from "./errors.mjs";
+import {assertEditor, memberships} from "./members.mjs";
+export {ApiError, uuid} from "./errors.mjs";
 
 export async function openLibrary(connection, libraryId) {
   uuid(libraryId);
@@ -28,15 +19,89 @@ export async function openLibrary(connection, libraryId) {
     throw error;
   }
   const library = libraryId;
+  async function write(id, requestId, baseRevision, data, actor, patch = false) {
+    uuid(id);
+    uuid(requestId);
+    if (!Number.isSafeInteger(baseRevision) || baseRevision < (patch ? 1 : 0) ||
+        !data || typeof data !== "object" || Array.isArray(data)) {
+      throw new ApiError(400, "Expected a base revision and bibliographic fields");
+    }
+    if (patch && (!Object.keys(data).length || Object.hasOwn(data, "id"))) {
+      throw new ApiError(400, "Expected one or more fields other than the item ID");
+    }
+    if (!patch && data.id !== undefined && data.id !== id) throw new ApiError(400, "Item ID mismatch");
+    const command = patch ? ["patch", id, baseRevision, data] : [id, baseRevision, JSON.stringify({...data, id})];
+    const digest = createHash("sha256").update(JSON.stringify(command)).digest("hex");
+    return db.transaction(async trx => {
+      const clock = await trx("metis_libraries").where({id: library}).forUpdate().first();
+      await assertEditor(trx, library, actor);
+      const prior = await trx("metis_changes").where({library, request_id: requestId}).first();
+      if (prior) {
+        if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different content");
+        return JSON.parse(prior.result);
+      }
+      const existing = await trx("metis_items").where({library, id}).first();
+      const head = existing?.revision ?? 0;
+      if (patch && !existing) throw new ApiError(404, "Item not found");
+      if (baseRevision > head || (!patch && head !== baseRevision)) throw new ApiError(409, "Item revision conflict");
+
+      const previous = existing ? JSON.parse(existing.payload) : {};
+      // Older rows have no field history. Their current revision is the
+      // earliest revision against which we can safely merge a patch.
+      const state = existing?.field_revisions ? JSON.parse(existing.field_revisions) : {floor: head, fields: {}};
+      if (patch && baseRevision < head) {
+        const conflicts = Object.keys(data).filter(key => {
+          const changed = Object.hasOwn(state.fields, key) ? state.fields[key] : state.floor;
+          return changed > baseRevision && !isDeepStrictEqual(
+            Object.hasOwn(previous, key) ? previous[key] : undefined, data[key]);
+        });
+        if (conflicts.length) {
+          throw new ApiError(409, "Some fields changed since editing began", {
+            revision: head, fields: conflicts.map(field => ({
+              field, remote: Object.hasOwn(previous, field) ? previous[field] : null, proposed: data[field]
+            }))
+          });
+        }
+      }
+      const next = patch ? {...previous, ...data, id} : {...data, id};
+      if (typeof next.type !== "string" || !next.type.trim() ||
+          typeof next.title !== "string" || !next.title.trim()) {
+        throw new ApiError(400, "Expected bibliographic data with type and title");
+      }
+      const revision = head + 1;
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+        if (Object.hasOwn(previous, key) !== Object.hasOwn(next, key) || !isDeepStrictEqual(previous[key], next[key])) {
+          Object.defineProperty(state.fields, key, {value: revision, enumerable: true, configurable: true, writable: true});
+        }
+      }
+      const record = {revision, title: next.title, payload: JSON.stringify(next), field_revisions: JSON.stringify(state)};
+      const cursor = String(BigInt(clock.cursor) + 1n);
+      const result = {id, revision, cursor};
+      if (existing) await trx("metis_items").where({library, id}).update(record);
+      else await trx("metis_items").insert({library, id, ...record});
+      await trx("metis_libraries").where({id: library}).update({cursor});
+      await trx("metis_changes").insert({library, cursor, request_id: requestId, digest, actor: actor?.id ?? null, result: JSON.stringify(result)});
+      return result;
+    });
+  }
   return {
+    members: memberships(db, library),
     jobs: researchJobs(db, library),
     close: () => db.destroy(),
     ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),
+    async publishBlob(actor, publish) {
+      if (!actor || actor.role === "owner") return publish();
+      return db.transaction(async tx => {
+        await tx("metis_libraries").where({id: library}).forUpdate().first("id");
+        await assertEditor(tx, library, actor);
+        return publish();
+      });
+    },
     async note(id) {
       const row = await db("metis_notes").where({library, id: uuid(id)}).first("revision", "snapshot");
       return row ?? {revision: 0, snapshot: "AAA="};
     },
-    async mergeNote(id, update) {
+    async mergeNote(id, update, actor) {
       uuid(id);
       if (!Buffer.isBuffer(update) || !update.length || update.length > 256 * 1024) {
         throw new ApiError(400, "Invalid note update size");
@@ -47,6 +112,7 @@ export async function openLibrary(connection, libraryId) {
       catch { throw new ApiError(400, "Invalid Yjs update"); }
       return db.transaction(async trx => {
         await trx("metis_libraries").where({id: library}).forUpdate().first();
+        await assertEditor(trx, library, actor);
         const row = await trx("metis_notes").where({library, id}).first();
         const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
         if (merged.length > 4 * 1024 * 1024) throw new ApiError(413, "Note exceeds snapshot limit");
@@ -75,44 +141,18 @@ export async function openLibrary(connection, libraryId) {
       if (!row) throw new ApiError(404, "Item not found");
       return {id, revision: row.revision, data: JSON.parse(row.payload)};
     },
-    async changes(after) {
+    async changes(after, audit = false) {
       if (!/^\d{1,19}$/.test(after) || BigInt(after) > 9223372036854775807n) {
         throw new ApiError(400, "Invalid change cursor");
       }
       const rows = await db("metis_changes").where({library}).where("cursor", ">", after)
-        .orderBy("cursor").limit(100).select("result");
-      return rows.map(row => JSON.parse(row.result));
-    },
-    async put(id, requestId, baseRevision, data) {
-      uuid(id);
-      uuid(requestId);
-      if (!Number.isSafeInteger(baseRevision) || baseRevision < 0 ||
-          !data || typeof data !== "object" || Array.isArray(data) ||
-          typeof data.type !== "string" || !data.type.trim() ||
-          typeof data.title !== "string" || !data.title.trim()) {
-        throw new ApiError(400, "Expected a base revision and bibliographic data with type and title");
-      }
-      if (data.id !== undefined && data.id !== id) throw new ApiError(400, "Item ID mismatch");
-      const payload = JSON.stringify({...data, id});
-      const digest = createHash("sha256").update(JSON.stringify([id, baseRevision, payload])).digest("hex");
-      return db.transaction(async trx => {
-        const clock = await trx("metis_libraries").where({id: library}).forUpdate().first();
-        const prior = await trx("metis_changes").where({library, request_id: requestId}).first();
-        if (prior) {
-          if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different content");
-          return JSON.parse(prior.result);
-        }
-        const existing = await trx("metis_items").where({library, id}).first();
-        if ((existing?.revision ?? 0) !== baseRevision) throw new ApiError(409, "Item revision conflict");
-        const revision = baseRevision + 1;
-        const cursor = String(BigInt(clock.cursor) + 1n);
-        const result = {id, revision, cursor};
-        if (existing) await trx("metis_items").where({library, id}).update({revision, payload, title: data.title});
-        else await trx("metis_items").insert({library, id, revision, payload, title: data.title});
-        await trx("metis_libraries").where({id: library}).update({cursor});
-        await trx("metis_changes").insert({library, cursor, request_id: requestId, digest, result: JSON.stringify(result)});
-        return result;
+        .orderBy("cursor").limit(100).select("result", "actor");
+      return rows.map(row => {
+        const receipt = JSON.parse(row.result);
+        return audit ? {...receipt, actor: row.actor} : receipt;
       });
-    }
+    },
+    put: (id, requestId, baseRevision, data, actor) => write(id, requestId, baseRevision, data, actor),
+    patch: (id, requestId, baseRevision, fields, actor) => write(id, requestId, baseRevision, fields, actor, true)
   };
 }

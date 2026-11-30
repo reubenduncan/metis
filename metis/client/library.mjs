@@ -1,7 +1,7 @@
 import {sharedNote} from "./notes.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
-let session, selected, nextPage, pageRequest = 0, selection = 0, debounce, pendingSave;
+let session, selected, nextPage, pageRequest = 0, selection = 0, debounce, pendingSave, conflictingRevision;
 
 async function api(path, options = {}) {
   const active = session;
@@ -9,7 +9,13 @@ async function api(path, options = {}) {
     authorization: "Bearer " + active.token, "content-type": "application/json", ...options.headers
   }});
   if (active !== session) throw new Error("Library connection changed");
-  if (!response.ok) throw new Error((await response.json()).error ?? "Request failed");
+  if (!response.ok) {
+    const message = await response.json();
+    const error = new Error(message.error ?? "Request failed");
+    error.status = response.status;
+    error.details = message.details;
+    throw error;
+  }
   return response;
 }
 async function json(path, options) { return (await api(path, options)).json(); }
@@ -63,7 +69,7 @@ function inspect(record) {
   if (record.revision) {
     sharedNote({base: session.base, token: session.token, itemId: record.id,
       editor: el("note"), status: el("noteStatus"), signal}).then(() => {
-      if (!signal.aborted) el("note").disabled = false;
+      if (!signal.aborted) el("note").disabled = session.actor.role === "reader";
     }).catch(() => {
       if (!signal.aborted) el("noteStatus").textContent = "Unable to open the local note.";
     });
@@ -77,12 +83,16 @@ function inspect(record) {
       fileSelect.add(new Option(file.name ?? "PDF", file.sha256));
     }
   }
-  el("research").hidden = !researchEnabled || !fileSelect.options.length;
+  const readonly = session.actor.role === "reader";
+  for (const control of el("edit").querySelectorAll("input, button")) control.disabled = readonly;
+  el("research").hidden = readonly || !researchEnabled || !fileSelect.options.length;
   el("researchState").textContent = "";
   el("researchForm").querySelector("button").disabled = false;
   el("cancelResearch").hidden = true;
   el("findings").replaceChildren();
   pendingSave = undefined;
+  conflictingRevision = undefined;
+  el("editConflict").hidden = true;
   el("inspector").hidden = false;
   el("detail").textContent = record.data.title || "New reference";
   el("title").value = record.data.title;
@@ -112,7 +122,10 @@ el("connect").onsubmit = async event => {
   event.preventDefault();
   session = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim()), token: el("token").value};
   try {
-    const [, caps] = await Promise.all([browse(), json("/research/capabilities")]);
+    const [, caps, actor] = await Promise.all([browse(), json("/research/capabilities"), json("/session")]);
+    session.actor = actor;
+    el("new").hidden = actor.role === "reader";
+    el("team").hidden = actor.role !== "owner";
     researchEnabled = caps.enabled;
     el("token").value = "";
     el("connection").hidden = true;
@@ -132,19 +145,49 @@ el("new").onclick = () => {
   ++selection;
   inspect({id: crypto.randomUUID(), revision: 0, data: {title: "", type: "article-journal"}});
 };
-el("edit").onsubmit = action(async () => {
+async function saveReference(baseRevision) {
   const record = selected;
-  const data = {...record.data, title: el("title").value.trim(), type: el("type").value.trim()};
-  const body = JSON.stringify({baseRevision: record.revision, data});
+  const values = {title: el("title").value.trim(), type: el("type").value.trim()};
+  const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== record.data[key]));
+  const confirmConflict = baseRevision !== record.revision;
+  if (record.revision && !Object.keys(fields).length && !confirmConflict) return;
+  const method = record.revision ? "PATCH" : "PUT";
+  const path = "/items/" + record.id;
+  const body = JSON.stringify(record.revision ? {baseRevision, fields: confirmConflict ? {...fields, ...Object.fromEntries(pendingSave.conflicts.map(key => [key, values[key]]))} : fields}
+    : {baseRevision, data: {...record.data, ...values}});
   if (pendingSave?.body !== body) pendingSave = {body, key: crypto.randomUUID()};
-  const receipt = await json("/items/" + record.id, {
-    method: "PUT", headers: {"idempotency-key": pendingSave.key}, body
-  });
-  await browse();
-  if (selected === record) {
-    inspect({id: record.id, revision: receipt.revision, data});
-    el("status").textContent = "Reference saved.";
-  }
+  const submit = el("edit").querySelector("button");
+  submit.disabled = true;
+  try {
+    await json(path, {method, headers: {"idempotency-key": pendingSave.key}, body});
+    const current = await json(path);
+    await browse();
+    if (selected === record) {
+      inspect(current);
+      el("status").textContent = "Reference saved.";
+    }
+  } catch (error) {
+    if (selected !== record || !error.details?.fields) throw error;
+    conflictingRevision = error.details.revision;
+    pendingSave.conflicts = [];
+    const list = el("conflictFields");
+    list.replaceChildren();
+    for (const {field, proposed, remote} of error.details.fields) {
+      const row = document.createElement("li");
+      row.textContent = field + " · Current: " + JSON.stringify(remote) + " · Yours: " + JSON.stringify(proposed);
+      list.append(row);
+      pendingSave.conflicts.push(field);
+    }
+    el("editConflict").hidden = false;
+    el("status").textContent = "Review the conflicting fields.";
+  } finally { if (selected === record) submit.disabled = false; }
+}
+el("edit").onsubmit = action(() => saveReference(selected.revision));
+el("useDraft").onclick = action(() => saveReference(conflictingRevision));
+el("reloadReference").onclick = action(async () => {
+  const record = selected;
+  const current = await json("/items/" + record.id);
+  if (selected === record) inspect(current);
 });
 el("cite").onclick = action(async () => {
   const record = selected;
@@ -202,3 +245,56 @@ el("researchForm").onsubmit = action(async () => {
   }
 });
 el("cancelResearch").onclick = action(() => json("/jobs/" + researchJob, {method: "DELETE"}));
+
+async function listMembers() {
+  const {members} = await json("/members");
+  const list = el("memberList");
+  list.replaceChildren();
+  for (const member of members) {
+    const row = document.createElement("li");
+    row.append(document.createTextNode(member.name + " · " + member.role));
+    if (member.revokedAt || (member.expiresAt && member.expiresAt <= Date.now())) {
+      row.append(document.createTextNode(member.revokedAt ? " · Revoked" : " · Expired"));
+    } else {
+      const revoke = document.createElement("button");
+      revoke.textContent = "Revoke " + member.name;
+      revoke.onclick = teamAction(async () => {
+        if (!confirm("Revoke access for " + member.name + "?")) return;
+        await json("/members/" + member.id, {method: "DELETE"});
+        await listMembers();
+      });
+      row.append(revoke);
+    }
+    list.append(row);
+  }
+}
+function teamAction(run) {
+  return async event => {
+    event.preventDefault();
+    el("teamStatus").textContent = "";
+    try { await run(); }
+    catch (error) { el("teamStatus").textContent = error.message; }
+  };
+}
+el("team").onclick = teamAction(async () => {
+  el("teamDialog").showModal();
+  await listMembers();
+});
+el("closeTeam").onclick = () => el("teamDialog").close();
+el("teamDialog").onclose = () => {
+  el("issuedToken").value = "";
+  el("issuedCredential").hidden = true;
+};
+el("addMember").onsubmit = teamAction(async () => {
+  const form = el("addMember");
+  const submit = form.querySelector("button");
+  submit.disabled = true;
+  try {
+    const member = await post("/members", {name: el("memberName").value, role: el("memberRole").value});
+    el("issuedToken").value = member.token;
+    el("issuedCredential").hidden = false;
+    el("issuedToken").select();
+    form.reset();
+    await listMembers();
+  } finally { submit.disabled = false; }
+});

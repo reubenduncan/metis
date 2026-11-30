@@ -49,7 +49,7 @@ node metis/deploy/init.mjs
 docker compose -f metis/deploy/compose.yaml up -d --build --wait
 ```
 
-Open http://127.0.0.1:8091 and sign in using the library ID and token in the private `metis/deploy/.env` file. Compose runs PostgreSQL and the application in separate containers with persistent database and file volumes. Set METIS_PORT to choose another loopback port. For an internal network, put an HTTPS reverse proxy with WebSocket upgrade support in front of the API. This deployment currently grants full library access to its credential holder.
+Open http://127.0.0.1:8091 and sign in using the library ID and token in the private `metis/deploy/.env` file. Compose runs PostgreSQL and the application in separate containers with persistent database and file volumes. Set METIS_PORT to choose another loopback port. For an internal network, put an HTTPS reverse proxy with WebSocket upgrade support in front of the API. The installation token grants owner access. Issue separate credentials to collaborators and agents from **Team access**.
 
 ## Back up or migrate a library
 
@@ -81,6 +81,7 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | --- | --- |
 | GET /items | Page through titles with q and an optional after cursor. Returns items and next. |
 | PUT /items/{uuid} | Send an Idempotency-Key UUID, baseRevision and data with CSL type and title. Use revision zero to create. Returns id, revision and change cursor. Conflicts return HTTP 409. |
+| PATCH /items/{uuid} | Send baseRevision, changed fields and an Idempotency-Key UUID. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
 | GET /changes?after=0 | Returns up to 100 change receipts in cursor order. Use the last cursor for the next page and GET the current item for its contents. |
 | POST /citations/export | Send version 1, style, styleVersion, locale, localeVersion and clusters. Each cluster has an occurrence id and ordered references to item IDs. Returns a portable ASCII marker with bibliographic snapshots. |
@@ -98,6 +99,14 @@ Select a managed PDF in the inspector to summarise it, extract proposed fields o
 A worker extracts PDF text with page boundaries, selects passages, then checks each evidence quote against its cited passage. Results include the item ID, immutable attachment digest, page, offsets in normalized page text, model, input hash, prompt version and coverage. Field suggestions are returned for review. Page-text extraction currently requires a text layer. Image-only PDFs report that OCR is required. Quote checking establishes the passage and location. Evaluating whether the claim accurately represents it remains a separate quality test.
 
 Jobs persist in both SQL engines. An API process can run the worker locally. Set METIS_AI_WORKER=external to run the worker separately with `node service/worker.mjs` and the same library, storage and model configuration. Competing workers lease jobs. A cancelled or superseded worker cannot commit its result. Restoring a library requeues interrupted jobs.
+
+## Team access
+
+Use **Team access** in the owner session to create reader and editor credentials. Share each library ID and its token over a private channel. Readers can browse, download sources, render citations and view live notes. Editors can also edit records and notes, upload files and submit research jobs. The owner can manage credentials and review the item write receipts.
+
+The API exposes identity at GET /session. The owner can use GET and POST /members, DELETE /members/{id}, and GET /audit?after=0. The issue response contains the bearer token once. For expiring credentials send expiresAt as Unix epoch milliseconds. Tokens are stored as hashes. Backups restore the membership state from the time of the archive. Review membership after restoring an older archive and revoke any credentials that should remain retired.
+
+Revocation and item or note commits serialize at the library. Live note sessions recheck membership and disconnect expired or revoked users. A disconnected editor can recover local text from the open note. Copies that a collaborator already downloaded remain on their device.
 
 ## Live notes
 
