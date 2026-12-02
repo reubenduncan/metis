@@ -53,8 +53,10 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 }
 
 export function apiServer(resolveLibrary, {
-  ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings()
+  ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
+  region = process.env.METIS_GATEWAY_REGION
 }) {
+  if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   function requireProvider(mode) {
     if (!provider && researchModes.includes(mode) && mode !== "extract") {
       throw new ApiError(503, "Configure a research provider for this library");
@@ -63,6 +65,7 @@ export function apiServer(resolveLibrary, {
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
+    if (region) res.setHeader("x-metis-gateway-region", region);
     try {
       if (req.method === "GET" && req.url === "/ready") {
         const available = await ready().catch(() => false);

@@ -38,6 +38,7 @@ services:
       dockerfile: metis/deploy/Dockerfile
     environment:
       METIS_TOPOLOGY_FILE: /etc/metis/topology.json
+      METIS_GATEWAY_REGION: ${METIS_GATEWAY_REGION:-}
       METIS_DIRECTORY_URL: postgresql://metis:${METIS_DIRECTORY_PASSWORD}@directory:5432/metis
       METIS_WEST_URL: postgresql://metis:${METIS_WEST_PASSWORD}@west:5432/metis
       METIS_EAST_URL: postgresql://metis:${METIS_EAST_PASSWORD}@east:5432/metis

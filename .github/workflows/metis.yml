@@ -98,7 +98,7 @@ jobs:
       - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
       - run: npm ci
         working-directory: metis
-      - name: Verify automatic shard and directory leader recovery
+      - name: Verify automatic shard, directory, and regional gateway recovery
         run: npm run test:ha
         working-directory: metis
   desktop-linux:

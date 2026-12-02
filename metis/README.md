@@ -108,7 +108,17 @@ Patroni uses quorum-based synchronous replication and requires an eligible synch
 
 The drill kills the active shard primary and one etcd witness. It checks that another shard continues serving traffic, that the affected shard preserves acknowledged writes and note updates, and that its former leader rejoins as a replica. It isolates a writable primary from the network and checks its local PostgreSQL endpoint loses write access. It also kills the directory primary and verifies recovery through the original gateway process.
 
-For an HA deployment, give the directory and each shard a stable writable endpoint that follows the current primary. Place database replicas, consensus members, and gateways across independent failure domains. Configure durable, reachable attachment storage separately. The Compose drill validates recovery on one Docker host. Region-level network latency, gateway routing, and object-store failover require a multi-region deployment and drill.
+For an HA deployment, give the directory and each shard a stable writable endpoint that follows the current primary. Place database replicas, consensus members, and gateways across independent failure domains. Configure durable, reachable attachment storage separately.
+
+### Regional gateway failover
+
+Set `METIS_GATEWAY_REGION` to a distinct location name in each region. The gateway returns that name in `X-Metis-Gateway-Region`. Configure the public edge to check `/ready`, preserve this header, and forward WebSocket upgrades. Give each region its own database routers and network routes to the placement directory, library shards, and attachment storage. The directory and each shard need a writable quorum after the loss of a region. [HAProxy configuration](https://docs.haproxy.org/3.2/configuration.html)
+
+The regional part of `npm run test:ha` starts two gateways with separate database routers and an HTTP edge. A separate Docker network carries the secondary gateway's database and object traffic through a delayed link. `METIS_HA_LINK_DELAY_MS` sets the delay per direction, default 30. The test stops the primary gateway and its router, then verifies that the same edge serves writes, resumes WebSocket events and collaborative notes, and reads and writes attachments through the surviving gateway. The Compose fixture runs on one Docker host with shared object storage.
+
+To run the same probe against a staging deployment in separate regions, provision a dedicated test library on a shard with regional SQL and attachment access. Set `METIS_REGION_EDGE_URL`, `METIS_REGION_PRIMARY_URL`, and `METIS_REGION_SECONDARY_URL` to the three HTTPS origins, and set `METIS_REGION_LIBRARY_ID` and `METIS_REGION_TOKEN` to the test library UUID and owner token. Start `npm run test:regions` from `metis`. When it prompts, take the primary region offline and keep it offline until the probe finishes. The edge must route to the primary before the outage and to the secondary afterward. The probe writes test records and attachments to that library.
+
+The report measures write recovery from the first failed primary health probe and reports p95 for 24 sequential reads after recovery. `METIS_REGION_MAX_RECOVERY_MS` sets the recovery limit, default 45000. `METIS_REGION_OUTAGE_WAIT_MS` sets the time allowed to observe the outage, default 120000. Run the drill with independent regional attachment storage during a storage failover to assess object durability separately. Asynchronous replication can lag the database acknowledgement. [AWS multi-region data reconciliation guidance](https://docs.aws.amazon.com/pdfs/prescriptive-guidance/latest/aws-multi-region-fundamentals/aws-multi-region-fundamentals.pdf#page=13)
 
 ### Shared object storage for hosted attachments
 

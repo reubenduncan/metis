@@ -11,6 +11,7 @@
     "test": "node --test --test-concurrency=1 citations/*.test.mjs service/*.test.mjs",
     "test:browser": "node --test --test-concurrency=1 client/library.browser.test.mjs connector/connector.browser.test.mjs",
     "test:ha": "node deploy/ha/smoke.mjs",
+    "test:regions": "node deploy/regions/drill.mjs",
     "build:client": "esbuild client/library.mjs --bundle --format=esm --outfile=client/build/library.mjs",
     "prestart": "npm run build:client",
     "pretest:browser": "npm run build:client",

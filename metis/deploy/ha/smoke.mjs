@@ -10,6 +10,7 @@ import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
+import {regionalDrill} from "../regions/drill.mjs";
 
 const execute = promisify(execFile);
 const root = await mkdtemp(join(tmpdir(), "metis-ha-"));
@@ -18,11 +19,14 @@ const project = "metis-ha-check-" + randomBytes(5).toString("hex");
 const definition = fileURLToPath(new URL("../hosted-ha.compose.yaml", import.meta.url));
 const composeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("METIS_HA_")));
 composeEnv.METIS_HA_PORT = "";
+composeEnv.METIS_HA_SECONDARY_PORT = "";
+composeEnv.METIS_HA_EDGE_PORT = "";
+composeEnv.METIS_HA_LINK_DELAY_MS = process.env.METIS_HA_LINK_DELAY_MS || "30";
 const sockets = new Set();
 
 async function compose(args, env = {}) {
   const {stdout} = await execute("docker", ["compose", "--progress", "plain",
-    "-p", project, "--env-file", envFile, "-f", definition, ...args],
+    "-p", project, "--env-file", envFile, "-f", definition, "--profile", "regional", ...args],
   {env: {...composeEnv, ...env}, timeout: 300000, maxBuffer: 4 * 1024 * 1024});
   return stdout.trim();
 }
@@ -220,8 +224,29 @@ async function verify({http, west, east}) {
     liveNoteRevisionsPreserved: 2, originalGateway: true}));
 }
 
+async function verifyGatewayLoss({http, west}) {
+  await compose(["up", "-d", "--wait", "api-secondary", "edge"]);
+  const edge = "http://" + await compose(["port", "edge", "8080"]);
+  const secondary = "http://" + await compose(["port", "api-secondary", "8091"]);
+  await eventually("waiting for the edge to route to the primary", async () => {
+    const response = await fetch(edge + "/ready", {signal: AbortSignal.timeout(2000)}).catch(() => null);
+    await response?.body?.cancel();
+    return response?.ok && response.headers.get("x-metis-gateway-region") === "west";
+  });
+  const survivingGateway = await compose(["ps", "-q", "api-secondary"]);
+  assert.ok(survivingGateway);
+  const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
+    failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router"])});
+  assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
+  const simulatedOneWayLinkMs = Number(composeEnv.METIS_HA_LINK_DELAY_MS);
+  assert.ok(result.readP95Ms >= simulatedOneWayLinkMs * 2 - 5, "The surviving gateway bypassed the delayed link");
+  console.log(JSON.stringify({...result, simulatedOneWayLinkMs}));
+}
+
 try {
-  await verify(await init());
+  const fixture = await init();
+  await verify(fixture);
+  await verifyGatewayLoss(fixture);
 } catch (error) {
   console.error("HA smoke failed", error.message);
   if (error.stderr) console.error(error.stderr);
