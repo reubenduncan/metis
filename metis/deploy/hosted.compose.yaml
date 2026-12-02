@@ -33,10 +33,10 @@ services:
     volumes:
       - east:/var/lib/postgresql/data
   api:
-    build:
+    build: &app-build
       context: ../..
       dockerfile: metis/deploy/Dockerfile
-    environment:
+    environment: &app-settings
       METIS_TOPOLOGY_FILE: /etc/metis/topology.json
       METIS_GATEWAY_REGION: ${METIS_GATEWAY_REGION:-}
       METIS_DIRECTORY_URL: postgresql://metis:${METIS_DIRECTORY_PASSWORD}@directory:5432/metis
@@ -51,10 +51,10 @@ services:
       METIS_ZOTERO_TRANSLATOR_URL: ${METIS_ZOTERO_TRANSLATOR_URL:-}
     ports:
       - "127.0.0.1:${METIS_PORT:-8092}:8091"
-    volumes:
+    volumes: &app-volumes
       - ./hosted-topology.json:/etc/metis/topology.json:ro
       - files:/data
-    depends_on:
+    depends_on: &app-dependencies
       directory:
         condition: service_healthy
       west:
@@ -66,6 +66,16 @@ services:
       interval: 10s
       timeout: 4s
       retries: 6
+    restart: unless-stopped
+  worker:
+    build: *app-build
+    command: [node, service/worker.mjs]
+    environment:
+      <<: *app-settings
+      METIS_WORKER_SHARDS: ${METIS_WORKER_SHARDS:-}
+      METIS_WORKER_CONCURRENCY: ${METIS_WORKER_CONCURRENCY:-2}
+    volumes: *app-volumes
+    depends_on: *app-dependencies
     restart: unless-stopped
 volumes:
   directory:

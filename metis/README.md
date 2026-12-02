@@ -89,7 +89,7 @@ set -a
 . ./metis/deploy/.env.hosted
 set +a
 hosted() { docker compose --env-file metis/deploy/.env.hosted -f metis/deploy/hosted.compose.yaml "$@"; }
-hosted build api
+hosted build api worker
 hosted run --rm api node service/hosted.mjs migrate
 METIS_TOKEN="$METIS_WEST_OWNER_TOKEN" hosted run --rm -e METIS_TOKEN api node service/hosted.mjs provision "$METIS_WEST_LIBRARY" west
 METIS_TOKEN="$METIS_EAST_OWNER_TOKEN" hosted run --rm -e METIS_TOKEN api node service/hosted.mjs provision "$METIS_EAST_LIBRARY" east
@@ -99,6 +99,14 @@ hosted up -d --wait
 Open http://127.0.0.1:8092 and sign in with either library ID and its matching owner token. Protect the generated settings and directory backups. The placement directory stores a digest for each owner credential. Provisioning reserves a library before creating its shard entry and publishes it once complete. Repeat the same provision command to finish an interrupted reservation. The command rejects using the same owner token for two placements. Hosted gateway readiness checks the directory. A failed shard can affect its own library requests while other shards remain routable. Run migrations before deploying a new application version.
 
 The sample uses a local Docker network. Use the HA fixture to exercise automatic PostgreSQL writer recovery.
+
+### Hosted research workers
+
+The Compose deployment starts a research worker that shares two job slots across the configured shards. It can extract and index PDFs without a model. Set the same model and Crossref options on the gateway and workers for model-assisted jobs. To add capacity, use `hosted up -d --scale worker=3` or run more worker processes with the same topology. Leases coordinate claims across processes and replicas.
+
+Outside Compose, run `node service/worker.mjs` with `METIS_TOPOLOGY_FILE` and its database and storage settings. Set `METIS_WORKER_SHARDS` to a comma-separated list of shard IDs to place workers near their databases, and set `METIS_WORKER_CONCURRENCY` to the number of active jobs per process, from 1 to 16. With no shard list the worker covers the entire topology. Setting `METIS_LIBRARY_ID` runs a dedicated worker for that library and follows it across shard moves.
+
+The pool rotates between shards and looks for libraries with ready jobs. A busy library or a failed shard check leaves other work eligible. A graceful shutdown returns in-flight jobs to the queue. If a process is killed, a replacement can reclaim work after its lease expires.
 
 ### PostgreSQL writer failover
 
@@ -157,7 +165,7 @@ The final handoff pauses requests to the affected library while the service fenc
 
 Repeat the same move command after an interruption. The directory remembers the destination and the mover can publish a committed, verified copy even when the source shard is offline. If storage verification failed, recover the affected source files before retrying. An existing library row at the destination, including a retained source copy from an earlier move, prevents reuse of that destination.
 
-Run the per-library research worker with `METIS_TOPOLOGY_FILE` and `METIS_LIBRARY_ID` in hosted mode. It resolves the current shard and its attachment storage before claiming a job. The destination queues claims that were running at the time of the move. Cutover time depends on the records and attachments committed after the last replay, plus the latency of the shard and directory writes.
+Include the destination shard in a research worker's topology. The destination queues claims that were running at the time of the move. Cutover time depends on the records and attachments committed after the last replay, plus the latency of the shard and directory writes.
 
 ## Back up or migrate a library
 
@@ -241,7 +249,7 @@ Enable `METIS_CROSSREF_ENABLED=1` to use **Discover sources** with a DOI or bibl
 
 With Crossref and a research model enabled, editors can also enter a research question in **Discover sources**. The model receives the question and proposes up to three searches. Crossref receives those search terms. Searches cover scholarly works such as articles, preprints, books and datasets. Metis merges matching DOIs, ranks them using the returned order, and shows which searches ran. Results contain Crossref metadata and a link to the corresponding catalog record. You choose which references to save.
 
-Agents can submit `{"mode":"discover","question":"…"}` to POST /jobs with an Idempotency-Key UUID. Poll GET /jobs/{id} for the ranked candidates, the queries that returned each record, and any unavailable searches. The usual job cancellation and retry endpoints apply. Save a candidate through POST /capture. GET /research/capabilities includes `discover` when both providers are configured. In hosted mode, configure the model and Crossref on the API and on the research worker for the library. Upgrade research workers before enabling discovery on updated gateways so an older worker cannot claim the new job type.
+Agents can submit `{"mode":"discover","question":"…"}` to POST /jobs with an Idempotency-Key UUID. Poll GET /jobs/{id} for the ranked candidates, the queries that returned each record, and any unavailable searches. The usual job cancellation and retry endpoints apply. Save a candidate through POST /capture. GET /research/capabilities includes `discover` when both providers are configured. In hosted mode, configure the model and Crossref on the API and on the workers that serve the library's shard. Upgrade research workers before enabling discovery on updated gateways so an older worker cannot claim the new job type.
 
 Agents can attach PDF bytes with PUT /capture/{receiptId}/pdf/{sha256}. Use the metadata request's idempotency key as `receiptId`, and send a separate idempotency key for the upload. A repeat upload of identical bytes keeps a single attachment.
 

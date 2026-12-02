@@ -13,13 +13,49 @@ export function startWorker(jobs, blobs, provider, ocr, discover) {
 }
 
 export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = crossrefCatalog()) {
+  return pollClaims(async capabilities => {
+    const context = await resolve();
+    if (!context) return null;
+    const claim = await context.jobs.claim(capabilities);
+    return claim && {...context, claim};
+  }, provider, ocr, discover);
+}
+
+export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrSettings(), discover = crossrefCatalog()} = {}) {
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
+    throw new Error("METIS_WORKER_CONCURRENCY must be an integer from 1 to 16");
+  }
+  const entries = queues.map(queue => ({queue, probing: false, retryAt: 0}));
+  let next = 0;
+  async function claimNext(capabilities) {
+    const start = next;
+    next = (next + 1) % entries.length;
+    for (let offset = 0; offset < entries.length; offset++) {
+      const entry = entries[(start + offset) % entries.length];
+      if (entry.probing || Date.now() < entry.retryAt) continue;
+      entry.probing = true;
+      try {
+        const job = await entry.queue.claim(capabilities);
+        if (job) return job;
+        entry.retryAt = Date.now() + 1000;
+      } catch {
+        entry.retryAt = Date.now() + 5000;
+        console.error("Research worker could not check shard " + entry.queue.id);
+      } finally { entry.probing = false; }
+    }
+    return null;
+  }
+  const workers = Array.from({length: concurrency}, () => pollClaims(claimNext, provider, ocr, discover));
+  return {async close() { await Promise.all(workers.map(worker => worker.close())); }};
+}
+
+function pollClaims(claimNext, provider, ocr, discover) {
+  const capabilities = {localOnly: !provider, canDiscover: Boolean(discover)};
   let timer, active, controller, stopped = false;
   async function work() {
-    const context = await resolve();
-    if (!context || stopped) return false;
-    const {jobs, blobs} = context;
-    const claim = await jobs.claim({localOnly: !provider, canDiscover: Boolean(discover)});
-    if (!claim) return false;
+    const job = await claimNext(capabilities);
+    if (!job) return false;
+    const {jobs, blobs, claim} = job;
     const attempt = new AbortController();
     controller = attempt;
     if (stopped) attempt.abort();
@@ -28,15 +64,17 @@ export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = cr
       catch { attempt.abort(); }
     }, 5000);
     try {
+      attempt.signal.throwIfAborted();
       const output = claim.input.mode === "discover"
         ? await runDiscovery(claim.input.question, discover, provider, attempt.signal)
         : await runResearch(claim.input, blobs, provider, attempt.signal, ocr);
-      await jobs.finish(claim, output);
+      if (!attempt.signal.aborted) await jobs.finish(claim, output);
     } catch (error) {
-      if (!stopped) await jobs.finish(claim, null, String(error.message).slice(0, 255));
+      if (!attempt.signal.aborted) await jobs.finish(claim, null, String(error.message).slice(0, 255));
     } finally {
       clearInterval(renew);
       controller = null;
+      if (attempt.signal.aborted) await jobs.release(claim);
     }
     return true;
   }
@@ -54,17 +92,29 @@ export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = cr
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const provider = researchProvider();
-  const {DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT, METIS_TOPOLOGY_FILE} = process.env;
-  uuid(METIS_LIBRARY_ID);
+  const {DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT, METIS_TOPOLOGY_FILE,
+    METIS_WORKER_SHARDS, METIS_WORKER_CONCURRENCY} = process.env;
+  if (METIS_LIBRARY_ID || !METIS_TOPOLOGY_FILE) uuid(METIS_LIBRARY_ID);
   let worker, close;
   if (METIS_TOPOLOGY_FILE) {
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(METIS_TOPOLOGY_FILE);
     close = hosted.close;
-    worker = pollWorker(async () => {
-      const context = await hosted.resolveLibrary(METIS_LIBRARY_ID);
-      return context && {jobs: context.library.jobs, blobs: context.blobs};
-    }, provider);
+    try {
+      if (METIS_LIBRARY_ID) {
+        worker = pollWorker(async () => {
+          const context = await hosted.resolveLibrary(METIS_LIBRARY_ID);
+          return context && {jobs: context.library.jobs, blobs: context.blobs};
+        }, provider);
+      } else {
+        const shards = METIS_WORKER_SHARDS?.trim() ? METIS_WORKER_SHARDS.split(",").map(shard => shard.trim()) : undefined;
+        const concurrency = METIS_WORKER_CONCURRENCY === undefined ? undefined : Number(METIS_WORKER_CONCURRENCY);
+        worker = startHostedWorker(hosted.researchQueues(shards), {provider, concurrency});
+      }
+    } catch (error) {
+      await close();
+      throw error;
+    }
   } else {
     const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
     close = library.close;

@@ -4,9 +4,14 @@ export function libraryRow(db, id) {
   return db("metis_libraries").where({id});
 }
 
-export async function lockWritableLibrary(tx, id) {
-  const row = await libraryRow(tx, id).forUpdate().first("cursor", "write_fence", "tracking_move", "move_sequence");
-  if (!row || row.write_fence) throw new ApiError(503, "Library writes are temporarily unavailable at this location");
+export async function lockWritableLibrary(tx, id, {skipBusy = false} = {}) {
+  const query = libraryRow(tx, id).forUpdate();
+  if (skipBusy) query.skipLocked();
+  const row = await query.first("cursor", "write_fence", "tracking_move", "move_sequence");
+  if (!row || row.write_fence) {
+    if (skipBusy) return null;
+    throw new ApiError(503, "Library writes are temporarily unavailable at this location");
+  }
   return row;
 }
 

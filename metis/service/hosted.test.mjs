@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Readable} from "node:stream";
+import {setTimeout as delay} from "node:timers/promises";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
@@ -15,13 +17,14 @@ import {openHosted} from "./hosted.mjs";
 import {apiServer} from "./server.mjs";
 import {tokenDigest} from "./members.mjs";
 import {runResearch} from "./research.mjs";
+import {startHostedWorker} from "./worker.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
   timeout: 30000
 };
 
-async function hostedFixture(t) {
+async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null} = {}) {
   const dir = await mkdtemp(join(tmpdir(), "metis-hosted-"));
   const leftUrl = process.env.DATABASE_URL, rightUrl = process.env.RESTORE_DATABASE_URL;
   const env = {DIRECTORY_URL: leftUrl, WEST_URL: leftUrl, EAST_URL: rightUrl};
@@ -29,8 +32,8 @@ async function hostedFixture(t) {
   const file = join(dir, "topology.json");
   const westFiles = join(dir, "west"), eastFiles = join(dir, "east");
   await writeFile(file, JSON.stringify({directoryEnv: "DIRECTORY_URL", shards: [
-    {id: "west", region: "europe", databaseEnv: "WEST_URL", blobRoot: westFiles, maxConnections: 3},
-    {id: "east", region: "asia", databaseEnv: "EAST_URL", blobRoot: eastFiles, maxConnections: 3}
+    {id: west, region: "europe", databaseEnv: "WEST_URL", blobRoot: westFiles, maxConnections: 3},
+    {id: east, region: "asia", databaseEnv: "EAST_URL", blobRoot: eastFiles, maxConnections: 3}
   ]}));
   const sockets = [];
   const runners = [];
@@ -47,7 +50,7 @@ async function hostedFixture(t) {
   await hosted.migrate();
   async function gateway() {
     const frontend = await openHosted(file, env);
-    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider: null, discover: null});
+    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover});
     runners.push({hosted: frontend, server});
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -62,6 +65,148 @@ function request(origin, library, endpoint, {method = "GET", body, key = randomU
     headers: {authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": key}
   });
 }
+
+function distinctWorkerShards() {
+  const suffix = randomUUID().slice(0, 8);
+  return {west: "workers-west-" + suffix, east: "workers-east-" + suffix};
+}
+
+test("shard queues skip locked libraries, rotate between tenants and follow a fenced move", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const {hosted, leftUrl} = await hostedFixture(t, {west, east});
+  assert.throws(() => hosted.researchQueues([west, west]), /distinct configured shards/);
+  assert.throws(() => hosted.researchQueues(["unknown"]), /distinct configured shards/);
+  const [moving, neighbor] = [randomUUID(), randomUUID()].sort();
+  for (const library of [moving, neighbor]) await hosted.provision(library, west, randomBytes(32).toString("hex"));
+  const enqueue = async (library, question) => {
+    const {library: context} = await hosted.resolveLibrary(library);
+    return (await context.jobs.submit(randomUUID(), {mode: "discover", question})).id;
+  };
+  const pending = new Set([await enqueue(moving, "First source"), await enqueue(moving, "Second source")]);
+  const neighborFirst = await enqueue(neighbor, "Neighbor source");
+  const [westQueue, eastQueue] = hosted.researchQueues([west, east]);
+  const capabilities = {canDiscover: true};
+  assert.equal(await westQueue.claim({localOnly: true}), null);
+  const take = async queue => {
+    for (let i = 0; i < 32; i++) {
+      const job = await queue.claim(capabilities);
+      if (job) return job;
+    }
+    assert.fail("Expected a job on " + queue.id);
+  };
+  const westDB = database(leftUrl);
+  t.after(() => westDB.destroy());
+  await westDB.transaction(async tx => {
+    await tx("metis_libraries").where({id: moving}).forUpdate().first("id");
+    const other = await take(westQueue);
+    assert.equal(other.claim.id, neighborFirst);
+    assert.equal(await other.jobs.finish(other.claim, {results: []}), true);
+  });
+  const neighborSecond = await enqueue(neighbor, "Another source");
+  const old = await take(westQueue);
+  assert.ok(pending.has(old.claim.id));
+  const other = await take(westQueue);
+  assert.equal(other.claim.id, neighborSecond);
+  assert.equal(await other.jobs.finish(other.claim, {results: []}), true);
+
+  await westDB("metis_jobs").where({library: moving, id: old.claim.id}).update({lease_until: 0});
+  const expired = await take(westQueue);
+  assert.equal(expired.claim.id, old.claim.id);
+  assert.notEqual(expired.claim.lease, old.claim.lease);
+  assert.equal(await old.jobs.finish(old.claim, {results: []}), false);
+  await hosted.prepareMove(moving, east);
+  assert.equal(await eastQueue.claim(capabilities), null, "A prepared copy must stay ineligible");
+  await hosted.move(moving, east);
+  assert.equal(await westQueue.claim(capabilities), null, "The old shard must stay fenced");
+  await assert.rejects(expired.jobs.finish(expired.claim, {results: []}), error => error.status === 503);
+  for (let index = 0; index < 2; index++) {
+    const recovered = await take(eastQueue);
+    assert.ok(pending.delete(recovered.claim.id));
+    assert.equal(await recovered.jobs.finish(recovered.claim, {results: []}), true);
+  }
+  assert.equal(pending.size, 0);
+  const {library: destination} = await hosted.resolveLibrary(moving);
+  assert.equal((await destination.jobs.job(old.claim.id)).attempts, 3);
+});
+
+test("hosted workers share capacity across shards and release jobs on shutdown", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const firstPair = Promise.withResolvers(), releasePair = Promise.withResolvers(), held = Promise.withResolvers();
+  const seen = [];
+  let shutdownHold = true;
+  const inference = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const {messages} = JSON.parse(Buffer.concat(chunks));
+    const {question} = JSON.parse(messages[1].content);
+    seen.push(question);
+    if (seen.length === 2) firstPair.resolve();
+    if (question === "Release after shutdown" && shutdownHold) { held.resolve(); return; }
+    await releasePair.promise;
+    res.end(JSON.stringify({choices: [{message: {content: JSON.stringify({queries: [question]})}}]}));
+  });
+  inference.listen(0, "127.0.0.1");
+  await once(inference, "listening");
+  let worker, replacement;
+  t.after(async () => {
+    releasePair.resolve();
+    await worker?.close();
+    await replacement?.close();
+    inference.closeAllConnections();
+    await new Promise(resolve => inference.close(resolve));
+  });
+  const provider = {url: new URL("http://127.0.0.1:" + inference.address().port), model: "shard-worker-fixture"};
+  const discover = async params => ({source: "crossref", results: [{
+    data: {type: "article-journal", DOI: "10.5555/pooled", title: params.get("q")},
+    evidence: {provider: "Crossref", url: "https://api.crossref.org/works/10.5555%2Fpooled"}
+  }]});
+  const {hosted, gateway} = await hostedFixture(t, {west, east, provider, discover});
+  const origin = await gateway();
+  const tenants = await Promise.all([west, east, west].map(async shard => {
+    const library = randomUUID(), token = randomBytes(32).toString("hex");
+    await hosted.provision(library, shard, token);
+    return {library, token};
+  }));
+  const send = ({library, token}, endpoint, options) => request(origin, library, endpoint, {token, ...options});
+  async function submit(tenant, question) {
+    const key = randomUUID();
+    const response = await send(tenant, "/jobs", {method: "POST", body: {mode: "discover", question}, key});
+    assert.equal(response.status, 202);
+    return {tenant, key, question};
+  }
+  async function finished({tenant, key, question}) {
+    for (let i = 0; i < 100; i++) {
+      const {state, result, error, attempts} = await (await send(tenant, "/jobs/" + key)).json();
+      assert.notEqual(state, "failed", error);
+      if (state === "succeeded") {
+        assert.equal(result.results[0].data.title, question);
+        return attempts;
+      }
+      await delay(100);
+    }
+    assert.fail("Job did not finish: " + question);
+  }
+  const jobs = await Promise.all(tenants.map((tenant, i) => submit(tenant, "Research question " + i)));
+  let unavailable = 0;
+  const failing = {id: "unreachable", async claim() { unavailable++; throw new Error("Unavailable shard"); }};
+  worker = startHostedWorker([failing, ...hosted.researchQueues([west, east])], {provider, discover, concurrency: 2});
+  try {
+    await Promise.race([firstPair.promise, delay(10000, null, {ref: false}).then(() => assert.fail("Expected two active jobs"))]);
+    await delay(250);
+    assert.equal(seen.length, 2, "Provider concurrency exceeded the configured limit");
+    assert.ok(unavailable, "The separate unavailable shard was exercised");
+  } finally { releasePair.resolve(); }
+  assert.deepEqual(await Promise.all(jobs.map(finished)), [1, 1, 1]);
+  const handingOff = await submit(tenants[1], "Release after shutdown");
+  await Promise.race([held.promise, delay(10000, null, {ref: false}).then(() => assert.fail("Expected a running job"))]);
+  await worker.close();
+  const job = await (await send(handingOff.tenant, "/jobs/" + handingOff.key)).json();
+  assert.equal(job.state, "queued");
+  assert.equal(job.attempts, 1);
+  shutdownHold = false;
+  replacement = startHostedWorker(hosted.researchQueues([east]), {provider, discover, concurrency: 1});
+  assert.equal(await finished(handingOff), 2);
+});
 
 test("one gateway routes isolated tenants to independent SQL and blob shards", requiresShards, async t => {
   const {hosted, gateway, sockets, leftUrl, rightUrl, westFiles} = await hostedFixture(t);

@@ -9,6 +9,8 @@ import {tokenDigest} from "./members.mjs";
 import {moveLibrary, placements} from "./moves.mjs";
 import {objectStorage, objectStorageConfig} from "./object-storage.mjs";
 import {backup, restore} from "./backup.mjs";
+import {readyLibraries, researchJobs} from "./jobs.mjs";
+import {libraryBlobs} from "./blobs.mjs";
 
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
@@ -133,7 +135,37 @@ export async function openHosted(topologyFile, env = process.env) {
     return context.blobs.reconcile((digest, publish) => context.library.publishBlob(undefined, publish, digest));
   }
 
-  return {resolveLibrary, close, migrate, provision, reconcileAttachments,
+  function researchQueues(ids = [...shards.keys()]) {
+    if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => !shards.has(id))) {
+      throw new Error("Choose distinct configured shards for the research worker");
+    }
+    return ids.map(id => {
+      const shard = shards.get(id);
+      let after;
+      return {id, async claim(capabilities) {
+        let candidates = await readyLibraries(shard.db, capabilities, after);
+        if (!candidates.length && after) {
+          after = undefined;
+          candidates = await readyLibraries(shard.db, capabilities);
+        }
+        if (!candidates.length) return null;
+        const current = await control(placements).where({shard: id}).whereIn("id", candidates)
+          .whereIn("state", ["active", "copying"]).pluck("id");
+        const eligible = new Set(current);
+        for (const library of candidates) {
+          after = library;
+          if (!eligible.has(library)) continue;
+          const jobs = researchJobs(shard.db, library);
+          // Skip busy or newly fenced libraries so other tenants can run.
+          const claim = await jobs.claim(capabilities, {skipBusy: true});
+          if (claim) return {claim, jobs, blobs: libraryBlobs(shard.storage, library)};
+        }
+        return null;
+      }};
+    });
+  }
+
+  return {resolveLibrary, researchQueues, close, migrate, provision, reconcileAttachments,
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),
     move: (id, target) => moveLibrary(control, shards, id, target),

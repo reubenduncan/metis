@@ -9,6 +9,22 @@ export const researchModes = Object.freeze(["extract", "find", "parse", "summari
 const leaseMs = 60_000;
 const inputDigest = input => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
+function claimable(query, {localOnly = false, canDiscover = false} = {}) {
+  if (localOnly) query.where({mode: "extract"});
+  else if (!canDiscover) query.where(q => q.whereNull("mode").orWhereNot("mode", "discover"));
+  return query.where(q => q.where("state", "queued")
+    .orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())));
+}
+
+export function readyLibraries(db, capabilities, after) {
+  const query = claimable(db("metis_jobs"), capabilities)
+    .whereExists(db("metis_libraries").select("id")
+      .whereColumn("metis_libraries.id", "metis_jobs.library").whereNull("write_fence"))
+    .distinct().orderBy("library").limit(16);
+  if (after) query.where("library", ">", after);
+  return query.pluck("library");
+}
+
 export async function queuePdfIndex(tx, library, sources) {
   const unique = [...new Map(sources.map(source => [source.sha256, source])).values()];
   const jobs = [];
@@ -133,14 +149,11 @@ export function researchJobs(db, library) {
     async retry(id, actor) {
       return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null});
     },
-    async claim({localOnly = false, canDiscover = false} = {}) {
+    async claim(capabilities, {skipBusy = false} = {}) {
       return db.transaction(async tx => {
-        const clock = await lockWritableLibrary(tx, library);
-        const queue = tx("metis_jobs").where({library});
-        if (localOnly) queue.where({mode: "extract"});
-        else if (!canDiscover) queue.where(q => q.whereNull("mode").orWhereNot("mode", "discover"));
-        const row = await queue
-          .where(q => q.where("state", "queued").orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())))
+        const clock = await lockWritableLibrary(tx, library, {skipBusy});
+        if (!clock) return null;
+        const row = await claimable(tx("metis_jobs").where({library}), capabilities)
           .orderByRaw("CASE WHEN index_sha IS NULL THEN 0 ELSE 1 END")
           .orderBy("created_ms").orderBy("id").forUpdate().skipLocked().first();
         if (!row) return null;
@@ -154,6 +167,9 @@ export function researchJobs(db, library) {
     },
     renew(claim) {
       return updateClaim(claim, {lease_until: Date.now() + leaseMs});
+    },
+    release(claim) {
+      return updateClaim(claim, {state: "queued", lease: null, lease_until: 0});
     },
     finish(claim, output, error = null) {
       return updateClaim(claim, {state: error ? "failed" : "succeeded",
