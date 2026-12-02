@@ -222,6 +222,8 @@ The connector reads the page’s embedded citation metadata, authors, date and i
 
 On an arXiv abstract page, the connector saves the stable preprint DOI and article URL, then uses the selected revision in the PDF link and filename. It reads the revision from the submission history when the page URL omits it. Repeated captures of different revisions share a reference and retain each distinct PDF. An older URL-only capture of the preprint can receive the PDFs with its existing metadata intact. [arXiv identifier guide](https://info.arxiv.org/help/arxiv_identifier.html)
 
+The translation API uses the same stable DOI and article URL for arXiv abstract pages, including when Zotero falls back to embedded metadata. A version in the requested abstract URL selects that version's PDF in the preview. [arXiv DOI guide](https://info.arxiv.org/help/doi.html)
+
 Set `METIS_ZOTERO_TRANSLATOR_URL` to enable the Zotero web translator catalogue. This optional setting works in the desktop service and the server deployments. For desktop, a translator on the same machine can listen on `http://127.0.0.1:1969`. For Compose, use an origin that the Metis API container can reach over a private network. Run a maintained Translation Server with private-address and redirect checks and access limited to public destinations. The pinned upstream revision below reproduces development verification with Node 24.15. Its dependency audit reports unresolved advisories. [Zotero Translation Server setup](https://github.com/zotero/translation-server/tree/35d54072bf14a5be674640696a20e4e4095b590a)
 
 ```sh

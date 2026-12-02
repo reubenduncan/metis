@@ -72,6 +72,32 @@ test("Zotero web translation is scoped to capture, limits outgoing page data and
   assert.equal(outbound, 6);
 });
 
+test("arXiv translation preserves the preprint identity and explicitly requested PDF revision", async () => {
+  const generic = {itemType: "webpage", title: "Preprint from embedded metadata", websiteTitle: "arXiv.org"};
+  const translate = zoteroTranslator({endpoint: "http://translator:1969", fetcher: async (_url, {body}) => {
+    if (body === "https://arxiv.org/abs/1706.03762") return Response.json([
+      {...generic, url: body, attachments: [{url: "https://arxiv.org/pdf/1706.03762", contentType: "application/pdf"}]}
+    ]);
+    return Response.json([{...generic, itemType: "journalArticle", DOI: "10.5555/published-journal-version",
+      publicationTitle: "Journal of Published Versions", url: "https://arxiv.org/abs/math.GT/0309136"}]);
+  }});
+  const modern = await translate("https://arxiv.org/abs/1706.03762?tracking=drop");
+  assert.deepEqual(modern.result, {
+    reference: {title: generic.title, type: "article", publisher: "arXiv", genre: "Preprint", number: "1706.03762",
+      DOI: "10.48550/arxiv.1706.03762", URL: "https://arxiv.org/abs/1706.03762"},
+    pdf: "https://arxiv.org/pdf/1706.03762"
+  });
+  const historical = await translate("https://arxiv.org/abs/math.GT/0309136v3#section");
+  assert.deepEqual(historical.result, {
+    reference: {title: generic.title, type: "article", publisher: "arXiv", genre: "Preprint", number: "math.GT/0309136",
+      DOI: "10.48550/arxiv.math.gt/0309136", URL: "https://arxiv.org/abs/math.GT/0309136"},
+    pdf: "https://arxiv.org/pdf/math.GT/0309136v3"
+  });
+  const unrelated = await translate("https://elsewhere.example.org/abs/math.GT/0309136v3");
+  assert.equal(unrelated.result.reference.DOI, "10.5555/published-journal-version");
+  assert.equal(unrelated.result.pdf, undefined);
+});
+
 test("a real Zotero Translation Server returns publisher metadata and ignores child notes", {
   skip: !process.env.METIS_TEST_LIVE_ZOTERO_URL && "Requires a local Zotero Translation Server"
 }, async () => {

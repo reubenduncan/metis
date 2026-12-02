@@ -29,6 +29,9 @@ function webUrl(value, keepQuery = false) {
 
 function translateItem(item, source, childAttachments) {
   if (!item || !Object.hasOwn(types, item.itemType) || typeof item.title !== "string" || !item.title.trim()) return null;
+  const arxiv = source.hostname === "arxiv.org" &&
+    source.pathname.match(/^\/abs\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(v[1-9]\d*)?\/?$/);
+  const [, number, version] = arxiv || [];
   const preferred = webUrl(item.url);
   const date = typeof item.date === "string" && item.date.match(/^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?(?=T|\s|$)/);
   const creators = Array.isArray(item.creators) ? item.creators.slice(0, 200) : [];
@@ -39,14 +42,17 @@ function translateItem(item, source, childAttachments) {
     publisher: item.publisher ?? item.repository ?? item.institution ?? item.university,
     volume: item.volume, issue: item.issue, page: item.pages, ISBN: item.ISBN, ISSN: item.ISSN,
     language: item.language, number: item.reportNumber ?? item.archiveID, genre: item.genre ?? (item.itemType === "preprint" ? "Preprint" : undefined),
+    ...(number && {type: "article", URL: source.origin + "/abs/" + number, DOI: "10.48550/arxiv." + number.toLowerCase(),
+      "container-title": undefined, publisher: "arXiv", number, genre: "Preprint"}),
     ...Object.fromEntries(["author", "editor", "translator"].map(role => [role, creators
       .filter(creator => creator?.creatorType === role)
       .map(creator => ({literal: creator.name, family: creator.lastName, given: creator.firstName}))]))
   });
   const attachments = Array.isArray(item.attachments) ? [...item.attachments, ...childAttachments] : childAttachments;
-  const pdf = attachments.filter(file => (file?.contentType ?? file?.mimeType) === "application/pdf")
-    .map(file => webUrl(file.url, true)).find(url => url?.origin === source.origin);
-  return {reference, ...(pdf && {pdf: pdf.href})};
+  const pdf = version ? source.origin + "/pdf/" + number + version :
+    attachments.filter(file => (file?.contentType ?? file?.mimeType) === "application/pdf")
+      .map(file => webUrl(file.url, true)).find(url => url?.origin === source.origin)?.href;
+  return {reference, ...(pdf && {pdf})};
 }
 
 export function zoteroTranslator({endpoint = process.env.METIS_ZOTERO_TRANSLATOR_URL, fetcher = fetch} = {}) {
