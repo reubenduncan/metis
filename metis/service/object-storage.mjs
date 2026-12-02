@@ -3,6 +3,7 @@ import {createReadStream} from "node:fs";
 import {mkdtemp, rmdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {addAbortSignal} from "node:stream";
 import {
   CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand,
   ListObjectsV2Command, PutObjectCommand, S3Client
@@ -42,14 +43,52 @@ function destinationConfig(definition, env) {
 
 export function objectStorageConfig(definition, env) {
   const primary = destinationConfig(definition, env);
-  if (definition.replicas === undefined) return primary;
-  if (!Array.isArray(definition.replicas) || definition.replicas.some(copy => copy?.replicas !== undefined)) {
+  const {replicas: configured, writeQuorum} = definition;
+  if (configured !== undefined && (!Array.isArray(configured) ||
+      configured.some(copy => copy?.replicas !== undefined || copy?.writeQuorum !== undefined))) {
     throw new Error("Configure object storage replicas as a flat array");
   }
-  const replicas = definition.replicas.map(copy => destinationConfig(copy, env));
+  const replicas = (configured ?? []).map(copy => destinationConfig(copy, env));
   const locations = [primary, ...replicas].map(copy => JSON.stringify([copy.endpoint ?? "aws", copy.bucket]));
   if (new Set(locations).size !== locations.length) throw new Error("Object storage replicas must use distinct buckets or endpoints");
-  return {...primary, replicas};
+  if (writeQuorum !== undefined) validateWriteQuorum(writeQuorum, locations.length);
+  return {...primary, ...(configured !== undefined && {replicas}), ...(writeQuorum !== undefined && {writeQuorum})};
+}
+
+function validateWriteQuorum(quorum, destinations) {
+  if (!Number.isSafeInteger(quorum) || quorum <= destinations / 2 || quorum > destinations) {
+    throw new Error("Object storage writeQuorum must be a strict majority of the configured destinations");
+  }
+}
+
+async function quorumWrites(destinations, quorum, write) {
+  const pending = new Set();
+  let successes = 0, grace;
+  try {
+    const results = await Promise.allSettled(destinations.map(async destination => {
+      const controller = new AbortController();
+      pending.add(controller);
+      try {
+        const result = await write(destination, controller.signal);
+        successes++;
+        return result;
+      } finally {
+        pending.delete(controller);
+        if (!grace && pending.size && (successes >= quorum || successes + pending.size < quorum)) {
+          // Once pending results cannot decide the quorum, let healthy
+          // operations finish briefly and cancel stalled ones.
+          grace = setTimeout(() => {
+            for (const remaining of pending) remaining.abort();
+          }, 2000);
+        }
+      }
+    }));
+    const failures = results.filter(result => result.status === "rejected");
+    const fatal = failures.find(({reason}) => !(reason instanceof ApiError) || reason.status !== 503);
+    if (fatal) throw fatal.reason;
+    if (successes < quorum) throw new ApiError(503, "Attachment storage write quorum is temporarily unavailable");
+    return results.filter(result => result.status === "fulfilled").map(result => result.value);
+  } finally { clearTimeout(grace); }
 }
 
 function objectDestination({bucket, prefix, ...options}, redundant) {
@@ -57,10 +96,11 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
     requestHandler: {connectionTimeout: 3000, requestTimeout: 60000}});
   const root = prefix ? prefix + "/" : "";
 
-  async function send(command, missing = false, readHeaders = false) {
+  async function send(command, {missing = false, readHeaders = false, signal} = {}) {
     const controller = redundant && readHeaders ? new AbortController() : null;
     const timeout = controller && setTimeout(() => controller.abort(), 2000);
-    try { return await client.send(command, controller ? {abortSignal: controller.signal} : undefined); }
+    const abortSignal = controller && signal ? AbortSignal.any([controller.signal, signal]) : (controller?.signal ?? signal);
+    try { return await client.send(command, abortSignal ? {abortSignal} : undefined); }
     catch (error) {
       const status = error.$metadata?.httpStatusCode;
       if (missing && status === 404 && error.name !== "NoSuchBucket") {
@@ -75,31 +115,49 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
     forLibrary(scope) {
       const base = root + "libraries/" + uuid(scope) + "/";
       const key = digest => base + attachmentDigest(digest);
-      async function get(digest, range, size, readHeaders = true) {
+      async function get(digest, range, size, {readHeaders = true, signal} = {}) {
         const Range = range ? "bytes=" + range.start + "-" + range.end : undefined;
-        const result = await send(new GetObjectCommand({Bucket: bucket, Key: key(digest), Range}), true, readHeaders);
+        const result = await send(new GetObjectCommand({Bucket: bucket, Key: key(digest), Range}),
+          {missing: true, readHeaders, signal});
         const length = range ? range.end - range.start + 1 : (size ?? result.ContentLength);
         const matchesRange = !range || result.ContentRange === "bytes " + range.start + "-" + range.end + "/" + size;
         if (!result.Body || !Number.isSafeInteger(length) || length < 0 || result.ContentLength !== length || !matchesRange) {
           result.Body?.destroy();
           throw new ApiError(503, "Attachment storage returned an invalid response");
         }
-        return {size: result.ContentLength, stream: result.Body};
+        return {size: result.ContentLength, stream: signal ? addAbortSignal(signal, result.Body) : result.Body};
       }
 
-      async function verifyExisting(digest) {
+      async function verifyExisting(digest, signal) {
         const checksum = Buffer.from(digest, "hex").toString("base64");
-        const result = await send(new HeadObjectCommand({Bucket: bucket, Key: key(digest), ChecksumMode: "ENABLED"}), true);
+        const result = await send(new HeadObjectCommand({Bucket: bucket, Key: key(digest), ChecksumMode: "ENABLED"}),
+          {missing: true, signal});
         if (result.ChecksumSHA256) {
           if (result.ChecksumSHA256 !== checksum) throw new ApiError(409, "Stored attachment checksum mismatch");
-        } else await verifyAttachment((await get(digest, undefined, undefined, false)).stream, digest);
+        } else {
+          const {stream} = await get(digest, undefined, undefined, {readHeaders: false, signal});
+          try { await verifyAttachment(stream, digest); }
+          catch (error) {
+            if (error instanceof ApiError) throw error;
+            throw new ApiError(503, "Attachment storage is temporarily unavailable");
+          }
+        }
+      }
+
+      async function verifyPublished(digest, signal) {
+        try { await verifyExisting(digest, signal); }
+        catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 404) throw error;
+          throw new ApiError(503, "Attachment publication should be retried");
+        }
       }
 
       return {
         async *list() {
           let token;
           do {
-            const page = await send(new ListObjectsV2Command({Bucket: bucket, Prefix: base, ContinuationToken: token}), false, true);
+            const page = await send(new ListObjectsV2Command({Bucket: bucket, Prefix: base, ContinuationToken: token}),
+              {readHeaders: true});
             for (const entry of page.Contents ?? []) {
               yield attachmentDigest(entry.Key.slice(base.length));
             }
@@ -109,13 +167,14 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
           } while (token);
         },
         async size(digest) {
-          const {ContentLength: size} = await send(new HeadObjectCommand({Bucket: bucket, Key: key(digest)}), true, true);
+          const {ContentLength: size} = await send(new HeadObjectCommand({Bucket: bucket, Key: key(digest)}),
+            {missing: true, readHeaders: true});
           if (!Number.isSafeInteger(size) || size < 0) throw new ApiError(503, "Attachment storage returned an invalid response");
           return size;
         },
         get,
         verifyExisting,
-        async stage(digest, file, size) {
+        async stage(digest, file, size, signal) {
           const Key = key(digest);
           const staging = root + "staging/" + scope + "/" + randomUUID();
           const checksum = Buffer.from(digest, "hex").toString("base64");
@@ -126,15 +185,15 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
           let staged;
           try {
             staged = await send(new PutObjectCommand({Bucket: bucket, Key: staging, Body,
-              ContentLength: size, ChecksumSHA256: checksum}));
+              ContentLength: size, ChecksumSHA256: checksum}), {signal});
           } catch (error) {
             await cleanup();
             throw error;
           } finally { Body.destroy(); }
-          return {cleanup, async commit() {
+          return {cleanup, async commit(signal) {
             // Some endpoints ignore destination preconditions on CopyObject.
             try {
-              await verifyExisting(digest);
+              await verifyExisting(digest, signal);
               return false;
             } catch (error) {
               if (!(error instanceof ApiError) || error.status !== 404) throw error;
@@ -142,21 +201,17 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
             const CopySource = bucket + "/" + staging.split("/").map(encodeURIComponent).join("/");
             try {
               const copied = await client.send(new CopyObjectCommand({Bucket: bucket, Key, CopySource,
-                CopySourceIfMatch: staged.ETag, IfNoneMatch: "*", ChecksumAlgorithm: "SHA256"}));
+                CopySourceIfMatch: staged.ETag, IfNoneMatch: "*", ChecksumAlgorithm: "SHA256"}), {abortSignal: signal});
               const received = copied.CopyObjectResult?.ChecksumSHA256;
-              if (received && received !== checksum) throw new ApiError(503, "Attachment storage returned the wrong checksum");
-              if (!received && redundant) await verifyExisting(digest);
+              if (received && received !== checksum) throw new ApiError(409, "Stored attachment checksum mismatch");
+              if (!received && redundant) await verifyPublished(digest, signal);
               return true;
             } catch (error) {
               if (error instanceof ApiError) throw error;
               if (![409, 412].includes(error.$metadata?.httpStatusCode)) {
                 throw new ApiError(503, "Attachment storage is temporarily unavailable");
               }
-              try { await verifyExisting(digest); }
-              catch (verification) {
-                if (!(verification instanceof ApiError) || verification.status !== 404) throw verification;
-                throw new ApiError(503, "Attachment publication should be retried");
-              }
+              await verifyPublished(digest, signal);
               return false;
             }
           }};
@@ -166,7 +221,8 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
   };
 }
 
-export function objectStorage({replicas = [], ...primary}) {
+export function objectStorage({replicas = [], writeQuorum = replicas.length + 1, ...primary}) {
+  validateWriteQuorum(writeQuorum, replicas.length + 1);
   const destinations = [primary, ...replicas].map(copy => objectDestination(copy, replicas.length > 0));
   return {
     close: () => { for (const destination of destinations) destination.close(); },
@@ -202,29 +258,29 @@ export function objectStorage({replicas = [], ...primary}) {
         }
         if (!complete) throw failure;
       }
-      async function put(digest, input, publish = commit => commit()) {
+      async function write(digest, input, publish, quorum) {
         attachmentDigest(digest);
         const work = await mkdtemp(join(tmpdir(), "metis-object-upload-"));
         try {
           return await withCheckedUpload(work, digest, input, async (file, size) => {
             // Stage in parallel before entering the SQL write fence. Wait for
             // each operation to settle before deleting its staging object.
-            const results = await Promise.allSettled(copies.map(copy => copy.stage(digest, file, size)));
-            const staged = results.filter(result => result.status === "fulfilled").map(result => result.value);
+            const staged = [];
             try {
-              const failed = results.find(result => result.status === "rejected");
-              if (failed) throw failed.reason;
+              await quorumWrites(copies, quorum, async (copy, signal) => {
+                const entry = await copy.stage(digest, file, size, signal);
+                staged.push(entry);
+              });
               await publish(async () => {
-                const commits = await Promise.allSettled(staged.map(copy => copy.commit()));
-                const failure = commits.find(result => result.status === "rejected");
-                if (failure) throw failure.reason;
-                return commits.some(result => result.value === true);
+                const commits = await quorumWrites(staged, quorum, (copy, signal) => copy.commit(signal));
+                return commits.includes(true);
               }, size);
             } finally { await Promise.all(staged.map(copy => copy.cleanup())); }
           });
         } finally { await rmdir(work); }
       }
-      return {list, put,
+      return {list,
+        put: (digest, input, publish = commit => commit()) => write(digest, input, publish, writeQuorum),
         async describe(digest) {
           const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}));
           return {size, stream: async range => (await available(candidate => candidate.get(digest, range, size), copy)).stream};
@@ -242,8 +298,8 @@ export function objectStorage({replicas = [], ...primary}) {
             if (present.every(Boolean)) continue;
             const source = copies[present.indexOf(true)];
             if (!source) throw new ApiError(503, "Listed attachment is unavailable");
-            const {stream} = await source.get(digest, undefined, undefined, false);
-            await put(digest, stream, commit => publish(digest, commit));
+            const {stream} = await source.get(digest, undefined, undefined, {readHeaders: false});
+            await write(digest, stream, commit => publish(digest, commit), copies.length);
             repaired++;
           }
           return {checked, repaired};

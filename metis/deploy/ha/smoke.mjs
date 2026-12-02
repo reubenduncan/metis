@@ -90,13 +90,14 @@ async function init() {
   await execute(process.execPath, [fileURLToPath(new URL("./init.mjs", import.meta.url)), envFile]);
   console.log("Starting the isolated HA fixture");
   await compose(["build", "directory-a", "api"]);
-  await compose(["up", "-d", "router", "east", "objects", "objects-secondary"]);
+  await compose(["up", "-d", "router", "east", "objects", "objects-secondary", "objects-tertiary"]);
   await compose(["run", "--rm", "--no-deps", "db-init"]);
   await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
   await compose(["up", "-d", "--wait", "api"]);
   await compose(["exec", "-T", "api", "node", "--input-type=module", "-e", `
     import {S3Client, CreateBucketCommand} from "@aws-sdk/client-s3";
-    for (const endpoint of [process.env.METIS_OBJECT_ENDPOINT, process.env.METIS_OBJECT_SECONDARY_ENDPOINT]) {
+    for (const endpoint of [process.env.METIS_OBJECT_ENDPOINT, process.env.METIS_OBJECT_SECONDARY_ENDPOINT,
+      process.env.METIS_OBJECT_TERTIARY_ENDPOINT]) {
       const client = new S3Client({region: "us-east-1", endpoint, forcePathStyle: true});
       try { await client.send(new CreateBucketCommand({Bucket: "metis-attachments"})); }
       finally { client.destroy(); }
@@ -248,31 +249,39 @@ async function verifyGatewayLoss({http, west}) {
 
 async function verifyObjectStoreLoss(edge, {id, token}) {
   const blob = Buffer.from("Verified on independent object stores before loss");
+  const during = Buffer.from("Acknowledged with two object stores still online");
   const later = Buffer.from("Uploaded after object store recovery");
   function request(bytes, method) {
     const digest = createHash("sha256").update(bytes).digest("hex");
     return fetch(`${edge}/v1/libraries/${id}/blobs/${digest}`, {method, signal: AbortSignal.timeout(8000),
       ...(method === "PUT" && {body: bytes}), headers: {authorization: "Bearer " + token}});
   }
+  async function verifyRead(bytes) {
+    const response = await request(bytes, "GET");
+    assert.equal(response.status, 200);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  }
   assert.equal((await request(blob, "PUT")).status, 200);
   await compose(["kill", "-s", "SIGKILL", "objects"]);
   const started = performance.now();
-  const surviving = await request(blob, "GET");
-  assert.equal(surviving.status, 200);
-  assert.deepEqual(Buffer.from(await surviving.arrayBuffer()), blob);
+  await verifyRead(blob);
   const survivingReadMs = Math.round(performance.now() - started);
+  const writeStarted = performance.now();
+  assert.equal((await request(during, "PUT")).status, 200);
+  const quorumWriteMs = Math.round(performance.now() - writeStarted);
+  await compose(["kill", "-s", "SIGKILL", "objects-secondary"]);
+  await verifyRead(during);
   assert.equal((await request(later, "PUT")).status, 503);
   await compose(["start", "objects"]);
-  await eventually("waiting for both object stores to accept writes", async () => {
+  await eventually("waiting for the object store write quorum to recover", async () => {
     const response = await request(later, "PUT");
     await response.body?.cancel();
     assert.ok([200, 503].includes(response.status));
     return response.ok;
   });
-  const after = await request(later, "GET");
-  assert.equal(after.status, 200);
-  assert.deepEqual(Buffer.from(await after.arrayBuffer()), later);
-  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, fileWritesResumed: true}));
+  await verifyRead(later);
+  await compose(["start", "objects-secondary"]);
+  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, fileWritesResumed: true}));
 }
 
 try {

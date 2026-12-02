@@ -10,11 +10,17 @@
         "region": "us-east-1",
         "prefix": "west",
         "endpointEnv": "METIS_OBJECT_ENDPOINT",
+        "writeQuorum": 2,
         "replicas": [{
           "bucket": "metis-attachments",
           "region": "us-east-1",
           "prefix": "west",
           "endpointEnv": "METIS_OBJECT_SECONDARY_ENDPOINT"
+        }, {
+          "bucket": "metis-attachments",
+          "region": "us-east-1",
+          "prefix": "west",
+          "endpointEnv": "METIS_OBJECT_TERTIARY_ENDPOINT"
         }]
       }
     },

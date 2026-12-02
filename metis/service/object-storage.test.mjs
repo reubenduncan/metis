@@ -12,7 +12,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {
-  CreateBucketCommand, DeleteBucketCommand, DeleteObjectsCommand, ListObjectsV2Command,
+  CreateBucketCommand, DeleteBucketCommand, DeleteObjectsCommand, GetObjectCommand, ListObjectsV2Command,
   PutObjectCommand, S3Client
 } from "@aws-sdk/client-s3";
 import {openHosted} from "./hosted.mjs";
@@ -23,6 +23,7 @@ import {pollWorker} from "./worker.mjs";
 const region = "us-east-1";
 const endpoint = process.env.METIS_TEST_S3_ENDPOINT;
 const replicaEndpoint = process.env.METIS_TEST_S3_REPLICA_ENDPOINT;
+const tertiaryEndpoint = process.env.METIS_TEST_S3_TERTIARY_ENDPOINT;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const stream = bytes => Readable.from([bytes]);
 const execute = promisify(execFile);
@@ -35,6 +36,14 @@ test("object storage validates endpoint and credentials without embedding them i
   assert.throws(() => objectStorageConfig({...base, accessKeyEnv: "ACCESS"}, {ACCESS: "local"}), /environment variable/);
   assert.throws(() => objectStorageConfig({...base, replicas: [base]}, {}), /distinct buckets or endpoints/);
   assert.throws(() => objectStorageConfig({...base, replicas: [{...base, replicas: []}]}, {}), /flat array/);
+  const replicas = [{...base, bucket: "metis-secondary"}, {...base, bucket: "metis-tertiary"}];
+  assert.equal(objectStorageConfig({...base, replicas, writeQuorum: 2}, {}).writeQuorum, 2);
+  assert.equal(objectStorageConfig({...base, writeQuorum: 1}, {}).writeQuorum, 1);
+  for (const writeQuorum of [null, "2", 0, 1, 2.5, 4]) {
+    assert.throws(() => objectStorageConfig({...base, replicas, writeQuorum}, {}), /strict majority/);
+  }
+  assert.throws(() => objectStorageConfig({...base, replicas: replicas.slice(0, 1), writeQuorum: 1}, {}), /strict majority/);
+  assert.throws(() => objectStorageConfig({...base, replicas: [{...replicas[0], writeQuorum: 1}]}, {}), /flat array/);
   for (const url of ["file:///tmp/objects", "https://secret@example.test", "https://example.test/?token=secret", "wrong"]) {
     assert.throws(() => objectStorageConfig({...base, endpointEnv: "ENDPOINT"}, {ENDPOINT: url}), /Invalid object storage endpoint/);
   }
@@ -66,24 +75,11 @@ test("independent object stores serve verified attachment reads and gate publica
   const [primary, secondary] = await Promise.all([bucketFixture(t), bucketFixture(t, replicaEndpoint)]);
   const root = await mkdtemp(join(tmpdir(), "metis-storage-replicas-"));
   let mode = "healthy";
-  const relay = createServer((req, res) => {
-    if (mode === "stall-head" && req.method === "HEAD") { req.resume(); return; }
+  const relay = await faultRelay(t, endpoint, req => {
+    if (mode === "stall-head" && req.method === "HEAD") return "stall";
     if (mode === "offline" || (mode === "offline-get" && req.method === "GET") ||
-        (mode === "reject-copy" && req.headers["x-amz-copy-source"])) {
-      req.resume();
-      res.writeHead(503).end();
-      return;
-    }
-    const upstream = httpRequest(new URL(req.url, endpoint), {method: req.method, headers: req.headers}, reply => {
-      res.writeHead(reply.statusCode, reply.headers);
-      reply.pipe(res);
-    });
-    upstream.on("error", () => res.destroy());
-    res.on("close", () => upstream.destroy());
-    req.pipe(upstream);
+        (mode === "reject-copy" && req.headers["x-amz-copy-source"])) return "reject";
   });
-  relay.listen(0, "127.0.0.1");
-  await once(relay, "listening");
   const scope = randomUUID(), token = randomBytes(32).toString("hex");
   const topology = join(root, "topology.json");
   await writeFile(topology, JSON.stringify({directoryEnv: "MIRROR_TEST_DATABASE", shards: [
@@ -93,14 +89,12 @@ test("independent object stores serve verified attachment reads and gate publica
       ]}}
   ]}));
   const env = {...process.env, MIRROR_TEST_DATABASE: process.env.DATABASE_URL,
-    MIRROR_TEST_PRIMARY: "http://127.0.0.1:" + relay.address().port, METIS_TOPOLOGY_FILE: topology};
+    MIRROR_TEST_PRIMARY: relay, METIS_TOPOLOGY_FILE: topology};
   const hosted = await openHosted(topology, env);
   const server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, provider: null, discover: null});
   t.after(async () => {
     if (server.listening) await server.shutdown();
     await hosted.close();
-    relay.closeAllConnections();
-    await new Promise(resolve => relay.close(resolve));
     await rm(root, {recursive: true, force: true});
   });
   await hosted.migrate();
@@ -158,6 +152,112 @@ test("independent object stores serve verified attachment reads and gate publica
   assert.deepEqual(await readFile(join(archive, "blobs", scope, freshDigest)), fresh);
   mode = "healthy";
   assert.equal((await request("/blobs/" + "a".repeat(64))).status, 404);
+});
+
+function faultRelay(t, endpoint, fault) {
+  const relay = createServer((req, res) => {
+    const behavior = fault(req);
+    if (behavior) {
+      req.resume();
+      if (behavior === "reject") res.writeHead(503).end();
+      return;
+    }
+    const upstream = httpRequest(new URL(req.url, endpoint), {method: req.method, headers: req.headers}, reply => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on("error", () => res.destroy());
+    res.on("close", () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  t.after(async () => {
+    relay.closeAllConnections();
+    await new Promise(resolve => relay.close(resolve));
+  });
+  relay.listen(0, "127.0.0.1");
+  return once(relay, "listening").then(() => "http://127.0.0.1:" + relay.address().port);
+}
+
+test("a write quorum tolerates stalled optional copies and repairs them after recovery", {
+  skip: (![endpoint, replicaEndpoint, tertiaryEndpoint].every(Boolean) ||
+    new Set([endpoint, replicaEndpoint, tertiaryEndpoint]).size !== 3) && "Requires three independent S3-compatible endpoints",
+  timeout: 35000
+}, async t => {
+  const [primary, secondary, tertiary] = await Promise.all([
+    bucketFixture(t), bucketFixture(t, replicaEndpoint), bucketFixture(t, tertiaryEndpoint)
+  ]);
+  let primaryFault = "stall-stage", secondaryFault = false, tertiaryFault = false;
+  const [primaryRelay, secondaryRelay, tertiaryRelay] = await Promise.all([
+    faultRelay(t, endpoint, req => {
+      if (primaryFault === "stall-stage" && req.method === "PUT" && req.url.includes("/staging/")) return "stall";
+      if (primaryFault === "stall-copy" && req.headers["x-amz-copy-source"]) return "stall";
+      if (primaryFault === "reject-copy" && req.headers["x-amz-copy-source"]) return "reject";
+    }),
+    faultRelay(t, replicaEndpoint, req => secondaryFault && req.headers["x-amz-copy-source"] && "reject"),
+    faultRelay(t, tertiaryEndpoint, req => tertiaryFault && req.headers["x-amz-copy-source"] && "reject")
+  ]);
+  const storage = objectStorage({...primary.config, endpoint: primaryRelay, writeQuorum: 2, replicas: [
+    {...secondary.config, endpoint: secondaryRelay}, {...tertiary.config, endpoint: tertiaryRelay}
+  ]});
+  t.after(storage.close);
+  const scope = randomUUID(), blobs = storage.forLibrary(scope);
+  const key = digest => "west/libraries/" + scope + "/" + digest;
+  const bytesIn = async (copy, digest) => {
+    const result = await copy.s3.send(new GetObjectCommand({Bucket: copy.bucket, Key: key(digest)}));
+    return Buffer.from(await result.Body.transformToByteArray());
+  };
+  let acknowledged = 0;
+  const put = async bytes => {
+    const digest = hash(bytes);
+    const saved = await blobs.put(digest, stream(bytes), async publish => {
+      await publish();
+      acknowledged++;
+    });
+    assert.equal(saved.digest, digest);
+    return digest;
+  };
+  for (const fault of ["stall-stage", "stall-copy"]) {
+    primaryFault = fault;
+    const bytes = Buffer.from("Attachment uploaded at quorum with " + fault);
+    const started = performance.now();
+    const digest = await put(bytes);
+    assert.ok(performance.now() - started < 8000, "Optional copy stalled the acknowledged upload");
+    await assert.rejects(bytesIn(primary, digest), {name: "NoSuchKey"});
+    for (const copy of [secondary, tertiary]) assert.deepEqual(await bytesIn(copy, digest), bytes);
+    const found = await blobs.open(digest);
+    assert.deepEqual(Buffer.from(await found.stream.transformToByteArray()), bytes);
+  }
+  assert.equal(acknowledged, 2);
+  primaryFault = "reject-copy";
+  secondaryFault = true;
+  const retryBytes = Buffer.from("A fenced upload below quorum must be retried");
+  await assert.rejects(put(retryBytes), error => error.status === 503);
+  assert.equal(acknowledged, 2);
+  assert.deepEqual(await bytesIn(tertiary, hash(retryBytes)), retryBytes);
+  primaryFault = "stall-copy";
+  tertiaryFault = true;
+  const started = performance.now();
+  await assert.rejects(put(Buffer.from("Two rejected copies and one stalled copy")), error => error.status === 503);
+  assert.ok(performance.now() - started < 8000, "Stalled copy prevented a retryable quorum error");
+  assert.equal(acknowledged, 2);
+  primaryFault = "reject-copy";
+  tertiaryFault = false;
+  secondaryFault = false;
+  await assert.rejects(blobs.reconcile((_digest, publish) => publish()), error => error.status === 503);
+  primaryFault = "";
+  const retryDigest = await put(retryBytes);
+  for (const copy of [primary, secondary, tertiary]) assert.deepEqual(await bytesIn(copy, retryDigest), retryBytes);
+  assert.deepEqual(await blobs.reconcile((_digest, publish) => publish()), {checked: 3, repaired: 2});
+  assert.deepEqual(await blobs.reconcile((_digest, publish) => publish()), {checked: 3, repaired: 0});
+  const corrupt = Buffer.from("Wrong bytes already stored under this digest");
+  const valid = Buffer.from("Expected correct bytes");
+  await primary.s3.send(new PutObjectCommand({Bucket: primary.bucket, Key: key(hash(valid)), Body: corrupt}));
+  await assert.rejects(put(valid), error => error.status === 409);
+  assert.equal(acknowledged, 3);
+  for (const copy of [primary, secondary, tertiary]) {
+    const staged = await copy.s3.send(new ListObjectsV2Command({Bucket: copy.bucket, Prefix: "west/staging/"}));
+    assert.equal(staged.Contents?.length ?? 0, 0);
+  }
 });
 
 test("object storage stages checked bytes before publication and cleans staging on rejection", {

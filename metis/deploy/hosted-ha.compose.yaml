@@ -110,7 +110,7 @@ services:
   regional-link:
     image: ${COMPOSE_PROJECT_NAME}-api
     profiles: [regional]
-    depends_on: [router-secondary, east, objects, objects-secondary]
+    depends_on: [router-secondary, east, objects, objects-secondary, objects-tertiary]
     command: [node, /etc/metis/regional-link.mjs]
     environment:
       METIS_HA_LINK_DELAY_MS: ${METIS_HA_LINK_DELAY_MS:-30}
@@ -139,6 +139,9 @@ services:
   objects-secondary:
     <<: *objects
     volumes: [objects-secondary:/data]
+  objects-tertiary:
+    <<: *objects
+    volumes: [objects-tertiary:/data]
   db-init:
     image: postgres:17
     profiles: [operator]
@@ -161,6 +164,8 @@ services:
         condition: service_started
       objects-secondary:
         condition: service_started
+      objects-tertiary:
+        condition: service_started
     ports: ["127.0.0.1:${METIS_HA_PORT-8093}:8091"]
     environment: &api-env
       METIS_TOPOLOGY_FILE: /etc/metis/topology.json
@@ -170,6 +175,7 @@ services:
       METIS_EAST_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@east:5432/metis?connect_timeout=3
       METIS_OBJECT_ENDPOINT: http://objects:9000
       METIS_OBJECT_SECONDARY_ENDPOINT: http://objects-secondary:9000
+      METIS_OBJECT_TERTIARY_ENDPOINT: http://objects-tertiary:9000
       AWS_ACCESS_KEY_ID: METISHAOBJECTS
       AWS_SECRET_ACCESS_KEY: ${METIS_HA_OBJECT_PASSWORD:?Run ha/init.mjs first}
       METIS_ZOTERO_TRANSLATOR_URL: ${METIS_ZOTERO_TRANSLATOR_URL:-}
@@ -192,6 +198,8 @@ services:
         condition: service_started
       objects-secondary:
         condition: service_started
+      objects-tertiary:
+        condition: service_started
     ports: ["127.0.0.1:${METIS_HA_SECONDARY_PORT-8094}:8091"]
     networks: [regional-data, regional-ingress]
     environment:
@@ -202,6 +210,7 @@ services:
       METIS_EAST_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@regional-link:5434/metis?connect_timeout=3
       METIS_OBJECT_ENDPOINT: http://regional-link:9000
       METIS_OBJECT_SECONDARY_ENDPOINT: http://regional-link:9001
+      METIS_OBJECT_TERTIARY_ENDPOINT: http://regional-link:9002
   edge:
     image: haproxy:3.2-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
     profiles: [regional]
@@ -227,4 +236,5 @@ volumes:
   east: {}
   objects: {}
   objects-secondary: {}
+  objects-tertiary: {}
   east-files: {}
