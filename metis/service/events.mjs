@@ -1,6 +1,7 @@
 import {WebSocket, WebSocketServer} from "ws";
 import {ApiError, uuid} from "./errors.mjs";
 import {parseCursor} from "./changes.mjs";
+import {liveRecheckMs} from "./notifications.mjs";
 
 export function serveEvents(server, resolveLibrary) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
@@ -17,8 +18,13 @@ export function serveEvents(server, resolveLibrary) {
   }
 
   async function pump(group) {
-    if (group.running || !group.clients.size) return;
+    if (!group.clients.size) return;
+    if (group.running) {
+      group.pending = true;
+      return;
+    }
     group.running = true;
+    group.checkedAt = performance.now();
     try {
       const clients = [...group.clients];
       if (group.hosted && !await group.library.writable()) {
@@ -42,12 +48,14 @@ export function serveEvents(server, resolveLibrary) {
       // current subscribers. Clients with the same cursor share a SQL query.
       const cursors = [...ranges.keys()];
       const count = Math.min(8, cursors.length);
+      group.replaying = cursors.length > count;
       const start = group.offset % (cursors.length || 1);
       group.offset = start + count;
       for (let i = 0; i < count; i++) {
         const after = cursors[(start + i) % cursors.length];
         const events = await group.library.changes(after);
         if (!events.length) continue;
+        if (events.length === 100) group.replaying = true;
         const cursor = events.at(-1).cursor;
         for (const socket of ranges.get(after)) {
           if (send(socket, {type: "changes", cursor, changes: events})) socket.cursor = cursor;
@@ -55,7 +63,13 @@ export function serveEvents(server, resolveLibrary) {
       }
     } catch {
       for (const socket of group.clients) socket.close(1011, "Change feed is unavailable");
-    } finally { group.running = false; }
+    } finally {
+      group.running = false;
+      if (group.pending) {
+        group.pending = false;
+        setImmediate(() => void pump(group));
+      }
+    }
   }
 
   server.on("upgrade", (req, stream, head) => {
@@ -76,7 +90,10 @@ export function serveEvents(server, resolveLibrary) {
       socket.on("close", () => {
         clearTimeout(timeout);
         group?.clients.delete(socket);
-        if (group && !group.clients.size) groups.delete(key);
+        if (group && !group.clients.size) {
+          group.observer?.close();
+          groups.delete(key);
+        }
       });
       socket.on("message", async raw => {
         try {
@@ -96,9 +113,16 @@ export function serveEvents(server, resolveLibrary) {
           socket.actor = actor;
           socket.cursor = String(parseCursor(after));
           key = (context.shard ?? "") + "/" + libraryId;
-          group = groups.get(key) ?? {library: context.library, hosted: Boolean(context.shard),
-            clients: new Set(), offset: 0, running: false};
-          groups.set(key, group);
+          group = groups.get(key);
+          if (!group) {
+            const created = {library: context.library, hosted: Boolean(context.shard),
+              clients: new Set(), offset: 0, running: false, checkedAt: 0};
+            created.observer = context.library.observe?.(kind => {
+              if (kind !== "notes") void pump(created);
+            });
+            group = created;
+            groups.set(key, group);
+          }
           group.clients.add(socket);
           void pump(group);
         } catch (error) {
@@ -112,7 +136,12 @@ export function serveEvents(server, resolveLibrary) {
   });
 
   const ticker = setInterval(() => {
-    for (const group of groups.values()) void pump(group);
+    const now = performance.now();
+    for (const group of groups.values()) {
+      if (!group.running && (!group.observer?.connected() || group.replaying || now - group.checkedAt >= liveRecheckMs)) {
+        void pump(group);
+      }
+    }
   }, 250);
   const heartbeat = setInterval(() => {
     for (const socket of sockets.clients) {

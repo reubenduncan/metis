@@ -11,6 +11,7 @@ import {objectStorage, objectStorageConfig} from "./object-storage.mjs";
 import {backup, restore} from "./backup.mjs";
 import {readyLibraries, researchJobs} from "./jobs.mjs";
 import {libraryBlobs} from "./blobs.mjs";
+import {postgresNotifications} from "./notifications.mjs";
 
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
@@ -53,6 +54,7 @@ export async function openHosted(topologyFile, env = process.env) {
   let closing;
   function close() {
     closing ??= Promise.all([control.destroy(), ...[...shards.values()].map(async shard => {
+      await shard.signals?.close();
       shard.storage.close?.();
       await shard.db.destroy();
     })]);
@@ -62,7 +64,7 @@ export async function openHosted(topologyFile, env = process.env) {
     for (const shard of config) {
       const db = database(shard.url, {maxConnections: shard.maxConnections, acquireConnectionTimeout: 5000});
       const storage = typeof shard.storageConfig === "string" ? shard.storageConfig : objectStorage(shard.storageConfig);
-      shards.set(shard.id, {...shard, db, storage});
+      shards.set(shard.id, {...shard, db, storage, signals: postgresNotifications(shard.url, env)});
     }
   } catch (error) {
     await close();
@@ -76,7 +78,8 @@ export async function openHosted(topologyFile, env = process.env) {
     if (!["active", "copying"].includes(placement.state)) throw new ApiError(503, "Library placement is temporarily unavailable");
     const shard = shards.get(placement.shard);
     if (!shard) throw new ApiError(503, "Library placement is unavailable");
-    return {...libraryContext(libraryStore(shard.db, id), id, placement.owner_digest, shard.storage), shard: shard.id};
+    const library = libraryStore(shard.db, id, {signals: shard.signals});
+    return {...libraryContext(library, id, placement.owner_digest, shard.storage), shard: shard.id};
   }
 
   async function migrate() {

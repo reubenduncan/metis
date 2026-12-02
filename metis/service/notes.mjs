@@ -1,5 +1,6 @@
 import {WebSocketServer, WebSocket} from "ws";
 import {ApiError, uuid} from "./errors.mjs";
+import {liveRecheckMs} from "./notifications.mjs";
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
@@ -12,7 +13,12 @@ export function serveNotes(server, resolveLibrary) {
     socket.send(JSON.stringify(message));
   }
   async function refresh({library, hosted}, roomsToRefresh) {
-    const batch = roomsToRefresh.filter(room => !room.loading && room.sockets.size);
+    const batch = [];
+    for (const room of roomsToRefresh) {
+      if (!room.sockets.size) continue;
+      if (room.loading) room.pending = true;
+      else batch.push(room);
+    }
     if (!batch.length) return;
     const clients = [...new Set(batch.flatMap(room => [...room.sockets]))];
     const ids = new Set(clients.filter(client => client.actor.role !== "owner").map(client => client.actor.id));
@@ -45,8 +51,19 @@ export function serveNotes(server, resolveLibrary) {
     } catch {
       for (const room of batch) for (const client of room.sockets) client.close(1011, "Storage unavailable");
     } finally {
-      for (const room of batch) room.loading = false;
+      const pending = [];
+      for (const room of batch) {
+        room.loading = false;
+        if (room.pending) pending.push(room);
+        room.pending = false;
+      }
+      if (pending.length) setImmediate(() => void refresh({library, hosted}, pending));
     }
+  }
+  function refreshAll(group) {
+    group.checkedAt = performance.now();
+    const active = [...group.rooms.values()];
+    for (let i = 0; i < active.length; i += 200) void refresh(group, active.slice(i, i + 200));
   }
   server.on("upgrade", (req, stream, head) => {
     const path = req.url?.split("/");
@@ -67,7 +84,10 @@ export function serveNotes(server, resolveLibrary) {
         clearTimeout(timeout);
         room?.sockets.delete(socket);
         if (room && !room.sockets.size) group.rooms.delete(room.id);
-        if (group && !group.rooms.size) groups.delete(key);
+        if (group && !group.rooms.size) {
+          group.observer?.close();
+          groups.delete(key);
+        }
       });
       socket.on("message", async bytes => {
         try {
@@ -85,8 +105,19 @@ export function serveNotes(server, resolveLibrary) {
             socket.actor = actor;
             clearTimeout(timeout);
             key = (context.shard ?? "") + "/" + libraryId;
-            group = groups.get(key) ?? {library: context.library, hosted: Boolean(context.shard), rooms: new Map()};
-            groups.set(key, group);
+            group = groups.get(key);
+            if (!group) {
+              const created = {library: context.library, hosted: Boolean(context.shard), rooms: new Map(), checkedAt: performance.now()};
+              created.observer = context.library.observe?.((kind, id) => {
+                if (kind === "access" || kind === "resync") refreshAll(created);
+                else if (kind === "notes") {
+                  const changed = created.rooms.get(id);
+                  if (changed) void refresh(created, [changed]);
+                }
+              });
+              group = created;
+              groups.set(key, group);
+            }
             room = group.rooms.get(noteId) ?? {id: noteId, sockets: new Set(), loading: false};
             group.rooms.set(noteId, room);
             room.sockets.add(socket);
@@ -100,7 +131,7 @@ export function serveNotes(server, resolveLibrary) {
             const revision = await group.library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
             writing = false;
             send(socket, {type: "ack", revision});
-            await refresh(group, [room]);
+            if (!group.observer?.connected()) await refresh(group, [room]);
           } else {
             socket.close(1008, "Expected one update at a time");
           }
@@ -112,11 +143,11 @@ export function serveNotes(server, resolveLibrary) {
       });
     });
   });
-  // Observe writes handled by other service replicas and repair missed notifications.
+  // Poll without a listener and periodically reconcile while it is online.
   const poll = setInterval(() => {
+    const now = performance.now();
     for (const group of groups.values()) {
-      const active = [...group.rooms.values()];
-      for (let i = 0; i < active.length; i += 200) void refresh(group, active.slice(i, i + 200));
+      if (!group.observer?.connected() || now - group.checkedAt >= liveRecheckMs) refreshAll(group);
     }
   }, 175);
   poll.unref();

@@ -11,6 +11,7 @@ import {captureMetadata} from "./capture.mjs";
 import {identifiers, indexItem} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
+import {postgresNotifications} from "./notifications.mjs";
 
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor, memberships} from "./members.mjs";
@@ -26,10 +27,14 @@ export async function openLibrary(connection, libraryId) {
     await db.destroy();
     throw error;
   }
-  return libraryStore(db, libraryId, () => db.destroy());
+  const signals = postgresNotifications(connection);
+  return libraryStore(db, libraryId, {signals, async close() {
+    await signals?.close();
+    await db.destroy();
+  }});
 }
 
-export function libraryStore(db, library, close = async () => {}) {
+export function libraryStore(db, library, {close = async () => {}, signals} = {}) {
   uuid(library);
   async function readNotes(ids) {
     const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid))
@@ -192,6 +197,7 @@ export function libraryStore(db, library, close = async () => {}) {
     members: memberships(db, library),
     jobs: researchJobs(db, library),
     close,
+    observe: signals ? receive => signals.subscribe(library, receive) : undefined,
     ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),
     writable: async () => (await libraryRow(db, library).first("write_fence"))?.write_fence === null,
     async publishBlob(actor, publish, digest) {

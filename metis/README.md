@@ -287,6 +287,8 @@ Connect to `/v1/libraries/{library}/events` over WebSocket and send one JSON mes
 
 The browser uses receipts to refresh the reference list, collections and the open PDF annotation page. An open metadata draft retains its edits and still uses the ordinary conflict workflow. Capture credentials cannot subscribe. Expired and revoked members are disconnected. Use GET /events.schema.json for the frame schema and GET /openapi.yaml for the HTTP contract.
 
+PostgreSQL gateways share one notification session per shard with active WebSocket subscribers. Database commits wake the affected library's event stream or note room. The gateway reads receipts and snapshots from SQL, and checks for missed updates about every two seconds while the listener is connected. It polls at the normal rate while the listener reconnects. MySQL continues to use polling. Use a direct writer endpoint or a session-mode pool for PostgreSQL notifications. Set `METIS_POSTGRES_NOTIFICATIONS=0` on gateways that use transaction-mode pooling. [PostgreSQL LISTEN](https://www.postgresql.org/docs/17/sql-listen.html) · [PgBouncer feature map](https://www.pgbouncer.org/features.html)
+
 ## Search inside PDFs
 
 Choose **PDF text** from **Search in**. All query words must occur on the same page. Results show an excerpt and open the matching page of the original attachment. The collection and tag filters apply to the reference linking that page.
@@ -317,5 +319,7 @@ A local run on Linux ARM64 with Cortex-X925 and Cortex-A725 cores and Node 24.14
 | PostgreSQL 17.12 | 32.67 ms | 30.21 ms | 29.35 ms | 197.63 ms |
 
 The search benchmark measures HTTP time through JSON parsing. Local editor feedback, concurrent search load and regional deployment remain separate measurements.
+
+A separate run on PostgreSQL 17 compared the two live delivery paths using the same 20 peers and 50 ms simulated round-trip latency. Note propagation to the last peer measured 98.82 ms p95 with `METIS_POSTGRES_NOTIFICATIONS=0` and 66.71 ms p95 with notifications enabled.
 
 Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP search for common terms, selective terms, and no matches across 100,000 indexed PDF pages. The fixture seeds text and postings directly and reports retrieval latency separately from OCR time.

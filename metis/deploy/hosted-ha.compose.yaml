@@ -170,6 +170,7 @@ services:
     environment: &api-env
       METIS_TOPOLOGY_FILE: /etc/metis/topology.json
       METIS_GATEWAY_REGION: west
+      METIS_POSTGRES_NOTIFICATIONS: ${METIS_POSTGRES_NOTIFICATIONS:-1}
       METIS_DIRECTORY_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@router:5432/metis?connect_timeout=3
       METIS_WEST_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@router:5433/metis?connect_timeout=3
       METIS_EAST_URL: postgresql://metis:${METIS_HA_SQL_PASSWORD}@east:5432/metis?connect_timeout=3
