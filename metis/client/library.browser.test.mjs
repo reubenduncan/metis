@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
+import {createServer} from "node:http";
 import {fileURLToPath} from "node:url";
 import {mkdtemp, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -13,8 +14,20 @@ import {api} from "../service/server.mjs";
 test("researcher can create, search, edit and cite through the web client", {timeout: 60000}, async t => {
   const scope = randomUUID(), token = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);
-  const server = api(db, scope, token, undefined, null, async params => {
-    assert.equal(params.get("doi"), "10.5555/browser.fixture");
+  const question = "Where can I find papers about coastal field work?";
+  const queries = [];
+  const inference = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks));
+    assert.deepEqual(JSON.parse(input.messages[1].content), {question});
+    res.end(JSON.stringify({choices: [{message: {content: JSON.stringify({queries: ["coastal field studies"]})}}]}));
+  });
+  inference.listen(0, "127.0.0.1");
+  await once(inference, "listening");
+  const provider = {url: new URL("http://127.0.0.1:" + inference.address().port), model: "browser-fixture"};
+  const server = api(db, scope, token, undefined, provider, async params => {
+    queries.push(params.toString());
     return {source: "crossref", results: [{
       data: {title: "Discovered publication", type: "article-journal", DOI: "10.5555/browser.fixture",
         URL: "https://doi.org/10.5555/browser.fixture"},
@@ -24,8 +37,9 @@ test("researcher can create, search, edit and cite through the web client", {tim
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
-    await new Promise(resolve => server.close(resolve));
+    await server.shutdown();
     await db.close();
+    await new Promise(resolve => inference.close(resolve));
   });
   const browser = await chromium.launch();
   try {
@@ -126,6 +140,16 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("link", {name: "Discovered publication"}).waitFor();
     await page.getByRole("button", {name: "Save to library"}).click();
     await page.getByRole("button", {name: "Saved", exact: true}).waitFor();
+    await page.getByRole("dialog", {name: "Discover sources"}).getByLabel("Research question").fill(question);
+    await page.getByRole("button", {name: "Find sources for my question"}).click();
+    await page.getByRole("link", {name: "Discovered publication"}).waitFor();
+    assert.equal(await page.getByRole("link", {name: "Crossref", exact: true}).getAttribute("href"),
+      "https://api.crossref.org/works/10.5555%2Fbrowser.fixture");
+    await page.getByText("Search terms", {exact: true}).click();
+    await page.getByText("coastal field studies", {exact: true}).waitFor();
+    await page.getByRole("button", {name: "Save to library"}).click();
+    await page.getByRole("button", {name: "Already in library", exact: true}).waitFor();
+    assert.deepEqual(queries, ["doi=10.5555%2Fbrowser.fixture", "q=coastal+field+studies"]);
     await page.getByRole("button", {name: "Close", exact: true}).click();
     await page.getByLabel("Search titles").fill("Discovered publication");
     const publication = page.getByRole("button", {name: "Discovered publication", exact: true});

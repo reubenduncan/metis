@@ -70,9 +70,16 @@
         <div class="heading"><h2 id="discoveryHeading">Discover sources</h2><button id="closeDiscovery">Close</button></div>
         <form id="findSources">
           <label>DOI or bibliographic query <input id="sourceQuery" required maxlength="300"></label>
-          <button>Search Crossref</button>
+          <button id="searchCrossref">Search Crossref</button>
+        </form>
+        <form id="askSources" hidden>
+          <label>Research question <textarea id="discoveryQuestion" required rows="2" maxlength="2000" aria-describedby="discoveryDataUse"></textarea></label>
+          <p id="discoveryDataUse">Your question goes to the configured model. Its search terms go to Crossref.</p>
+          <button id="searchQuestion">Find sources for my question</button>
+          <button id="cancelDiscovery" type="button" hidden>Cancel search</button>
         </form>
         <p id="discoveryStatus" role="status"></p>
+        <details id="discoverySearches" hidden><summary>Search terms</summary><ul id="discoveryTerms"></ul></details>
         <ul id="discoveryResults"></ul>
       </dialog>
       <dialog id="teamDialog" aria-labelledby="teamHeading">

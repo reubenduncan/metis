@@ -1,15 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
-import {request as httpRequest} from "node:http";
+import {createServer, request as httpRequest} from "node:http";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {WebSocket} from "ws";
 import {once} from "node:events";
+import {setTimeout as delay} from "node:timers/promises";
 import {openLibrary} from "./library.mjs";
-import {api} from "./server.mjs";
+import {api, apiServer} from "./server.mjs";
 import {crossrefCatalog} from "./discovery.mjs";
+import {researchProvider, runDiscovery} from "./research.mjs";
 
 const doi = "10.5555/metis.fixture";
 const work = {DOI: doi, title: ["A research article"], type: "journal-article",
@@ -43,6 +45,8 @@ test("Crossref discovery and capture preserve existing references, retries and p
   assert.deepEqual(data.author, [{family: "Lovelace", given: "Ada"}]);
   assert.equal(evidence.provider, "Crossref");
   assert.equal((await request("/discovery?q=field+studies")).status, 200);
+  assert.equal((await (await request("/research/capabilities")).json()).modes.includes("discover"), false);
+  assert.equal((await request("/jobs", {method: "POST", body: {mode: "discover", question: "Field studies?"}})).status, 503);
   assert.equal((await request("/discovery?doi=https%3A%2F%2Fexample.test")).status, 400);
   assert.equal((await request("/session", {token: capture.token})).status, 200);
   for (const route of ["/items", "/changes", "/discovery?q=field+studies", "/research/capabilities", "/members"]) {
@@ -94,6 +98,126 @@ test("live Crossref resolves a known DOI when enabled for integration testing", 
   const {results} = await discover(new URLSearchParams({doi: "10.1038/nature12373"}));
   assert.equal(results[0].data.DOI, "10.1038/nature12373");
   assert.match(results[0].data.title, /thermometry/i);
+});
+
+test("discovery jobs preserve catalog provenance, retry invalid plans and accept results through capture", {
+  timeout: 20000
+}, async t => {
+  const question = "Which studies validate the field measurements?";
+  const terms = ["field measurement validation", "field survey reliability", "instrument calibration"];
+  let plan = {queries: ["", "placeholder"], results: [{DOI: "10.5555/fabricated"}]};
+  let planned = 0;
+  const inference = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks));
+    planned++;
+    assert.deepEqual(JSON.parse(input.messages[1].content), {question});
+    res.end(JSON.stringify({model: "discovery-fixture", choices: [{message: {content: JSON.stringify(plan)}}]}));
+  });
+  inference.listen(0, "127.0.0.1");
+  await once(inference, "listening");
+  const provider = {url: new URL("http://127.0.0.1:" + inference.address().port), model: "fixture"};
+  const queried = [];
+  const discover = crossrefCatalog({enabled: true, fetcher: async (url, {signal}) => {
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(url.origin, "https://api.crossref.org");
+    assert.ok(url.searchParams.get("filter").split(",").includes("type:journal-article"));
+    const query = url.searchParams.get("query.bibliographic");
+    queried.push(query);
+    if (query === terms[2]) return new Response(null, {status: 503});
+    const onlyOnce = {...work, DOI: "10.5555/distinct", title: ["Single-query article"]};
+    const supplement = {...work, DOI: "10.5555/supplement", type: "component"};
+    const items = query === terms[0] ? [supplement, onlyOnce, work] : [work];
+    return Response.json({message: {items}});
+  }});
+  const scope = randomUUID(), token = randomUUID();
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  const editor = await library.members.issue({name: "Agent", role: "editor"});
+  const key = randomUUID();
+  const initial = apiServer(id => id === scope ? {
+    library, authenticate: credential => library.members.authenticate(credential)
+  } : null, {provider, discover, ready: async () => true});
+  initial.listen(0, "127.0.0.1");
+  await once(initial, "listening");
+  const request = (server, endpoint, method = "GET", body, credential = editor.token, id = key) =>
+    fetch("http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + endpoint, {
+      method, body: JSON.stringify(body), headers: {authorization: "Bearer " + credential,
+        "content-type": "application/json", "idempotency-key": id}
+    });
+  let server;
+  t.after(async () => {
+    if (initial.listening) await initial.shutdown();
+    if (server?.listening) await server.shutdown();
+    await library.close();
+    await new Promise(resolve => inference.close(resolve));
+  });
+  const input = {mode: "discover", question};
+  assert.equal((await request(initial, "/jobs", "POST", input)).status, 202);
+  assert.equal(await library.jobs.claim({canDiscover: false}), null);
+  assert.equal((await library.jobs.job(key)).state, "queued");
+  await initial.shutdown();
+  server = api(library, scope, token, undefined, provider, discover);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const wait = async state => {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const job = await (await request(server, "/jobs/" + key)).json();
+      if (job.state === state) return job;
+      if (!["queued", "running"].includes(job.state)) assert.fail(JSON.stringify(job));
+      await delay(50);
+    }
+    assert.fail("Discovery job did not finish");
+  };
+  assert.match((await wait("failed")).error, /invalid discovery queries/);
+  assert.deepEqual(queried, []);
+  const capabilities = await (await request(server, "/research/capabilities")).json();
+  assert.ok(capabilities.modes.includes("discover"));
+  assert.equal((await request(server, "/jobs", "POST", input, reader.token)).status, 403);
+  assert.equal((await request(server, "/jobs", "POST", {...input, question: "  "})).status, 400);
+  assert.equal((await request(server, "/jobs", "POST", {...input, sources: [{itemId: scope}]})).status, 400);
+  assert.equal((await request(server, "/jobs", "POST", {...input, question: "Different question"})).status, 409);
+  assert.equal((await request(server, "/jobs", "POST", {...input, sources: []})).status, 202);
+
+  plan.queries = terms;
+  assert.equal((await request(server, "/jobs/" + key + "/retry", "POST", {})).status, 200);
+  const {attempts, result} = await wait("succeeded");
+  assert.equal(attempts, 2);
+  assert.equal(planned, 2);
+  assert.deepEqual(queried, terms);
+  assert.equal(result.model, "discovery-fixture");
+  assert.deepEqual(result.searches, [
+    {query: terms[0], state: "succeeded", returned: 2}, {query: terms[1], state: "succeeded", returned: 1},
+    {query: terms[2], state: "unavailable"}
+  ]);
+  assert.deepEqual(result.results.map(match => match.data.DOI), [doi, "10.5555/distinct"]);
+  const [best] = result.results;
+  assert.deepEqual(best.queries, terms.slice(0, 2));
+  assert.equal(best.evidence.url, "https://api.crossref.org/works/" + encodeURIComponent(doi));
+  assert.equal((await (await request(server, "/items")).json()).items.length, 0);
+  const captured = await request(server, "/capture", "POST", best.data, editor.token, randomUUID());
+  assert.equal(captured.status, 201);
+  assert.equal((await library.get((await captured.json()).id)).data.DOI, doi);
+});
+
+test("live model discovery returns independently retrievable Crossref metadata", {
+  skip: (!process.env.METIS_TEST_LIVE_AI || process.env.METIS_TEST_LIVE_CROSSREF !== "1") &&
+    "Requires a configured model and live Crossref access",
+  timeout: 150000
+}, async t => {
+  const catalog = crossrefCatalog({enabled: true});
+  const result = await runDiscovery("What papers measure temperature inside living cells with nitrogen-vacancy centers in nanodiamonds?",
+    catalog, researchProvider(), AbortSignal.timeout(140000));
+  assert.ok(result.searches.some(search => search.state === "succeeded"));
+  assert.ok(result.results.length > 0);
+  const match = result.results.find(({data}) => data.type !== "webpage" &&
+    /nanodiamond/i.test(data.title) && /thermometry|temperature|thermal/i.test(data.title));
+  assert.ok(match, "Expected temperature-related research among the discovered records");
+  const {results: [record]} = await catalog(new URLSearchParams({doi: match.data.DOI}));
+  assert.equal(record?.data.title, match.data.title);
+  assert.equal(record.evidence.url, match.evidence.url);
+  t.diagnostic(JSON.stringify({searches: result.searches, doi: match.data.DOI, title: match.data.title}));
 });
 
 test("browser PDF upload is confined to the submitter's capture receipt and validates bytes", {timeout: 15000}, async t => {

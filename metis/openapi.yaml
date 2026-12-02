@@ -80,6 +80,17 @@ components:
         from: {type: integer, minimum: 1, maximum: 1000000}
         to: {type: integer, minimum: 1, maximum: 1000000}
     ResearchInput:
+      oneOf:
+        - {$ref: '#/components/schemas/PdfResearchInput'}
+        - {$ref: '#/components/schemas/SourceDiscoveryInput'}
+    SourceDiscoveryInput:
+      type: object
+      required: [mode, question]
+      properties:
+        mode: {const: discover}
+        question: {type: string, minLength: 1, maxLength: 2000, pattern: '\S'}
+        sources: {type: array, maxItems: 0}
+    PdfResearchInput:
       type: object
       required: [mode, sources]
       properties:
@@ -96,6 +107,17 @@ components:
               itemId: {type: string, format: uuid}
               sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
               pageRange: {$ref: '#/components/schemas/PdfPageRange'}
+    DiscoveryCandidate:
+      type: object
+      required: [data, evidence]
+      properties:
+        data: {$ref: '#/components/schemas/CaptureMetadata'}
+        evidence:
+          type: object
+          required: [provider, url]
+          properties:
+            provider: {const: Crossref}
+            url: {type: string, format: uri}
     ResearchJob:
       type: object
       properties:
@@ -111,6 +133,27 @@ components:
             promptVersion: {type: string}
             provider: {type: string}
             inputHash: {type: string}
+            source: {const: crossref, description: Catalog used by a source discovery job.}
+            searches:
+              type: array
+              maxItems: 3
+              items:
+                type: object
+                required: [query, state]
+                properties:
+                  query: {type: string, maxLength: 150}
+                  state: {enum: [succeeded, unavailable]}
+                  returned: {type: integer, minimum: 0, description: Metadata records returned by a successful search.}
+            results:
+              type: array
+              maxItems: 12
+              items:
+                allOf:
+                  - {$ref: '#/components/schemas/DiscoveryCandidate'}
+                  - type: object
+                    required: [queries]
+                    properties:
+                      queries: {type: array, items: {type: string}, description: Search terms that returned this record.}
             ocrLanguages: {type: array, items: {type: string}}
             coverage:
               type: array
@@ -623,6 +666,7 @@ paths:
   /jobs:
     post:
       operationId: submitResearch
+      description: Use discover with a research question to search Crossref. Other modes work with attached PDFs.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -844,15 +888,7 @@ paths:
                   source: {const: crossref}
                   results:
                     type: array
-                    items:
-                      type: object
-                      properties:
-                        data: {$ref: '#/components/schemas/CaptureMetadata'}
-                        evidence:
-                          type: object
-                          properties:
-                            provider: {const: Crossref}
-                            url: {type: string, format: uri}
+                    items: {$ref: '#/components/schemas/DiscoveryCandidate'}
         default: {$ref: '#/components/responses/Error'}
 
   /collections:

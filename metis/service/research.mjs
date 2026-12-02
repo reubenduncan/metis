@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {extractPdf, ocrSettings} from "./extract.mjs";
 
 const promptVersion = "research-evidence-v1";
+const discoveryPromptVersion = "discovery-queries-v1";
 const instructions = {
   summarise: "Summarise the source material in concise factual claims.",
   analyse: "Compare the sources, including agreements, differences and limitations.",
@@ -15,6 +16,64 @@ export function researchProvider(env = process.env) {
   if (url.username || url.password || (!local && (url.protocol !== "https:" || env.METIS_AI_ALLOW_REMOTE !== "true")) ||
       !["http:", "https:"].includes(url.protocol)) throw new Error("Research provider is outside the configured network policy");
   return {url, model: env.METIS_AI_MODEL, key: env.METIS_AI_KEY};
+}
+
+async function researchCompletion(provider, system, input, signal) {
+  const response = await fetch(provider.url, {method: "POST", redirect: "error",
+    headers: {"content-type": "application/json", ...(provider.key ? {authorization: "Bearer " + provider.key} : {})},
+    body: JSON.stringify({model: provider.model, temperature: 0, max_tokens: 1800, response_format: {type: "json_object"},
+      messages: [{role: "system", content: system}, {role: "user", content: JSON.stringify(input)}]}),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(120000)])});
+  if (!response.ok) throw new Error("Research provider returned HTTP " + response.status);
+  const answer = await response.json();
+  try {
+    return {output: JSON.parse(answer.choices?.[0]?.message?.content), model: answer.model ?? provider.model};
+  } catch { throw new Error("Provider returned invalid research JSON"); }
+}
+
+export async function runDiscovery(question, catalog, provider, signal) {
+  const system = "Write one to three distinct, short bibliographic search queries for Crossref to find scholarly works " +
+    'related to the research question. Use key concepts and synonyms. Return only JSON shaped as {"queries":["search terms"]}. ' +
+    "Keep each query under 150 characters. Return search terms only.";
+  const {output, model} = await researchCompletion(provider, system, {question}, signal);
+  const planned = output?.queries;
+  if (!Array.isArray(planned) || !planned.length || planned.length > 3) {
+    throw new Error("Provider returned invalid discovery queries");
+  }
+  const queries = new Map();
+  for (const proposal of planned) {
+    const query = typeof proposal === "string" ? proposal.replace(/[\s\p{Cc}]+/gu, " ").trim() : "";
+    if (!/[\p{L}\p{N}]/u.test(query) || query.length > 150) throw new Error("Provider returned invalid discovery queries");
+    const key = query.toLowerCase();
+    if (!queries.has(key)) queries.set(key, query);
+  }
+
+  const candidates = new Map(), searches = [];
+  for (const query of queries.values()) {
+    signal.throwIfAborted();
+    let found;
+    try { found = (await catalog(new URLSearchParams({q: query}), {signal, scholarlyOnly: true})).results; }
+    catch (error) {
+      signal.throwIfAborted();
+      if (error.status !== 502) throw error;
+      searches.push({query, state: "unavailable"});
+      continue;
+    }
+    searches.push({query, state: "succeeded", returned: found.length});
+    for (const [rank, candidate] of found.entries()) {
+      const {DOI: doi} = candidate.data;
+      if (!candidates.has(doi)) candidates.set(doi, {candidate, queries: new Set(), score: 0});
+      const entry = candidates.get(doi);
+      if (entry.queries.has(query)) continue;
+      entry.queries.add(query);
+      entry.score += 1 / (rank + 1);
+    }
+  }
+  if (!searches.some(search => search.state === "succeeded")) throw new Error("Crossref discovery is temporarily unavailable");
+  const results = [...candidates.values()].sort((a, b) => b.score - a.score).slice(0, 12)
+    .map(({candidate, queries}) => ({...candidate, queries: [...queries]}));
+  return {source: "crossref", searches, results, provider: provider.url.origin, model,
+    promptVersion: discoveryPromptVersion, inputHash: createHash("sha256").update(question).digest("hex")};
 }
 
 function selectPassages(pages, question, budget) {
@@ -58,16 +117,8 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
     'Return JSON shaped as {"findings":[{"claim":"...","evidence":[{"passage":"passage id","quote":"verbatim substring"}]}]}. ' +
     "Every finding requires evidence. Return an empty findings array if evidence is insufficient.";
   const context = passages.map(({id, text}) => ({id, text}));
-  const response = await fetch(provider.url, {method: "POST", redirect: "error",
-    headers: {"content-type": "application/json", ...(provider.key ? {authorization: "Bearer " + provider.key} : {})},
-    body: JSON.stringify({model: provider.model, temperature: 0, max_tokens: 1800, response_format: {type: "json_object"},
-      messages: [{role: "system", content: system}, {role: "user", content: JSON.stringify({question: input.question, passages: context})}]}),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120000)])});
-  if (!response.ok) throw new Error("Research provider returned HTTP " + response.status);
-  const answer = await response.json();
-  const content = answer.choices?.[0]?.message?.content;
-  let findings;
-  try { ({findings} = JSON.parse(content)); } catch { throw new Error("Provider returned invalid research JSON"); }
+  const {output, model} = await researchCompletion(provider, system, {question: input.question, passages: context}, signal);
+  const findings = output?.findings;
   if (!Array.isArray(findings) || findings.length > 64) throw new Error("Provider returned invalid findings");
   const result = findings.map(finding => {
     if (typeof finding?.claim !== "string" || !finding.claim.trim() || !Array.isArray(finding.evidence) || !finding.evidence.length) {
@@ -83,6 +134,6 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
     });
     return {claim: finding.claim, ...(input.mode === "parse" && typeof finding.field === "string" ? {field: finding.field} : {}), evidence};
   });
-  return {findings: result, coverage, ocrLanguages: ocr.languages, provider: provider.url.origin, model: answer.model ?? provider.model, promptVersion,
+  return {findings: result, coverage, ocrLanguages: ocr.languages, provider: provider.url.origin, model, promptVersion,
     inputHash: createHash("sha256").update(JSON.stringify({input, context})).digest("hex")};
 }

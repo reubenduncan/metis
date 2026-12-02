@@ -5,7 +5,7 @@ import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {indexExtractedPages} from "./pdf-search.mjs";
 import {appendReceipt} from "./changes.mjs";
 
-export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse"]);
+export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
 const inputDigest = input => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
@@ -83,11 +83,16 @@ export function researchJobs(db, library) {
     job,
     async submit(id, body, actor) {
       uuid(id);
-      if (!researchModes.includes(body.mode) || !Array.isArray(body.sources) || !body.sources.length || body.sources.length > 8 ||
-          typeof (body.question ?? "") !== "string" || (body.question?.length ?? 0) > 2000) {
+      if (!researchModes.includes(body.mode) || typeof (body.question ?? "") !== "string" || (body.question?.length ?? 0) > 2000) {
         throw new ApiError(400, "Expected a research mode, up to eight sources and an optional question");
       }
-      const sources = body.sources.map(source => {
+      const question = body.question?.trim() ?? "";
+      const discovery = body.mode === "discover";
+      const requested = discovery && body.sources === undefined ? [] : body.sources;
+      if (!Array.isArray(requested) || (discovery ? requested.length || !question : !requested.length || requested.length > 8)) {
+        throw new ApiError(400, discovery ? "Discovery requires a question and no attached sources" : "Expected one to eight PDF sources");
+      }
+      const sources = requested.map(source => {
         const itemId = uuid(source?.itemId);
         if (typeof source.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(source.sha256)) throw new ApiError(400, "Invalid attachment digest");
         const {pageRange} = source;
@@ -98,7 +103,7 @@ export function researchJobs(db, library) {
         }
         return {itemId, sha256: source.sha256, pageRange: {from: pageRange.from, to: pageRange.to}};
       });
-      const input = {mode: body.mode, question: body.question?.trim() ?? "", sources};
+      const input = {mode: body.mode, question, sources};
       const digest = inputDigest(input);
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
@@ -128,11 +133,12 @@ export function researchJobs(db, library) {
     async retry(id, actor) {
       return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null});
     },
-    async claim({localOnly = false} = {}) {
+    async claim({localOnly = false, canDiscover = false} = {}) {
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
         const queue = tx("metis_jobs").where({library});
         if (localOnly) queue.where({mode: "extract"});
+        else if (!canDiscover) queue.where(q => q.whereNull("mode").orWhereNot("mode", "discover"));
         const row = await queue
           .where(q => q.where("state", "queued").orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())))
           .orderByRaw("CASE WHEN index_sha IS NULL THEN 0 ELSE 1 END")

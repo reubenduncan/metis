@@ -3,30 +3,34 @@ import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {openLibrary} from "./library.mjs";
 import {fileBlobs} from "./blobs.mjs";
-import {researchProvider, runResearch} from "./research.mjs";
+import {researchProvider, runDiscovery, runResearch} from "./research.mjs";
+import {crossrefCatalog} from "./discovery.mjs";
 import {ocrSettings} from "./extract.mjs";
 import {uuid} from "./errors.mjs";
 
-export function startWorker(jobs, blobs, provider, ocr) {
-  return pollWorker(() => ({jobs, blobs}), provider, ocr);
+export function startWorker(jobs, blobs, provider, ocr, discover) {
+  return pollWorker(() => ({jobs, blobs}), provider, ocr, discover);
 }
 
-export function pollWorker(resolve, provider, ocr = ocrSettings()) {
+export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = crossrefCatalog()) {
   let timer, active, controller, stopped = false;
   async function work() {
     const context = await resolve();
     if (!context || stopped) return false;
     const {jobs, blobs} = context;
-    const claim = await jobs.claim({localOnly: !provider});
+    const claim = await jobs.claim({localOnly: !provider, canDiscover: Boolean(discover)});
     if (!claim) return false;
-    controller = new AbortController();
-    if (stopped) controller.abort();
+    const attempt = new AbortController();
+    controller = attempt;
+    if (stopped) attempt.abort();
     const renew = setInterval(async () => {
-      try { if (!await jobs.renew(claim)) controller?.abort(); }
-      catch { controller?.abort(); }
+      try { if (!await jobs.renew(claim)) attempt.abort(); }
+      catch { attempt.abort(); }
     }, 5000);
     try {
-      const output = await runResearch(claim.input, blobs, provider, controller.signal, ocr);
+      const output = claim.input.mode === "discover"
+        ? await runDiscovery(claim.input.question, discover, provider, attempt.signal)
+        : await runResearch(claim.input, blobs, provider, attempt.signal, ocr);
       await jobs.finish(claim, output);
     } catch (error) {
       if (!stopped) await jobs.finish(claim, null, String(error.message).slice(0, 255));

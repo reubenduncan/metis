@@ -292,6 +292,7 @@ el("connect").onsubmit = async event => {
     if (session !== active) return;
     el("new").hidden = actor.role === "reader";
     el("team").hidden = actor.role !== "owner";
+    el("askSources").hidden = actor.role === "reader" || !caps.modes.includes("discover");
     const allowed = caps.enabled ? caps.modes : caps.modes.filter(mode => mode === "extract");
     researchEnabled = allowed.length > 0;
     const mode = el("researchMode");
@@ -662,17 +663,28 @@ el("addMember").onsubmit = teamAction(async () => {
 
 el("discover").onclick = () => el("discoveryDialog").showModal();
 el("closeDiscovery").onclick = () => el("discoveryDialog").close();
-el("findSources").onsubmit = async event => {
-  event.preventDefault();
-  const input = el("sourceQuery").value.trim();
-  const key = /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i.test(input) ? "doi" : "q";
-  const submit = event.currentTarget.querySelector("button");
+let discoveryBusy = false, discoveryJob;
+async function showDiscovery(run) {
+  if (discoveryBusy) return;
+  discoveryBusy = true;
+  const active = session;
   const status = el("discoveryStatus"), results = el("discoveryResults");
+  const searches = el("discoverySearches"), terms = el("discoveryTerms");
   results.replaceChildren();
-  status.textContent = "Searching Crossref…";
-  submit.disabled = true;
+  terms.replaceChildren();
+  searches.hidden = true;
+  el("searchCrossref").disabled = el("searchQuestion").disabled = true;
   try {
-    const response = await json("/discovery?" + new URLSearchParams({[key]: input}));
+    const response = await run(status);
+    if (!response || session !== active) return;
+    if (response.searches) {
+      for (const search of response.searches) {
+        const term = document.createElement("li");
+        term.textContent = search.query + (search.state === "unavailable" ? " (unavailable)" : "");
+        terms.append(term);
+      }
+      searches.hidden = false;
+    }
     for (const {data, evidence} of response.results) {
       const row = document.createElement("li");
       const source = document.createElement("a");
@@ -681,13 +693,20 @@ el("findSources").onsubmit = async event => {
       source.rel = "noopener noreferrer";
       source.textContent = data.title;
       const metadata = document.createElement("p");
-      metadata.textContent = [data["container-title"], data.issued?.["date-parts"]?.[0]?.[0], evidence.provider].filter(Boolean).join(" · ");
+      const citation = [data["container-title"], data.issued?.["date-parts"]?.[0]?.[0]].filter(Boolean).join(" · ");
+      const provider = document.createElement("a");
+      provider.href = evidence.url;
+      provider.target = "_blank";
+      provider.rel = "noopener noreferrer";
+      provider.textContent = evidence.provider;
+      metadata.append(citation ? citation + " · " : "", provider);
       row.append(source, metadata);
-      if (session.actor.role !== "reader") {
+      if (active.actor.role !== "reader") {
         const save = document.createElement("button");
         save.textContent = "Save to library";
         const id = crypto.randomUUID();
         save.onclick = async () => {
+          if (session !== active) return;
           save.disabled = true;
           try {
             const result = await json("/capture", {method: "POST", headers: {"idempotency-key": id}, body: JSON.stringify(data)});
@@ -700,6 +719,58 @@ el("findSources").onsubmit = async event => {
       results.append(row);
     }
     status.textContent = response.results.length ? "" : "No matching sources.";
+    if (response.searches?.some(search => search.state === "unavailable")) {
+      const partial = "Some searches could not reach Crossref.";
+      status.textContent = [status.textContent, partial].filter(Boolean).join(" ");
+    }
   } catch (error) { status.textContent = error.message; }
-  finally { submit.disabled = false; }
+  finally {
+    discoveryBusy = false;
+    discoveryJob = undefined;
+    el("cancelDiscovery").hidden = true;
+    el("searchCrossref").disabled = el("searchQuestion").disabled = false;
+  }
+}
+
+el("findSources").onsubmit = event => {
+  event.preventDefault();
+  const input = el("sourceQuery").value.trim();
+  const key = /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i.test(input) ? "doi" : "q";
+  return showDiscovery(status => {
+    status.textContent = "Searching Crossref…";
+    return json("/discovery?" + new URLSearchParams({[key]: input}));
+  });
+};
+el("askSources").onsubmit = event => {
+  event.preventDefault();
+  const question = el("discoveryQuestion").value.trim();
+  return showDiscovery(async status => {
+    const active = session, id = crypto.randomUUID();
+    status.textContent = "Submitting your question…";
+    let job = await json("/jobs", {method: "POST", headers: {"idempotency-key": id},
+      body: JSON.stringify({mode: "discover", question})});
+    discoveryJob = id;
+    el("cancelDiscovery").disabled = false;
+    while (job.state === "queued" || job.state === "running") {
+      el("cancelDiscovery").hidden = false;
+      status.textContent = job.state === "queued" ? "Search queued…" : "Finding sources…";
+      await new Promise(resolve => setTimeout(resolve, 700));
+      if (session !== active) return;
+      job = await json("/jobs/" + id);
+    }
+    if (job.state === "succeeded") return job.result;
+    status.textContent = job.error ?? "Search cancelled.";
+  });
+};
+el("cancelDiscovery").onclick = async () => {
+  const cancel = el("cancelDiscovery"), id = discoveryJob;
+  if (!id) return;
+  cancel.disabled = true;
+  try { await json("/jobs/" + id, {method: "DELETE"}); }
+  catch (error) {
+    if (discoveryJob === id) {
+      el("discoveryStatus").textContent = error.message;
+      cancel.disabled = false;
+    }
+  }
 };

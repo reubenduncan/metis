@@ -46,7 +46,7 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
   const ocr = ocrSettings();
-  const worker = process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, context.blobs, provider, ocr) : null;
+  const worker = process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, context.blobs, provider, ocr, discover) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
     ready: () => library.ready(), provider, discover, worker, ocr
   });
@@ -61,6 +61,7 @@ export function apiServer(resolveLibrary, {
     if (!provider && researchModes.includes(mode) && mode !== "extract") {
       throw new ApiError(503, "Configure a research provider for this library");
     }
+    if (mode === "discover" && !discover) throw new ApiError(503, "External discovery is disabled for this installation");
   }
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
@@ -131,7 +132,8 @@ export function apiServer(resolveLibrary, {
         } else if (id && method === "DELETE") output = await library.members.revoke(id);
         else throw new ApiError(404, "Unknown route");
       } else if (resource === "research" && id === "capabilities" && req.method === "GET") {
-        output = {enabled: Boolean(provider), model: provider?.model ?? null, modes: provider ? researchModes : ["extract"],
+        output = {enabled: Boolean(provider), model: provider?.model ?? null,
+          modes: provider ? researchModes.filter(mode => mode !== "discover" || discover) : ["extract"],
           ocr: {languages: ocr.languages, ...pdfLimits}};
       } else if (resource === "jobs" && !id && req.method === "POST") {
         const input = await readBody(req);
@@ -144,7 +146,7 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
         output = await library.jobs.cancel(id, actor);
       } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
-        if (!provider) requireProvider((await library.jobs.job(id)).input.mode);
+        if (!provider || !discover) requireProvider((await library.jobs.job(id)).input.mode);
         output = await library.jobs.retry(id, actor);
         worker?.wake();
       } else if (resource === "search" && !id && method === "GET") {
