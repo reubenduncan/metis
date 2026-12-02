@@ -1,13 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
-import {createServer} from "node:http";
+import {createServer, request as httpRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Readable} from "node:stream";
 import {setTimeout as delay} from "node:timers/promises";
+import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
 import {
   CreateBucketCommand, DeleteBucketCommand, DeleteObjectsCommand, ListObjectsV2Command,
   PutObjectCommand, S3Client
@@ -19,8 +22,10 @@ import {pollWorker} from "./worker.mjs";
 
 const region = "us-east-1";
 const endpoint = process.env.METIS_TEST_S3_ENDPOINT;
+const replicaEndpoint = process.env.METIS_TEST_S3_REPLICA_ENDPOINT;
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const stream = bytes => Readable.from([bytes]);
+const execute = promisify(execFile);
 
 test("object storage validates endpoint and credentials without embedding them in topology", () => {
   const base = {bucket: "metis-private", region};
@@ -28,13 +33,15 @@ test("object storage validates endpoint and credentials without embedding them i
     endpoint: undefined, credentials: undefined});
   assert.throws(() => objectStorageConfig({...base, prefix: "../bad"}, {}), /Invalid bucket, region, prefix/);
   assert.throws(() => objectStorageConfig({...base, accessKeyEnv: "ACCESS"}, {ACCESS: "local"}), /environment variable/);
+  assert.throws(() => objectStorageConfig({...base, replicas: [base]}, {}), /distinct buckets or endpoints/);
+  assert.throws(() => objectStorageConfig({...base, replicas: [{...base, replicas: []}]}, {}), /flat array/);
   for (const url of ["file:///tmp/objects", "https://secret@example.test", "https://example.test/?token=secret", "wrong"]) {
     assert.throws(() => objectStorageConfig({...base, endpointEnv: "ENDPOINT"}, {ENDPOINT: url}), /Invalid object storage endpoint/);
   }
 });
 
-async function bucketFixture(t) {
-  const s3 = new S3Client({region, endpoint, forcePathStyle: true, maxAttempts: 1});
+async function bucketFixture(t, address = endpoint) {
+  const s3 = new S3Client({region, endpoint: address, forcePathStyle: true, maxAttempts: 1});
   const bucket = "metis-" + randomUUID();
   t.after(async () => {
     try {
@@ -49,8 +56,109 @@ async function bucketFixture(t) {
     } finally { s3.destroy(); }
   });
   await s3.send(new CreateBucketCommand({Bucket: bucket}));
-  return {s3, bucket, config: {region, endpoint, forcePathStyle: true, bucket, prefix: "west"}};
+  return {s3, bucket, config: {region, endpoint: address, forcePathStyle: true, bucket, prefix: "west"}};
 }
+
+test("independent object stores serve verified attachment reads and gate publication when a copy fails", {
+  skip: (!endpoint || !replicaEndpoint || endpoint === replicaEndpoint) && "Requires two independent S3-compatible endpoints",
+  timeout: 35000
+}, async t => {
+  const [primary, secondary] = await Promise.all([bucketFixture(t), bucketFixture(t, replicaEndpoint)]);
+  const root = await mkdtemp(join(tmpdir(), "metis-storage-replicas-"));
+  let mode = "healthy";
+  const relay = createServer((req, res) => {
+    if (mode === "stall-head" && req.method === "HEAD") { req.resume(); return; }
+    if (mode === "offline" || (mode === "offline-get" && req.method === "GET") ||
+        (mode === "reject-copy" && req.headers["x-amz-copy-source"])) {
+      req.resume();
+      res.writeHead(503).end();
+      return;
+    }
+    const upstream = httpRequest(new URL(req.url, endpoint), {method: req.method, headers: req.headers}, reply => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on("error", () => res.destroy());
+    res.on("close", () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  relay.listen(0, "127.0.0.1");
+  await once(relay, "listening");
+  const scope = randomUUID(), token = randomBytes(32).toString("hex");
+  const topology = join(root, "topology.json");
+  await writeFile(topology, JSON.stringify({directoryEnv: "MIRROR_TEST_DATABASE", shards: [
+    {id: "west", region, databaseEnv: "MIRROR_TEST_DATABASE", objectStorage: {
+      bucket: primary.bucket, region, endpointEnv: "MIRROR_TEST_PRIMARY", prefix: "west", replicas: [
+        {bucket: secondary.bucket, region, endpointEnv: "METIS_TEST_S3_REPLICA_ENDPOINT", prefix: "west"}
+      ]}}
+  ]}));
+  const env = {...process.env, MIRROR_TEST_DATABASE: process.env.DATABASE_URL,
+    MIRROR_TEST_PRIMARY: "http://127.0.0.1:" + relay.address().port, METIS_TOPOLOGY_FILE: topology};
+  const hosted = await openHosted(topology, env);
+  const server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, provider: null, discover: null});
+  t.after(async () => {
+    if (server.listening) await server.shutdown();
+    await hosted.close();
+    relay.closeAllConnections();
+    await new Promise(resolve => relay.close(resolve));
+    await rm(root, {recursive: true, force: true});
+  });
+  await hosted.migrate();
+  await hosted.provision(scope, "west", token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  const request = (path, {method = "GET", body, headers, credential = token} = {}) => fetch(base + path,
+    {method, body, headers: {authorization: "Bearer " + credential, ...headers}, signal: AbortSignal.timeout(8000)});
+  const pdf = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
+  const digest = hash(pdf), key = "west/libraries/" + scope + "/" + digest;
+  const keys = async copy => (await copy.s3.send(new ListObjectsV2Command({Bucket: copy.bucket}))).Contents?.map(object => object.Key) ?? [];
+  // Existing deployments initially have attachments only in the original store.
+  await primary.s3.send(new PutObjectCommand({Bucket: primary.bucket, Key: key, Body: pdf}));
+  const {stdout} = await execute(process.execPath, [fileURLToPath(new URL("./hosted.mjs", import.meta.url)),
+    "reconcile-attachments", scope], {env, timeout: 8000});
+  assert.deepEqual(JSON.parse(stdout), {checked: 1, repaired: 1});
+  assert.deepEqual(await hosted.reconcileAttachments(scope), {checked: 1, repaired: 0});
+  assert.deepEqual(await keys(primary), [key]);
+  assert.deepEqual(await keys(secondary), [key]);
+
+  const context = await hosted.resolveLibrary(scope);
+  const capture = await context.library.members.issue({name: "Mirror browser", role: "capture"});
+  const captureKey = randomUUID();
+  const recorded = await request("/capture", {method: "POST", credential: capture.token,
+    body: JSON.stringify({type: "article-journal", title: "Replicated PDF", DOI: "10.5555/replicated"}),
+    headers: {"content-type": "application/json", "idempotency-key": captureKey}});
+  const {id} = await recorded.json();
+  const fresh = Buffer.concat([pdf, Buffer.from("\n% New archival copy\n")]);
+  const freshDigest = hash(fresh), next = "west/libraries/" + scope + "/" + freshDigest;
+  const upload = {method: "PUT", credential: capture.token, body: fresh,
+    headers: {"idempotency-key": randomUUID(), "content-type": "application/pdf"}};
+  const capturePath = "/capture/" + captureKey + "/pdf/" + freshDigest;
+  mode = "reject-copy";
+  assert.equal((await request(capturePath, upload)).status, 503);
+  assert.equal((await (await request("/items/" + id)).json()).data.attachments, undefined);
+  assert.deepEqual(await keys(primary), [key]);
+  assert.deepEqual((await keys(secondary)).sort(), [key, next].sort());
+  mode = "healthy";
+  const retried = await request(capturePath, upload);
+  assert.equal(retried.status, 201);
+  assert.equal((await retried.json()).sha256, freshDigest);
+  for (const copy of [primary, secondary]) assert.deepEqual((await keys(copy)).sort(), [key, next].sort());
+
+  for (const fault of ["offline-get", "stall-head", "offline"]) {
+    mode = fault;
+    const response = await request("/blobs/" + freshDigest, {headers: {range: "bytes=4-19"}});
+    assert.equal(response.status, 206, fault);
+    assert.equal(response.headers.get("content-range"), `bytes 4-19/${fresh.length}`);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), fresh.subarray(4, 20));
+  }
+  assert.equal((await request("/blobs/" + "a".repeat(64))).status, 503);
+  const archive = join(root, "archive");
+  await hosted.backup(scope, archive);
+  assert.deepEqual(await readFile(join(archive, "blobs", scope, freshDigest)), fresh);
+  mode = "healthy";
+  assert.equal((await request("/blobs/" + "a".repeat(64))).status, 404);
+});
 
 test("object storage stages checked bytes before publication and cleans staging on rejection", {
   skip: !endpoint && "Requires a test S3-compatible service"

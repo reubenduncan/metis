@@ -13,7 +13,7 @@ function wireDelay() {
 // These ports connect the secondary gateway's private network to its dependencies.
 for (const [port, host, upstreamPort] of [
   [5432, "router-secondary", 5432], [5433, "router-secondary", 5433],
-  [5434, "east", 5432], [9000, "objects", 9000]
+  [5434, "east", 5432], [9000, "objects", 9000], [9001, "objects-secondary", 9000]
 ]) {
   createServer(peer => {
     const upstream = createConnection({host, port: upstreamPort});

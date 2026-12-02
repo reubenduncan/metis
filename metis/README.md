@@ -102,7 +102,7 @@ The sample uses a local Docker network. Use the HA fixture to exercise automatic
 
 ### PostgreSQL writer failover
 
-Run `npm run test:ha` from `metis` with Docker Compose and the CSL submodules available. The test creates its own project and removes its temporary volumes when finished. The [Compose fixture](deploy/hosted-ha.compose.yaml) runs separate three-node PostgreSQL clusters for the placement directory and one shard, with three etcd witnesses. A second shard uses an independent database. The fixture keeps attachments for the replicated shard in shared object storage.
+Run `npm run test:ha` from `metis` with Docker Compose and the CSL submodules available. The test creates its own project and removes its temporary volumes when finished. The [Compose fixture](deploy/hosted-ha.compose.yaml) runs separate three-node PostgreSQL clusters for the placement directory and one shard, with three etcd witnesses. A second shard uses an independent database. The replicated shard stores attachments in two independent S3-compatible services.
 
 Patroni uses quorum-based synchronous replication and requires an eligible synchronous standby for writes. HAProxy sends PostgreSQL connections to the holder of the writable leader lock and closes sessions when that endpoint loses leadership. Metis reconnects through the same writer endpoint. Clients can receive HTTP 503 with `Retry-After` during recovery. Resubmit journaled mutations with their original idempotency keys and reconnect WebSocket feeds from their last applied cursor. [Patroni replication modes](https://patroni.readthedocs.io/en/latest/replication_modes.html), [Patroni health checks](https://patroni.readthedocs.io/en/latest/rest_api.html), [HAProxy server options](https://docs.haproxy.org/3.2/configuration.html#5.2)
 
@@ -114,7 +114,7 @@ For an HA deployment, give the directory and each shard a stable writable endpoi
 
 Set `METIS_GATEWAY_REGION` to a distinct location name in each region. The gateway returns that name in `X-Metis-Gateway-Region`. Configure the public edge to check `/ready`, preserve this header, and forward WebSocket upgrades. Give each region its own database routers and network routes to the placement directory, library shards, and attachment storage. The directory and each shard need a writable quorum after the loss of a region. [HAProxy configuration](https://docs.haproxy.org/3.2/configuration.html)
 
-The regional part of `npm run test:ha` starts two gateways with separate database routers and an HTTP edge. A separate Docker network carries the secondary gateway's database and object traffic through a delayed link. `METIS_HA_LINK_DELAY_MS` sets the delay per direction, default 30. The test stops the primary gateway and its router, then verifies that the same edge serves writes, resumes WebSocket events and collaborative notes, and reads and writes attachments through the surviving gateway. The Compose fixture runs on one Docker host with shared object storage.
+The regional part of `npm run test:ha` starts two gateways with separate database routers and an HTTP edge. A separate Docker network carries the secondary gateway's database and object traffic through a delayed link. `METIS_HA_LINK_DELAY_MS` sets the delay per direction, default 30. The test stops the primary gateway and its router, then verifies that the same edge serves writes, resumes WebSocket events and collaborative notes, and reads and writes attachments through the surviving gateway. It then stops one of the independent object stores and checks that acknowledged files remain readable and new uploads resume on recovery. The Compose fixture runs on one Docker host.
 
 To run the same probe against a staging deployment in separate regions, provision a dedicated test library on a shard with regional SQL and attachment access. Set `METIS_REGION_EDGE_URL`, `METIS_REGION_PRIMARY_URL`, and `METIS_REGION_SECONDARY_URL` to the three HTTPS origins, and set `METIS_REGION_LIBRARY_ID` and `METIS_REGION_TOKEN` to the test library UUID and owner token. Start `npm run test:regions` from `metis`. When it prompts, take the primary region offline and keep it offline until the probe finishes. The edge must route to the primary before the outage and to the secondary afterward. The probe writes test records and attachments to that library.
 
@@ -122,7 +122,7 @@ The report measures write recovery from the first failed primary health probe an
 
 ### Shared object storage for hosted attachments
 
-Replace a shard’s `blobRoot` with `objectStorage` to use a private S3 or S3-compatible bucket. All gateways and workers serving that shard use the same bucket and prefix. Desktop and filesystem-backed installations continue to use their local or mounted file roots.
+Replace a shard’s `blobRoot` with `objectStorage` to use a private S3 or S3-compatible bucket. All gateways and workers serving that shard use the same set of buckets and prefixes. Desktop and filesystem-backed installations continue to use their local or mounted file roots.
 
 ```json
 {
@@ -136,6 +136,10 @@ Replace a shard’s `blobRoot` with `objectStorage` to use a private S3 or S3-co
 Omit `endpointEnv` for standard AWS endpoints. The SDK can use workload credentials. For a custom credential pair, set `accessKeyEnv` and `secretKeyEnv` to the names of environment variables in the gateway, worker, and maintenance processes. Set `sessionTokenEnv` if the credentials include a session token. Custom endpoints use path-style addressing by default. Set `forcePathStyle` if your provider requires a different address style.
 
 Keep the bucket private. Grant the service identity bucket listing and read/write access to the configured prefix, plus delete permission for its `staging/` keys. Configure expiration for staging keys and keep published `libraries/` keys outside that rule. Metis verifies SHA-256 before it stages an upload, publishes only after the library write check, and streams authorized byte ranges through the gateway. The uploader uses temporary disk space for each in-flight attachment.
+
+Add a `replicas` array to a shard's `objectStorage` for additional copies. Each entry accepts the same bucket, region, prefix, endpoint and credential settings. Use independent storage endpoints or buckets in separate failure domains. Put a gateway's closest store first and configure the same destination set on every gateway and worker that can write to the shard. Metis stages the bytes in parallel and requires every copy before acknowledging an upload. Existing files remain readable through a surviving store. If a store is unavailable, new attachments return a retryable error and can be uploaded again after recovery. A client can retry a range read if its connection breaks after streaming begins. [Amazon S3 copy semantics](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html)
+
+When adding a replica to an existing shard, run `node service/hosted.mjs reconcile-attachments LIBRARY_UUID` for each library with the updated topology and both stores reachable. Reconciliation verifies existing checksums and fills missing copies. Keeping the existing store in the topology lets gateways serve historical attachments while reconciliation runs. A successful rerun with `repaired: 0` verifies that every listed attachment has a copy in each configured store.
 
 ### Move a hosted library between shards
 

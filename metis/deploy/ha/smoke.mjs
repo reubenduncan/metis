@@ -90,15 +90,17 @@ async function init() {
   await execute(process.execPath, [fileURLToPath(new URL("./init.mjs", import.meta.url)), envFile]);
   console.log("Starting the isolated HA fixture");
   await compose(["build", "directory-a", "api"]);
-  await compose(["up", "-d", "router", "east", "objects"]);
+  await compose(["up", "-d", "router", "east", "objects", "objects-secondary"]);
   await compose(["run", "--rm", "--no-deps", "db-init"]);
   await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
   await compose(["up", "-d", "--wait", "api"]);
   await compose(["exec", "-T", "api", "node", "--input-type=module", "-e", `
     import {S3Client, CreateBucketCommand} from "@aws-sdk/client-s3";
-    const client = new S3Client({region: "us-east-1", endpoint: process.env.METIS_OBJECT_ENDPOINT, forcePathStyle: true});
-    try { await client.send(new CreateBucketCommand({Bucket: "metis-attachments"})); }
-    finally { client.destroy(); }
+    for (const endpoint of [process.env.METIS_OBJECT_ENDPOINT, process.env.METIS_OBJECT_SECONDARY_ENDPOINT]) {
+      const client = new S3Client({region: "us-east-1", endpoint, forcePathStyle: true});
+      try { await client.send(new CreateBucketCommand({Bucket: "metis-attachments"})); }
+      finally { client.destroy(); }
+    }
   `]);
   const env = Object.fromEntries((await readFile(envFile, "utf8")).trim().split("\n").map(line => line.split("=")));
   const west = {id: randomUUID(), token: env.METIS_HA_WEST_TOKEN};
@@ -241,12 +243,43 @@ async function verifyGatewayLoss({http, west}) {
   const simulatedOneWayLinkMs = Number(composeEnv.METIS_HA_LINK_DELAY_MS);
   assert.ok(result.readP95Ms >= simulatedOneWayLinkMs * 2 - 5, "The surviving gateway bypassed the delayed link");
   console.log(JSON.stringify({...result, simulatedOneWayLinkMs}));
+  return edge;
+}
+
+async function verifyObjectStoreLoss(edge, {id, token}) {
+  const blob = Buffer.from("Verified on independent object stores before loss");
+  const later = Buffer.from("Uploaded after object store recovery");
+  function request(bytes, method) {
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    return fetch(`${edge}/v1/libraries/${id}/blobs/${digest}`, {method, signal: AbortSignal.timeout(8000),
+      ...(method === "PUT" && {body: bytes}), headers: {authorization: "Bearer " + token}});
+  }
+  assert.equal((await request(blob, "PUT")).status, 200);
+  await compose(["kill", "-s", "SIGKILL", "objects"]);
+  const started = performance.now();
+  const surviving = await request(blob, "GET");
+  assert.equal(surviving.status, 200);
+  assert.deepEqual(Buffer.from(await surviving.arrayBuffer()), blob);
+  const survivingReadMs = Math.round(performance.now() - started);
+  assert.equal((await request(later, "PUT")).status, 503);
+  await compose(["start", "objects"]);
+  await eventually("waiting for both object stores to accept writes", async () => {
+    const response = await request(later, "PUT");
+    await response.body?.cancel();
+    assert.ok([200, 503].includes(response.status));
+    return response.ok;
+  });
+  const after = await request(later, "GET");
+  assert.equal(after.status, 200);
+  assert.deepEqual(Buffer.from(await after.arrayBuffer()), later);
+  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, fileWritesResumed: true}));
 }
 
 try {
   const fixture = await init();
   await verify(fixture);
-  await verifyGatewayLoss(fixture);
+  const edge = await verifyGatewayLoss(fixture);
+  await verifyObjectStoreLoss(edge, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.message);
   if (error.stderr) console.error(error.stderr);

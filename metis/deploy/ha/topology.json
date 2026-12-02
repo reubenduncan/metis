@@ -9,7 +9,13 @@
         "bucket": "metis-attachments",
         "region": "us-east-1",
         "prefix": "west",
-        "endpointEnv": "METIS_OBJECT_ENDPOINT"
+        "endpointEnv": "METIS_OBJECT_ENDPOINT",
+        "replicas": [{
+          "bucket": "metis-attachments",
+          "region": "us-east-1",
+          "prefix": "west",
+          "endpointEnv": "METIS_OBJECT_SECONDARY_ENDPOINT"
+        }]
       }
     },
     {"id": "east", "region": "east", "databaseEnv": "METIS_EAST_URL", "blobRoot": "/data/east"}

@@ -126,7 +126,14 @@ export async function openHosted(topologyFile, env = process.env) {
     return control.transaction(async tx => run(await tx(placements).where({id}).forUpdate().first()));
   }
 
-  return {resolveLibrary, close, migrate, provision,
+  async function reconcileAttachments(id) {
+    uuid(id);
+    const context = await resolveLibrary(id);
+    if (!context?.blobs.reconcile) throw new Error("Mirror reconciliation requires a hosted object store");
+    return context.blobs.reconcile((digest, publish) => context.library.publishBlob(undefined, publish, digest));
+  }
+
+  return {resolveLibrary, close, migrate, provision, reconcileAttachments,
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),
     move: (id, target) => moveLibrary(control, shards, id, target),
@@ -139,14 +146,15 @@ export async function openHosted(topologyFile, env = process.env) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const topology = process.env.METIS_TOPOLOGY_FILE;
   const [command, id, shard] = process.argv.slice(2);
-  if (!topology || !["migrate", "provision", "prepare-move", "move"].includes(command)) {
-    throw new Error("Set METIS_TOPOLOGY_FILE and run hosted.mjs migrate, provision, prepare-move or move with a library and shard");
+  if (!topology || !["migrate", "provision", "prepare-move", "move", "reconcile-attachments"].includes(command)) {
+    throw new Error("Set METIS_TOPOLOGY_FILE and run hosted.mjs migrate, provision, prepare-move, move or reconcile-attachments");
   }
   const hosted = await openHosted(topology);
   try {
     if (command === "migrate") await hosted.migrate();
     else if (command === "move") console.log(JSON.stringify(await hosted.move(id, shard)));
     else if (command === "prepare-move") console.log(JSON.stringify(await hosted.prepareMove(id, shard)));
+    else if (command === "reconcile-attachments") console.log(JSON.stringify(await hosted.reconcileAttachments(id)));
     else console.log(JSON.stringify(await hosted.provision(id, shard, process.env.METIS_TOKEN)));
   } catch (error) {
     // DB exceptions can include SQL and parameters. Keep credentials and
