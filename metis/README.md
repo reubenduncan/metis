@@ -273,7 +273,7 @@ Use **Team access** in the owner session to create reader and editor credentials
 
 The API exposes identity at GET /session. The owner can use GET and POST /members, DELETE /members/{id}, and GET /audit?after=0. The issue response contains the bearer token once. For expiring credentials send expiresAt as Unix epoch milliseconds. Tokens are stored as hashes. Backups restore the membership state from the time of the archive. Review membership after restoring an older archive and revoke any credentials that should remain retired.
 
-Revocation and item or note commits serialize at the library. Live note sessions recheck membership and disconnect expired or revoked users. A disconnected editor can recover local text from the open note. Copies that a collaborator already downloaded remain on their device.
+Revocation and item or note commits serialize at the library. Live note sessions recheck membership and disconnect expired or revoked users. An editor can download pending note drafts using the original credential. Copies that a collaborator already downloaded remain on their device.
 
 ## Offline reference edits
 
@@ -298,6 +298,10 @@ New managed PDF attachments are queued for local indexing. The worker uses embed
 Agents can call GET /search with `q`, `collection`, `tag`, and `after`. Results include the item ID, attachment digest, page, and extraction method. A `pdf-index` change signals that the result set may have changed. Backups and shard moves rebuild search data from stored extraction results. Removing a PDF from a reference hides its matches for that reference.
 
 ## Live notes
+
+The browser saves each shared note edit in IndexedDB before sending it. It retries pending edits after sign-in and reconnection, including for notes that stay closed. Open an older cached note once to bring its local edits into the queue. **Pending shared notes** offers plain-text downloads. If access was revoked, enter the original library ID and credential to recover drafts stored in that browser profile. Server acknowledgments clear the queued updates.
+
+Agents can read a snapshot with GET /notes/{id} and merge a base64-encoded Yjs v1 update with PUT /notes/{id}. A successful merge returns the durable revision. Resending the same bytes after a lost response is safe. A single update can contain up to 256 KiB of decoded data. [Yjs document updates](https://docs.yjs.dev/api/document-updates)
 
 Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSON frame with type `auth` and the bearer credential in `token`. Apply received `snapshot` frames using Y.applyUpdate on their base64-decoded snapshot field. Send base64 Yjs updates in frames with type `update` and an `update` field. Keep unacknowledged updates locally and send one at a time. After reconnect, combine the authoritative snapshot with local edits. The server acknowledges after durable storage and distributes changes to connected clients across service instances.
 

@@ -39,6 +39,8 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByLabel("Title", {exact: true}).fill("Desktop persistence");
     await window.getByRole("button", {name: "Save reference"}).click();
     await window.getByRole("button", {name: "Desktop persistence", exact: true}).waitFor();
+    await window.getByLabel("Shared note", {exact: true}).fill("A note saved through the private library");
+    await window.getByText("Note synced", {exact: true}).waitFor();
     const pdf = new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url);
     await window.getByLabel("PDF file").waitFor({state: "visible"});
     await window.getByLabel("PDF file").setInputFiles(fileURLToPath(pdf));
@@ -73,6 +75,7 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByRole("button", {name: "Desktop persistence", exact: true}).click();
     await window.getByLabel("Title", {exact: true}).waitFor({state: "visible"});
     assert.equal(await window.getByLabel("Title", {exact: true}).inputValue(), "Desktop persistence");
+    await window.waitForFunction(() => document.getElementById("note").value === "A note saved through the private library");
     await window.getByRole("button", {name: "Read wonderland_short.pdf", exact: true}).click();
     await window.locator("#readerSheet").waitFor({state: "visible"});
     assert.equal(await window.getByText("Saved locally on page two", {exact: true}).count(), 0);

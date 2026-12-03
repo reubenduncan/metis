@@ -153,6 +153,40 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.deepEqual(migrated.data.attachments[0].annotations.map(mark => mark.key), ["MARK0001"]);
 });
 
+test("HTTP note merges are durable and idempotent with scoped credentials", async t => {
+  const scope = randomUUID(), note = randomUUID(), owner = randomUUID();
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const server = api(library, scope, owner, undefined, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); });
+  const members = await Promise.all(["reader", "editor", "capture"].map(role => library.members.issue({name: role, role})));
+  const [reader, editor, capture] = members;
+  const address = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/notes/" + note;
+  const request = (token, body) => fetch(address, {method: body === undefined ? "GET" : "PUT",
+    headers: {authorization: "Bearer " + token, "content-type": "application/json"}, body: JSON.stringify(body)});
+  const doc = new Y.Doc(), remote = new Y.Doc();
+  t.after(() => { doc.destroy(); remote.destroy(); });
+  doc.getText("body").insert(0, "A note written by an agent");
+  const bytes = {update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")};
+  assert.deepEqual(await (await request(reader.token)).json(), {revision: 0, snapshot: "AAA="});
+  assert.equal((await request(capture.token)).status, 403);
+  assert.equal((await request(reader.token, bytes)).status, 403);
+  assert.equal((await request(editor.token, {update: bytes.update + "!"})).status, 400);
+  assert.equal((await request(editor.token, {update: Buffer.alloc(256 * 1024 + 1).toString("base64")})).status, 400);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await request(editor.token, bytes);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {revision: 1});
+  }
+  await library.members.revoke(editor.id);
+  assert.equal((await request(editor.token, bytes)).status, 401);
+  const persisted = await library.note(note);
+  assert.equal(persisted.revision, 1);
+  Y.applyUpdate(remote, Buffer.from(persisted.snapshot, "base64"));
+  assert.equal(remote.getText("body").toString(), "A note written by an agent");
+});
+
 test("independent gateways converge offline note edits and recover the document after restart", {timeout: 20000}, async () => {
   const scope = randomUUID(), note = randomUUID(), token = randomUUID();
   const gateways = [];

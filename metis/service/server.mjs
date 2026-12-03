@@ -22,7 +22,7 @@ import {ApiError, openLibrary, uuid} from "./library.mjs";
 import {databaseUnavailable} from "./database.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
 
-async function readBody(req) {
+async function readBody(req, maxBytes = 2_200_000) {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
     throw new ApiError(415, "Expected application/json");
   }
@@ -30,7 +30,7 @@ async function readBody(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 2_200_000) throw new ApiError(413, "Request exceeds size limit");
+    if (size > maxBytes) throw new ApiError(413, "Request exceeds size limit");
     chunks.push(chunk);
   }
   try {
@@ -123,6 +123,15 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
         output = await discover(url.searchParams);
+      } else if (resource === "notes" && id && method === "GET") {
+        output = await library.note(id);
+      } else if (resource === "notes" && id && method === "PUT") {
+        const {update} = await readBody(req, 350_000);
+        if (typeof update !== "string" || !update.length) throw new ApiError(400, "Expected a base64 note update");
+        const bytes = Buffer.from(update, "base64");
+        if (bytes.toString("base64") !== update) throw new ApiError(400, "Expected a base64 note update");
+        output = {revision: await library.mergeNote(id, bytes, actor)};
+        notes.changed(scope, id, context.shard);
       } else if (resource === "members") {
         if (actor.role !== "owner") throw new ApiError(403, "Membership management requires the installation owner");
         if (!id && method === "GET") output = {members: await library.members.list()};
@@ -241,12 +250,12 @@ export function apiServer(resolveLibrary, {
       res.end(JSON.stringify({error: message, details}));
     }
   });
-  const disconnectNotes = serveNotes(server, resolveLibrary);
+  const notes = serveNotes(server, resolveLibrary);
   const disconnectEvents = serveEvents(server, resolveLibrary);
   server.on("close", () => { void worker?.close(); });
   server.shutdown = async () => {
     await worker?.close();
-    disconnectNotes();
+    notes.disconnect();
     disconnectEvents();
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   };

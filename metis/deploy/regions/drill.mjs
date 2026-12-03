@@ -107,9 +107,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const document = new Y.Doc();
     const body = document.getText("body");
     body.insert(0, "Written before gateway loss");
-    const sendNote = target => target.socket.send(JSON.stringify({type: "update",
-      update: Buffer.from(Y.encodeStateAsUpdate(document)).toString("base64")}));
-    sendNote(notes);
+    const noteUpdate = () => Buffer.from(Y.encodeStateAsUpdate(document)).toString("base64");
+    notes.socket.send(JSON.stringify({type: "update", update: noteUpdate()}));
     assert.equal((await notes.frame("ack")).revision, 1);
 
     if (failPrimary) await failPrimary();
@@ -146,10 +145,20 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const recovered = new Y.Doc();
     Y.applyUpdate(recovered, Buffer.from(snapshot.snapshot, "base64"));
     assert.equal(recovered.getText("body").toString(), body.toString());
+    async function uploadNote() {
+      const result = await request(edge, notePath, {method: "PUT", body: {update: noteUpdate()}});
+      assert.equal(result.status, 200);
+      assert.equal(result.headers.get(regionHeader), secondRegion);
+      return (await result.json()).revision;
+    }
+    assert.equal(await uploadNote(), 1);
     body.insert(body.length, " and continued in the surviving region");
-    sendNote(resumedNote);
-    assert.equal((await resumedNote.frame("ack")).revision, 2);
-    assert.equal((await (await connect(secondary, notePath)).frame("snapshot")).revision, 2);
+    assert.equal(await uploadNote(), 2);
+    const updatedNote = await resumedNote.frame("snapshot");
+    assert.equal(updatedNote.revision, 2);
+    assert.deepEqual(await (await request(secondary, notePath)).json(), {
+      revision: updatedNote.revision, snapshot: updatedNote.snapshot
+    });
     const next = Buffer.from("Object written while the primary gateway was down. " + randomUUID());
     const nextDigest = digest(next);
     const nextPath = "/blobs/" + nextDigest;

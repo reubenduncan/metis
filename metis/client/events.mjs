@@ -1,4 +1,4 @@
-export function watchLibrary({base, token, receive, ready}) {
+export function watchLibrary({base, token, receive, ready, connected}) {
   const url = new URL(base + "/events", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   let socket, timer, cursor, stopped = false, retry = 250;
@@ -14,6 +14,7 @@ export function watchLibrary({base, token, receive, ready}) {
         const first = cursor === undefined;
         cursor = message.cursor;
         if (first) ready();
+        connected?.();
       } else if (message.type === "changes") {
         receive(message.changes);
         cursor = message.cursor;

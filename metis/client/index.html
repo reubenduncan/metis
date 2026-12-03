@@ -23,6 +23,11 @@
       <p id="queueStatus" role="status"></p>
       <ul id="editQueue"></ul>
     </section>
+    <section id="queuedNotes" aria-labelledby="queuedNotesHeading" hidden>
+      <div class="heading"><h2 id="queuedNotesHeading">Pending shared notes</h2><button id="syncNotes" hidden>Retry note sync</button></div>
+      <p id="noteQueueStatus" role="status"></p>
+      <ul id="noteQueue"></ul>
+    </section>
     <section id="workspace" hidden>
       <div class="heading"><h1>Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
       <dialog id="readerDialog" aria-labelledby="readerTitle">

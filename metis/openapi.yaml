@@ -29,6 +29,22 @@ components:
       required: true
       schema: {type: string, pattern: '^[0-9a-f]{64}$'}
   schemas:
+    NoteSnapshot:
+      type: object
+      required: [revision, snapshot]
+      properties:
+        revision: {type: integer, minimum: 0}
+        snapshot: {type: string, contentEncoding: base64, description: Yjs v1 document update.}
+    NoteUpdate:
+      type: object
+      required: [update]
+      properties:
+        update:
+          type: string
+          minLength: 4
+          maxLength: 349528
+          contentEncoding: base64
+          description: Yjs v1 incremental update with a decoded size limit of 256 KiB.
     Session:
       type: object
       required: [id, name, role]
@@ -706,6 +722,37 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /notes/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: readSharedNote
+      description: Read the durable shared note snapshot. A note with no edits has revision zero.
+      responses:
+        '200':
+          description: Current revision and Yjs snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NoteSnapshot'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: mergeSharedNote
+      description: Merge one idempotent Yjs update as an editor. Resend the same bytes after an interrupted response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NoteUpdate'}
+      responses:
+        '200':
+          description: Revision after the durable merge.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision]
+                properties:
+                  revision: {type: integer, minimum: 0}
         default: {$ref: '#/components/responses/Error'}
   /members:
     get:

@@ -2,6 +2,7 @@ import {watchLibrary} from "./events.mjs";
 import {collectionControls} from "./collections.mjs";
 import {editQueue} from "./edit-queue.mjs";
 import {sharedNote} from "./notes.mjs";
+import {flushNote, noteOutbox} from "./note-outbox.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
@@ -186,13 +187,17 @@ function inspect(record, pending = null) {
   el("notes").hidden = !record.revision;
   el("note").disabled = true;
   el("note").value = "";
+  el("noteStatus").textContent = "";
+  delete el("noteStatus").dataset.saving;
   if (record.revision) {
-    sharedNote({base: session.base, token: session.token, itemId: record.id,
-      editor: el("note"), status: el("noteStatus"), signal}).then(() => {
-      if (!signal.aborted) el("note").disabled = session.actor.role === "reader";
-    }).catch(() => {
-      if (!signal.aborted) el("noteStatus").textContent = "Unable to open the local note.";
-    });
+    const active = session;
+    if (active.notes) {
+      void sharedNote({base: active.base, token: active.token, itemId: record.id, title: record.data.title,
+        outbox: active.notes, editable: active.actor.role !== "reader", editor: el("note"), status: el("noteStatus"), signal,
+        changed: () => { void replayNotes(active).catch(() => {}); }}).catch(() => {
+        if (!signal.aborted) el("noteStatus").textContent = "Unable to open the local note.";
+      });
+    } else el("noteStatus").textContent = "Device note storage is unavailable.";
   }
   selected = record;
   researchJob = null;
@@ -264,7 +269,7 @@ function trackLibrary(active) {
       }
     }, 100);
   };
-  return watchLibrary({...active, ready: () => schedule(true), receive(changes) {
+  return watchLibrary({...active, ready: () => schedule(true), connected: () => { void replayNotes(active).catch(() => {}); }, receive(changes) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
     const annotations = changes.filter(change => change.kind === "annotation");
@@ -276,15 +281,22 @@ function trackLibrary(active) {
 
 el("connect").onsubmit = async event => {
   event.preventDefault();
-  const active = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim().toLowerCase()), token: el("token").value};
+  const active = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim().toLowerCase()),
+    token: el("token").value, notesController: new AbortController()};
   closeEvents?.();
+  noteSession?.abort();
+  session?.notesController?.abort();
   session = active;
   edits = null;
   el("queuedEdits").hidden = true;
+  el("queuedNotes").hidden = true;
   try {
-    const queue = await editQueue(active.base, active.token);
+    const [queue, notes] = await Promise.all([
+      editQueue(active.base, active.token), noteOutbox(active.base, active.token).catch(() => null)
+    ]);
     if (session !== active) return;
     edits = queue;
+    active.notes = notes;
     const [, caps, actor] = await Promise.all([browse(), json("/research/capabilities"), json("/session")]);
     if (session !== active) return;
     active.actor = actor;
@@ -305,11 +317,13 @@ el("connect").onsubmit = async event => {
     el("disconnect").hidden = Boolean(window.metisDesktop);
     el("search").focus();
     closeEvents = trackLibrary(active);
+    void replayNotes(active).catch(() => {});
     await replayEdits();
   } catch (error) {
     if (session !== active) return;
     el("status").textContent = error.message;
     if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
+    if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
   }
 };
 el("disconnect").onclick = () => location.reload();
@@ -354,14 +368,89 @@ function showEdit(entry) {
   }
 }
 
-function downloadEdit(entry) {
-  const data = {reference: entry.id, ...JSON.parse(entry.body)};
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: "application/json"}));
+function downloadLocal(contents, type, name) {
+  const url = URL.createObjectURL(new Blob([contents], {type}));
   const link = document.createElement("a");
   link.href = url;
-  link.download = "metis-edit-" + entry.id + ".json";
+  link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function downloadEdit(entry) {
+  const data = {reference: entry.id, ...JSON.parse(entry.body)};
+  downloadLocal(JSON.stringify(data, null, 2), "application/json", "metis-edit-" + entry.id + ".json");
+}
+
+async function renderNotes(active, notice) {
+  const drafts = await active.notes.pending();
+  if (active !== session) return;
+  el("queuedNotes").hidden = !drafts.length;
+  el("syncNotes").hidden = !active.actor || active.actor.role === "reader" || Boolean(active.noteDenied);
+  el("noteQueueStatus").textContent = notice;
+  const list = el("noteQueue");
+  list.replaceChildren();
+  for (const {itemId, title} of drafts) {
+    const row = document.createElement("li"), label = document.createElement("span");
+    label.textContent = title;
+    const download = document.createElement("button");
+    download.textContent = "Download note";
+    download.onclick = action(async () => {
+      const text = await active.notes.text(itemId);
+      if (active === session) downloadLocal(text, "text/plain", "metis-note-" + itemId + ".txt");
+    });
+    row.append(label, download);
+    list.append(row);
+  }
+}
+
+function replayNotes(active = session) {
+  if (!active?.notes || active !== session || !active.actor) return Promise.resolve();
+  const denied = "Note sync was refused. You can download your draft.";
+  if (active.actor.role === "reader" || active.noteDenied) return renderNotes(active, denied);
+  if (!navigator.onLine) return renderNotes(active, "Saved on this device. Waiting to sync.");
+  if (active.noteReplay) { active.noteWake = true; return active.noteReplay; }
+  function status(itemId, text) {
+    const label = el("noteStatus");
+    if (active === session && selected?.id === itemId && !noteSession?.signal.aborted && !label.dataset.saving) label.textContent = text;
+  }
+  active.noteReplay = (async () => {
+    let notice = "";
+    do {
+      active.noteWake = false;
+      const drafts = await active.notes.pending();
+      for (const {itemId} of drafts) {
+        if (active !== session) return;
+        try {
+          await flushNote(active.notes, itemId, (id, update) => {
+            active.notesController.signal.throwIfAborted();
+            const signal = AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)]);
+            return json("/notes/" + id, update === undefined ? {signal} : {
+              signal, method: "PUT", body: JSON.stringify({update})
+            });
+          });
+          status(itemId, "Note synced");
+        } catch (error) {
+          if (active !== session) return;
+          if (error.status === 401 || error.status === 403) {
+            active.noteDenied = true;
+            notice = denied;
+            status(itemId, "Sync rejected. Local edits are retained.");
+            break;
+          }
+          if (error.status === 413) {
+            notice = "A note exceeds the sync limit. You can download its draft.";
+            status(itemId, "This draft exceeds the sync limit.");
+            continue;
+          }
+          notice = "Notes remain on this device. Waiting to sync.";
+          status(itemId, "Saved on this device");
+          break;
+        }
+      }
+    } while (active.noteWake && !notice && active === session);
+    return renderNotes(active, notice);
+  })().finally(() => { active.noteReplay = null; });
+  return active.noteReplay;
 }
 
 async function renderQueue(message) {
@@ -515,8 +604,14 @@ el("reloadReference").onclick = action(async () => {
   await renderQueue();
 });
 el("syncEdits").onclick = action(() => replayEdits(true));
+el("syncNotes").onclick = action(() => replayNotes());
 window.addEventListener("online", action(() => replayEdits()));
-setInterval(() => { if (navigator.onLine) void replayEdits().catch(() => {}); }, 5000);
+window.addEventListener("online", action(() => replayNotes()));
+setInterval(() => {
+  if (!navigator.onLine) return;
+  void replayEdits().catch(() => {});
+  void replayNotes().catch(() => {});
+}, 5000);
 el("cite").onclick = action(async () => {
   const record = selected;
   const {styleVersion, localeVersion} = await json("/citations/styles");

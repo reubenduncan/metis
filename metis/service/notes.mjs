@@ -65,6 +65,11 @@ export function serveNotes(server, resolveLibrary) {
     const active = [...group.rooms.values()];
     for (let i = 0; i < active.length; i += 200) void refresh(group, active.slice(i, i + 200));
   }
+  function changed(libraryId, noteId, shard) {
+    const group = groups.get((shard ?? "") + "/" + libraryId);
+    const room = group?.rooms.get(noteId);
+    if (room && !group.observer?.connected()) void refresh(group, [room]);
+  }
   server.on("upgrade", (req, stream, head) => {
     const path = req.url?.split("/");
     if (path?.length === 5 && path[1] === "v1" && path[2] === "libraries" && path[4] === "events") return;
@@ -152,5 +157,5 @@ export function serveNotes(server, resolveLibrary) {
   }, 175);
   poll.unref();
   server.on("close", () => { clearInterval(poll); sockets.close(); });
-  return () => { for (const client of sockets.clients) client.terminate(); };
+  return {changed, disconnect() { for (const client of sockets.clients) client.terminate(); }};
 }

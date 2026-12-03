@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {fileURLToPath} from "node:url";
 import {mkdtemp, rm} from "node:fs/promises";
@@ -8,6 +8,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
 import {chromium} from "playwright";
+import * as Y from "yjs";
 import {openLibrary} from "../service/library.mjs";
 import {api} from "../service/server.mjs";
 
@@ -80,9 +81,9 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await peer.getByRole("button", {name: "Open library"}).click();
     await peer.getByRole("button", {name: "Coastal Ecology Revised"}).click();
     await peer.getByText("Connected", {exact: true}).waitFor();
-    await page.getByLabel("Shared note").fill("Check the field measurements.");
+    await page.getByLabel("Shared note", {exact: true}).fill("Check the field measurements.");
     await peer.waitForFunction(() => document.querySelector("#note").value === "Check the field measurements.");
-    await peer.getByLabel("Shared note").fill("Checked both field measurements.");
+    await peer.getByLabel("Shared note", {exact: true}).fill("Checked both field measurements.");
     await page.waitForFunction(() => document.querySelector("#note").value === "Checked both field measurements.");
     const titleField = {exact: true};
     await page.getByLabel("Title", titleField).fill("Owner's coastal records");
@@ -106,7 +107,7 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByText("Field reviewer · editor · Revoked").waitFor();
     await page.getByRole("button", {name: "Close", exact: true}).click();
     await peer.getByText("Sync rejected. Local edits are retained.").waitFor();
-    assert.equal(await peer.getByLabel("Shared note").inputValue(), "Checked both field measurements.");
+    assert.equal(await peer.getByLabel("Shared note", {exact: true}).inputValue(), "Checked both field measurements.");
     await peer.close();
     await page.getByRole("button", {name: "Manage collections", exact: true}).click();
     await page.getByLabel("Name", {exact: true}).fill("Research");
@@ -273,6 +274,141 @@ test("metadata staged offline survives a browser restart, an ambiguous response 
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);
   assert.equal(JSON.parse(Buffer.concat(chunks)).fields.title, "Draft after access was revoked");
+});
+
+test("queued shared notes replay after restart, keep Unicode intact and can be recovered after revocation", {timeout: 90000}, async t => {
+  const profile = await mkdtemp(join(tmpdir(), "metis-note-outbox-"));
+  const scope = randomUUID(), owner = randomUUID(), id = randomUUID();
+  const title = "Shared field notes";
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const editor = await db.members.issue({name: "Note editor", role: "editor"});
+  await db.put(id, randomUUID(), 0, {type: "book", title});
+  const base = new Y.Doc();
+  base.getText("body").insert(0, "Original 😀\n");
+  await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(base)));
+  const legacy = new Y.Doc();
+  Y.applyUpdate(legacy, Y.encodeStateAsUpdate(base));
+  legacy.getText("body").insert(legacy.getText("body").length, "Legacy offline note\n");
+  const legacyUpdate = [...Y.encodeStateAsUpdate(legacy)];
+  base.destroy();
+  legacy.destroy();
+  const server = api(db, scope, owner, undefined, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  let context;
+  t.after(async () => {
+    await context?.close();
+    await server.shutdown();
+    await db.close();
+    await rm(profile, {recursive: true, force: true});
+  });
+  const start = async () => {
+    context = await chromium.launchPersistentContext(profile);
+    const page = context.pages()[0];
+    await page.goto(origin);
+    return page;
+  };
+  async function signIn(page, token) {
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(token);
+    await page.getByRole("button", {name: "Open library"}).click();
+  }
+  const note = page => page.getByLabel("Shared note", {exact: true});
+  const pending = page => page.getByRole("heading", {name: "Pending shared notes"});
+  async function serverDoc() {
+    const {revision, snapshot} = await db.note(id);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(snapshot, "base64"));
+    return {revision, doc, text: doc.getText("body").toString()};
+  }
+  const first = await start();
+  const storageKey = "/v1/libraries/" + scope + "/notes/" + id + "/" + createHash("sha256").update(editor.token).digest("base64");
+  await first.evaluate(({key, bytes}) => new Promise((resolve, reject) => {
+    const request = indexedDB.open("metis-shared-notes", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("notes");
+    request.onsuccess = () => {
+      const connection = request.result;
+      const tx = connection.transaction("notes", "readwrite");
+      tx.objectStore("notes").put(Uint8Array.from(bytes), key);
+      tx.oncomplete = () => { connection.close(); resolve(); };
+      tx.onabort = () => reject(tx.error);
+    };
+    request.onerror = () => reject(request.error);
+  }), {key: storageKey, bytes: legacyUpdate});
+  await signIn(first, editor.token);
+  await first.getByRole("button", {name: title}).click();
+  await first.getByText("Note synced", {exact: true}).waitFor();
+  assert.equal(await note(first).inputValue(), "Original 😀\nLegacy offline note\n");
+  await context.setOffline(true);
+  await first.evaluate(() => {
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function(...args) {
+      if (this.name !== "pending") return add.apply(this, args);
+      IDBObjectStore.prototype.add = add;
+      this.transaction.abort();
+    };
+  });
+  await note(first).fill("Original 😁\nLegacy offline note\n");
+  await first.getByText("Device storage unavailable. Keep this note open.").waitFor();
+  const pasted = "🧪".repeat(75000);
+  const local = "Original 😁" + pasted + "\nLegacy offline note\n";
+  await note(first).fill(local);
+  await pending(first).waitFor();
+  assert.equal(await note(first).inputValue(), local);
+  await context.close();
+  const peer = await serverDoc();
+  assert.equal(peer.text, "Original 😀\nLegacy offline note\n");
+  const body = peer.doc.getText("body");
+  body.insert(body.length, "Collaborator's line\n");
+  await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(peer.doc)));
+  peer.doc.destroy();
+
+  const second = await start();
+  const revisions = [];
+  await second.route("**/notes/" + id, async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const wire = route.request().postDataJSON();
+    assert.ok(Buffer.from(wire.update, "base64").length <= 256 * 1024);
+    const response = await route.fetch();
+    assert.equal(response.status(), 200);
+    revisions.push((await response.json()).revision);
+    if (revisions.length === 1) await route.abort("connectionreset");
+    else await route.fulfill({response});
+  });
+  await signIn(second, editor.token);
+  await second.getByText("Notes remain on this device. Waiting to sync.").waitFor();
+  await second.getByRole("button", {name: "Retry note sync"}).click();
+  await pending(second).waitFor({state: "hidden"});
+  assert.ok(revisions.length >= 3, "The large edit should be replayed in bounded batches");
+  assert.equal(revisions[0], revisions[1], "Losing the response should not create another revision");
+  const merged = await serverDoc();
+  assert.equal(merged.text, local + "Collaborator's line\n");
+  merged.doc.destroy();
+
+  await second.getByRole("button", {name: title}).click();
+  await second.getByText("Connected", {exact: true}).waitFor();
+  await context.setOffline(true);
+  await note(second).fill("Private unsynced note 🔒");
+  await pending(second).waitFor();
+  await context.close();
+  await db.members.revoke(editor.id);
+  const third = await start();
+  await signIn(third, owner);
+  await third.getByRole("button", {name: title}).waitFor();
+  assert.equal(await pending(third).isVisible(), false);
+  await third.reload();
+  await signIn(third, editor.token);
+  await pending(third).waitFor();
+  const downloading = third.waitForEvent("download");
+  await third.getByRole("button", {name: "Download note"}).click();
+  const file = await (await downloading).createReadStream();
+  const chunks = [];
+  for await (const chunk of file) chunks.push(chunk);
+  assert.equal(Buffer.concat(chunks).toString("utf8"), "Private unsynced note 🔒");
+  const unchanged = await serverDoc();
+  assert.equal(unchanged.revision, merged.revision);
+  unchanged.doc.destroy();
 });
 
 test("read an uploaded PDF, highlight selected text and recover annotations after reopening", {timeout: 30000}, async t => {
