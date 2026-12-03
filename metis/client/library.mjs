@@ -3,13 +3,14 @@ import {collectionControls} from "./collections.mjs";
 import {editQueue} from "./edit-queue.mjs";
 import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
+import {referenceEditor} from "./reference-editor.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
 let selectedEdit, edits, syncTask, saving = false;
 let closeEvents, listRefresh;
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
-const editableFields = ["title", "type", "tags"];
+const metadata = referenceEditor(el("edit"), el("creatorRow"));
 
 async function api(path, options = {}) {
   const active = session;
@@ -209,7 +210,6 @@ function inspect(record, pending = null) {
     }
   }
   const readonly = session.actor.role === "reader";
-  for (const control of el("edit").querySelectorAll("input, textarea, button")) control.disabled = readonly;
   el("research").hidden = readonly || !researchEnabled || !fileSelect.options.length;
   el("researchState").textContent = "";
   el("researchForm").querySelector("button").disabled = false;
@@ -218,9 +218,7 @@ function inspect(record, pending = null) {
   selectedEdit = null;
   el("inspector").hidden = false;
   el("detail").textContent = record.data.title || "New reference";
-  el("title").value = record.data.title;
-  el("type").value = record.data.type;
-  el("tags").value = Array.isArray(record.data.tags) ? record.data.tags.join("\n") : "";
+  metadata.load(record.data);
   el("source").hidden = !record.revision;
   el("citation").textContent = "";
   el("portableCitation").hidden = true;
@@ -360,20 +358,23 @@ function showEdit(entry) {
   selectedEdit = entry;
   const conflict = entry?.conflict;
   const readonly = session.actor.role === "reader";
-  const values = entry ? JSON.parse(entry.body)[entry.method === "PUT" ? "data" : "fields"] : {};
-  for (const field of editableFields) {
-    if (Object.hasOwn(values, field)) el(field).value = field === "tags" ? values[field].join("\n") : values[field];
-    el(field).disabled = readonly || Boolean(entry && !conflict);
-  }
+  const body = entry ? JSON.parse(entry.body) : {};
+  const values = body.fields ?? body.data ?? {};
+  const removed = body.removeFields ?? [];
+  const staged = new Set([...Object.keys(values), ...removed]);
+  metadata.apply(values, removed);
+  if (entry) metadata.reveal(staged);
+  metadata.editable(readonly || (entry && !conflict) ? new Set() : conflict ? staged : null);
   el("saveReference").disabled = readonly || Boolean(entry) || saving;
   el("editStatus").hidden = !entry;
   el("editStatus").textContent = entry?.error ?? (entry ? "Saved on this device. Waiting to sync." : "");
   el("editConflict").hidden = !conflict;
   const list = el("conflictFields");
   list.replaceChildren();
-  for (const {field, proposed, remote} of conflict?.fields ?? []) {
+  for (const {field, proposed, remote, remove} of conflict?.fields ?? []) {
     const row = document.createElement("li");
-    row.textContent = field + " · Current: " + JSON.stringify(remote) + " · Yours: " + JSON.stringify(proposed);
+    row.textContent = metadata.label(field) + " · Current: " + metadata.describe(field, remote)
+      + " · Yours: " + (remove ? "Remove field" : metadata.describe(field, proposed));
     list.append(row);
   }
 }
@@ -572,19 +573,17 @@ async function saveReference() {
   const record = selected;
   const pending = selectedEdit;
   const baseRevision = pending?.conflict?.revision ?? record.revision;
-  const values = {title: el("title").value.trim(), type: el("type").value.trim(),
-    tags: el("tags").value.split(/\r?\n/).map(tag => tag.trim()).filter(Boolean)};
-  if (!values.title || !values.type) return;
-  const previousPatch = pending ? JSON.parse(pending.body).fields : {};
-  const fields = Object.fromEntries(Object.entries(values).filter(([key, value]) => {
-    const previous = key === "tags" && !Array.isArray(record.data.tags) ? [] : record.data[key];
-    return Object.hasOwn(previousPatch, key) || JSON.stringify(value) !== JSON.stringify(previous);
-  }));
-  if (record.revision && !Object.keys(fields).length) return;
+  const previousPatch = pending ? JSON.parse(pending.body) : null;
+  const review = previousPatch ? new Set([...Object.keys(previousPatch.fields ?? {}), ...(previousPatch.removeFields ?? [])]) : null;
+  const {data, fields, removeFields} = metadata.read(record.data, review);
+  if (!data.title || !data.type) return;
+  if (record.revision && !Object.keys(fields).length && !removeFields.length) return;
   const method = record.revision ? "PATCH" : "PUT";
-  const body = JSON.stringify(record.revision ? {baseRevision, fields} : {baseRevision, data: values});
-  const original = {id: record.id, revision: record.revision, data: {title: record.data.title, type: record.data.type, tags: record.data.tags}};
-  const entry = {id: record.id, title: values.title, original, method, body, key: crypto.randomUUID(), created: Date.now()};
+  const body = JSON.stringify(record.revision
+    ? {baseRevision, fields, ...(removeFields.length && {removeFields})}
+    : {baseRevision, data});
+  const original = {id: record.id, revision: record.revision, data: metadata.snapshot(record.data)};
+  const entry = {id: record.id, title: data.title, original, method, body, key: crypto.randomUUID(), created: Date.now()};
   saving = true;
   el("saveReference").disabled = true;
   try {

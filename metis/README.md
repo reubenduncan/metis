@@ -205,7 +205,7 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | --- | --- |
 | GET /items | Page through titles with q and an optional after cursor. Returns items and next. |
 | PUT /items/{uuid} | Send an Idempotency-Key UUID, baseRevision and data with CSL type and title. Use revision zero to create. Returns id, revision and change cursor. Conflicts return HTTP 409. |
-| PATCH /items/{uuid} | Send baseRevision, changed fields and an Idempotency-Key UUID. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
+| PATCH /items/{uuid} | Send `baseRevision`, an object named `fields`, and an Idempotency-Key UUID. Use `removeFields` to delete optional fields. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
 | GET /changes?after=0 | Returns up to 100 change receipts in cursor order. Use the last cursor for the next page and GET the current item for its contents. |
 | POST /citations/export | Send version 1, style, styleVersion, locale, localeVersion and clusters. Each cluster has an occurrence id and ordered references to item IDs. Returns a portable ASCII marker with bibliographic snapshots. |
@@ -295,7 +295,9 @@ Revocation and item or note commits serialize at the library. Live note sessions
 
 ## Offline reference edits
 
-When a reference is open, **Save reference** stores its title, type and tag changes in IndexedDB before attempting to sync. The **Pending reference edits** list shows queued or blocked drafts. The app retries after reconnecting or signing in with the same credential from the same browser profile. Each retry uses the original idempotency key, including when a server committed an edit and the response was lost. Independent changes merge on replay. Review conflicts by opening the draft and choosing whether to submit your values against the displayed revision or discard the draft and load the current reference.
+In the reference inspector, open **Creators** to add or reorder authors, editors, and translators. Use **Bibliographic details** for publication information and dates, and **Identifiers and link** for DOI, ISBN, ISSN, and URL. Dates accept a year, a partial or full date such as `2024-06-01`, a range such as `2020 / 2024`, or text. Clear an optional field and save to remove it from the reference.
+
+**Save reference** stores the edit in IndexedDB before attempting to sync. The **Pending reference edits** list shows queued or blocked drafts. The app retries after reconnecting or signing in with the same credential from the same browser profile. Each retry uses the original idempotency key, including when a server committed an edit and the response was lost. Independent changes merge on replay. Open a conflicting draft to review its staged fields against the displayed revision or discard it and load the current reference.
 
 A rejected draft stays on the device. To recover it after access is revoked, enter the original library ID and credential and download the draft from the sign-in screen. The browser stores the edit and a credential digest for lookup. It keeps the bearer token in memory. Opening the web library after a restart requires reaching the server. Offline editing of an already open reference, and restoring its queued changes after a restart, are covered by the browser tests.
 

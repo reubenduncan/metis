@@ -19,3 +19,13 @@ test("a fresh process renders a document using only its transfer marker and bund
   assert.throws(() => render({...doc, styleVersion: "missing"}), /unavailable/);
   assert.throws(() => render({...doc, style: "../secrets"}), /Unknown style/);
 });
+
+test("citation rendering preserves both endpoints of a date range with different precision", () => {
+  const issued = {"date-parts": [[2020, 2, 29], [2021]]};
+  const doc = {version: 1, style: "apa", locale: "en-US", styleVersion, localeVersion,
+    items: [{id: "a", type: "book", title: "Dated source", issued}],
+    clusters: [{id: "one", references: [{id: "a"}]}]};
+  const loaded = decodeTransfer(encodeTransfer(doc));
+  assert.match(render(loaded).bibliography[0], /2020-02-29–2021/);
+  assert.deepEqual(loaded.items[0].issued, issued);
+});

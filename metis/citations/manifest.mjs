@@ -1,5 +1,7 @@
 // Portable citation data shared by the API, document adapters and offline clients.
 // Importers receive a new object so caller mutations cannot alter saved snapshots.
+import {dateFields} from "./dates.mjs";
+
 const maxTransferLength = 2_000_000;
 const snapshotStrings = new Set([
   "title", "container-title", "collection-title", "publisher", "publisher-place",
@@ -45,7 +47,7 @@ export function bibliographicSnapshot(source) {
       return name;
     });
   }
-  for (const field of ["issued", "accessed", "original-date"]) {
+  for (const field of dateFields) {
     if (source[field] === undefined) continue;
     const date = object(source[field], field);
     if (date.literal !== undefined) {

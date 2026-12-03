@@ -55,6 +55,8 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("button", {name: "Add reference"}).click();
     await page.getByLabel("Title", {exact: true}).fill("Coastal Ecology");
     await page.getByLabel("CSL item type").fill("book");
+    await page.getByText("Bibliographic details", {exact: true}).click();
+    await page.getByLabel("Publisher", {exact: true}).fill("Coastal Editions");
     await page.getByRole("button", {name: "Save reference"}).click();
     await page.getByRole("button", {name: "Coastal Ecology", exact: true}).waitFor();
     await page.getByLabel("Search titles").fill("no matching source");
@@ -69,6 +71,7 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByText("Portable citation marker", {exact: true}).click();
     const originalMarker = await page.getByLabel("Marker", {exact: true}).inputValue();
     assert.match(originalMarker, /^\[\[METIS-CITES\/1\//);
+    assert.equal(decodeTransfer(originalMarker).items[0].publisher, "Coastal Editions");
     await page.getByRole("button", {name: "Team access"}).click();
     await page.getByLabel("Credential label").fill("Field reviewer");
     await page.getByLabel("Role", {exact: true}).selectOption("editor");
@@ -214,11 +217,69 @@ test("researcher can create, search, edit and cite through the web client", {tim
   }
 });
 
+test("the inspector edits ordered CSL creators, dates and identifiers and renders them in citations", {timeout: 45000}, async t => {
+  const scope = randomUUID(), token = randomUUID(), id = randomUUID();
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const firstAuthor = {given: "José", family: "Vega", "non-dropping-particle": "de", suffix: "Jr."};
+  const originalDate = {"date-parts": [[1888]], circa: true};
+  await db.put(id, randomUUID(), 0, {type: "book", title: "Working with sources", author: [firstAuthor],
+    "original-date": originalDate, URL: "https://old.example/book", abstract: "Retain this field from the catalogue"});
+  const server = api(db, scope, token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await server.shutdown(); await db.close(); });
+  const page = await browser.newPage();
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(token);
+  await page.getByRole("button", {name: "Open library"}).click();
+  await page.getByRole("button", {name: "Working with sources", exact: true}).click();
+  await page.getByText("Creators", {exact: true}).click();
+  await page.getByRole("button", {name: "Add author", exact: true}).click();
+  const organization = page.getByRole("group", {name: "Author 2", exact: true});
+  await organization.getByLabel("Name type").selectOption("literal");
+  await organization.getByLabel("Name", {exact: true}).fill("Équipe Documentation");
+  await organization.getByRole("button", {name: "Move up"}).click();
+  await page.getByRole("button", {name: "Add editor", exact: true}).click();
+  const editor = page.getByRole("group", {name: "Editor 1", exact: true});
+  await editor.getByLabel("Given name").fill("Anna");
+  await editor.getByLabel("Family name").fill("Ivić");
+  await page.getByText("Bibliographic details", {exact: true}).click();
+  await page.getByLabel("Publisher", {exact: true}).fill("Fieldwork Press");
+  await page.getByLabel("Publication date", {exact: true}).fill("2020-02-29 / 2021");
+  await page.getByLabel("Accessed date", {exact: true}).fill("Spring 2022");
+  await page.getByText("Identifiers and link", {exact: true}).click();
+  await page.getByLabel("ISBN", {exact: true}).fill("978-0-306-40615-7");
+  await page.getByLabel("URL", {exact: true}).fill("");
+  await page.getByRole("button", {name: "Save reference"}).click();
+  await page.getByText("Reference saved.", {exact: true}).waitFor();
+  const {data, revision} = await db.get(id);
+  assert.equal(revision, 2);
+  assert.deepEqual(data.author, [{literal: "Équipe Documentation"}, firstAuthor]);
+  assert.deepEqual(data.editor, [{given: "Anna", family: "Ivić"}]);
+  assert.deepEqual(data.issued, {"date-parts": [[2020, 2, 29], [2021]]});
+  assert.deepEqual(data["original-date"], originalDate);
+  assert.deepEqual(data.accessed, {literal: "Spring 2022"});
+  assert.equal(data.ISBN, "978-0-306-40615-7");
+  assert.equal(data.abstract, "Retain this field from the catalogue");
+  assert.equal(Object.hasOwn(data, "URL"), false);
+  await page.getByRole("button", {name: "Generate APA citation"}).click();
+  await page.waitForFunction(() => document.getElementById("citation").textContent.includes("Fieldwork Press"));
+  await page.getByText("Portable citation marker", {exact: true}).click();
+  const {items: [snapshot]} = decodeTransfer(await page.getByLabel("Marker", {exact: true}).inputValue());
+  assert.deepEqual(snapshot.author, data.author);
+  assert.deepEqual(snapshot.issued, data.issued);
+  assert.equal(Object.hasOwn(snapshot, "URL"), false);
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
 test("metadata staged offline survives a browser restart, an ambiguous response and a conflict", {timeout: 60000}, async t => {
   const profile = await mkdtemp(join(tmpdir(), "metis-offline-"));
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);
-  await db.put(id, randomUUID(), 0, {type: "book", title: "Shared library reference"});
+  await db.put(id, randomUUID(), 0, {type: "book", title: "Shared library reference", DOI: "10.5100/original"});
   const server = api(db, scope, token);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -244,6 +305,9 @@ test("metadata staged offline survives a browser restart, an ambiguous response 
   await title(first).waitFor();
   await context.setOffline(true);
   await title(first).fill("Title written offline");
+  await first.getByText("Identifiers and link", {exact: true}).click();
+  await first.getByLabel("DOI", {exact: true}).fill("");
+  await first.getByLabel("ISSN", {exact: true}).fill("1000-1234");
   await first.getByRole("button", {name: "Save reference"}).click();
   await first.getByText("Saved on this device. Waiting to sync.").waitFor();
   await first.getByRole("heading", {name: "Pending reference edits"}).waitFor();
@@ -272,21 +336,30 @@ test("metadata staged offline survives a browser restart, an ambiguous response 
   await second.getByRole("button", {name: "Title written offline"}).click();
   await title(second).waitFor();
   assert.equal(await second.getByLabel("CSL item type").inputValue(), "report");
+  assert.equal(Object.hasOwn((await db.get(id)).data, "DOI"), false);
+  assert.equal((await db.get(id)).data.ISSN, "1000-1234");
 
   await context.setOffline(true);
   await title(second).fill("Another offline draft");
+  await second.getByText("Identifiers and link", {exact: true}).click();
+  await second.getByLabel("ISSN", {exact: true}).fill("");
   await second.getByRole("button", {name: "Save reference"}).click();
   await second.getByRole("heading", {name: "Pending reference edits"}).waitFor();
-  await db.patch(id, randomUUID(), 3, {title: "Concurrent server title"});
+  await db.patch(id, randomUUID(), 3, {title: "Concurrent server title", ISSN: "2000-4321", URL: "https://retained.example"});
   await context.setOffline(false);
   await second.getByText("These fields changed while you were editing.").waitFor();
   assert.match(await second.locator("#conflictFields").innerText(), /Concurrent server title.*Another offline draft/);
+  assert.match(await second.locator("#conflictFields").innerText(), /2000-4321.*Remove field/);
   await signIn(second);
   await second.getByRole("button", {name: "Open draft"}).click();
   assert.equal(await title(second).inputValue(), "Another offline draft");
+  assert.equal(await second.getByLabel("ISSN", {exact: true}).inputValue(), "");
+  assert.equal(await second.getByLabel("URL", {exact: true}).isDisabled(), true);
   await second.getByRole("button", {name: "Use my values"}).click();
   await second.getByRole("heading", {name: "Pending reference edits"}).waitFor({state: "hidden"});
   assert.equal((await db.get(id)).data.title, "Another offline draft");
+  assert.equal(Object.hasOwn((await db.get(id)).data, "ISSN"), false);
+  assert.equal((await db.get(id)).data.URL, "https://retained.example");
 
   const editor = await db.members.issue({name: "Offline editor", role: "editor"});
   await signIn(second, editor.token);

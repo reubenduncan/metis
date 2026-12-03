@@ -106,7 +106,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     if (typeof receipt?.created !== "boolean") throw new ApiError(404, "Capture receipt not found");
     return receipt.id;
   }
-  async function write(id, requestId, baseRevision, data, actor, mode = "put") {
+  async function write(id, requestId, baseRevision, data, actor, mode = "put", removeFields = []) {
     const patch = mode === "patch", capture = mode === "capture";
     uuid(id);
     uuid(requestId);
@@ -114,11 +114,19 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
         !data || typeof data !== "object" || Array.isArray(data)) {
       throw new ApiError(400, "Expected a base revision and bibliographic fields");
     }
-    if (patch && (!Object.keys(data).length || Object.hasOwn(data, "id"))) {
-      throw new ApiError(400, "Expected one or more fields other than the item ID");
+    if (patch) {
+      if (!Array.isArray(removeFields) || new Set(removeFields).size !== removeFields.length ||
+          removeFields.some(field => typeof field !== "string" || !field.trim() ||
+            ["id", "title", "type"].includes(field) || Object.hasOwn(data, field))) {
+        throw new ApiError(400, "Expected distinct optional fields to remove");
+      }
+      if ((!Object.keys(data).length && !removeFields.length) || Object.hasOwn(data, "id")) {
+        throw new ApiError(400, "Expected one or more fields other than the item ID");
+      }
     }
     if (!patch && data.id !== undefined && data.id !== id) throw new ApiError(400, "Item ID mismatch");
-    const command = capture ? ["capture", data] : patch ? ["patch", id, baseRevision, data]
+    const removed = new Set(patch ? [...removeFields].sort() : []);
+    const command = capture ? ["capture", data] : patch ? ["patch", id, baseRevision, data, ...(removed.size ? [[...removed]] : [])]
       : [id, baseRevision, JSON.stringify({...data, id})];
     return libraryChange(db, library, requestId, command, actor, async (trx, recordChanged) => {
       if (capture) {
@@ -146,20 +154,22 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
       const previous = existing ? JSON.parse(existing.payload) : {};
       const state = fieldState(existing);
       if (patch && baseRevision < head) {
-        const conflicts = Object.keys(data).filter(key => {
+        const conflicts = [...Object.keys(data), ...removed].filter(key => {
           const changed = Object.hasOwn(state.fields, key) ? state.fields[key] : state.floor;
           return changed > baseRevision && !isDeepStrictEqual(
-            Object.hasOwn(previous, key) ? previous[key] : undefined, data[key]);
+            Object.hasOwn(previous, key) ? previous[key] : undefined, removed.has(key) ? undefined : data[key]);
         });
         if (conflicts.length) {
           throw new ApiError(409, "Some fields changed since editing began", {
             revision: head, fields: conflicts.map(field => ({
-              field, remote: Object.hasOwn(previous, field) ? previous[field] : null, proposed: data[field]
+              field, remote: Object.hasOwn(previous, field) ? previous[field] : null,
+              ...(removed.has(field) ? {proposed: null, remove: true} : {proposed: data[field]})
             }))
           });
         }
       }
       const next = patch ? {...previous, ...data, id} : {...data, id};
+      for (const field of removed) delete next[field];
       if (typeof next.type !== "string" || !next.type.trim() ||
           typeof next.title !== "string" || !next.title.trim()) {
         throw new ApiError(400, "Expected bibliographic data with type and title");
@@ -300,7 +310,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
       });
     },
     put: (id, requestId, baseRevision, data, actor) => write(id, requestId, baseRevision, data, actor),
-    patch: (id, requestId, baseRevision, fields, actor) => write(id, requestId, baseRevision, fields, actor, "patch"),
+    patch: (id, requestId, baseRevision, fields, actor, removeFields) => write(id, requestId, baseRevision, fields, actor, "patch", removeFields),
     capture: (requestId, data, actor) => write(randomUUID(), requestId, 0, captureMetadata(data), actor, "capture")
   };
 }

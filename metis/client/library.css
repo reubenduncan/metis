@@ -61,6 +61,20 @@ ul {padding:0;list-style:none}
 #editConflict {padding:1rem;border:1px solid #b4a47d;background:#fff9e9;border-radius:.4rem}
 #editConflict ul {padding-left:1.25rem}
 #editConflict button {margin:.2rem}
+.reference-fields {width:100%;min-width:0;border-bottom:1px solid #d2dcd3;padding:0 0 .65rem}
+.reference-fields summary {cursor:pointer;font-weight:600}
+.reference-fields > .metadata-grid,.creator-groups {margin-top:.65rem}
+.metadata-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr));gap:.65rem}
+.metadata-grid label:has([data-field="URL"]) {grid-column:1 / -1}
+#edit :is(input,textarea,select) {font-weight:400}
+.creator-groups {display:grid;gap:.8rem}
+.creator-groups fieldset {min-width:0;border:1px solid #ced8cf;border-radius:.35rem}
+.creator-groups > fieldset {margin:0}
+.creator-entry {margin:0 0 .65rem;padding:.65rem}
+.creator-entry select {display:block;max-width:100%;padding:.35rem;font:inherit;color:inherit}
+.creator-entry [data-person],.creator-entry [data-literal],.creator-entry details {margin-top:.55rem}
+.creator-actions {display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.65rem}
+.creator-actions button,.creator-groups [data-add] {background:#edf3e9;color:#173d33;padding:.4rem .65rem}
 
 #discoveryResults {padding:0;list-style:none;max-height:55vh;overflow:auto}
 #discoveryResults li {padding:.65rem 0;border-bottom:1px solid #d2dcd3}

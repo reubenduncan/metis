@@ -125,10 +125,75 @@
         <article id="inspector" aria-label="Reference details" hidden>
           <h2 id="detail"></h2>
           <form id="edit">
-            <label>Title <input id="title" required></label>
-            <label>CSL item type <input id="type" required list="types"></label>
-            <datalist id="types"><option>article-journal</option><option>book</option><option>chapter</option><option>report</option><option>thesis</option></datalist>
-            <label>Tags, one per line <textarea id="tags" rows="3"></textarea></label>
+            <label>Title <input id="title" data-field="title" required></label>
+            <label>CSL item type <input id="type" data-field="type" required list="types"></label>
+            <datalist id="types"><option>article-journal</option><option>article</option><option>book</option><option>chapter</option><option>dataset</option><option>document</option><option>paper-conference</option><option>report</option><option>software</option><option>thesis</option><option>webpage</option></datalist>
+            <details class="reference-fields">
+              <summary>Creators</summary>
+              <div class="creator-groups">
+                <fieldset data-creators="author"><legend>Authors</legend><div data-names></div><button type="button" data-add>Add author</button></fieldset>
+                <fieldset data-creators="editor"><legend>Editors</legend><div data-names></div><button type="button" data-add>Add editor</button></fieldset>
+                <fieldset data-creators="translator"><legend>Translators</legend><div data-names></div><button type="button" data-add>Add translator</button></fieldset>
+              </div>
+              <template id="creatorRow">
+                <fieldset class="creator-entry">
+                  <legend></legend>
+                  <label>Name type <select data-name-type><option value="person">Person</option><option value="literal">Single name or organization</option></select></label>
+                  <label data-literal hidden>Name <input data-name="literal"></label>
+                  <div data-person>
+                    <div class="metadata-grid">
+                      <label>Given name <input data-name="given"></label>
+                      <label>Family name <input data-name="family"></label>
+                    </div>
+                    <details>
+                      <summary>Suffix and particles</summary>
+                      <div class="metadata-grid">
+                        <label>Suffix <input data-name="suffix"></label>
+                        <label>Dropping particle <input data-name="dropping-particle"></label>
+                        <label>Non-dropping particle <input data-name="non-dropping-particle"></label>
+                      </div>
+                    </details>
+                  </div>
+                  <div class="creator-actions">
+                    <button type="button" data-up>Move up</button>
+                    <button type="button" data-down>Move down</button>
+                    <button type="button" data-remove>Remove</button>
+                  </div>
+                </fieldset>
+              </template>
+            </details>
+            <details class="reference-fields">
+              <summary>Bibliographic details</summary>
+              <div class="metadata-grid">
+                <label>Publication title <input data-field="container-title"></label>
+                <label>Series title <input data-field="collection-title"></label>
+                <label>Publisher <input data-field="publisher"></label>
+                <label>Publisher place <input data-field="publisher-place"></label>
+                <label>Publication date <input data-field="issued" data-date placeholder="YYYY-MM-DD"></label>
+                <label>Original publication date <input data-field="original-date" data-date placeholder="YYYY-MM-DD"></label>
+                <label>Accessed date <input data-field="accessed" data-date placeholder="YYYY-MM-DD"></label>
+                <label>Edition <input data-field="edition"></label>
+                <label>Volume <input data-field="volume"></label>
+                <label>Issue <input data-field="issue"></label>
+                <label>Pages <input data-field="page"></label>
+                <label>Chapter number <input data-field="chapter-number"></label>
+                <label>Event title <input data-field="event-title"></label>
+                <label>Language <input data-field="language"></label>
+                <label>Number <input data-field="number"></label>
+                <label>Version <input data-field="version"></label>
+                <label>Genre <input data-field="genre"></label>
+              </div>
+            </details>
+            <details class="reference-fields">
+              <summary>Identifiers and link</summary>
+              <div class="metadata-grid">
+                <label>DOI <input data-field="DOI" spellcheck="false"></label>
+                <label>ISBN <input data-field="ISBN" spellcheck="false"></label>
+                <label>ISSN <input data-field="ISSN" spellcheck="false"></label>
+                <label>URL <input data-field="URL" spellcheck="false"></label>
+              </div>
+            </details>
+            <label>Tags, one per line <textarea id="tags" data-field="tags" rows="3"></textarea></label>
             <button id="saveReference">Save reference</button>
             <p id="editStatus" role="status" hidden></p>
             <div id="editConflict" hidden>

@@ -1,6 +1,7 @@
 import CSL from "citeproc";
 import {readFileSync, readdirSync} from "node:fs";
 import {portableManifest} from "./manifest.mjs";
+import {dateFields, dateText} from "./dates.mjs";
 
 // These are the gitlinks in the pinned Zotero release. Include both directories
 // in desktop and server distributions so an exported snapshot also works offline.
@@ -29,6 +30,15 @@ export function render(manifest) {
   const available = catalog();
   if (!available.styles.includes(data.style) || !available.locales.includes(data.locale)) {
     throw new TypeError("Unknown style or locale");
+  }
+  for (const item of data.items) {
+    for (const field of dateFields) {
+      const parts = item[field]?.["date-parts"];
+      // Citeproc requires equal precision at both ends of a structured range.
+      if (parts?.length === 2 && parts[0].length !== parts[1].length) {
+        item[field] = {literal: dateText(item[field], "–")};
+      }
+    }
   }
   const items = new Map(data.items.map(item => [item.id, item]));
   const engine = new CSL.Engine({

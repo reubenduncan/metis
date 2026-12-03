@@ -32,4 +32,28 @@ test("stale patches merge independent fields and describe concurrent edits to th
   assert.equal((await send("PATCH", {baseRevision: 3, fields: {title: "Draft", publisher: "Press"}})).status, 200);
   assert.equal((await send("PATCH", {baseRevision: 1, fields: {title: "Draft"}})).status, 200);
   assert.equal((await send("PATCH", {baseRevision: 4, fields: {id}})).status, 400);
+
+  const beforeRemoval = await (await send("GET")).json();
+  const stale = {baseRevision: 1, fields: {}, removeFields: ["edition"]};
+  const conflictedRemoval = await send("PATCH", stale);
+  assert.equal(conflictedRemoval.status, 409);
+  assert.deepEqual((await conflictedRemoval.json()).details, {
+    revision: beforeRemoval.revision,
+    fields: [{field: "edition", remote: "Second", proposed: null, remove: true}]
+  });
+  for (const removeFields of ["edition", [], ["title"], ["type"], ["id"], ["edition", "edition"]]) {
+    assert.equal((await send("PATCH", {baseRevision: beforeRemoval.revision, fields: {}, removeFields})).status, 400);
+  }
+  assert.equal((await send("PATCH", {baseRevision: beforeRemoval.revision, fields: {edition: null}, removeFields: ["edition"]})).status, 400);
+  const removal = {baseRevision: beforeRemoval.revision, fields: {}, removeFields: ["publisher", "edition"]};
+  const removalKey = randomUUID();
+  const removed = await send("PATCH", removal, removalKey);
+  assert.equal(removed.status, 200);
+  const retried = await send("PATCH", {...removal, removeFields: ["edition", "publisher"]}, removalKey);
+  assert.deepEqual(await retried.json(), await removed.json());
+  assert.equal((await send("PATCH", {...removal, removeFields: ["edition"]}, removalKey)).status, 409);
+  assert.deepEqual((await (await send("GET")).json()).data, {id, type: "book", title: "Draft"});
+  const resurrected = await send("PATCH", {baseRevision: beforeRemoval.revision, fields: {edition: "Second"}});
+  assert.equal(resurrected.status, 409);
+  assert.deepEqual((await resurrected.json()).details.fields, [{field: "edition", remote: null, proposed: "Second"}]);
 });

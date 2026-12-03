@@ -488,12 +488,22 @@ paths:
             schema:
               type: object
               required: [baseRevision, fields]
+              anyOf:
+                - properties:
+                    fields: {minProperties: 1}
+                - required: [removeFields]
+                  properties:
+                    removeFields: {minItems: 1}
               properties:
                 baseRevision: {type: integer, minimum: 1}
                 fields:
                   type: object
-                  minProperties: 1
                   description: Field values to replace. The item ID is immutable.
+                removeFields:
+                  type: array
+                  uniqueItems: true
+                  description: Optional fields to delete. Do not include id, title, type or fields also being set.
+                  items: {type: string, minLength: 1}
       responses:
         '200':
           description: Durable revision receipt.
@@ -520,6 +530,7 @@ paths:
                             field: {type: string}
                             remote: {}
                             proposed: {}
+                            remove: {type: boolean, description: The proposed change removes the field.}
         default: {$ref: '#/components/responses/Error'}
   /changes:
     get:

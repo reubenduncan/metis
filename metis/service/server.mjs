@@ -202,7 +202,7 @@ export function apiServer(resolveLibrary, {
         output = await library.put(id, req.headers["idempotency-key"], body.baseRevision, body.data, actor);
       } else if (resource === "items" && id && !rest.length && method === "PATCH") {
         const body = await readBody(req);
-        output = await library.patch(id, req.headers["idempotency-key"], body.baseRevision, body.fields, actor);
+        output = await library.patch(id, req.headers["idempotency-key"], body.baseRevision, body.fields, actor, body.removeFields);
       } else if (resource === "audit" && !id && method === "GET") {
         if (actor.role !== "owner") throw new ApiError(403, "Edit history requires the installation owner");
         output = {changes: await library.changes(url.searchParams.get("after") ?? "0", true)};
