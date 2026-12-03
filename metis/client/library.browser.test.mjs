@@ -169,6 +169,21 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByText("Zotero attachment LINK0001 · requires relink", {exact: true}).waitFor();
     assert.equal(await page.evaluate(() => window.unsafeImport), undefined);
     assert.equal(await page.locator("#importedEvidence script").count(), 0);
+    const importedNoteId = randomUUID(), importedText = "A standalone field observation.";
+    await db.put(importedNoteId, randomUUID(), 0, {title: "Standalone field note", type: "document",
+      zotero: {type: "note", key: "SOLO0001",
+        notes: [{id: importedNoteId, key: "SOLO0001", title: "Original observation", text: importedText}]}
+    });
+    await page.getByLabel("Search titles").fill("Standalone field note");
+    await page.getByRole("button", {name: "Standalone field note", exact: true}).click();
+    const shared = page.getByLabel("Shared note", {exact: true});
+    await page.waitForFunction(text => {
+      const note = document.querySelector("#note");
+      return !note.disabled && note.value === text;
+    }, importedText);
+    await shared.fill("An edited field observation.");
+    await page.getByText("Original observation", {exact: true}).click();
+    await page.getByText(importedText, {exact: true}).waitFor();
     await page.setViewportSize({width: 390, height: 844});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByRole("button", {name: "Disconnect"}).click();

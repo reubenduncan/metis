@@ -1,4 +1,4 @@
-"""Import bibliographic records from a consistent Zotero SQLite profile copy."""
+"""Import references, standalone notes and files from a consistent Zotero profile copy."""
 from collections import defaultdict, deque
 from html.parser import HTMLParser
 import argparse
@@ -131,25 +131,58 @@ def attachment_annotations(db, library, attachment_id, stable_id):
                "position": position, "external": bool(external)}
 
 
-def reference_parent(db, library, item_id, kind):
+def covered_by_parent(db, library, item_id, kind):
     if kind == "attachment":
-        parent = "SELECT parentItemID FROM itemAttachments WHERE itemID=?"
+        parent = db.execute("SELECT parentItemID FROM itemAttachments WHERE itemID=?", (item_id,)).fetchone()
     elif kind == "note":
-        parent = "SELECT parentItemID FROM itemNotes WHERE itemID=?"
+        parent = db.execute("SELECT parentItemID FROM itemNotes WHERE itemID=?", (item_id,)).fetchone()
     elif kind == "annotation":
-        parent = """SELECT a.parentItemID FROM itemAnnotations n
-                    JOIN itemAttachments a ON a.itemID=n.parentItemID WHERE n.itemID=?
-                    AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID=a.itemID)"""
+        parent = db.execute("""
+            SELECT a.parentItemID FROM itemAnnotations n JOIN itemAttachments a ON a.itemID=n.parentItemID
+            JOIN items i ON i.itemID=a.itemID JOIN itemTypesCombined t USING (itemTypeID)
+            WHERE n.itemID=? AND i.libraryID=? AND t.typeName='attachment'
+              AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID=a.itemID)
+        """, (item_id, library)).fetchone()
+        if parent == (None,):
+            return True
     else:
         return False
-    row = db.execute(f"""
-        SELECT t.typeName FROM items i JOIN itemTypesCombined t USING (itemTypeID)
-        JOIN itemData d USING (itemID) JOIN fieldsCombined f USING (fieldID)
-        JOIN itemDataValues v USING (valueID) WHERE i.itemID=({parent}) AND i.libraryID=?
-          AND f.fieldName='title' AND v.value IS NOT NULL AND v.value<>''
+    if not parent or parent[0] is None:
+        return False
+    row = db.execute("""
+        SELECT t.typeName, n.itemID IS NOT NULL, EXISTS (
+            SELECT 1 FROM itemData d JOIN fieldsCombined f USING (fieldID)
+            JOIN itemDataValues v USING (valueID) WHERE d.itemID=i.itemID
+              AND f.fieldName='title' AND v.value IS NOT NULL AND v.value<>'')
+        FROM items i JOIN itemTypesCombined t USING (itemTypeID)
+        LEFT JOIN itemNotes n ON n.itemID=i.itemID AND n.parentItemID IS NULL
+        WHERE i.itemID=? AND i.libraryID=?
           AND NOT EXISTS (SELECT 1 FROM deletedItems x WHERE x.itemID=i.itemID)
-    """, (item_id, library)).fetchone()
-    return row is not None and row[0] in TYPES
+    """, (parent[0], library)).fetchone()
+    return bool(row and (row[0] in TYPES and row[2] or row[0] == "note" and row[1]))
+
+
+def attachment_entry(db, library, source, stable_id):
+    item_id, key, mode, path, media = source
+    entry = {"key": key, "mode": mode, "path": path, "contentType": media}
+    annotations = list(attachment_annotations(db, library, item_id, stable_id))
+    if annotations:
+        entry["annotations"] = annotations
+    note = db.execute("SELECT title,note FROM itemNotes WHERE itemID=?", (item_id,)).fetchone()
+    if note and (note[0] or note[1]):
+        entry["note"] = archive_note(key, *note, stable_id)
+    return entry
+
+
+def attachment_title(path):
+    if not path:
+        return ""
+    for prefix in ("storage:", "attachments:"):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+            break
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return name.strip() if valid_parts((name,)) else ""
 
 
 def records(db, library_id, origin):
@@ -162,16 +195,31 @@ def records(db, library_id, origin):
         return str(uuid.uuid5(origin, f"{library_id}/{key}"))
 
     for item_id, key, kind in items:
-        if reference_parent(db, library_id, item_id, kind):
+        if covered_by_parent(db, library_id, item_id, kind):
             continue
-        if kind not in TYPES:
+        own_note = db.execute("""
+            SELECT title,note FROM itemNotes WHERE itemID=? AND parentItemID IS NULL
+        """, (item_id,)).fetchone() if kind == "note" else None
+        own_file = db.execute("""
+            SELECT linkMode,path,contentType FROM itemAttachments WHERE itemID=? AND parentItemID IS NULL
+        """, (item_id,)).fetchone() if kind == "attachment" else None
+        if kind not in TYPES and own_note is None and own_file is None:
             yield key, None, "unsupported item type " + kind, []
             continue
         fields = dict(db.execute("""
             SELECT f.fieldName, v.value FROM itemData d JOIN fieldsCombined f USING (fieldID)
             JOIN itemDataValues v USING (valueID) WHERE d.itemID = ? ORDER BY f.fieldName
         """, (item_id,)))
-        if not fields.get("title"):
+        title = str(fields.get("title") or "")
+        notes = child_notes(db, library_id, item_id, stable_id)
+        if own_note is not None:
+            original = archive_note(key, *own_note, stable_id)
+            notes.insert(0, original)
+            first_line = next((line.strip() for line in original["text"].splitlines() if line.strip()), "")
+            title = title.strip() or original["title"].strip() or first_line or f"Zotero note {key}"
+        elif own_file is not None:
+            title = title.strip() or attachment_title(own_file[1]) or f"Zotero attachment {key}"
+        if not title:
             yield key, None, "missing title", []
             continue
         creators = [list(row) for row in db.execute("""
@@ -179,10 +227,9 @@ def records(db, library_id, origin):
             FROM itemCreators x JOIN creators c USING (creatorID) JOIN creatorTypes t USING (creatorTypeID)
             WHERE x.itemID = ? ORDER BY x.orderIndex
         """, (item_id,))]
-        data = {"id": stable_id(key), "type": TYPES[kind], "zotero": {
+        data = {"id": stable_id(key), "type": TYPES.get(kind, "document"), "zotero": {
             "origin": str(origin), "library": library_id, "key": key, "type": kind,
             "fields": fields, "creators": creators}}
-        notes = child_notes(db, library_id, item_id, stable_id)
         if notes:
             data["zotero"]["notes"] = notes
         raw_tags = item_tags(db, item_id)
@@ -192,6 +239,7 @@ def records(db, library_id, origin):
         for field, target in FIELDS.items():
             if fields.get(field):
                 data[target] = str(fields[field])
+        data["title"] = title
         if fields.get("date"):
             data["issued"] = {"literal": str(fields["date"])}
         for role, first, last, single in creators:
@@ -207,16 +255,9 @@ def records(db, library_id, origin):
               AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID = i.itemID)
             ORDER BY i.key
         """, (item_id, library_id)))
-        data["attachments"] = []
-        for attachment_id, attachment_key, mode, path, media in attachments:
-            entry = {"key": attachment_key, "mode": mode, "path": path, "contentType": media}
-            annotations = list(attachment_annotations(db, library_id, attachment_id, stable_id))
-            if annotations:
-                entry["annotations"] = annotations
-            note = db.execute("SELECT title,note FROM itemNotes WHERE itemID=?", (attachment_id,)).fetchone()
-            if note and (note[0] or note[1]):
-                entry["note"] = archive_note(attachment_key, *note, stable_id)
-            data["attachments"].append(entry)
+        if own_file is not None:
+            attachments.insert(0, (item_id, key, *own_file))
+        data["attachments"] = [attachment_entry(db, library_id, row, stable_id) for row in attachments]
         membership = [row[0] for row in db.execute("""
             SELECT c.collectionID FROM collectionItems ci JOIN collections c USING (collectionID)
             WHERE ci.itemID=? AND c.libraryID=? AND NOT EXISTS (
@@ -231,7 +272,7 @@ def transfer_attachments(data, args, opener, token):
     for entry in data["attachments"]:
         path = entry.pop("path") or ""
         key = entry["key"]
-        if entry["mode"] in (0, 1) and path.startswith("storage:"):
+        if entry["mode"] in (0, 1, 4) and path.startswith("storage:"):
             parts = (key, path[len("storage:"):])
             if not re.fullmatch(r"[A-Za-z0-9]{8}", key) or not valid_parts(parts):
                 entry["status"] = "invalid storage location"

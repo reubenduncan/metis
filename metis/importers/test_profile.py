@@ -1,4 +1,5 @@
 """Create a disposable Zotero profile fixture using the pinned upstream DDL."""
+from base64 import b64decode
 from pathlib import Path
 import re
 import sqlite3
@@ -45,8 +46,42 @@ def create_fixture(path):
                    ('{"pageIndex":0,"rects":[[1,2,10,15]]}',))
 
 
+def add_standalone(path):
+    with sqlite3.connect(path) as db:
+        db.execute("""INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES
+                   (30,3,1,'SOLO0001'),(31,2,1,'SOLOPDF1'),(32,4,1,'SOLOMARK'),
+                   (33,2,1,'SOLOIMG1'),(34,3,1,'GONE0001'),(35,2,1,'GONEPDF1'),
+                   (36,3,1,'KEEPNOTE')""")
+        db.execute("""INSERT INTO itemAttachments(itemID,parentItemID,linkMode,path,contentType) VALUES
+                   (31,NULL,0,'storage:Standalone.pdf','application/pdf'),
+                   (33,30,4,'storage:image.png','image/png'),
+                   (35,NULL,0,'storage:Deleted.pdf','application/pdf')""")
+        db.execute("INSERT INTO deletedItems(itemID) VALUES(34),(35)")
+        db.execute("INSERT INTO collectionItems VALUES(2,30,0),(2,31,1)")
+        db.execute("INSERT INTO itemTags VALUES(30,1,0),(31,2,1)")
+        db.executemany("INSERT INTO itemNotes VALUES(?,NULL,?,?)", [
+            (30, '<h1>Étude &amp; notes</h1><script>hidden()</script><p>À vérifier.</p>'
+                 '<img data-attachment-key="SOLOIMG1">', None),
+            (31, "<p>Legacy attachment note</p>", "Margin notes"),
+            (34, "<p>Deleted source</p>", "Deleted note"),
+            (36, "<p>Original before local editing</p>", "Existing shared note"),
+        ])
+        db.execute("""INSERT INTO itemAnnotations(itemID,parentItemID,type,text,comment,pageLabel,sortIndex,position,isExternal)
+                   VALUES(32,31,1,'Standalone source text','Page evidence','3','00000|000001|00000',?,1)""",
+                   ('{"pageIndex":0,"rects":[[2,3,12,16]]}',))
+    storage = path.parent / "storage"
+    pdf = (storage / "FILE0001" / "example.pdf").read_bytes()
+    (storage / "SOLOPDF1").mkdir()
+    (storage / "SOLOPDF1" / "Standalone.pdf").write_bytes(pdf + b"\n% Standalone source\n")
+    (storage / "SOLOIMG1").mkdir()
+    image = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQp8AAAAASUVORK5CYII=")
+    (storage / "SOLOIMG1" / "image.png").write_bytes(image)
+
+
 if __name__ == "__main__":
     create_fixture(sys.argv[1])
+    if sys.argv[2:] == ["--standalone"]:
+        add_standalone(Path(sys.argv[1]))
     if sys.argv[2:] == ["--linked"]:
         path = Path(sys.argv[1])
         attachments = {

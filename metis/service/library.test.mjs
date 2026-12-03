@@ -252,6 +252,113 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   }
 });
 
+test("standalone Zotero notes and files survive collaborative edits, reimport and restore", {timeout: 30000}, async t => {
+  const connection = process.env.DATABASE_URL;
+  const scope = randomUUID(), token = randomUUID(), originId = randomUUID();
+  const dir = await mkdtemp(join(tmpdir(), "metis-standalone-import-"));
+  const managed = join(dir, "managed");
+  const db = await openLibrary(connection, scope);
+  const server = api(db, scope, token, managed, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await db.close(); await rm(dir, {recursive: true, force: true}); });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const sqlite = join(dir, "zotero.sqlite");
+  const exec = promisify(execFile);
+  const importer = name => fileURLToPath(new URL("../importers/" + name, import.meta.url));
+  await exec("python3", [importer("test_profile.py"), sqlite, "--standalone"]);
+  const keys = ["SOLO0001", "SOLOPDF1", "KEEPNOTE", "SOLOIMG1", "SOLOMARK"];
+  const deriveIds = "import sys,uuid;print(*[uuid.uuid5(uuid.UUID(sys.argv[1]), '1/'+key) for key in sys.argv[2:]])";
+  const [noteId, fileId, keptId, imageId, annotationId] =
+    (await exec("python3", ["-c", deriveIds, originId, ...keys])).stdout.trim().split(" ");
+  const args = [importer("zotero.py"), sqlite, "--origin", originId, "--library", "1",
+    "--destination", scope, "--api", origin];
+  const run = async extra => (await exec("python3", [...args, ...extra], {env: {...process.env, METIS_TOKEN: token}}))
+    .stdout.trim().split("\n").map(line => JSON.parse(line));
+  const request = (path, body) => fetch(origin + "/v1/libraries/" + scope + "/" + path, {
+    method: body === undefined ? "GET" : "PUT",
+    headers: {authorization: "Bearer " + token, "content-type": "application/json"}, body: JSON.stringify(body)
+  });
+  const readNote = async id => (await (await request("notes/" + id)).json());
+  const putNote = async (id, update) => {
+    const response = await request("notes/" + id, {update: Buffer.from(update).toString("base64")});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const doc = new Y.Doc(), keptDoc = new Y.Doc();
+  t.after(() => { doc.destroy(); keptDoc.destroy(); });
+  const preview = await run(["--dry-run"]);
+  assert.deepEqual(preview, [{key: "MISS0001", skipped: "missing managed file"},
+    {accepted: 0, ready: 4, skipped: 1, failed: 0, collections: 2, memberships: 3, tags: 4, notes: 4, annotations: 2}]);
+  assert.deepEqual((await db.list(null, "")).items, []);
+  assert.deepEqual(await readNote(noteId), {revision: 0, snapshot: "AAA="});
+  keptDoc.getText("body").insert(0, "Preexisting shared text");
+  assert.deepEqual(await putNote(keptId, Y.encodeStateAsUpdate(keptDoc)), {revision: 1});
+  const keptBefore = await readNote(keptId);
+
+  assert.equal((await run([])).at(-1).accepted, 4);
+  assert.equal((await db.list(null, "")).items.length, 4);
+  const archived = await db.get(noteId), file = await db.get(fileId);
+  assert.equal(archived.data.title, "Étude & notes");
+  assert.equal(file.data.title, "Standalone.pdf");
+  assert.deepEqual([archived.data.type, file.data.type], ["document", "document"]);
+  assert.deepEqual([archived.data.zotero.type, file.data.zotero.type], ["note", "attachment"]);
+  assert.deepEqual([archived.data.tags, file.data.tags], [["Géologie"], ["Field work"]]);
+  const {collections} = await (await request("collections")).json();
+  const {id: collection} = collections.find(entry => entry.name === "Field sources");
+  const filtered = await (await request("items?" + new URLSearchParams({collection, tag: "Field work", q: "Standalone"}))).json();
+  assert.deepEqual(filtered.items.map(item => item.id), [fileId]);
+  const [original] = archived.data.zotero.notes;
+  assert.equal(original.id, noteId);
+  assert.equal(original.text, "Étude & notes\nÀ vérifier.");
+  assert.match(original.html, /<script>hidden\(\)<\/script>.*data-attachment-key="SOLOIMG1"/);
+  const [pdf] = file.data.attachments, [image] = archived.data.attachments;
+  assert.equal(pdf.note.text, "Legacy attachment note");
+  assert.equal(pdf.annotations[0].id, annotationId);
+  assert.equal(pdf.annotations[0].pageLabel, "3");
+  assert.equal(pdf.annotations[0].external, true);
+  assert.deepEqual(JSON.parse(pdf.annotations[0].position), {pageIndex: 0, rects: [[2, 3, 12, 16]]});
+  assert.equal(image.mode, 4);
+  await assert.rejects(db.get(imageId), {status: 404});
+  const files = await Promise.all([pdf, image].map(async attachment => {
+    const bytes = await readFile(join(dir, "storage", attachment.key, attachment.name));
+    assert.equal(attachment.sha256, createHash("sha256").update(bytes).digest("hex"));
+    assert.deepEqual(Buffer.from(await (await request("blobs/" + attachment.sha256)).arrayBuffer()), bytes);
+    return {sha256: attachment.sha256, bytes};
+  }));
+  assert.deepEqual(await readNote(keptId), keptBefore);
+  const importedNote = await readNote(noteId);
+  assert.equal(importedNote.revision, 1);
+  Y.applyUpdate(doc, Buffer.from(importedNote.snapshot, "base64"));
+  const body = doc.getText("body");
+  assert.equal(body.toString(), original.text);
+  const beforeEdit = Y.encodeStateVector(doc);
+  body.insert(body.length, "\nReviewed in Metis.");
+  assert.deepEqual(await putNote(noteId, Y.encodeStateAsUpdate(doc, beforeEdit)), {revision: 2});
+  const edited = await readNote(noteId);
+  await rename(join(dir, "storage"), join(dir, "offline storage"));
+  assert.equal((await run([])).at(-1).accepted, 4);
+  assert.deepEqual(await db.get(noteId), archived);
+  assert.deepEqual(await db.get(fileId), file);
+  assert.deepEqual(await readNote(noteId), edited);
+
+  if (process.env.RESTORE_DATABASE_URL) {
+    const archive = join(dir, "portable"), destination = join(dir, "restored");
+    await backup(connection, scope, managed, archive);
+    await restore(process.env.RESTORE_DATABASE_URL, scope, destination, archive);
+    const copy = await openLibrary(process.env.RESTORE_DATABASE_URL, scope);
+    try {
+      assert.deepEqual(await copy.get(noteId), archived);
+      assert.deepEqual(await copy.get(fileId), file);
+      assert.deepEqual(await copy.note(noteId), edited);
+      assert.deepEqual(await copy.note(keptId), keptBefore);
+      for (const {sha256, bytes} of files) {
+        assert.deepEqual(await readFile(join(destination, scope, sha256)), bytes);
+      }
+    } finally { await copy.close(); }
+  }
+});
+
 test("HTTP note merges are durable and idempotent with scoped credentials", async t => {
   const scope = randomUUID(), note = randomUUID(), owner = randomUUID();
   const library = await openLibrary(process.env.DATABASE_URL, scope);

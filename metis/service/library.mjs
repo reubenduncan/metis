@@ -17,6 +17,8 @@ import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
+const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+
 export async function openLibrary(connection, libraryId) {
   uuid(libraryId);
   const db = database(connection);
@@ -47,6 +49,25 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     // Older rows have no field history. Their revision is our merge floor.
     return existing?.field_revisions ? JSON.parse(existing.field_revisions) : {floor: existing?.revision ?? 0, fields: {}};
   }
+  async function seedImportedNote(trx, id, item, recordChanged) {
+    const source = item.zotero;
+    if (item.type !== "document" || source?.type !== "note" || !Array.isArray(source.notes)) return;
+    const original = source.notes.find(note => note?.id === id && note.key === source.key);
+    if (typeof original?.text !== "string" || !original.text ||
+        await trx("metis_notes").where({library, id}).first("id")) return;
+
+    const doc = new Y.Doc();
+    try {
+      doc.getText("body").insert(0, original.text);
+      const update = Y.encodeStateAsUpdate(doc);
+      if (update.length > MAX_NOTE_SNAPSHOT_BYTES) throw new ApiError(413, "Note exceeds snapshot limit");
+      const snapshot = Buffer.from(update).toString("base64");
+      await trx("metis_notes").insert({library, id, revision: 1, snapshot});
+      recordChanged("notes", id);
+    } finally {
+      doc.destroy();
+    }
+  }
   async function saveItem(trx, id, existing, previous, next, state, recordChanged) {
     const tagsChanged = !isDeepStrictEqual(previous.tags, next.tags);
     const tags = tagsChanged && next.tags !== undefined ? tagRows(library, id, next.tags, {strict: true}) : [];
@@ -59,7 +80,10 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     }
     const record = {revision, title: next.title, payload: JSON.stringify(next), field_revisions: JSON.stringify(state)};
     if (existing) await trx("metis_items").where({library, id}).update(record);
-    else await trx("metis_items").insert({library, id, ...record});
+    else {
+      await trx("metis_items").insert({library, id, ...record});
+      await seedImportedNote(trx, id, next, recordChanged);
+    }
     if (!existing || previous.DOI !== next.DOI || previous.URL !== next.URL) {
       if (existing) await trx("metis_item_identifiers").where({library, item: id}).delete();
       await indexItem(trx, library, id, next);
@@ -234,7 +258,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
         await assertEditor(trx, library, actor);
         const row = await trx("metis_notes").where({library, id}).first();
         const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
-        if (merged.length > 4 * 1024 * 1024) throw new ApiError(413, "Note exceeds snapshot limit");
+        if (merged.length > MAX_NOTE_SNAPSHOT_BYTES) throw new ApiError(413, "Note exceeds snapshot limit");
         const snapshot = Buffer.from(merged).toString("base64");
         if (row && snapshot === row.snapshot) return row.revision;
         const revision = (row?.revision ?? 0) + 1;
