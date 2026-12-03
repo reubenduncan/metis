@@ -15,6 +15,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
+from attachment_paths import linked_location, linked_roots, open_attachment, valid_parts
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -229,23 +231,37 @@ def transfer_attachments(data, args, opener, token):
     for entry in data["attachments"]:
         path = entry.pop("path") or ""
         key = entry["key"]
-        if entry["mode"] not in (0, 1) or not path.startswith("storage:"):
+        if entry["mode"] in (0, 1) and path.startswith("storage:"):
+            parts = (key, path[len("storage:"):])
+            if not re.fullmatch(r"[A-Za-z0-9]{8}", key) or not valid_parts(parts):
+                entry["status"] = "invalid storage location"
+                yield key, entry["status"]
+                continue
+            location = storage, parts
+            missing = "missing managed file"
+        elif entry["mode"] == 2:
+            try:
+                location = linked_location(path, args.linked_directories)
+            except ValueError:
+                entry["status"] = "invalid linked location"
+                yield key, entry["status"]
+                continue
+            missing = "missing linked file"
+        else:
+            location = None
+        if location is None:
             entry["status"] = "requires relink"
             yield key, entry["status"]
             continue
-        name = path[len("storage:"):]
-        if not re.fullmatch(r"[A-Za-z0-9]{8}", key) or not name or name in (".", "..") or "/" in name or chr(92) in name:
-            entry["status"] = "invalid storage location"
+        root, parts = location
+        try:
+            source = open_attachment(root, parts)
+        except (OSError, RuntimeError):
+            entry["status"] = missing
             yield key, entry["status"]
             continue
-        directory = storage / key
-        file = directory / name
-        if storage.is_symlink() or directory.is_symlink() or file.is_symlink() or not file.is_file():
-            entry["status"] = "missing managed file"
-            yield key, entry["status"]
-            continue
-        entry["name"] = name
-        with file.open("rb") as source:
+        entry["name"] = parts[-1]
+        with source:
             digest = hashlib.sha256()
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
@@ -281,32 +297,64 @@ def send_item(args, opener, token, data):
     except HTTPError as conflict:
         if conflict.code != 409:
             raise
+    for attempt in range(3):
         current = api_json(args, opener, token, path)
-        previous = current["data"]
-        old_source = previous.get("zotero")
-        new_source = data["zotero"]
-        old_files, new_files = previous.get("attachments"), data["attachments"]
-        if not extends_archive(old_source, new_source, {"tags", "notes"}):
-            raise OSError("Existing Zotero metadata differs from this profile") from conflict
-        if (not isinstance(old_files, list) or len(old_files) != len(new_files)
-                or not all(extends_archive(before, after, {"annotations", "note"})
-                           for before, after in zip(old_files, new_files))):
-            raise OSError("Existing Zotero attachments differ from this profile") from conflict
-        fields = {}
-        if old_source != new_source:
-            fields["zotero"] = new_source
-        if old_files != new_files:
-            fields["attachments"] = new_files
-        if "tags" in new_source and "tags" not in old_source:
-            # Keep any tags assigned locally before the profile was reimported.
-            local_tags = previous.get("tags")
-            local_tags = local_tags if isinstance(local_tags, list) else []
-            fields["tags"] = portable_tags([{"label": name} for name in local_tags if isinstance(name, str)]
-                                           + new_source["tags"])
+        fields = repair_fields(current["data"], data)
         if not fields:
             return current
         body = {"baseRevision": current["revision"], "fields": fields}
-        return api_json(args, opener, token, path, "PATCH", body, identity)
+        try:
+            return api_json(args, opener, token, path, "PATCH", body, identity)
+        except HTTPError as conflict:
+            if conflict.code != 409 or attempt == 2:
+                raise
+
+
+FILE_FIELDS = ("status", "name", "sha256", "size")
+
+
+def repair_attachment(before, after):
+    archived_before = {key: value for key, value in before.items() if key not in FILE_FIELDS}
+    archived_after = {key: value for key, value in after.items() if key not in FILE_FIELDS}
+    if not extends_archive(archived_before, archived_after, {"annotations", "note"}):
+        raise OSError("Existing Zotero attachment metadata differs from this profile")
+    if before.get("sha256") and after.get("sha256") and before["sha256"] != after["sha256"]:
+        raise OSError("An imported Zotero attachment now has different file contents")
+    stored = after if after.get("sha256") and not before.get("sha256") else before
+    return {**archived_after, **{key: stored[key] for key in FILE_FIELDS if key in stored}}
+
+
+def repair_fields(previous, current):
+    old_source, new_source = previous.get("zotero"), current["zotero"]
+    if not extends_archive(old_source, new_source, {"tags", "notes"}):
+        raise OSError("Existing Zotero metadata differs from this profile")
+    old_files = previous.get("attachments")
+    if not isinstance(old_files, list):
+        raise OSError("Existing Zotero attachments differ from this profile")
+    remaining = {entry["key"]: entry for entry in current["attachments"]}
+    files = []
+    for before in old_files:
+        if not isinstance(before, dict) or not isinstance(before.get("key"), str) or "mode" not in before:
+            files.append(before)
+            continue
+        after = remaining.pop(before["key"], None)
+        if after is None:
+            raise OSError("Existing Zotero attachments differ from this profile")
+        files.append(repair_attachment(before, after))
+    if remaining:
+        raise OSError("Existing Zotero attachments differ from this profile")
+
+    fields = {}
+    if old_source != new_source:
+        fields["zotero"] = new_source
+    if old_files != files:
+        fields["attachments"] = files
+    if "tags" in new_source and "tags" not in old_source:
+        local_tags = previous.get("tags")
+        local_tags = local_tags if isinstance(local_tags, list) else []
+        fields["tags"] = portable_tags([{"label": name} for name in local_tags if isinstance(name, str)]
+                                       + new_source["tags"])
+    return fields
 
 
 def extends_archive(previous, current, extensions):
@@ -397,5 +445,13 @@ if __name__ == "__main__":
     parser.add_argument("--library", required=True, type=int, help="Numeric source library ID")
     parser.add_argument("--destination", required=True, type=uuid.UUID, help="Destination Metis library UUID")
     parser.add_argument("--api", default="http://127.0.0.1:8091")
+    parser.add_argument("--linked-root", type=Path, help="Local copy of the Zotero linked attachment base directory")
+    parser.add_argument("--map-linked-root", nargs=2, action="append", default=[], metavar=("RECORDED", "LOCAL"),
+                        help="Map a recorded absolute attachment directory to its current local copy")
     parser.add_argument("--dry-run", action="store_true")
-    sys.exit(run(parser.parse_args()))
+    args = parser.parse_args()
+    try:
+        args.linked_directories = linked_roots(args.linked_root, args.map_linked_root)
+    except ValueError as error:
+        parser.error(str(error))
+    sys.exit(run(args))

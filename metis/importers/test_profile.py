@@ -47,3 +47,24 @@ def create_fixture(path):
 
 if __name__ == "__main__":
     create_fixture(sys.argv[1])
+    if sys.argv[2:] == ["--linked"]:
+        path = Path(sys.argv[1])
+        attachments = {
+            "ABS00001": r"d:\Lab\Papers\Windows.pdf",
+            "REL00001": "attachments:boxes/relative.pdf",
+            "MAC00001": "/OldMac/Papers/Apple.pdf",
+            "LATE0001": "attachments:incoming/later.pdf",
+            "LINK0001": "attachments:portal/outside.pdf",
+            "ESC00001": "attachments:../outside.pdf",
+            "ESC00002": r"D:\Lab\Papers\..\outside.pdf",
+            "OUT00001": str(path.parent / "outside.pdf"),
+        }
+        with sqlite3.connect(path) as db:
+            for item, (key, location) in enumerate(attachments.items(), 10):
+                db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(?,2,1,?)", (item, key))
+                db.execute("""INSERT INTO itemAttachments(itemID,parentItemID,linkMode,path,contentType)
+                           VALUES(?,1,2,?,'application/pdf')""", (item, location))
+            db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(25,4,1,'MARK0002')")
+            db.execute("""INSERT INTO itemAnnotations(itemID,parentItemID,type,text,comment,pageLabel,sortIndex,position,isExternal)
+                       VALUES(25,10,1,'Windows file evidence','Keep this highlight','1','00000|000001|00000',?,0)""",
+                       ('{"pageIndex":0,"rects":[[1,2,10,15]]}',))

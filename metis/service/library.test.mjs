@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {mkdtemp, rm, readFile} from "node:fs/promises";
+import {mkdir, mkdtemp, rename, rm, readFile, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {once} from "node:events";
 import {openLibrary} from "./library.mjs";
 import {api} from "./server.mjs";
+import {backup, restore} from "./backup.mjs";
 
 test("headless client edits, retries and exports a portable citation across restart", async t => {
   const scope = randomUUID();
@@ -151,6 +152,104 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.deepEqual(migrated.data.tags, ["Local tag", "Field work", "Géologie"]);
   assert.deepEqual(migrated.data.zotero.notes.map(note => note.key), ["NOTE0001"]);
   assert.deepEqual(migrated.data.attachments[0].annotations.map(mark => mark.key), ["MARK0001"]);
+});
+
+test("Zotero import materializes relocated linked files and repairs incomplete imports in place", {timeout: 30000}, async t => {
+  const connection = process.env.DATABASE_URL;
+  const scope = randomUUID(), token = randomUUID(), originId = randomUUID();
+  const dir = await mkdtemp(join(tmpdir(), "metis-linked-import-"));
+  const blobs = join(dir, "managed");
+  const db = await openLibrary(connection, scope);
+  const server = api(db, scope, token, blobs, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await db.close(); await rm(dir, {recursive: true, force: true}); });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const root = join(dir, "linked base"), windows = join(dir, "Windows copy"), mac = join(dir, "Mac copy"), broad = join(dir, "broader mapping");
+  const source = join(dir, "zotero.sqlite");
+  const exec = promisify(execFile);
+  const importer = name => fileURLToPath(new URL("../importers/" + name, import.meta.url));
+  await exec("python3", [importer("test_profile.py"), source, "--linked"]);
+  const pdf = await readFile(join(dir, "storage", "FILE0001", "example.pdf"));
+  const makePdf = label => Buffer.concat([pdf, Buffer.from("\n% " + label + "\n")]);
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const linked = {
+    ABS00001: [join(windows, "Windows.pdf"), makePdf("Mapped Windows file")],
+    MAC00001: [join(mac, "Apple.pdf"), makePdf("Mapped POSIX file")],
+    REL00001: [join(root, "boxes", "relative.pdf"), makePdf("Relative file")],
+    LATE0001: [join(root, "incoming", "later.pdf"), makePdf("Later recovered file")]
+  };
+  for (const folder of [join(root, "boxes"), join(root, "incoming"), windows, mac, join(broad, "Papers")]) {
+    await mkdir(folder, {recursive: true});
+  }
+  const outside = makePdf("Outside selected folders");
+  await writeFile(join(dir, "outside.pdf"), outside);
+  await writeFile(join(broad, "Papers", "Windows.pdf"), outside);
+  await symlink(dir, join(root, "portal"), process.platform === "win32" ? "junction" : "dir");
+  for (const [key, [path, bytes]] of Object.entries(linked)) if (key !== "LATE0001") await writeFile(path, bytes);
+  const args = [importer("zotero.py"), source, "--origin", originId, "--library", "1", "--destination", scope, "--api", origin];
+  const env = {...process.env, METIS_TOKEN: token};
+  const parse = result => result.trim().split("\n").map(line => JSON.parse(line));
+  const run = async extra => parse((await exec("python3", [...args, ...extra], {env})).stdout);
+  const map = ["--linked-root", root, "--map-linked-root", "D:\\Lab", broad,
+    "--map-linked-root", "D:\\Lab\\Papers", windows, "--map-linked-root", "/OldMac/Papers", mac];
+  const request = sha => fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha, {headers: {authorization: "Bearer " + token}});
+  assert.equal((await run([])).at(-1).accepted, 1);
+  const [item] = (await db.list(null, "")).items;
+  const original = await db.get(item.id);
+  assert.equal(original.data.attachments.find(file => file.key === "ABS00001").status, "requires relink");
+  const localFile = {name: "Added in Metis.pdf", sha256: digest(pdf)};
+  await db.patch(item.id, randomUUID(), original.revision, {title: "Edited locally", tags: ["Local"],
+    attachments: [...original.data.attachments, localFile]});
+  const preview = await run([...map, "--dry-run"]);
+  assert.equal(preview.at(-1).ready, 1);
+  assert.equal((await request(digest(linked.ABS00001[1]))).status, 404);
+  assert.equal((await db.get(item.id)).revision, 2);
+  const report = await run(map);
+  assert.equal(report.at(-1).accepted, 1);
+  const skipped = Object.fromEntries(report.slice(0, -1).map(row => [row.key, row.skipped]));
+  assert.deepEqual(skipped, {ESC00001: "invalid linked location", ESC00002: "invalid linked location",
+    LATE0001: "missing linked file", LINK0001: "missing linked file", MISS0001: "missing managed file", OUT00001: "requires relink"});
+  const repaired = await db.get(item.id);
+  assert.equal(repaired.data.title, "Edited locally");
+  assert.deepEqual(repaired.data.tags, ["Local"]);
+  assert.deepEqual(repaired.data.attachments.at(-1), localFile);
+  assert.equal(repaired.data.attachments.find(file => file.key === "ABS00001").annotations[0].comment, "Keep this highlight");
+  assert.ok(repaired.data.attachments.every(file => !Object.hasOwn(file, "path")));
+  assert.doesNotMatch(JSON.stringify(repaired), /OldMac|[dD]:\\\\Lab|linked base/);
+  assert.equal((await request(digest(outside))).status, 404);
+  for (const [key, [, bytes]] of Object.entries(linked)) {
+    if (key === "LATE0001") continue;
+    assert.equal(repaired.data.attachments.find(file => file.key === key).sha256, digest(bytes));
+    assert.deepEqual(Buffer.from(await (await request(digest(bytes))).arrayBuffer()), bytes);
+  }
+  for (const command of [map, []]) assert.equal((await run(command)).at(-1).accepted, 1);
+  assert.equal((await db.get(item.id)).revision, repaired.revision);
+
+  await writeFile(...linked.LATE0001);
+  await mkdir(join(dir, "storage", "MISS0001"));
+  await writeFile(join(dir, "storage", "MISS0001", "missing.pdf"), pdf);
+  await run(map);
+  const restoredFiles = await db.get(item.id);
+  assert.equal(restoredFiles.data.attachments.find(file => file.key === "LATE0001").sha256, digest(linked.LATE0001[1]));
+  assert.equal(restoredFiles.data.attachments.find(file => file.key === "MISS0001").sha256, digest(pdf));
+  await writeFile(linked.ABS00001[0], makePdf("Different contents at the same path"));
+  await assert.rejects(run(map), error => parse(error.stdout).some(row => row.failed?.includes("different file contents")));
+  assert.deepEqual(await db.get(item.id), restoredFiles);
+
+  await rename(root, join(dir, "offline linked files"));
+  if (process.env.RESTORE_DATABASE_URL) {
+    const archive = join(dir, "portable"), destination = join(dir, "restored");
+    await backup(connection, scope, blobs, archive);
+    await restore(process.env.RESTORE_DATABASE_URL, scope, destination, archive);
+    const copy = await openLibrary(process.env.RESTORE_DATABASE_URL, scope);
+    try {
+      assert.deepEqual(await copy.get(item.id), restoredFiles);
+      for (const [, bytes] of Object.values(linked)) {
+        assert.deepEqual(await readFile(join(destination, scope, digest(bytes))), bytes);
+      }
+    } finally { await copy.close(); }
+  }
 });
 
 test("HTTP note merges are durable and idempotent with scoped credentials", async t => {

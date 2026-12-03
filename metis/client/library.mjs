@@ -227,7 +227,14 @@ function inspect(record, pending = null) {
   el("attachPdf").hidden = readonly || !record.revision;
   el("attachPdf").reset();
   for (const file of objectList(record.data.attachments)) {
-    if (!file.sha256) continue;
+    if (!file.sha256) {
+      if (typeof file.key === "string" && typeof file.status === "string") {
+        const row = document.createElement("li");
+        row.textContent = (file.name ?? "Zotero attachment " + file.key) + " · " + file.status;
+        el("files").append(row);
+      }
+      continue;
+    }
     const name = file.name ?? "attachment";
     const row = button("Download " + name, () => downloadAttachment(file));
     if (pdfAttachment(file)) {

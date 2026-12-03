@@ -158,13 +158,15 @@ test("researcher can create, search, edit and cite through the web client", {tim
     const [record] = (await db.list(null, "Discovered publication")).items;
     await db.patch(record.id, randomUUID(), record.revision, {
       zotero: {notes: [{title: "Zotero field note", text: "Field journal entry", html: "<script>window.unsafeImport = true</script>"}]},
-      attachments: [{name: "Field copy.pdf", annotations: [{pageLabel: "4", text: "Quoted result", comment: "Review this measure"}]}]
+      attachments: [{name: "Field copy.pdf", annotations: [{pageLabel: "4", text: "Quoted result", comment: "Review this measure"}]},
+        {key: "LINK0001", mode: 2, status: "requires relink"}]
     });
     await publication.click();
     await page.getByText("Zotero field note", {exact: true}).click();
     await page.getByText("Field journal entry", {exact: true}).waitFor();
     await page.getByText("Field copy.pdf · p. 4", {exact: true}).click();
     await page.getByText("Review this measure", {exact: true}).waitFor();
+    await page.getByText("Zotero attachment LINK0001 · requires relink", {exact: true}).waitFor();
     assert.equal(await page.evaluate(() => window.unsafeImport), undefined);
     assert.equal(await page.locator("#importedEvidence script").count(), 0);
     await page.setViewportSize({width: 390, height: 844});
