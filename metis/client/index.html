@@ -29,7 +29,7 @@
       <ul id="noteQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openBibliography">Bibliography</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
       <dialog id="readerDialog" aria-labelledby="readerTitle">
         <header class="reader-header">
           <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
@@ -59,6 +59,38 @@
             <ul id="annotationList"></ul>
             <button id="moreAnnotations" hidden>Load more annotations</button>
           </aside>
+        </div>
+      </dialog>
+      <dialog id="researchDialog" aria-labelledby="researchWorkspaceHeading">
+        <div class="heading"><h2 id="researchWorkspaceHeading">Research workspace</h2><button id="closeResearchWorkspace">Close</button></div>
+        <form id="workspaceResearchForm" hidden>
+          <h3>PDFs for the next job</h3>
+          <p id="researchSourcesEmpty">Add PDFs from reference details to analyse them together.</p>
+          <ul id="researchSources"></ul>
+          <label>Task <select id="workspaceResearchMode">
+            <option value="analyse">Analyse</option><option value="summarise">Summarise</option>
+            <option value="find">Find passages</option><option value="parse">Extract fields</option><option value="extract">Extract text</option>
+          </select></label>
+          <label id="workspaceResearchQuestionLabel">Research question <textarea id="workspaceResearchQuestion" rows="2" maxlength="2000"></textarea></label>
+          <button id="startWorkspaceResearch" disabled>Run research</button>
+        </form>
+        <p id="workspaceResearchStatus" role="status"></p>
+        <div class="research-columns">
+          <section aria-labelledby="researchHistoryHeading">
+            <div class="heading"><h3 id="researchHistoryHeading">Shared history</h3><button id="refreshResearchJobs">Refresh</button></div>
+            <p id="researchHistoryEmpty" hidden>No research jobs yet.</p>
+            <ul id="researchHistory"></ul>
+            <button id="moreResearchJobs" hidden>Load older jobs</button>
+          </section>
+          <section id="researchJobDetails" aria-labelledby="researchJobTitle" hidden>
+            <h3 id="researchJobTitle"></h3>
+            <p id="researchJobQuestion"></p>
+            <p id="researchJobSources"></p>
+            <p id="researchJobState" role="status"></p>
+            <button id="cancelWorkspaceResearch" hidden>Cancel job</button>
+            <button id="retryWorkspaceResearch" hidden>Retry job</button>
+            <ol id="workspaceFindings" class="research-findings"></ol>
+          </section>
         </div>
       </dialog>
       <dialog id="bibliographyDialog" aria-labelledby="bibliographyHeading">
@@ -245,10 +277,11 @@
               </select></label>
               <label id="researchQuestionLabel">Research question <input id="researchQuestion" maxlength="2000"></label>
               <button id="runResearch">Run analysis</button>
+              <button id="pinResearchPdf" type="button">Add PDF to research workspace</button>
             </form>
             <p id="researchState" role="status"></p>
             <button id="cancelResearch" hidden>Cancel analysis</button>
-            <ol id="findings"></ol>
+            <ol id="findings" class="research-findings"></ol>
           </section>
           <section id="importedEvidence" aria-labelledby="importedEvidenceHeading" hidden>
             <h3 id="importedEvidenceHeading">Imported notes and annotations</h3>

@@ -45,7 +45,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   await source.annotations.write(id, mark, randomUUID(), {baseRevision: 0, attachment: digest,
     page: 1, kind: "page-note", comment: "Keep after restore"});
   const manifest = await backup(from, scope, sourceFiles, archive);
-  assert.deepEqual(manifest.counts, {items: 1, annotations: 1, collections: 2, collection_items: 1, changes: 5, notes: 1, jobs: 2, members: 2, blobs: 1});
+  assert.deepEqual(manifest.counts, {items: 1, annotations: 1, collections: 2, collection_items: 1, changes: 8, notes: 1, jobs: 2, members: 2, blobs: 1});
   await assert.rejects(backup(from, scope, sourceFiles, archive), {code: "EEXIST"});
   const file = join(archive, "blobs", scope, digest);
   await writeFile(file, "corrupt");
@@ -63,14 +63,15 @@ test("cross-engine restore preserves source identities, note state, retry receip
   assert.equal((await target.members.authenticate(reader.token)).id, reader.id);
   assert.equal(await target.members.authenticate(retired.token), null);
   assert.equal((await target.jobs.job(submission.id)).state, "queued");
+  assert.deepEqual(await target.changes("0"), await source.changes("0"));
+  assert.deepEqual((await target.jobs.list()).jobs.map(job => job.id).sort(), [submission.id, extraction.id].sort());
   assert.equal((await target.jobs.claim({localOnly: true})).id, extraction.id);
   assert.deepEqual(await target.get(id), await source.get(id));
   assert.deepEqual(await target.put(id, requestId, 0, data), receipt);
   assert.deepEqual(await target.note(noteId), await source.note(noteId));
-  assert.deepEqual(await target.changes("0"), await source.changes("0"));
   assert.deepEqual(await readFile(join(restoredFiles, scope, digest)), bytes);
   const edit = await target.put(id, randomUUID(), 1, {...data, title: "Updated"});
-  assert.equal(edit.cursor, "6");
+  assert.equal(edit.cursor, "10");
   assert.deepEqual(await target.annotations.list(id, {attachment: digest, page: 1}),
     await source.annotations.list(id, {attachment: digest, page: 1}));
   assert.deepEqual(await target.collections.list(), await source.collections.list());

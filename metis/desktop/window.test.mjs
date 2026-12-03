@@ -94,6 +94,11 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByRole("button", {name: "Read PDF page 2", exact: true}).click();
     await window.waitForFunction(() => document.getElementById("readerPage").value === "2");
     await window.getByRole("button", {name: "Close reader"}).click();
+    await window.getByRole("button", {name: "Research workspace", exact: true}).click();
+    const workspace = window.getByRole("dialog", {name: "Research workspace"});
+    await workspace.getByRole("button", {name: "Extract text · Desktop persistence"}).click();
+    await workspace.getByText(/Scanned evidence confirms the archive opened in 1974/).waitFor();
+    await workspace.getByRole("button", {name: "Close", exact: true}).click();
     await window.getByLabel("Search in").selectOption("pdf");
     await window.getByLabel("Search PDF text").fill("archive 1974");
     await window.getByRole("button", {name: "Desktop persistence · page 2", exact: true}).click();

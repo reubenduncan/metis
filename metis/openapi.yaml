@@ -136,10 +136,12 @@ components:
             url: {type: string, format: uri}
     ResearchJob:
       type: object
+      required: [id, state, attempts, createdAt, input, error]
       properties:
         id: {type: string, format: uuid}
         state: {enum: [queued, running, succeeded, failed, cancelled]}
         attempts: {type: integer}
+        createdAt: {type: integer, description: Unix time in milliseconds.}
         input: {$ref: '#/components/schemas/ResearchInput'}
         error: {type: [string, 'null']}
         result:
@@ -307,6 +309,13 @@ components:
       anyOf:
         - {$ref: '#/components/schemas/Receipt'}
         - {$ref: '#/components/schemas/BibliographyImportReceipt'}
+        - type: object
+          required: [kind, id, state, cursor]
+          properties:
+            kind: {const: research-job}
+            id: {type: string, format: uuid}
+            state: {enum: [queued, running, succeeded, failed, cancelled]}
+            cursor: {type: string, pattern: '^[0-9]+$'}
     Transfer:
       type: object
       required: [marker]
@@ -851,6 +860,23 @@ paths:
                       maxCharacters: {type: integer}
         default: {$ref: '#/components/responses/Error'}
   /jobs:
+    get:
+      operationId: listResearchJobs
+      description: List user-submitted jobs in the library, newest first. Fetch an individual job for its result.
+      parameters:
+        - {name: after, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: A page of job summaries and the next cursor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs, next]
+                properties:
+                  jobs: {type: array, maxItems: 25, items: {$ref: '#/components/schemas/ResearchJob'}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
     post:
       operationId: submitResearch
       description: Use discover with a research question to search Crossref. Other modes work with attached PDFs.

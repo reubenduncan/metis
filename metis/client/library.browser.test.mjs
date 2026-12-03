@@ -15,6 +15,103 @@ import {openLibrary} from "../service/library.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
 
+test("research workspace analyses two PDFs and shares durable page-linked findings", {timeout: 60000}, async t => {
+  const scope = randomUUID(), owner = randomUUID();
+  const files = await mkdtemp(join(tmpdir(), "metis-research-workspace-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await db.members.issue({name: "Evidence reviewer", role: "reader"});
+  const publication = Promise.withResolvers();
+  const question = "What do the two sources contribute?";
+  const comparison = "Both sources contributed evidence.";
+  const model = createServer(async (req, res) => {
+    const prompt = JSON.parse(Buffer.concat(await req.toArray()));
+    const {passages} = JSON.parse(prompt.messages.at(-1).content);
+    const supporting = [0, 1].map(index => passages.find(passage => passage.id.startsWith("s" + index)));
+    await publication.promise;
+    if (!supporting.every(Boolean)) {
+      res.statusCode = 422;
+      res.end();
+      return;
+    }
+    const evidence = supporting.map(passage => ({passage: passage.id, quote: passage.text.slice(0, 60)}));
+    const content = JSON.stringify({findings: [{claim: comparison, evidence}]});
+    res.end(JSON.stringify({choices: [{message: {content}}], model: "workspace-fixture"}));
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  const provider = {url: new URL("http://127.0.0.1:" + model.address().port), model: "workspace-fixture"};
+  const server = api(db, scope, owner, files, provider);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    publication.resolve();
+    await server.shutdown();
+    await db.close();
+    await new Promise(resolve => model.close(resolve));
+    await rm(files, {recursive: true, force: true});
+  });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const records = [];
+  for (const [title, name] of [["Reference guide", "test.pdf"], ["Wonderland excerpt", "wonderland_short.pdf"]]) {
+    const bytes = await readFile(new URL("../../test/tests/data/" + name, import.meta.url));
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const uploaded = await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha256, {
+      method: "PUT", headers: {authorization: "Bearer " + owner, "content-type": "application/octet-stream"}, body: bytes
+    });
+    assert.equal(uploaded.status, 200);
+    const id = randomUUID();
+    await db.put(id, randomUUID(), 0, {type: "document", title, attachments: [{sha256, name, contentType: "application/pdf"}]});
+    records.push({id, title, sha256});
+  }
+  const browser = await chromium.launch();
+  try {
+    async function open(page, token) {
+      await page.goto(origin);
+      await page.getByLabel("Library ID").fill(scope);
+      await page.getByLabel("Access token").fill(token);
+      await page.getByRole("button", {name: "Open library"}).click();
+      await page.getByRole("button", {name: "Research workspace", exact: true}).waitFor();
+    }
+    const researcher = await browser.newPage(), reviewer = await browser.newPage();
+    await open(researcher, owner);
+    await open(reviewer, reader.token);
+    const workspace = page => page.getByRole("dialog", {name: "Research workspace"});
+    await reviewer.getByRole("button", {name: "Research workspace", exact: true}).click();
+    await workspace(reviewer).getByText("No research jobs yet.").waitFor();
+    assert.equal(await workspace(reviewer).getByRole("button", {name: "Run research"}).count(), 0);
+    for (const source of records) {
+      await researcher.getByRole("button", {name: source.title, exact: true}).click();
+      await researcher.getByRole("button", {name: "Add PDF to research workspace"}).click();
+    }
+    await researcher.getByRole("button", {name: "Research workspace", exact: true}).click();
+    await workspace(researcher).getByLabel("Research question").fill(question);
+    await workspace(researcher).getByRole("button", {name: "Run research"}).click();
+    const opened = workspace(reviewer).getByRole("button", {name: question, exact: true});
+    await opened.click();
+    await workspace(reviewer).getByText("running", {exact: true}).first().waitFor();
+    publication.resolve();
+    await workspace(reviewer).getByText(comparison, {exact: false}).waitFor();
+    assert.equal(await workspace(reviewer).getByRole("button", {name: "Cancel job"}).count(), 0);
+
+    const history = await db.jobs.list();
+    assert.deepEqual(history.jobs.map(job => job.input.mode), ["analyse"]);
+    assert.deepEqual(history.jobs[0].input.sources.map(source => source.sha256), records.map(record => record.sha256));
+    await open(reviewer, reader.token);
+    await reviewer.getByRole("button", {name: "Research workspace", exact: true}).click();
+    await opened.click();
+    await workspace(reviewer).getByText(comparison, {exact: false}).waitFor();
+    const [guide] = records;
+    await db.patch(guide.id, randomUUID(), 1, {attachments: []});
+    await workspace(researcher).getByRole("button", {name: /^Read Reference guide, page /}).click();
+    const pdf = researcher.getByRole("dialog", {name: "Reference guide"});
+    await pdf.locator("#readerSheet").waitFor({state: "visible"});
+    assert.equal(await pdf.getByRole("button", {name: "Add page note"}).count(), 0);
+  } finally {
+    publication.resolve();
+    await browser.close();
+  }
+});
+
 test("bibliography files transfer multiple pages and update a collaborator's library", {timeout: 60000}, async t => {
   const from = randomUUID(), to = randomUUID(), token = randomUUID();
   const source = await openLibrary(process.env.DATABASE_URL, from);

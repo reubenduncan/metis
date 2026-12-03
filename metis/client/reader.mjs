@@ -8,10 +8,10 @@ function sortedRect(x1, y1, x2, y2) {
     .map(number => Math.round(number * 1000) / 1000);
 }
 
-export async function openReader({record, file, session, json, startPage = 1}) {
+export async function openReader({record, file, session, json, startPage = 1, readOnly = false}) {
   const dialog = el("readerDialog");
   if (dialog.open) return;
-  const writable = session.actor.role !== "reader" && !record.trashed;
+  const writable = !readOnly && session.actor.role !== "reader" && !record.trashed;
   const path = "/items/" + record.id + "/annotations";
   const pane = el("readerScroll");
   const sheet = el("readerSheet");

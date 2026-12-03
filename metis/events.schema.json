@@ -35,13 +35,18 @@
         "required": ["id"],
         "if": {"required": ["kind"], "properties": {"kind": {"const": "pdf-index"}}},
         "then": {"required": ["attachments"]},
-        "else": {"required": ["revision"]}
+        "else": {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "research-job"}}},
+          "then": {"required": ["state"]},
+          "else": {"required": ["revision"]}
+        }
       },
       "properties": {
         "id": {"type": "string", "format": "uuid"},
         "revision": {"type": "integer"},
         "cursor": {"$ref": "#/$defs/Cursor"},
-        "kind": {"enum": ["collection", "collection-membership", "annotation", "pdf-index", "bibliography-import"]},
+        "kind": {"enum": ["collection", "collection-membership", "annotation", "pdf-index", "bibliography-import", "research-job"]},
+        "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
         "items": {"type": "array", "minItems": 1, "maxItems": 100, "items": {
           "type": "object", "required": ["id", "status"],
           "properties": {"id": {"type": "string", "format": "uuid"}, "status": {"enum": ["imported", "present", "trashed"]}}

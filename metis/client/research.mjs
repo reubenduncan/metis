@@ -1,0 +1,246 @@
+const el = id => document.getElementById(id);
+const modeNames = {extract: "Extract text", find: "Find passages", parse: "Extract fields",
+  summarise: "Summarise", analyse: "Analyse", discover: "Discover sources"};
+const pending = job => job?.state === "queued" || job?.state === "running";
+const sourceKey = ({itemId, sha256}) => itemId + "/" + sha256;
+
+function button(label, onclick) {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.textContent = label;
+  element.onclick = onclick;
+  return element;
+}
+
+export function renderResearchResult({job, status, findings, openPage, openDiscovery, showSources = false}) {
+  findings.replaceChildren();
+  const {input, result} = job;
+  status.textContent = job.error ?? job.state;
+  if (job.state !== "succeeded" || !result) return;
+  const titles = new Map(input.sources.map(source => [sourceKey(source), source.title]));
+  const pageLink = (row, evidence) => {
+    const title = titles.get(sourceKey(evidence));
+    const label = showSources ? "Read " + (title || "source") + ", page " + evidence.page : "Read PDF page " + evidence.page;
+    row.append(button(label, async () => {
+      try { await openPage(evidence, title); }
+      catch (error) { status.textContent = error.message; }
+    }));
+  };
+  const append = () => findings.appendChild(document.createElement("li"));
+  if (input.mode === "extract") {
+    const parsed = result.coverage.reduce((sum, source) => sum + source.parsedPages, 0);
+    const total = result.coverage.reduce((sum, source) => sum + source.totalPages, 0);
+    status.textContent = parsed + " of " + total + " pages with text";
+    for (const source of result.sources) {
+      for (const page of source.pages.filter(page => page.text)) {
+        const heading = document.createElement("strong");
+        heading.textContent = (showSources && titles.get(sourceKey(source)) ? titles.get(sourceKey(source)) + " · " : "") +
+          "Page " + page.page + (page.method === "ocr" ? " · OCR" : "") + (page.truncated ? " · Partial text" : "");
+        const text = document.createElement("p");
+        text.textContent = page.text;
+        const row = append();
+        row.append(heading, text);
+        pageLink(row, {...source, page: page.page});
+      }
+    }
+  } else if (input.mode === "discover") {
+    status.textContent = result.results.length + " sources found";
+    append().append(button("Open discovery results", () => openDiscovery(result)));
+  } else {
+    status.textContent = result.model + " · " + result.findings.length + " findings";
+    for (const finding of result.findings) {
+      const row = append();
+      row.textContent = finding.field ? finding.field + " · " + finding.claim : finding.claim;
+      for (const evidence of finding.evidence) {
+        const quote = document.createElement("blockquote");
+        quote.textContent = "p. " + evidence.page + (evidence.method === "ocr" ? " · OCR" : "") + " · " + evidence.quote;
+        row.append(quote);
+        pageLink(row, evidence);
+      }
+    }
+  }
+}
+
+export function researchWorkspace({json, openPage, openDiscovery}) {
+  const dialog = el("researchDialog"), form = el("workspaceResearchForm"), mode = el("workspaceResearchMode");
+  const status = el("workspaceResearchStatus"), submit = el("startWorkspaceResearch"), history = el("researchHistory");
+  const findings = el("workspaceFindings"), detail = el("researchJobDetails");
+  const nextPage = el("moreResearchJobs");
+  const sources = new Map();
+  let readable = new Map(), current, selected, next, expanded = false, writable = false, submitting = false;
+  let schedule, refreshDetail = false, historyRequest = 0, detailRequest = 0, lastSubmission;
+
+  function renderSources() {
+    const entries = [...sources].map(([key, source]) => {
+      const row = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = source.title + " · " + source.name;
+      row.append(name, button("Remove " + source.name, () => {
+        sources.delete(key);
+        renderSources();
+      }));
+      return row;
+    });
+    el("researchSources").replaceChildren(...entries);
+    el("researchSourcesEmpty").hidden = entries.length > 0;
+    submit.disabled = !entries.length || submitting;
+  }
+
+  function renderHistory() {
+    const focus = document.activeElement?.dataset.job;
+    history.replaceChildren();
+    for (const job of readable.values()) {
+      const row = document.createElement("li");
+      const name = job.input.question || modeNames[job.input.mode] + (job.input.sources[0]?.title ? " · " + job.input.sources[0].title : "");
+      const control = button(name, () => void select(job.id));
+      control.dataset.job = job.id;
+      if (selected === job.id) control.setAttribute("aria-current", "true");
+      row.append(control, " " + job.state);
+      history.append(row);
+      if (job.id === focus) control.focus({preventScroll: true});
+    }
+    el("researchHistoryEmpty").hidden = readable.size > 0;
+    nextPage.hidden = !next;
+  }
+
+  async function load(append = false) {
+    const request = ++historyRequest;
+    const page = await json("/jobs" + (append && next ? "?after=" + encodeURIComponent(next) : ""));
+    if (!dialog.open || request !== historyRequest) return;
+    if (append) {
+      for (const job of page.jobs) readable.set(job.id, job);
+      expanded = true;
+    } else {
+      const jobs = new Map(page.jobs.map(job => [job.id, job]));
+      if (expanded) for (const [id, job] of readable) if (!jobs.has(id)) jobs.set(id, job);
+      readable = jobs;
+    }
+    if (append || !expanded) next = page.next;
+    renderHistory();
+  }
+
+  function show(job) {
+    current = job;
+    detail.hidden = false;
+    el("researchJobTitle").textContent = modeNames[job.input.mode];
+    el("researchJobQuestion").textContent = job.input.question;
+    el("researchJobQuestion").hidden = !job.input.question;
+    const names = job.input.sources.map(source => source.title || "PDF").join(" · ");
+    el("researchJobSources").textContent = names;
+    el("researchJobSources").hidden = !names;
+    el("cancelWorkspaceResearch").hidden = !writable || !pending(job);
+    el("retryWorkspaceResearch").hidden = !writable || !["failed", "cancelled"].includes(job.state);
+    renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery, showSources: true});
+  }
+
+  async function select(id, initial) {
+    const request = ++detailRequest;
+    if (selected !== id) {
+      selected = id;
+      current = null;
+      detail.hidden = true;
+      renderHistory();
+    }
+    try {
+      const job = initial ?? await json("/jobs/" + id);
+      if (dialog.open && request === detailRequest) show(job);
+    } catch (error) {
+      if (dialog.open && request === detailRequest) status.textContent = error.message;
+    }
+  }
+
+  function reload(includeDetail = true) {
+    if (!dialog.open) return;
+    void load().catch(error => { if (dialog.open) status.textContent = error.message; });
+    if (includeDetail && selected) void select(selected);
+  }
+
+  async function transition(method, suffix, control) {
+    if (!current || control.disabled) return;
+    const id = current.id;
+    control.disabled = true;
+    try {
+      await json("/jobs/" + id + suffix, {method});
+      if (selected === id) void select(id);
+      void load().catch(() => {});
+    } catch (error) { status.textContent = error.message; }
+    finally { control.disabled = false; }
+  }
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!sources.size || submitting) return;
+    const body = JSON.stringify({mode: mode.value, question: mode.value === "extract" ? undefined : el("workspaceResearchQuestion").value,
+      sources: [...sources.values()].map(({itemId, sha256}) => ({itemId, sha256}))});
+    if (lastSubmission?.body !== body) lastSubmission = {body, key: crypto.randomUUID()};
+    submitting = submit.disabled = true;
+    status.textContent = "Submitting…";
+    try {
+      const job = await json("/jobs", {method: "POST", body, headers: {"idempotency-key": lastSubmission.key}});
+      lastSubmission = null;
+      status.textContent = "";
+      if (dialog.open) {
+        void select(job.id, job);
+        // The job can already be complete when the initial response arrives.
+        reload();
+      }
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      submitting = false;
+      renderSources();
+    }
+  };
+
+  function updateMode() { el("workspaceResearchQuestionLabel").hidden = mode.value === "extract"; }
+  mode.onchange = updateMode;
+  el("openResearchWorkspace").onclick = () => {
+    dialog.showModal();
+    reload();
+  };
+  el("closeResearchWorkspace").onclick = () => dialog.close();
+  el("refreshResearchJobs").onclick = () => reload();
+  nextPage.onclick = async () => {
+    nextPage.disabled = true;
+    try { await load(true); }
+    catch (error) { status.textContent = error.message; }
+    finally { nextPage.disabled = false; }
+  };
+  el("cancelWorkspaceResearch").onclick = event => transition("DELETE", "", event.currentTarget);
+  el("retryWorkspaceResearch").onclick = event => transition("POST", "/retry", event.currentTarget);
+
+  return {
+    configure(canWrite, modes) {
+      writable = canWrite;
+      form.hidden = !canWrite || !modes.length;
+      for (const option of mode.options) option.disabled = option.hidden = !modes.includes(option.value);
+      mode.value = modes.includes("analyse") ? "analyse" : modes[0] ?? "";
+      updateMode();
+      renderSources();
+    },
+    pin(source) {
+      const key = sourceKey(source);
+      if (sources.has(key)) return "This PDF is already in the research workspace.";
+      if (sources.size >= 8) return "A research job can use up to eight PDFs.";
+      sources.set(key, source);
+      renderSources();
+      return "PDF added to the research workspace.";
+    },
+    refresh(changes) {
+      if (!dialog.open) return;
+      if (changes) {
+        for (const change of changes) {
+          if (change.kind === "research-job" && readable.has(change.id)) {
+            readable.set(change.id, {...readable.get(change.id), state: change.state});
+          }
+        }
+      }
+      refreshDetail ||= !changes || changes.some(change => change.kind === "research-job" && change.id === selected);
+      clearTimeout(schedule);
+      schedule = setTimeout(() => {
+        const includeDetail = refreshDetail;
+        refreshDetail = false;
+        reload(includeDetail);
+      }, 100);
+    }
+  };
+}

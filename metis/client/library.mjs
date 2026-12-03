@@ -5,6 +5,7 @@ import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
 import {bibliographyDialog} from "./bibliography.mjs";
+import {renderResearchResult, researchWorkspace} from "./research.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
@@ -15,6 +16,10 @@ const trashAttempts = new WeakMap();
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
 const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
+const research = researchWorkspace({json, openPage: readResearchEvidence, openDiscovery(result) {
+  el("discoveryDialog").showModal();
+  return showDiscovery(() => result);
+}});
 
 async function api(path, options = {}) {
   const active = session;
@@ -147,6 +152,16 @@ async function readPdf(record, file, page = 1) {
   const active = session;
   const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
   if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page});
+}
+
+async function readResearchEvidence(evidence, title) {
+  const active = session;
+  const [record, {openReader}] = await Promise.all([
+    json("/items/" + evidence.itemId), import(new URL("/reader.mjs", location.origin).href)
+  ]);
+  const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
+  const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
+  if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment});
 }
 
 async function downloadAttachment(file) {
@@ -287,12 +302,16 @@ function trackLibrary(active) {
       }
     }, 100);
   };
-  return watchLibrary({...active, ready: () => schedule(true), connected: () => { void replayNotes(active).catch(() => {}); }, receive(changes) {
+  return watchLibrary({...active, ready: () => schedule(true), connected: () => {
+    research.refresh();
+    void replayNotes(active).catch(() => {});
+  }, receive(changes) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
     const annotations = changes.filter(change => change.kind === "annotation");
     if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
+    if (changes.some(change => change.kind === "research-job")) research.refresh(changes);
     const imported = changes.some(change => change.kind === "bibliography-import" &&
       change.items.some(item => item.status === "imported"));
     if (collectionChanged || indexChanged || imported || changes.some(change => !change.kind)) {
@@ -333,6 +352,7 @@ el("connect").onsubmit = async event => {
     el("team").hidden = actor.role !== "owner";
     el("askSources").hidden = actor.role === "reader" || !caps.modes.includes("discover");
     const allowed = caps.enabled ? caps.modes : caps.modes.filter(mode => mode === "extract");
+    research.configure(["owner", "editor"].includes(actor.role), allowed.filter(mode => mode !== "discover"));
     researchEnabled = allowed.length > 0;
     const mode = el("researchMode");
     for (const option of mode.options) option.disabled = option.hidden = !allowed.includes(option.value);
@@ -771,14 +791,11 @@ function researchModeChanged() {
 
 el("researchMode").onchange = researchModeChanged;
 
-function appendResearchPageLink(parent, record, evidence) {
-  const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
-  if (evidence.itemId !== record.id || !attachment || !pdfAttachment(attachment)) return;
-  const open = document.createElement("button");
-  open.textContent = "Read PDF page " + evidence.page;
-  open.onclick = action(() => readPdf(record, attachment, evidence.page));
-  parent.append(open);
-}
+el("pinResearchPdf").onclick = () => {
+  const file = el("researchFile").selectedOptions[0];
+  if (selected && file) el("researchState").textContent = research.pin({itemId: selected.id, sha256: file.value,
+    title: selected.data.title, name: file.textContent});
+};
 
 el("researchForm").onsubmit = action(async () => {
   const record = selected;
@@ -802,34 +819,8 @@ el("researchForm").onsubmit = action(async () => {
       if (researchJob !== id) return;
       job = await json("/jobs/" + id);
     }
-    if (researchJob !== id || !job.result) return;
-    if (mode === "extract") {
-      const [source] = job.result.sources, [coverage] = job.result.coverage;
-      el("researchState").textContent = coverage.parsedPages + " of " + coverage.totalPages + " pages with text";
-      for (const page of source.pages.filter(page => page.text)) {
-        const li = document.createElement("li");
-        const label = document.createElement("strong");
-        label.textContent = "Page " + page.page + (page.method === "ocr" ? " · OCR" : "") + (page.truncated ? " · Partial text" : "");
-        const text = document.createElement("p");
-        text.textContent = page.text;
-        li.append(label, text);
-        appendResearchPageLink(li, record, {...source, page: page.page});
-        el("findings").append(li);
-      }
-      return;
-    }
-    el("researchState").textContent = job.result.model + " · " + job.result.findings.length + " findings";
-    for (const finding of job.result.findings) {
-      const li = document.createElement("li");
-      li.textContent = finding.field ? finding.field + " · " + finding.claim : finding.claim;
-      for (const evidence of finding.evidence) {
-        const quote = document.createElement("blockquote");
-        quote.textContent = "p. " + evidence.page + (evidence.method === "ocr" ? " · OCR" : "") + " · " + evidence.quote;
-        li.append(quote);
-        appendResearchPageLink(li, record, evidence);
-      }
-      el("findings").append(li);
-    }
+    if (researchJob !== id || selected !== record) return;
+    renderResearchResult({job, status: el("researchState"), findings: el("findings"), openPage: readResearchEvidence});
   } finally {
     if (researchJob === id) { submit.disabled = false; el("cancelResearch").hidden = true; }
   }

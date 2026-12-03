@@ -296,7 +296,11 @@ Agents can attach PDF bytes with PUT /capture/{receiptId}/pdf/{sha256}. Use the 
 
 Configure a chat-completions-compatible model with METIS_AI_URL (the full completions endpoint) and METIS_AI_MODEL. A loopback provider keeps PDF text on the machine. A remote endpoint requires HTTPS and METIS_AI_ALLOW_REMOTE=true. METIS_AI_KEY supplies the provider credential when required. The application makes inference requests only after a library user submits a job.
 
-Select a managed PDF in the inspector to summarise it, extract proposed fields or answer a question. Agents can send up to eight pinned attachments in one job for cross-source analysis. POST /jobs takes an Idempotency-Key UUID, a mode (find, parse, summarise or analyse), an optional question and an ordered sources array of objects with itemId and sha256. Poll GET /jobs/{id}, cancel with DELETE, and retry a failed or cancelled job with POST /jobs/{id}/retry.
+Select a managed PDF in the inspector to summarise it, extract proposed fields or answer a question. To work across sources, choose **Add PDF to research workspace** for up to eight PDFs, then open **Research workspace** to submit them together. The workspace opens evidence at the cited page of the pinned attachment version.
+
+**Shared history** shows manually submitted jobs and their current status to library readers, editors and owners. Results remain available after reload. Editors and owners can cancel or retry jobs from the workspace. Agents can page through summaries with GET /jobs and fetch results with GET /jobs/{id}. The live feed emits `research-job` changes when a visible job changes state.
+
+POST /jobs takes an Idempotency-Key UUID, a mode (find, parse, summarise or analyse), an optional question and an ordered sources array of objects with itemId and sha256. Cancel with DELETE /jobs/{id}, and retry a failed or cancelled job with POST /jobs/{id}/retry.
 
 A worker reads the PDF text layer and runs local OCR on pages that have little or no embedded text. English trained data ships with Metis. Set `METIS_OCR_DATA_DIR` to an absolute directory containing local `.traineddata.gz` files and `METIS_OCR_LANGUAGES` to up to three comma-separated language codes to use other languages. OCR makes no inference requests. [Tesseract language data](https://github.com/naptha/tessdata)
 

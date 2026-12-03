@@ -146,6 +146,8 @@ export function apiServer(resolveLibrary, {
         output = {enabled: Boolean(provider), model: provider?.model ?? null,
           modes: provider ? researchModes.filter(mode => mode !== "discover" || discover) : ["extract"],
           ocr: {languages: ocr.languages, ...pdfLimits}};
+      } else if (resource === "jobs" && !id && method === "GET") {
+        output = await library.jobs.list(url.searchParams.get("after"));
       } else if (resource === "jobs" && !id && req.method === "POST") {
         const input = await readBody(req);
         requireProvider(input.mode);

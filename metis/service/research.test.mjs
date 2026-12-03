@@ -8,11 +8,68 @@ import {once} from "node:events";
 import http from "node:http";
 import {setTimeout as sleep} from "node:timers/promises";
 import {openLibrary} from "./library.mjs";
-import {api} from "./server.mjs";
+import {database} from "./database.mjs";
+import {libraryContext} from "./context.mjs";
+import {tokenDigest} from "./members.mjs";
+import {api, apiServer} from "./server.mjs";
 import {researchProvider} from "./research.mjs";
 import {ocrSettings} from "./extract.mjs";
 
 const mixedScan = new URL("../fixtures/mixed-scan.pdf", import.meta.url);
+
+test("shared research history pages stable summaries and emits only visible job state changes", async t => {
+  const scope = randomUUID(), itemId = randomUUID(), token = randomUUID(), sha256 = "a".repeat(64);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  t.after(() => library.close());
+  const context = libraryContext(library, scope, tokenDigest(token), "/unused");
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true,
+    provider: null, discover: null, translate: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.shutdown());
+  await library.put(itemId, randomUUID(), 0, {type: "report", title: "Estuary survey", attachments: [{sha256, name: "survey.pdf"}]});
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  const capture = await library.members.issue({name: "Capture", role: "capture"});
+  const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  const request = (path, credential = reader.token, method = "GET") =>
+    fetch(base + path, {method, headers: {authorization: "Bearer " + credential}});
+  const before = await library.changeCursor();
+  assert.deepEqual(await (await request("/jobs")).json(), {jobs: [], next: null});
+
+  const input = {mode: "extract", sources: [{itemId, sha256}]};
+  const first = await library.jobs.submit(randomUUID(), input);
+  assert.deepEqual(await library.jobs.submit(first.id, input), first);
+  const claimed = await library.jobs.claim({localOnly: true});
+  assert.equal(claimed.id, first.id);
+  assert.equal(await library.jobs.renew(claimed), true);
+  const result = {sources: [], coverage: []};
+  assert.equal(await library.jobs.finish(claimed, result), true);
+  assert.deepEqual((await (await request("/jobs/" + first.id)).json()).result, result);
+  assert.deepEqual((await library.changes(before)).map(({kind, id, state}) => ({kind, id, state})),
+    ["queued", "running", "succeeded"].map(state => ({kind: "research-job", id: first.id, state})));
+
+  const all = [first];
+  for (let i = 0; i < 26; ++i) all.push(await library.jobs.submit(randomUUID(), input));
+  const sql = database(process.env.DATABASE_URL);
+  t.after(() => sql.destroy());
+  await sql("metis_jobs").where({library: scope}).update({created_ms: 123});
+  const page = await (await request("/jobs")).json();
+  const tail = await (await request("/jobs?after=" + encodeURIComponent(page.next))).json();
+  const jobs = [...page.jobs, ...tail.jobs];
+  assert.equal(page.jobs.length, 25);
+  assert.equal(tail.next, null);
+  assert.deepEqual(jobs.map(job => job.id), all.map(job => job.id).sort().reverse());
+  assert.ok(jobs.every(job => !Object.hasOwn(job, "result") && job.createdAt === 123));
+  assert.equal(jobs.find(job => job.id === first.id).input.sources[0].title, "Estuary survey");
+  assert.equal((await request("/jobs?after=bad")).status, 400);
+  assert.equal((await request("/jobs", capture.token)).status, 403);
+  assert.equal((await request("/jobs/" + all[1].id, reader.token, "DELETE")).status, 403);
+  const cancelled = await (await request("/jobs/" + all[1].id, token, "DELETE")).json();
+  assert.equal(cancelled.state, "cancelled");
+  const retried = await (await request("/jobs/" + all[1].id + "/retry", token, "POST")).json();
+  assert.equal(retried.state, "queued");
+});
+
 async function researchLibrary(t, provider, attachment = new URL("../../test/tests/data/test.pdf", import.meta.url)) {
   const scope = randomUUID(), token = randomUUID(), itemId = randomUUID();
   const root = await mkdtemp(join(tmpdir(), "metis-research-"));
@@ -107,7 +164,7 @@ test("research API verifies page quotes and allows a failed job to be retried", 
     const first = passages[0];
     const quote = inventQuote ? "The source does not say this." : first.text;
     const content = JSON.stringify({findings: [{claim: "Zotero helps organize research.", evidence: [{passage: first.id, quote}]}]});
-    res.end(JSON.stringify({choices: [{message: {content}}], model: "test-model"}));
+    res.end(JSON.stringify({choices: [{message: {content: inventQuote ? content : "```json\n" + content + "\n```"}}], model: "test-model"}));
   });
   provider.listen(0, "127.0.0.1");
   await once(provider, "listening");

@@ -346,6 +346,7 @@ test("an interrupted legacy shard move resumes and fences stale connections", re
   await old.jobs.submit(job, input);
   const running = await old.jobs.claim();
   assert.equal(running.id, job);
+  const preMoveCursor = await old.changeCursor();
 
   async function socketAt(origin, endpoint, auth) {
     const socket = new WebSocket(origin.replace("http:", "ws:") + "/v1/libraries/" + id + endpoint);
@@ -366,8 +367,8 @@ test("an interrupted legacy shard move resumes and fences stale connections", re
   const update = () => JSON.stringify({type: "update", update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")});
   notes.send(update());
   assert.deepEqual(await frame(notes), {type: "ack", revision: 1});
-  const events = await socketAt(replica, "/events", {after: "1"});
-  assert.deepEqual(await frame(events), {type: "ready", cursor: "1"});
+  const events = await socketAt(replica, "/events", {after: preMoveCursor});
+  assert.deepEqual(await frame(events), {type: "ready", cursor: preMoveCursor});
   const closed = Promise.all([once(notes, "close"), once(events, "close")]);
 
   // A move reserved by the previous version has already entered maintenance.
@@ -428,13 +429,17 @@ test("an interrupted legacy shard move resumes and fences stale connections", re
   assert.deepEqual(await frame(resumedNotes), {type: "ack", revision: 2});
   assert.equal((await old.note(note)).revision, 1);
 
-  const resumedEvents = await socketAt(primary, "/events", {after: "1"});
-  assert.deepEqual(await frame(resumedEvents), {type: "ready", cursor: "1"});
+  assert.deepEqual((await current.changes("1")).map(({id, kind, state}) => ({id, kind, state})),
+    ["queued", "running", "running", "succeeded"].map(state => ({id: job, kind: "research-job", state})));
+  const resumedCursor = await current.changeCursor();
+  const resumedEvents = await socketAt(primary, "/events", {after: resumedCursor});
+  assert.deepEqual(await frame(resumedEvents), {type: "ready", cursor: resumedCursor});
   const received = frame(resumedEvents);
   assert.equal((await send(replica, "/items/" + item, {method: "PATCH",
     body: {baseRevision: 1, fields: {title: "After the move"}}})).status, 200);
-  assert.deepEqual(await received, {type: "changes", cursor: "2", changes: [{id: item, revision: 2, cursor: "2"}]});
-  assert.equal(await old.changeCursor(), "1");
+  const nextCursor = String(BigInt(resumedCursor) + 1n);
+  assert.deepEqual(await received, {type: "changes", cursor: nextCursor, changes: [{id: item, revision: 2, cursor: nextCursor}]});
+  assert.equal(await old.changeCursor(), preMoveCursor);
 
   // Also execute an uninterrupted move with both copy and activation under
   // the command, in the opposite direction.
@@ -527,6 +532,7 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   doc.getText("body").insert(0, "Collaboration during online copy");
   const noteUpdate = Buffer.from(Y.encodeStateAsUpdate(doc));
   await source.mergeNote(note, noteUpdate);
+  const beforeResearch = await source.changeCursor();
   await source.jobs.submit(job, {mode: "parse", sources: [{itemId: item, sha256: liveDigest}]});
   const lease = await source.jobs.claim();
   await source.jobs.renew(lease);
@@ -582,6 +588,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal((await moved.annotations.list(item, {attachment: liveDigest})).annotations[0].comment, "After the snapshot");
   assert.equal((await moved.note(note)).snapshot, noteUpdate.toString("base64"));
   assert.deepEqual((await moved.jobs.job(job)).result, {pages: 1});
+  assert.deepEqual((await moved.jobs.list()).jobs.map(({id, state}) => ({id, state})), [{id: job, state: "succeeded"}]);
+  assert.deepEqual((await moved.changes(beforeResearch)).filter(change => change.kind === "research-job")
+    .map(({id, state}) => ({id, state})), ["queued", "running", "succeeded"].map(state => ({id: job, state})));
   assert.equal((await send("/items/" + item, {token: revoked.token})).status, 401);
   assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);

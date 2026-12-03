@@ -7,6 +7,7 @@ import {appendReceipt} from "./changes.mjs";
 
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
+const historyPageSize = 25;
 const inputDigest = input => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
 function claimable(query, {localOnly = false, canDiscover = false} = {}) {
@@ -51,27 +52,40 @@ export async function refreshPdfIndexOnUpload(tx, library, digest) {
   return row.id;
 }
 
+function jobSummary(row) {
+  return {id: row.id, state: row.state, attempts: row.attempts, createdAt: Number(row.created_ms),
+    input: JSON.parse(row.input), error: row.error};
+}
+
 function publicJob(row) {
-  return {id: row.id, state: row.state, attempts: row.attempts,
-    input: JSON.parse(row.input), result: row.output ? JSON.parse(row.output) : null, error: row.error};
+  return {...jobSummary(row), result: row.output ? JSON.parse(row.output) : null};
 }
 
 export function researchJobs(db, library) {
   const rows = () => db("metis_jobs").where({library});
+  async function recordState(tx, clock, id, state, actor) {
+    const change = {kind: "research-job", id, state};
+    const receipt = await appendReceipt(tx, library, clock, randomUUID(), inputDigest(change), actor, change);
+    return ["changes", receipt.cursor];
+  }
   function updateClaim({id, lease}, changes) {
     return db.transaction(async tx => {
       const clock = await lockWritableLibrary(tx, library);
       const updated = await tx("metis_jobs").where({library, id, lease, state: "running"}).update(changes);
       if (!updated) return false;
       const records = [["jobs", id]];
-      if (changes.state === "succeeded" && changes.output) {
-        const row = await tx("metis_jobs").where({library, id}).first("id", "mode", "created_ms");
-        const indexed = await indexExtractedPages(tx, library, {...row, ...changes});
+      if (changes.state) {
+        const row = await tx("metis_jobs").where({library, id}).first("id", "mode", "created_ms", "index_sha");
+        let cursor = clock.cursor;
+        const indexed = changes.state === "succeeded" && changes.output
+          ? await indexExtractedPages(tx, library, {...row, ...changes}) : [];
         if (indexed.length) {
           const change = {kind: "pdf-index", id, attachments: indexed};
           const receipt = await appendReceipt(tx, library, clock, randomUUID(), inputDigest(change), undefined, change);
+          cursor = receipt.cursor;
           records.push(["changes", receipt.cursor]);
         }
+        if (!row.index_sha) records.push(await recordState(tx, {...clock, cursor}, id, changes.state));
       }
       await recordMoveChanges(tx, library, clock, ...records);
       return Boolean(updated);
@@ -91,12 +105,31 @@ export function researchJobs(db, library) {
       const updated = await query.clone().whereIn("state", from).update({...changes, lease: null, lease_until: 0});
       const row = await query.first();
       if (!row) throw new ApiError(404, "Research job not found");
-      if (updated) await recordMoveChanges(tx, library, clock, ["jobs", id]);
+      if (updated) {
+        const records = [["jobs", id]];
+        if (!row.index_sha) records.push(await recordState(tx, clock, id, changes.state, actor));
+        await recordMoveChanges(tx, library, clock, ...records);
+      }
       return publicJob(row);
     });
   }
   return {
     job,
+    async list(after) {
+      const query = rows().whereNull("index_sha").orderBy([{column: "created_ms", order: "desc"}, {column: "id", order: "desc"}])
+        .limit(historyPageSize + 1);
+      if (after != null) {
+        const match = /^(\d{1,16}):([a-f0-9-]{36})$/.exec(after);
+        const time = match ? Number(match[1]) : NaN;
+        if (!Number.isSafeInteger(time)) throw new ApiError(400, "Invalid research history cursor");
+        const id = uuid(match[2]);
+        query.andWhere(q => q.where("created_ms", "<", time)
+          .orWhere(tie => tie.where("created_ms", time).where("id", "<", id)));
+      }
+      const result = await query.select("id", "state", "attempts", "created_ms", "input", "error");
+      const page = result.slice(0, historyPageSize), last = page.at(-1);
+      return {jobs: page.map(jobSummary), next: result.length > historyPageSize ? last.created_ms + ":" + last.id : null};
+    },
     async submit(id, body, actor) {
       uuid(id);
       if (!researchModes.includes(body.mode) || typeof (body.question ?? "") !== "string" || (body.question?.length ?? 0) > 2000) {
@@ -140,7 +173,8 @@ export function researchJobs(db, library) {
         const row = {library, id, digest, mode: input.mode, state: "queued", created_ms: Date.now(), lease: null,
           lease_until: 0, attempts: 0, input: JSON.stringify(input), output: null, error: null};
         await tx("metis_jobs").insert(row);
-        await recordMoveChanges(tx, library, clock, ["jobs", id]);
+        const change = await recordState(tx, clock, id, "queued", actor);
+        await recordMoveChanges(tx, library, clock, ["jobs", id], change);
         return publicJob(row);
       });
     },
@@ -162,7 +196,9 @@ export function researchJobs(db, library) {
         await tx("metis_jobs").where({library, id: row.id}).update({
           lease, state: "running", lease_until: Date.now() + leaseMs, attempts: row.attempts + 1
         });
-        await recordMoveChanges(tx, library, clock, ["jobs", row.id]);
+        const records = [["jobs", row.id]];
+        if (!row.index_sha) records.push(await recordState(tx, clock, row.id, "running"));
+        await recordMoveChanges(tx, library, clock, ...records);
         return {id: row.id, input: JSON.parse(row.input), lease};
       });
     },
