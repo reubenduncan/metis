@@ -13,6 +13,7 @@ const server = api(library, scope, token, undefined, null, null);
 const hash = word => createHash("sha256").update(word).digest("hex");
 const terms = Object.fromEntries(["common", "material", "archivalmagnet", "standard"].map(word => [word, hash(word).slice(0, 32)]));
 const perDocument = 100, documents = 1000;
+const p95BudgetMs = 250;
 
 try {
   server.listen(0, "127.0.0.1");
@@ -44,7 +45,8 @@ try {
     report[query] = Number(samples.sort((a, b) => a - b)[Math.ceil(samples.length * .95) - 1].toFixed(2));
   }
   console.log(JSON.stringify({engine: new URL(connection).protocol, documents, pages: documents * perDocument,
-    postings: documents * perDocument * 3, p95SearchMs: report}, null, 2));
+    postings: documents * perDocument * 3, p95BudgetMs, p95SearchMs: report}, null, 2));
+  if (Object.values(report).some(p95 => p95 > p95BudgetMs)) process.exitCode = 1;
 } finally {
   if (server.listening) await server.shutdown();
   await library.close();

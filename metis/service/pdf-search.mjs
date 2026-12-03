@@ -7,6 +7,8 @@ const segmenter = new Intl.Segmenter("und", {granularity: "word"});
 const normalise = word => word.normalize("NFKC").toLowerCase();
 const termDigest = word => createHash("sha256").update(word).digest("hex").slice(0, 32);
 const limit = 50;
+const selectiveLimit = 4096;
+const searchTimeout = 5000;
 
 function* words(text) {
   for (const {segment, index, isWordLike} of segmenter.segment(text)) {
@@ -96,19 +98,20 @@ function excerpt(text, terms) {
   return (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
 }
 
-async function orderSearchTerms(db, library, terms) {
+async function searchTerms(db, library, terms) {
   const hashes = [...terms].sort((a, b) => b.length - a.length).map(termDigest);
-  if (hashes.length === 1) return hashes;
   // Small index-only samples let common terms follow selective terms
   // without counting the entire library or relying on engine statistics.
   const probes = hashes.map((term, position) => {
-    const sample = db("metis_pdf_terms").where({library, term}).limit(4096).select(db.raw("1")).as("sample");
+    const sample = db("metis_pdf_terms").where({library, term})
+      .limit(selectiveLimit + 1).select(db.raw("1")).as("sample");
     return db.from(sample).select({position: db.raw("?", [position])}).count("* as count");
   });
-  const counts = await db.unionAll(probes, true);
+  const counts = await (probes.length === 1 ? probes[0] : db.unionAll(probes, true))
+    .timeout(searchTimeout, {cancel: true});
   if (counts.some(row => Number(row.count) === 0)) return [];
   return counts.sort((a, b) => Number(a.count) - Number(b.count) || Number(a.position) - Number(b.position))
-    .map(row => hashes[Number(row.position)]);
+    .map(row => ({digest: hashes[Number(row.position)], count: Number(row.count)}));
 }
 
 export async function searchPdfs(db, library, query, {after, collection, tag} = {}) {
@@ -119,11 +122,23 @@ export async function searchPdfs(db, library, query, {after, collection, tag} = 
   const collectionId = collection ? uuid(collection) : null;
   const tagHash = tag?.trim() ? tagDigest(tag) : null;
   if (!terms.size) return {hits: [], next: null};
-  const [first, ...rest] = await orderSearchTerms(db, library, terms);
+  return db.transaction(tx => readHits(tx, library, terms, {cursor, collectionId, tagHash}), {
+    isolationLevel: "repeatable read"
+  });
+}
+
+async function readHits(db, library, terms, {cursor, collectionId, tagHash}) {
+  const [first, ...rest] = await searchTerms(db, library, terms);
   if (!first) return {hits: [], next: null};
-  const pages = db("metis_pdf_terms as term").where({"term.library": library, "term.term": first})
+  // Cap the derived table before any joins or term probes. The count and
+  // the page query share a snapshot, so the cap includes every posting.
+  const pages = first.count <= selectiveLimit
+    ? db.from(db("metis_pdf_terms").where({library, term: first.digest})
+      .select("library", "sha256", "page").limit(selectiveLimit).as("term"))
+    : db("metis_pdf_terms as term").where({"term.library": library, "term.term": first.digest});
+  pages
     .join("metis_pdf_links as link", join => join.on("link.library", "term.library").on("link.sha256", "term.sha256"));
-  for (const term of rest) {
+  for (const {digest: term} of rest) {
     // Keep additional words as primary-key probes against the candidate
     // pages, including when one of those words occurs throughout the library.
     const lookup = db("metis_pdf_terms as more").where({"more.library": library, "more.term": term})
@@ -142,7 +157,8 @@ export async function searchPdfs(db, library, query, {after, collection, tag} = 
     .join("metis_pdf_pages as page", join => join.on("page.library", "matches.library")
       .on("page.sha256", "matches.sha256").on("page.page", "matches.page"))
     .orderBy(["matches.item", "matches.sha256", "matches.page"])
-    .select("matches.item as itemId", "item.title", "matches.sha256", "matches.page", "page.text", "page.method");
+    .select("matches.item as itemId", "item.title", "matches.sha256", "matches.page", "page.text", "page.method")
+    .timeout(searchTimeout, {cancel: true});
   const hits = rows.slice(0, limit).map(({text, ...row}) => ({...row, snippet: excerpt(text, terms)}));
   const last = hits.at(-1);
   const next = rows.length > limit ? Buffer.from(JSON.stringify([last.itemId, last.sha256, last.page])).toString("base64url") : null;

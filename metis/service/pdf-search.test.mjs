@@ -93,3 +93,29 @@ test("PDF search indexes uploads without a model, filters access and hides unlin
   try { assert.deepEqual(await other.searchPdfs("archive 1974"), {hits: [], next: null}); }
   finally { await other.close(); }
 });
+
+test("a frequent PDF search term still finds linked pages beyond the sampling window", async t => {
+  const scope = randomUUID(), item = randomUUID(), job = randomUUID();
+  const connection = process.env.DATABASE_URL;
+  const library = await openLibrary(connection, scope), db = database(connection);
+  t.after(async () => { await library.close(); await db.destroy(); });
+  const word = "frequent";
+  const term = createHash("sha256").update(word).digest("hex").slice(0, 32);
+  const unlinked = "0".repeat(64), linked = "f".repeat(64);
+  await library.put(item, randomUUID(), 0, {type: "report", title: "Linked report", attachments: [{sha256: linked}]});
+  for (let start = 1; start <= 4097; start += 500) {
+    const pages = Array.from({length: Math.min(500, 4098 - start)}, (_, i) => ({
+      library: scope, sha256: unlinked, page: start + i
+    }));
+    await db("metis_pdf_pages").insert(pages.map(key => ({
+      ...key, text: word, method: "pdf-text", truncated: false, created_ms: 1, job
+    })));
+    await db("metis_pdf_terms").insert(pages.map(key => ({...key, term})));
+  }
+  const key = {library: scope, sha256: linked, page: 1};
+  await db("metis_pdf_pages").insert({...key, text: word, method: "pdf-text", truncated: false, created_ms: 1, job});
+  await db("metis_pdf_terms").insert({...key, term});
+  const result = await library.searchPdfs(word);
+  assert.deepEqual(result.hits.map(hit => [hit.itemId, hit.sha256, hit.page]), [[item, linked, 1]]);
+  assert.equal(result.next, null);
+});

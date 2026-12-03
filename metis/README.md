@@ -366,4 +366,11 @@ The search benchmark measures HTTP time through JSON parsing. Local editor feedb
 
 A separate run on PostgreSQL 17 compared the two live delivery paths using the same 20 peers and 50 ms simulated round-trip latency. Note propagation to the last peer measured 98.82 ms p95 with `METIS_POSTGRES_NOTIFICATIONS=0` and 66.71 ms p95 with notifications enabled.
 
-Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP search for common terms, selective terms, and no matches across 100,000 indexed PDF pages. The fixture seeds text and postings directly and reports retrieval latency separately from OCR time.
+Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP search for common terms, selective terms, and no matches across 100,000 indexed PDF pages. The fixture seeds text and postings directly and reports retrieval latency separately from OCR time. It exits with an error if any search exceeds 250 ms p95.
+
+| Database | Common term | Selective two-word query | No match |
+| --- | ---: | ---: | ---: |
+| MySQL 8.4 | 105.79 ms | 43.77 ms | 4.65 ms |
+| PostgreSQL 17 | 122.03 ms | 55.23 ms | 47.50 ms |
+
+These measurements come from local containers on one Linux ARM64 host. Search samples term postings and reads matching pages in one repeatable-read snapshot. When the rarest term fits within the sample limit, its posting list is selected before checking other terms, collection and tag filters, or Trash state.
