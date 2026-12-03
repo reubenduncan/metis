@@ -694,7 +694,7 @@ paths:
                             sourceId: {type: string}
                             status: {type: string, enum: [linked, embedded, ambiguous]}
                             itemId: {type: string, format: uuid, description: Destination reference ID for a linked source.}
-                            matchedBy: {type: string, enum: [id, doi, url]}
+                            matchedBy: {type: string, enum: [id, doi, isbn, url]}
         default: {$ref: '#/components/responses/Error'}
 
   /research/capabilities:

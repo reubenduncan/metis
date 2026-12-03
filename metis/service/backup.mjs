@@ -47,7 +47,7 @@ export function resetJobLease(row) {
 
 export async function indexRestoredItem(tx, scope, row, {replace = false} = {}) {
   const data = JSON.parse(row.payload);
-  await indexItem(tx, scope, row.id, data);
+  await indexItem(tx, scope, row.id, data, {replace});
   const tags = tagRows(scope, row.id, data.tags);
   if (tags.length) await tx("metis_item_tags").insert(tags);
   await updatePdfLinks(tx, scope, row.id, data, replace ? undefined : {});

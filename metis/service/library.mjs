@@ -85,10 +85,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
       await trx("metis_items").insert({library, id, ...record});
       await seedImportedNote(trx, id, next, recordChanged);
     }
-    if (!existing || previous.DOI !== next.DOI || previous.URL !== next.URL) {
-      if (existing) await trx("metis_item_identifiers").where({library, item: id}).delete();
-      await indexItem(trx, library, id, next);
-    }
+    await indexItem(trx, library, id, next, {previous: existing ? previous : undefined});
     if (tagsChanged) {
       if (existing) await trx("metis_item_tags").where({library, item: id}).delete();
       if (tags.length) await trx("metis_item_tags").insert(tags);

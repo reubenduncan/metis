@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {insertIsbns, isbnRows} from "./isbns.mjs";
 
 export function normalizedDoi(input) {
   if (typeof input !== "string") return null;
@@ -26,7 +27,14 @@ export function identifiers(data) {
     .map(([kind, value]) => ({kind, digest: createHash("sha256").update(value).digest("hex")}));
 }
 
-export async function indexItem(tx, library, item, data) {
-  const keys = identifiers(data);
-  if (keys.length) await tx("metis_item_identifiers").insert(keys.map(key => ({library, item, ...key})));
+export async function indexItem(tx, library, item, data, {previous, replace = false} = {}) {
+  if (!previous || replace || previous.DOI !== data.DOI || previous.URL !== data.URL) {
+    if (previous || replace) await tx("metis_item_identifiers").where({library, item}).delete();
+    const keys = identifiers(data);
+    if (keys.length) await tx("metis_item_identifiers").insert(keys.map(key => ({library, item, ...key})));
+  }
+  if (!previous || replace || previous.ISBN !== data.ISBN || previous.type !== data.type) {
+    if (previous || replace) await tx("metis_item_isbns").where({library, item}).delete();
+    await insertIsbns(tx, isbnRows(library, item, data));
+  }
 }

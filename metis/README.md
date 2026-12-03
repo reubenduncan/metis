@@ -100,6 +100,8 @@ Open http://127.0.0.1:8092 and sign in with either library ID and its matching o
 
 The sample uses a local Docker network. Use the HA fixture to exercise automatic PostgreSQL writer recovery.
 
+When upgrading a shard from a release before migration 016, pause writes to that shard until the migration finishes and its gateways are running the updated version. Migration 016 builds the ISBN index from existing book records. Library restores rebuild the index from the archive.
+
 ### Hosted research workers
 
 The Compose deployment starts a research worker that shares two job slots across the configured shards. It can extract and index PDFs without a model. Set the same model and Crossref options on the gateway and workers for model-assisted jobs. To add capacity, use `hosted up -d --scale worker=3` or run more worker processes with the same topology. Leases coordinate claims across processes and replicas.
@@ -218,7 +220,9 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 
 Generate a citation in the reference inspector and open **Portable citation marker** to copy the marker. In the receiving library, choose **Relink citations** and paste one marker per line in document order. Copy the updated markers back to the document using the same order.
 
-Agents can send `{"markers":[...]}` to `POST /citations/relink` using a reader or editor credential for the receiving library. Metis first checks the stable reference ID. It then tries a unique normalized DOI, or a unique URL with the same CSL type for a source without a DOI. Linked sources use the receiving record's bibliographic fields and ID. Missing or ambiguous sources keep the embedded citation snapshot. Locators, notes about the citation such as prefixes and suffixes, and occurrence order travel with the marker. The response identifies linked, embedded and ambiguous sources. If unresolved markers contain conflicting snapshots for the same source ID, the API identifies the conflict for review.
+Agents can send `{"markers":[...]}` to `POST /citations/relink` using a reader or editor credential for the receiving library. Metis checks the stable reference ID first, then looks for a normalized DOI. For books it also tries a validated ISBN if the DOI has no match. A conflicting DOI prevents that ISBN match. An exact normalized URL and CSL type can match sources that have neither a DOI nor an applicable ISBN. ISBN-10 and its ISBN-13 equivalent match the same edition. If a book lists several ISBNs, every matching ISBN must point to the same record. [ISBN conversion](https://www.isbn.org/about_ISBN_standard) · [Library of Congress cataloguing guidance](https://www.loc.gov/marc/bibliographic/bd020.html)
+
+Linked sources use the receiving record's bibliographic fields and ID. Missing or ambiguous sources keep the embedded citation snapshot. Locators, notes about the citation such as prefixes and suffixes, and occurrence order travel with the marker. The response identifies linked, embedded and ambiguous sources. If unresolved markers contain conflicting snapshots for the same source ID, the API identifies the conflict for review.
 
 ## Read and annotate PDFs
 

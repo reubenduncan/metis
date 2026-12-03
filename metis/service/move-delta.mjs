@@ -79,7 +79,6 @@ async function applyDelta(target, library, moveId, after, delta) {
         await tx(table).insert({...row, library}).onConflict(["library", key]).merge(columns.filter(column => column !== key));
         if (name === "jobs") await indexExtractedPages(tx, library, row);
         if (name === "items") {
-          await tx("metis_item_identifiers").where({library, item: row.id}).delete();
           await tx("metis_item_tags").where({library, item: row.id}).delete();
           await indexRestoredItem(tx, library, row, {replace: true});
         }

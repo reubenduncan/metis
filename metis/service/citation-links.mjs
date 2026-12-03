@@ -1,8 +1,40 @@
 import {isUuid} from "./errors.mjs";
 import {identifiers} from "./identifiers.mjs";
+import {bookIsbns} from "./isbns.mjs";
 import {bibliographicSnapshot} from "../citations/manifest.mjs";
 
-const key = ({kind, digest}) => kind + ":" + digest;
+const key = ({kind, value}) => kind + ":" + value;
+
+function sourceIdentifiers(snapshot) {
+  const [identifier] = identifiers(snapshot);
+  const isbns = bookIsbns(snapshot).map(value => ({kind: "isbn", value}));
+  if (identifier?.kind === "doi") return [{kind: "doi", value: identifier.digest}, ...isbns];
+  if (isbns.length) return isbns;
+  return identifier ? [{kind: "url", value: identifier.digest}] : [];
+}
+
+async function readMatches(tx, library, sought) {
+  const values = [...sought.values()];
+  const identifiers = values.filter(entry => entry.kind !== "isbn").map(({kind, value}) => [kind, value]);
+  const isbns = values.filter(entry => entry.kind === "isbn").map(entry => entry.value);
+  const indexed = new Map();
+  const minimum = {item: tx.raw("cast(?? as char(36))", ["item"])};
+  if (identifiers.length) {
+    const rows = await tx("metis_item_identifiers").where({library})
+      .whereIn(["kind", "digest"], identifiers).groupBy("kind", "digest")
+      .select("kind", "digest as value").count({count: "*"}).min(minimum);
+    for (const row of rows) indexed.set(key(row), row);
+  }
+  for (let offset = 0; offset < isbns.length; offset += 1000) {
+    const rows = await tx("metis_item_isbns").where({library}).whereIn("isbn", isbns.slice(offset, offset + 1000))
+      .groupBy("isbn").select("isbn as value").count({count: "*"}).min(minimum);
+    for (const row of rows) {
+      const match = {...row, kind: "isbn"};
+      indexed.set(key(match), match);
+    }
+  }
+  return indexed;
+}
 
 async function readSnapshots(tx, library, ids) {
   const snapshots = new Map();
@@ -25,17 +57,11 @@ export function citationLinks(db, library, sources) {
     const claims = new Map(), sought = new Map();
     for (const [id, snapshots] of sources) {
       if (exact.has(id)) continue;
-      // A DOI takes precedence over a publisher URL. The latter can be
-      // reused across editions and is considered only without a DOI.
-      const entries = snapshots.map(snapshot => identifiers(snapshot)[0]);
+      const entries = snapshots.map(sourceIdentifiers);
       claims.set(id, entries);
-      for (const entry of entries) if (entry) sought.set(key(entry), [entry.kind, entry.digest]);
+      for (const entry of entries.flat()) sought.set(key(entry), entry);
     }
-    const counts = await tx("metis_item_identifiers").where({library})
-      .whereIn(["kind", "digest"], [...sought.values()]).groupBy("kind", "digest")
-      .select("kind", "digest").count({count: "*"})
-      .min({item: tx.raw("cast(?? as char(36))", ["item"])});
-    const indexed = new Map(counts.map(row => [key(row), row]));
+    const indexed = await readMatches(tx, library, sought);
     const links = new Map(), candidates = new Map();
     for (const [id, snapshots] of sources) {
       if (exact.has(id)) {
@@ -43,25 +69,39 @@ export function citationLinks(db, library, sources) {
         continue;
       }
       const entries = claims.get(id);
-      const matches = entries.map(entry => entry && indexed.get(key(entry)));
-      const targets = new Set(matches.filter(Boolean).map(match => match.item));
-      if (targets.size > 1 || matches.some(match => Number(match?.count) > 1)) {
+      const perSnapshot = entries.map(keys => {
+        const hits = keys.map(entry => indexed.get(key(entry))).filter(Boolean);
+        const doi = hits.find(hit => hit.kind === "doi");
+        return doi ? [doi] : hits;
+      });
+      const matches = perSnapshot.flat();
+      const targets = new Set(matches.map(match => match.item));
+      if (targets.size > 1 || matches.some(match => Number(match.count) > 1)) {
         links.set(id, {status: "ambiguous"});
         continue;
       }
       links.set(id, {status: "embedded"});
-      if (matches.every(Boolean)) {
+      if (perSnapshot.every(rows => rows.length)) {
         const [itemId] = targets;
-        const matchedBy = entries.some(entry => entry.kind === "doi") ? "doi" : "url";
-        const types = new Set(snapshots.filter((_, i) => entries[i].kind === "url").map(snapshot => snapshot.type));
-        candidates.set(id, {itemId, matchedBy, types});
+        const isbns = new Set(matches.filter(match => match.kind === "isbn").map(match => match.value));
+        const matchedBy = matches.some(match => match.kind === "doi") ? "doi" : isbns.size ? "isbn" : "url";
+        const types = new Set(snapshots.filter((_, i) => entries[i][0]?.kind === "url").map(snapshot => snapshot.type));
+        const dois = new Set(entries.flat().filter(entry => entry.kind === "doi").map(entry => entry.value));
+        candidates.set(id, {itemId, matchedBy, types, isbns, dois});
       }
     }
     const candidateIds = [...new Set([...candidates.values()].map(({itemId}) => itemId))];
     const records = await readSnapshots(tx, library, candidateIds);
-    for (const [id, {itemId, matchedBy, types}] of candidates) {
+    for (const [id, {itemId, matchedBy, types, isbns, dois}] of candidates) {
       const item = records.get(itemId);
-      if (item && (!types.size || types.size === 1 && types.has(item.type))) links.set(id, {item, matchedBy});
+      if (!item || (types.size && (types.size !== 1 || !types.has(item.type)))) continue;
+      if (isbns.size) {
+        const present = new Set(bookIsbns(item));
+        if ([...isbns].some(isbn => !present.has(isbn))) continue;
+        const doi = identifiers(item).find(entry => entry.kind === "doi");
+        if (dois.size > 1 || (dois.size && doi && !dois.has(doi.digest))) continue;
+      }
+      links.set(id, {item, matchedBy});
     }
     return links;
   }, {isolationLevel: "repeatable read"});
