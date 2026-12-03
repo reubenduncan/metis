@@ -9,6 +9,7 @@ import {join} from "node:path";
 import {once} from "node:events";
 import {chromium} from "playwright";
 import * as Y from "yjs";
+import {decodeTransfer} from "../citations/manifest.mjs";
 import {openLibrary} from "../service/library.mjs";
 import {api} from "../service/server.mjs";
 
@@ -65,6 +66,9 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("button", {name: "Coastal Ecology Revised", exact: true}).waitFor();
     await page.getByRole("button", {name: "Generate APA citation"}).click();
     await page.waitForFunction(() => document.querySelector("output").textContent.includes("Coastal Ecology Revised"));
+    await page.getByText("Portable citation marker", {exact: true}).click();
+    const originalMarker = await page.getByLabel("Marker", {exact: true}).inputValue();
+    assert.match(originalMarker, /^\[\[METIS-CITES\/1\//);
     await page.getByRole("button", {name: "Team access"}).click();
     await page.getByLabel("Credential label").fill("Field reviewer");
     await page.getByLabel("Role", {exact: true}).selectOption("editor");
@@ -99,6 +103,21 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await peer.getByText("Reference saved.", {exact: true}).waitFor();
     assert.equal(await peer.getByLabel("Title", titleField).inputValue(), "Reviewer's coastal records");
     await peer.waitForFunction(() => !document.querySelector("#note").disabled);
+    await peer.getByRole("button", {name: "Relink citations", exact: true}).click();
+    const transfer = peer.getByRole("dialog", {name: "Relink citations"});
+    const markerField = transfer.getByLabel("Citation markers, one per line");
+    await markerField.fill(originalMarker);
+    await transfer.getByRole("button", {name: "Relink markers"}).click();
+    await transfer.getByText("Linked 1 · Embedded 0 · Ambiguous 0", {exact: true}).waitFor();
+    const linkedMarker = await markerField.inputValue();
+    assert.equal(decodeTransfer(linkedMarker).items[0].title, "Reviewer's coastal records");
+    await peer.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await transfer.getByRole("button", {name: "Copy updated markers"}).click();
+    await transfer.getByText("Citation markers copied.", {exact: true}).waitFor();
+    assert.equal(await peer.evaluate(() => navigator.clipboard.readText()), linkedMarker);
+    await transfer.getByText("Bibliography", {exact: true}).click();
+    await transfer.getByText(/Reviewer.s coastal records/).waitFor();
+    await transfer.getByRole("button", {name: "Close", exact: true}).click();
 
     await page.getByRole("button", {name: "Team access"}).click();
     assert.ok(await issued.isHidden());

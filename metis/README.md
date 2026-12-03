@@ -209,8 +209,16 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | POST /citations/export | Send version 1, style, styleVersion, locale, localeVersion and clusters. Each cluster has an occurrence id and ordered references to item IDs. Returns a portable ASCII marker with bibliographic snapshots. |
 | GET /citations/styles | Discover the installed CSL styles, locales and bundle revisions. |
 | POST /citations/render | Send a transfer marker with installed bundle revisions and receive ordered citation strings and bibliography entries. |
+| POST /citations/refresh | Send document-ordered markers with one citation occurrence each. Returns rendered citations, an updated bibliography, and repaired duplicate occurrence IDs. |
+| POST /citations/relink | Send the same markers to the receiving library. Returns updated markers and a status for each source. |
 | PUT or GET /blobs/{sha256} | Upload or download immutable attachment bytes in this library. |
 | POST /citations/decode | Send a marker. Returns its validated manifest without fetching source items. |
+
+### Relink citations after transfer
+
+Generate a citation in the reference inspector and open **Portable citation marker** to copy the marker. In the receiving library, choose **Relink citations** and paste one marker per line in document order. Copy the updated markers back to the document using the same order.
+
+Agents can send `{"markers":[...]}` to `POST /citations/relink` using a reader or editor credential for the receiving library. Metis first checks the stable reference ID. It then tries a unique normalized DOI, or a unique URL with the same CSL type for a source without a DOI. Linked sources use the receiving record's bibliographic fields and ID. Missing or ambiguous sources keep the embedded citation snapshot. Locators, notes about the citation such as prefixes and suffixes, and occurrence order travel with the marker. The response identifies linked, embedded and ambiguous sources. If unresolved markers contain conflicting snapshots for the same source ID, the API identifies the conflict for review.
 
 ## Read and annotate PDFs
 

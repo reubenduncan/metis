@@ -16,7 +16,7 @@ button {border:1px solid transparent;background:#1e5247;color:white;padding:.55r
 button:hover {filter:brightness(.91)}
 button:disabled {opacity:.6;cursor:wait}
 :focus-visible {outline:3px solid #be781c;outline-offset:3px}
-input,#discoveryQuestion {display:block;width:100%;padding:.65rem .8rem;border:1px solid #93a79e;background:white;border-radius:.35rem;color:inherit}
+input,#discoveryQuestion,#citationMarkers,#citationMarker {display:block;width:100%;padding:.65rem .8rem;border:1px solid #93a79e;background:white;border-radius:.35rem;color:inherit}
 label {display:block;font-weight:600}
 form {display:grid;gap:1rem;justify-items:start}
 form label {width:100%}
@@ -43,8 +43,10 @@ ul {padding:0;list-style:none}
 #findings blockquote {margin:.5rem 0 1rem;border-left:2px solid #9fafa2;padding-left:.8rem}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
-#teamDialog,#discoveryDialog,#collectionDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
-#teamDialog::backdrop,#discoveryDialog::backdrop,#collectionDialog::backdrop {background:rgb(34 48 40 / .48)}
+#teamDialog,#discoveryDialog,#collectionDialog,#citationTransferDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
+#teamDialog::backdrop,#discoveryDialog::backdrop,#collectionDialog::backdrop,#citationTransferDialog::backdrop {background:rgb(34 48 40 / .48)}
+#relinkedBibliography {margin-top:1rem;overflow-wrap:anywhere}
+#relinkedEntries li {margin:.5rem 0}
 #issuedCredential {display:block;margin-top:1rem}
 #issuedToken {width:100%}
 #memberList {padding:0;list-style:none}

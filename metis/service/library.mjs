@@ -8,6 +8,7 @@ import {libraryChange, parseCursor} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
+import {citationLinks} from "./citation-links.mjs";
 import {identifiers, indexItem} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
@@ -172,6 +173,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
   }
   return {
     annotations: annotations(db, library),
+    citationLinks: sources => citationLinks(db, library, sources),
     collections: collections(db, library),
     tags: after => listTags(db, library, after),
     searchPdfs: (query, options) => searchPdfs(db, library, query, options),

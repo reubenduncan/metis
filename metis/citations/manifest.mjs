@@ -26,7 +26,7 @@ function list(value, field) {
   return value;
 }
 
-function bibliographicSnapshot(source) {
+export function bibliographicSnapshot(source) {
   object(source, "snapshot");
   const result = {id: string(source.id, "item id"), type: string(source.type, "item type")};
   // Use an allowlist. A library record can also contain private notes and local paths.

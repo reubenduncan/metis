@@ -223,6 +223,9 @@ function inspect(record, pending = null) {
   el("tags").value = Array.isArray(record.data.tags) ? record.data.tags.join("\n") : "";
   el("source").hidden = !record.revision;
   el("citation").textContent = "";
+  el("portableCitation").hidden = true;
+  el("portableCitation").open = false;
+  el("citationMarker").value = "";
   el("files").replaceChildren();
   el("attachPdf").hidden = readonly || !record.revision;
   el("attachPdf").reset();
@@ -625,8 +628,63 @@ el("cite").onclick = action(async () => {
   const transfer = await post("/citations/export", {version: 1, style: "apa", locale: "en-US", styleVersion,
     localeVersion, clusters: [{id: crypto.randomUUID(), references: [{id: record.id}]}]});
   const result = await post("/citations/render", transfer);
-  if (selected === record) el("citation").textContent = [result.citations[0].text, ...result.bibliography].join("\n\n");
+  if (selected === record) {
+    el("citation").textContent = [result.citations[0].text, ...result.bibliography].join("\n\n");
+    el("citationMarker").value = transfer.marker;
+    el("portableCitation").hidden = false;
+  }
 });
+
+async function copyMarkers(field, status) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    status.textContent = "Citation markers copied.";
+  } catch {
+    field.focus();
+    field.select();
+    status.textContent = "Citation markers selected. Use your device’s copy shortcut.";
+  }
+}
+
+el("copyCitationMarker").onclick = () => copyMarkers(el("citationMarker"), el("status"));
+el("openCitationTransfer").onclick = () => el("citationTransferDialog").showModal();
+el("closeCitationTransfer").onclick = () => el("citationTransferDialog").close();
+el("copyLinkedMarkers").onclick = () => copyMarkers(el("citationMarkers"), el("citationTransferStatus"));
+el("citationMarkers").oninput = () => {
+  el("copyLinkedMarkers").hidden = true;
+  el("relinkedBibliography").hidden = true;
+  el("citationTransferStatus").textContent = "";
+};
+el("citationTransferForm").onsubmit = async event => {
+  event.preventDefault();
+  const field = el("citationMarkers"), dialog = el("citationTransferDialog"), status = el("citationTransferStatus");
+  const input = field.value, markers = input.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (!markers.length) { status.textContent = "Paste at least one citation marker."; return; }
+  const submit = event.currentTarget.querySelector("button");
+  submit.disabled = true;
+  el("copyLinkedMarkers").hidden = true;
+  el("relinkedBibliography").hidden = true;
+  status.textContent = "Relinking citations…";
+  try {
+    const {sources, bibliography, occurrences} = await post("/citations/relink", {markers});
+    if (!dialog.open || field.value !== input) return;
+    const linked = sources.filter(source => source.status === "linked").length;
+    const ambiguous = sources.filter(source => source.status === "ambiguous").length;
+    status.textContent = `Linked ${linked} · Embedded ${sources.length - linked - ambiguous} · Ambiguous ${ambiguous}`;
+    field.value = occurrences.map(entry => entry.marker).join("\n");
+    el("relinkedEntries").replaceChildren(...bibliography.map(entry => {
+      const row = document.createElement("li");
+      row.textContent = entry;
+      return row;
+    }));
+    el("relinkedBibliography").hidden = !bibliography.length;
+    el("copyLinkedMarkers").hidden = false;
+  } catch (error) {
+    if (dialog.open && field.value === input) status.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+};
 
 if (window.metisDesktop) {
   try {

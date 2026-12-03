@@ -280,6 +280,30 @@ components:
       required: [marker]
       properties:
         marker: {type: string}
+    DocumentMarkers:
+      type: object
+      required: [markers]
+      properties:
+        markers:
+          type: array
+          minItems: 1
+          description: Portable markers in document order, with one citation occurrence in each marker.
+          items: {type: string}
+    DocumentCitations:
+      type: object
+      required: [occurrences, bibliography, repaired]
+      properties:
+        occurrences:
+          type: array
+          items:
+            type: object
+            required: [id, text, marker]
+            properties: {id: {type: string}, text: {type: string}, marker: {type: string}}
+        bibliography: {type: array, items: {type: string}}
+        repaired:
+          type: array
+          description: Zero-based indices whose duplicate occurrence IDs were replaced.
+          items: {type: integer, minimum: 0}
     Cluster:
       type: object
       required: [id, references]
@@ -633,26 +657,44 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [markers]
-              properties:
-                markers: {type: array, minItems: 1, items: {type: string}}
+            schema: {$ref: '#/components/schemas/DocumentMarkers'}
       responses:
         '200':
           description: Updated citation text and portable markers in host document order.
           content:
             application/json:
+              schema: {$ref: '#/components/schemas/DocumentCitations'}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/relink:
+    post:
+      operationId: relinkDocument
+      description: Relink portable citations and refresh their text using the authorized destination library.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DocumentMarkers'}
+      responses:
+        '200':
+          description: Relinked document and the result for each original source. Ambiguous or unavailable sources retain their embedded snapshots.
+          content:
+            application/json:
               schema:
-                type: object
-                properties:
-                  occurrences:
-                    type: array
-                    items:
-                      type: object
-                      properties: {id: {type: string}, text: {type: string}, marker: {type: string}}
-                  bibliography: {type: array, items: {type: string}}
-                  repaired: {type: array, items: {type: integer}}
+                allOf:
+                  - {$ref: '#/components/schemas/DocumentCitations'}
+                  - type: object
+                    required: [sources]
+                    properties:
+                      sources:
+                        type: array
+                        items:
+                          type: object
+                          required: [sourceId, status]
+                          properties:
+                            sourceId: {type: string}
+                            status: {type: string, enum: [linked, embedded, ambiguous]}
+                            itemId: {type: string, format: uuid, description: Destination reference ID for a linked source.}
+                            matchedBy: {type: string, enum: [id, doi, url]}
         default: {$ref: '#/components/responses/Error'}
 
   /research/capabilities:

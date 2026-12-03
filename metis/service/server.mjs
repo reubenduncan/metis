@@ -12,7 +12,7 @@ import {attachmentDigest} from "./blobs.mjs";
 import {capturedPdfBody, capturedPdfName} from "./capture-pdf.mjs";
 import {homedir} from "node:os";
 import {join} from "node:path";
-import {assembleDocument, splitDocument} from "../citations/document.mjs";
+import {assembleOccurrences, documentSources, readDocumentMarkers, relinkOccurrences, splitDocument} from "../citations/document.mjs";
 import {catalog, render} from "../citations/render.mjs";
 import {serveEvents} from "./events.mjs";
 import {serveNotes} from "./notes.mjs";
@@ -224,14 +224,21 @@ export function apiServer(resolveLibrary, {
         const {marker} = await readBody(req);
         try { output = render(decodeTransfer(marker)); }
         catch { throw new ApiError(422, "Invalid transfer or unavailable citation style"); }
-      } else if (resource === "citations" && id === "refresh" && req.method === "POST") {
+      } else if (resource === "citations" && ["refresh", "relink"].includes(id) && method === "POST") {
         const {markers} = await readBody(req);
+        let docs, sources;
         try {
-          const {manifest, repaired} = assembleDocument(markers);
+          docs = readDocumentMarkers(markers);
+          if (id === "relink") sources = documentSources(docs);
+        } catch (error) { throw new ApiError(422, error.message); }
+        const links = sources && await library.citationLinks(sources);
+        try {
+          const result = links ? relinkOccurrences(docs, links) : assembleOccurrences(docs);
+          const {manifest, repaired} = result;
           const {citations, bibliography} = render(manifest);
           const transfers = splitDocument(manifest);
           output = {occurrences: citations.map((entry, index) => ({...entry, marker: transfers[index]})),
-            bibliography, repaired};
+            bibliography, repaired, ...(links && {sources: result.sources})};
         } catch (error) { throw new ApiError(422, error.message); }
       } else if (resource === "citations" && id === "decode" && req.method === "POST") {
         const {marker} = await readBody(req);

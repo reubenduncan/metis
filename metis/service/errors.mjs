@@ -6,8 +6,12 @@ export class ApiError extends Error {
   }
 }
 
+export function isUuid(value) {
+  return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+}
+
 export function uuid(value) {
-  if (typeof value !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)) {
+  if (!isUuid(value)) {
     throw new ApiError(400, "Expected a lowercase UUID");
   }
   return value;

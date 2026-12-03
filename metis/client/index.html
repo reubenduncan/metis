@@ -29,7 +29,7 @@
       <ul id="noteQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
       <dialog id="readerDialog" aria-labelledby="readerTitle">
         <header class="reader-header">
           <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
@@ -60,6 +60,19 @@
             <button id="moreAnnotations" hidden>Load more annotations</button>
           </aside>
         </div>
+      </dialog>
+      <dialog id="citationTransferDialog" aria-labelledby="citationTransferHeading">
+        <div class="heading"><h2 id="citationTransferHeading">Relink citations</h2><button id="closeCitationTransfer">Close</button></div>
+        <form id="citationTransferForm">
+          <label>Citation markers, one per line <textarea id="citationMarkers" rows="4" required spellcheck="false"></textarea></label>
+          <button>Relink markers</button>
+        </form>
+        <p id="citationTransferStatus" role="status"></p>
+        <button id="copyLinkedMarkers" hidden>Copy updated markers</button>
+        <details id="relinkedBibliography" hidden>
+          <summary>Bibliography</summary>
+          <ul id="relinkedEntries"></ul>
+        </details>
       </dialog>
       <dialog id="collectionDialog" aria-labelledby="collectionHeading">
         <div class="heading"><h2 id="collectionHeading">Manage collections</h2><button id="closeCollections">Close</button></div>
@@ -140,6 +153,11 @@
               <button>Attach PDF</button>
             </form>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
+            <details id="portableCitation" hidden>
+              <summary>Portable citation marker</summary>
+              <label>Marker <textarea id="citationMarker" rows="2" readonly spellcheck="false"></textarea></label>
+              <button id="copyCitationMarker">Copy marker</button>
+            </details>
           </section>
           <section id="research" hidden>
             <h3>Source analysis</h3>
