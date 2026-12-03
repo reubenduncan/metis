@@ -47,9 +47,11 @@ function button(label, handler) {
 }
 async function browse(append = false, quiet = false) {
   const version = ++pageRequest;
-  const pdf = el("searchMode").value === "pdf";
+  const mode = el("searchMode").value;
+  const pdf = mode === "pdf";
   const params = new URLSearchParams({q: el("search").value,
     collection: el("collectionFilter").value, tag: el("tagFilter").value.trim()});
+  if (mode === "metadata") params.set("mode", mode);
   if (append && nextPage) params.set("after", nextPage);
   const result = await json((pdf ? "/search?" : "/items?") + params);
   if (version !== pageRequest) return;
@@ -344,8 +346,9 @@ el("searchMode").onchange = action(async () => {
   clearTimeout(debounce);
   nextPage = null;
   el("more").hidden = true;
-  const pdf = el("searchMode").value === "pdf";
-  el("searchLabel").textContent = pdf ? "Search PDF text" : "Search titles";
+  const mode = el("searchMode").value;
+  const pdf = mode === "pdf";
+  el("searchLabel").textContent = {pdf: "Search PDF text", metadata: "Search reference details", titles: "Search titles"}[mode];
   el("search").maxLength = pdf ? 300 : 500;
   await browse();
 });

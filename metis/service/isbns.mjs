@@ -15,11 +15,16 @@ function canonicalIsbn(value) {
   return prefix + isbn13Check(prefix);
 }
 
-export function bookIsbns(item) {
-  // A chapter can carry the ISBN of its containing book.
-  if (item.type !== "book" || typeof item.ISBN !== "string") return [];
+const isbnLabel = /\bISBN(?:[\p{Pd} ]?1[03])?\b\s*:?\s*/giu;
+
+export function singleIsbn(value) {
+  return canonicalIsbn(value.replace(isbnLabel, ""));
+}
+
+export function isbns(value) {
+  if (typeof value !== "string") return [];
   const numbers = new Set();
-  const entries = item.ISBN.replace(/\bISBN(?:[\p{Pd} ]?1[03])?\b\s*:?\s*/giu, "\n").split(/[;,/|\r\n]/);
+  const entries = value.replace(isbnLabel, "\n").split(/[;,/|\r\n]/);
   for (const entry of entries) {
     if (/\b(?:invalid|cancell?ed)\b/i.test(entry)) continue;
     for (const field of entry.split(/\([^()]*\)/)) {
@@ -32,6 +37,11 @@ export function bookIsbns(item) {
     }
   }
   return [...numbers];
+}
+
+export function bookIsbns(item) {
+  // A chapter can carry the ISBN of its containing book.
+  return item.type === "book" ? isbns(item.ISBN) : [];
 }
 
 export function isbnRows(library, item, data) {

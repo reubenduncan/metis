@@ -117,9 +117,9 @@
             <label for="collectionFilter">Collection</label><select id="collectionFilter"><option value="">All references</option></select>
             <label>Filter by tag <input type="search" id="tagFilter" maxlength="150"></label>
           </div>
-          <label for="searchMode">Search in</label><select id="searchMode"><option value="titles">Titles</option><option value="pdf">PDF text</option></select>
+          <label for="searchMode">Search in</label><select id="searchMode"><option value="titles">Titles</option><option value="metadata">Reference details</option><option value="pdf">PDF text</option></select>
           <label id="searchLabel" for="search">Search titles</label>
-          <input id="search" type="search" autocomplete="off">
+          <input id="search" type="search" maxlength="500" autocomplete="off">
           <ul id="items"></ul><button id="more" hidden>Load more</button>
         </section>
         <article id="inspector" aria-label="Reference details" hidden>

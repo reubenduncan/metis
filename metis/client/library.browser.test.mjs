@@ -271,6 +271,19 @@ test("the inspector edits ordered CSL creators, dates and identifiers and render
   assert.deepEqual(snapshot.author, data.author);
   assert.deepEqual(snapshot.issued, data.issued);
   assert.equal(Object.hasOwn(snapshot, "URL"), false);
+  await page.getByLabel("Search in").selectOption({label: "Reference details"});
+  const search = page.getByLabel("Search reference details");
+  await search.fill("Unmatched publisher");
+  await page.getByText("No matching references.").waitFor();
+  await search.fill("Equipe fieldwork");
+  await page.getByRole("button", {name: "Working with sources", exact: true}).waitFor();
+  const isbnSearch = page.waitForResponse(response => {
+    const params = new URL(response.url()).searchParams;
+    return response.ok() && params.get("mode") === "metadata" && params.get("q") === "ISBN 0-306-40615-2";
+  });
+  await search.fill("ISBN 0-306-40615-2");
+  await isbnSearch;
+  await page.getByRole("button", {name: "Working with sources", exact: true}).waitFor();
   await page.setViewportSize({width: 390, height: 844});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });

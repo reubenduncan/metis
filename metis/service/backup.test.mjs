@@ -20,7 +20,8 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const sourceFiles = join(root, "source"), restoredFiles = join(root, "destination"), archive = join(root, "backup");
   const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
   const digest = createHash("sha256").update(bytes).digest("hex");
-  const data = {type: "book", DOI: "10.5555/portable.backup", ISBN: "9780306406157", tags: ["Restored"], title: "Travelling library", attachments: [{sha256: digest, name: "source"}],
+  const data = {type: "book", DOI: "10.5555/portable.backup", ISBN: "9780306406157", tags: ["Restored"], title: "Travelling library",
+    publisher: "Archive Editions", author: [{family: "García"}], attachments: [{sha256: digest, name: "source"}],
     zotero: {origin: randomUUID(), key: "ABCDEFGH"}};
   const source = await openLibrary(from, scope);
   t.after(() => source.close());
@@ -84,6 +85,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const relinked = (await target.citationLinks(new Map([[transferredId, book]]))).get(transferredId);
   assert.equal(relinked.item.id, id);
   assert.equal(relinked.matchedBy, "isbn");
+  assert.deepEqual((await target.list(null, "garcia edit", {mode: "metadata"})).items.map(item => item.id), [id]);
 
   const legacyScope = randomUUID(), legacyArchive = join(root, "legacy");
   await cp(archive, legacyArchive, {recursive: true});

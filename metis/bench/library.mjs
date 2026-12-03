@@ -9,6 +9,7 @@ import {WebSocket} from "ws";
 import {api} from "../service/server.mjs";
 import {database} from "../service/database.mjs";
 import {openLibrary} from "../service/library.mjs";
+import {insertReferenceTerms, referenceTermRows} from "../service/reference-search.mjs";
 
 const connection = process.env.DATABASE_URL;
 if (!connection) throw new Error("Set DATABASE_URL to a disposable benchmark database");
@@ -47,39 +48,51 @@ function latency(ms) {
 
 try {
   const seedStart = performance.now();
+  const corpus = Array.from({length: itemCount}, (_, index) => ({id: randomUUID(), index}))
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   for (let index = 0; index < itemCount; index += 500) {
-    const batch = Array.from({length: 500}, (_, offset) => {
-      const i = index + offset;
-      const id = randomUUID();
+    const batch = corpus.slice(index, index + 500).map(({id, index: i}) => {
       const title = i < 25 ? "Glaciology field notes " + i : "Coastal ecology reference " + i;
-      return {library: scope, id, title, revision: 1, payload: JSON.stringify({id, title, type: "article-journal"})};
+      return {id, title, type: "article-journal", author: [{family: i < 25 ? "Petrová" : "García"}],
+        publisher: "Field Research Press", issued: {"date-parts": [[2024]]}};
     });
     // Seed the benchmark corpus directly, outside the interactive write path.
-    await db("metis_items").insert(batch);
+    await db.transaction(async tx => {
+      await tx("metis_items").insert(batch.map(data => ({
+        library: scope, id: data.id, title: data.title, revision: 1, payload: JSON.stringify(data)
+      })));
+      const terms = batch.flatMap(data => referenceTermRows(scope, data.id, data));
+      terms.sort((a, b) => Buffer.compare(a.term, b.term));
+      await insertReferenceTerms(tx, terms);
+    });
   }
   const seedSeconds = ((performance.now() - seedStart) / 1000).toFixed(2);
   const port = await listen(server);
   const path = "/v1/libraries/" + scope;
   const origin = "http://127.0.0.1:" + port + path;
   const auth = {authorization: "Bearer " + token};
-  async function search(q, expected) {
+  async function search(q, expected, mode) {
     const start = performance.now();
-    const response = await fetch(origin + "/items?" + new URLSearchParams({q}), {headers: auth, signal: AbortSignal.timeout(5000)});
+    const response = await fetch(origin + "/items?" + new URLSearchParams({q, mode}), {headers: auth, signal: AbortSignal.timeout(5000)});
     if (!response.ok) throw new Error("Search returned HTTP " + response.status);
     const result = await response.json();
     if (result.items.length !== expected) throw new Error("Unexpected search count for " + q);
     return performance.now() - start;
   }
-  async function sampleSearch(q, expected) {
-    for (let i = 0; i < 10; i++) await search(q, expected);
+  async function sampleSearch(q, expected, mode = "title") {
+    for (let i = 0; i < 10; i++) await search(q, expected, mode);
     const times = [];
-    for (let i = 0; i < samples; i++) times.push(await search(q, expected));
+    for (let i = 0; i < samples; i++) times.push(await search(q, expected, mode));
     return latency(times);
   }
   const searchMs = {
     common: await sampleSearch("ecology", 50),
     rare: await sampleSearch("glaciology", 25),
-    noMatch: await sampleSearch("seismology", 0)
+    noMatch: await sampleSearch("seismology", 0),
+    metadataCommon: await sampleSearch("garcia", 50, "metadata"),
+    metadataRare: await sampleSearch("press petro", 25, "metadata"),
+    metadataManyWords: await sampleSearch("press glaciology field notes article journal 2024 petro", 25, "metadata"),
+    metadataNoMatch: await sampleSearch("seismology", 0, "metadata")
   };
   replicaLibrary = await openLibrary(connection, scope);
   replica = api(replicaLibrary, scope, token, undefined, null);

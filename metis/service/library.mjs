@@ -12,6 +12,7 @@ import {citationLinks} from "./citation-links.mjs";
 import {identifiers, indexItem} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
+import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
 import {postgresNotifications} from "./notifications.mjs";
 
 import {ApiError, uuid} from "./errors.mjs";
@@ -86,6 +87,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
       await seedImportedNote(trx, id, next, recordChanged);
     }
     await indexItem(trx, library, id, next, {previous: existing ? previous : undefined});
+    await indexReference(trx, library, id, next, {previous: existing ? previous : undefined});
     if (tagsChanged) {
       if (existing) await trx("metis_item_tags").where({library, item: id}).delete();
       if (tags.length) await trx("metis_item_tags").insert(tags);
@@ -277,13 +279,17 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
         return revision;
       });
     },
-    async list(after, search, {collection, tag} = {}) {
+    async list(after, search, {collection, tag, mode = "title"} = {}) {
+      if (mode !== "title" && mode !== "metadata") throw new ApiError(400, "Unknown reference search mode");
       const query = db("metis_items").where({library}).orderBy("id").limit(51);
       if (after) query.where("id", ">", uuid(after));
       if (collection) query.whereIn("id", db("metis_collection_items").where({library, collection: uuid(collection)}).select("item"));
       if (tag?.trim()) query.whereIn("id", db("metis_item_tags").where({library, digest: tagDigest(tag)}).select("item"));
       if (search.length > 500) throw new ApiError(400, "Search text is too long");
-      if (search) {
+      if (search.trim() && mode === "metadata") {
+        await filterReferences(db, library, query, search, after);
+        query.timeout(referenceSearchTimeout, {cancel: true});
+      } else if (search && mode === "title") {
         const literal = search.replace(/[!%_]/g, char => "!" + char);
         query.whereRaw("lower(title) like lower(?) escape '!'", ["%" + literal + "%"]);
       }

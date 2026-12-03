@@ -13,6 +13,7 @@ import {tagRows} from "./tags.mjs";
 import {indexItem} from "./identifiers.mjs";
 import {lockWritableLibrary} from "./fence.mjs";
 import {indexExtractedPages, updatePdfLinks} from "./pdf-search.mjs";
+import {indexReference} from "./reference-search.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
@@ -48,6 +49,7 @@ export function resetJobLease(row) {
 export async function indexRestoredItem(tx, scope, row, {replace = false} = {}) {
   const data = JSON.parse(row.payload);
   await indexItem(tx, scope, row.id, data, {replace});
+  await indexReference(tx, scope, row.id, data, {replace});
   const tags = tagRows(scope, row.id, data.tags);
   if (tags.length) await tx("metis_item_tags").insert(tags);
   await updatePdfLinks(tx, scope, row.id, data, replace ? undefined : {});

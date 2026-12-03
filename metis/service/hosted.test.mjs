@@ -477,7 +477,7 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   const baselineDigest = digestOf(baselineBytes);
   const upload = (digest, bytes) => send("/blobs/" + digest, {method: "PUT", body: bytes});
 
-  await source.put(item, randomUUID(), 0, {type: "book", title: "Online move", ISBN: "9780306406157",
+  await source.put(item, randomUUID(), 0, {type: "book", title: "Online move", ISBN: "9780306406157", publisher: "Historic Archive",
     attachments: [{sha256: baselineDigest}]});
   await source.collections.put(collection, randomUUID(), {name: "Old location", baseRevision: 0});
   await source.collections.membership(collection, item, randomUUID(), true);
@@ -539,7 +539,7 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   // context can still commit until the shard lock installs the fence.
   await control("metis_library_placements").where({id}).update({state: "moving"});
   assert.equal((await send("/items/" + item)).status, 503);
-  const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573"};
+  const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau"};
   const receipt = await source.patch(item, tailKey, revision, tail);
   const parkedBytes = Buffer.from("acknowledged after the snapshot with no item link");
   const parkedDigest = digestOf(parkedBytes);
@@ -562,6 +562,8 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(relinked.get(previousBook), {status: "embedded"});
   assert.equal(relinked.get(updatedBook).item.id, item);
   assert.deepEqual(await destination("metis_item_isbns").where({library: id, item}).pluck("isbn"), ["9780804429573"]);
+  assert.deepEqual((await moved.list(null, "historic", {mode: "metadata"})).items, []);
+  assert.deepEqual((await moved.list(null, "gulf coast bur", {mode: "metadata"})).items.map(row => row.id), [item]);
   assert.deepEqual(await moved.collections.forItem(item), [replacement]);
   assert.deepEqual((await moved.collections.list()).collections.map(entry => entry.id), [replacement]);
   assert.equal((await moved.annotations.list(item, {attachment: liveDigest})).annotations[0].comment, "After the snapshot");

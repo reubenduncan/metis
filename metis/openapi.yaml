@@ -421,6 +421,10 @@ paths:
         - {name: collection, in: query, schema: {type: string, format: uuid}, description: Filter by direct collection membership.}
         - {name: tag, in: query, schema: {type: string, maxLength: 150}, description: Filter by a normalized tag label.}
         - {name: q, in: query, schema: {type: string, maxLength: 500}}
+        - name: mode
+          in: query
+          schema: {type: string, enum: [title, metadata], default: title}
+          description: Search literal title text or indexed reference details.
       responses:
         '200':
           description: Page of up to 50 items.

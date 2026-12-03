@@ -100,7 +100,7 @@ Open http://127.0.0.1:8092 and sign in with either library ID and its matching o
 
 The sample uses a local Docker network. Use the HA fixture to exercise automatic PostgreSQL writer recovery.
 
-When upgrading a shard from a release before migration 016, pause writes to that shard until the migration finishes and its gateways are running the updated version. Migration 016 builds the ISBN index from existing book records. Library restores rebuild the index from the archive.
+When upgrading a shard across migration 016 or 017, pause writes to that shard until the migrations finish and its gateways are running the updated version. These migrations build the ISBN and reference search indexes from existing records. Library restores rebuild both indexes from the archive.
 
 ### Hosted research workers
 
@@ -203,7 +203,7 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 
 | Method and path | Request and response |
 | --- | --- |
-| GET /items | Page through titles with q and an optional after cursor. Returns items and next. |
+| GET /items | Search with `q` and page with `after`. Use `mode=metadata` for indexed reference details. Returns items and next. |
 | PUT /items/{uuid} | Send an Idempotency-Key UUID, baseRevision and data with CSL type and title. Use revision zero to create. Returns id, revision and change cursor. Conflicts return HTTP 409. |
 | PATCH /items/{uuid} | Send `baseRevision`, an object named `fields`, and an Idempotency-Key UUID. Use `removeFields` to delete optional fields. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
@@ -215,6 +215,10 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | POST /citations/relink | Send the same markers to the receiving library. Returns updated markers and a status for each source. |
 | PUT or GET /blobs/{sha256} | Upload or download immutable attachment bytes in this library. |
 | POST /citations/decode | Send a marker. Returns its validated manifest without fetching source items. |
+
+### Search references
+
+Choose **Reference details** under **Search in** to find titles, creators, publishers, publication dates, identifiers, and tags. A text query matches all its words across those fields. The last word can be a prefix while you type. Enter a full DOI, ISBN, or URL to look up that identifier. Latin accents are optional in text searches. Collection and tag filters apply in this mode, and **Titles** searches for a literal substring.
 
 ### Relink citations after transfer
 
@@ -333,14 +337,21 @@ To exercise the object storage contract, set `METIS_TEST_S3_ENDPOINT` and the SD
 
 ## Large-library performance
 
-Run `node bench/library.mjs` with DATABASE_URL pointing to a disposable database. The script seeds 100,000 items, warms and measures 80 sequential searches per term, then propagates 30 note edits among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. It measures the time until the last peer applies each update. The script removes its test library and exits with an error if the 250 ms search or 300 ms note propagation p95 budget is exceeded.
+Run `node bench/library.mjs` with DATABASE_URL pointing to a disposable database. The script seeds 100,000 items and their metadata index, warms and measures 80 sequential searches per term for both search modes, then propagates 30 note edits among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. It measures the time until the last peer applies each update. The script removes its test library and exits with an error if the 250 ms search or 300 ms note propagation p95 budget is exceeded.
 
 A local run on Linux ARM64 with Cortex-X925 and Cortex-A725 cores and Node 24.14.0 produced these p95 values. SQL ran in containers on the same host.
 
-| Database | Common search | Rare search | No match | Note visible to all peers |
+| Database | Common title search | Rare title search | No title match | Note visible to all peers |
 | --- | ---: | ---: | ---: | ---: |
 | MySQL 8.4.13 | 1.46 ms | 66.29 ms | 66.04 ms | 103.46 ms |
 | PostgreSQL 17.12 | 32.67 ms | 30.21 ms | 29.35 ms | 197.63 ms |
+
+The indexed reference search measured these p95 latencies on 100,000 references with both SQL engines running locally.
+
+| Database | Common name prefix | Selective query | Many-word query | No match |
+| --- | ---: | ---: | ---: | ---: |
+| MySQL 8.4 | 7.08 ms | 3.04 ms | 5.65 ms | 1.76 ms |
+| PostgreSQL 17 | 6.78 ms | 1.57 ms | 4.24 ms | 1.92 ms |
 
 The search benchmark measures HTTP time through JSON parsing. Local editor feedback, concurrent search load and regional deployment remain separate measurements.
 

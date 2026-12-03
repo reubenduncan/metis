@@ -194,7 +194,8 @@ export function apiServer(resolveLibrary, {
         output = {collections: await library.collections.forItem(id)};
       } else if (resource === "items" && !id && req.method === "GET") {
         output = await library.list(url.searchParams.get("after"), url.searchParams.get("q") ?? "", {
-          collection: url.searchParams.get("collection"), tag: url.searchParams.get("tag")
+          collection: url.searchParams.get("collection"), tag: url.searchParams.get("tag"),
+          mode: url.searchParams.get("mode") ?? "title"
         });
       } else if (resource === "items" && id && !rest.length && req.method === "GET") output = await library.get(id);
       else if (resource === "items" && id && !rest.length && req.method === "PUT") {
