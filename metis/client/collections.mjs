@@ -64,7 +64,7 @@ export function collectionControls({json, browse, session, reference}) {
     if (!record?.revision || !entries.size) return;
     const {collections} = await json("/items/" + record.id + "/collections");
     if (current !== request || reference()?.id !== record.id) return;
-    const writable = session().actor.role !== "reader";
+    const writable = session().actor.role !== "reader" && !record.trashed;
     const signature = JSON.stringify([writable, collections, [...names]]);
     if (signature === membershipSignature) return;
     membershipSignature = signature;

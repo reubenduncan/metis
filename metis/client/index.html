@@ -29,7 +29,7 @@
       <ul id="noteQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1>Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
       <dialog id="readerDialog" aria-labelledby="readerTitle">
         <header class="reader-header">
           <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
@@ -124,6 +124,7 @@
         </section>
         <article id="inspector" aria-label="Reference details" hidden>
           <h2 id="detail"></h2>
+          <button id="setTrash" type="button" hidden>Move to Trash</button>
           <form id="edit">
             <label>Title <input id="title" data-field="title" required></label>
             <label>CSL item type <input id="type" data-field="type" required list="types"></label>

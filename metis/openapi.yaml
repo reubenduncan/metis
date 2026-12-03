@@ -275,6 +275,7 @@ components:
         id: {type: string, format: uuid}
         revision: {type: integer}
         cursor: {type: string, pattern: '^[0-9]+$'}
+        trashed: {type: boolean}
     Transfer:
       type: object
       required: [marker]
@@ -425,6 +426,10 @@ paths:
           in: query
           schema: {type: string, enum: [title, metadata], default: title}
           description: Search literal title text or indexed reference details.
+        - name: view
+          in: query
+          schema: {type: string, enum: [active, trash], default: active}
+          description: Select active references or the recoverable Trash.
       responses:
         '200':
           description: Page of up to 50 items.
@@ -458,6 +463,7 @@ paths:
                   id: {type: string}
                   revision: {type: integer}
                   data: {$ref: '#/components/schemas/Record'}
+                  trashed: {type: boolean, description: Present and true for a reference in Trash.}
         default: {$ref: '#/components/responses/Error'}
     put:
       operationId: putItem
@@ -535,6 +541,31 @@ paths:
                             remote: {}
                             proposed: {}
                             remove: {type: boolean, description: The proposed change removes the field.}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/trash:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    put:
+      operationId: setReferenceTrash
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, trashed]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+                trashed: {type: boolean, description: True moves the reference to Trash and false restores it.}
+      responses:
+        '200':
+          description: Revision receipt with the new Trash state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: The reference revision or idempotency key conflicts with this request.
         default: {$ref: '#/components/responses/Error'}
   /changes:
     get:

@@ -32,7 +32,7 @@ function view(row) {
 
 export function annotations(db, library) {
   const rows = () => db("metis_annotations").where({library});
-  const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload");
+  const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed");
   return {
     async list(item, {attachment, page = null, after}) {
       uuid(item);
@@ -59,6 +59,7 @@ export function annotations(db, library) {
       return libraryChange(db, library, requestId, ["annotation", item, id, baseRevision, attachment, page, data, remove], actor, async tx => {
         const source = await reference(tx, item);
         if (!source) throw new ApiError(404, "Reference not found");
+        if (source.trashed) throw new ApiError(409, "Restore this reference from Trash before editing annotations");
         const query = tx("metis_annotations").where({library, id});
         const existing = await query.clone().first();
         if (existing && existing.item !== item) throw new ApiError(409, "Annotation ID belongs to another reference");

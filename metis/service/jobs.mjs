@@ -132,6 +132,7 @@ export function researchJobs(db, library) {
         for (const source of sources) {
           const item = await tx("metis_items").where({library, id: source.itemId}).first();
           if (!item) throw new ApiError(404, "Source item not found");
+          if (item.trashed) throw new ApiError(409, "Restore this reference from Trash before starting research");
           const data = JSON.parse(item.payload);
           if (!data.attachments?.some(file => file?.sha256 === source.sha256)) throw new ApiError(404, "Attachment does not belong to source");
           Object.assign(source, {revision: item.revision, title: data.title});

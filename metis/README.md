@@ -206,6 +206,7 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | GET /items | Search with `q` and page with `after`. Use `mode=metadata` for indexed reference details. Returns items and next. |
 | PUT /items/{uuid} | Send an Idempotency-Key UUID, baseRevision and data with CSL type and title. Use revision zero to create. Returns id, revision and change cursor. Conflicts return HTTP 409. |
 | PATCH /items/{uuid} | Send `baseRevision`, an object named `fields`, and an Idempotency-Key UUID. Use `removeFields` to delete optional fields. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
+| PUT /items/{uuid}/trash | Send `baseRevision`, `trashed`, and an Idempotency-Key UUID. Use `true` to move to Trash or `false` to restore. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
 | GET /changes?after=0 | Returns up to 100 change receipts in cursor order. Use the last cursor for the next page and GET the current item for its contents. |
 | POST /citations/export | Send version 1, style, styleVersion, locale, localeVersion and clusters. Each cluster has an occurrence id and ordered references to item IDs. Returns a portable ASCII marker with bibliographic snapshots. |
@@ -219,6 +220,14 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 ### Search references
 
 Choose **Reference details** under **Search in** to find titles, creators, publishers, publication dates, identifiers, and tags. A text query matches all its words across those fields. The last word can be a prefix while you type. Enter a full DOI, ISBN, or URL to look up that identifier. Latin accents are optional in text searches. Collection and tag filters apply in this mode, and **Titles** searches for a literal substring.
+
+### Move references to Trash
+
+Choose **Move to Trash** in the reference inspector. The **Trash** view lists recoverable references and offers **Restore reference**. Active library and PDF searches exclude references in Trash. Agents can list them with `GET /items?view=trash`. Moving or restoring a reference creates a change receipt with its current `trashed` state.
+
+Trash preserves the reference UUID, collections, notes, annotations, and attachments. Direct lookups and citations that already use the UUID can still resolve it. Relinking by DOI, ISBN, or URL searches active references. Version 8 library archives preserve Trash state, and older archives restore their references as active.
+
+In a hosted deployment, apply migration 018 and update every gateway for a shard before using Trash there. Older gateways still include trashed references in active lists.
 
 ### Relink citations after transfer
 

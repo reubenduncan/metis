@@ -9,6 +9,8 @@ let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
 let selectedEdit, edits, syncTask, saving = false;
 let closeEvents, listRefresh;
+let viewingTrash = false;
+const trashAttempts = new WeakMap();
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
 
@@ -52,6 +54,7 @@ async function browse(append = false, quiet = false) {
   const params = new URLSearchParams({q: el("search").value,
     collection: el("collectionFilter").value, tag: el("tagFilter").value.trim()});
   if (mode === "metadata") params.set("mode", mode);
+  if (viewingTrash) params.set("view", "trash");
   if (append && nextPage) params.set("after", nextPage);
   const result = await json((pdf ? "/search?" : "/items?") + params);
   if (version !== pageRequest) return;
@@ -66,7 +69,7 @@ async function browse(append = false, quiet = false) {
       const ticket = ++selection;
       el("inspector").hidden = true;
       noteSession?.abort();
-      const pending = (await edits.list()).find(edit => edit.id === id);
+      const pending = !viewingTrash && (await edits.list()).find(edit => edit.id === id);
       const record = pending?.original ?? await json("/items/" + id);
       if (ticket !== selection) return;
       inspect(record, pending);
@@ -196,7 +199,7 @@ function inspect(record, pending = null) {
     const active = session;
     if (active.notes) {
       void sharedNote({base: active.base, token: active.token, itemId: record.id, title: record.data.title,
-        outbox: active.notes, editable: active.actor.role !== "reader", editor: el("note"), status: el("noteStatus"), signal,
+        outbox: active.notes, editable: active.actor.role !== "reader" && !record.trashed, editor: el("note"), status: el("noteStatus"), signal,
         changed: () => { void replayNotes(active).catch(() => {}); }}).catch(() => {
         if (!signal.aborted) el("noteStatus").textContent = "Unable to open the local note.";
       });
@@ -211,7 +214,7 @@ function inspect(record, pending = null) {
       fileSelect.add(new Option(file.name ?? "PDF", file.sha256));
     }
   }
-  const readonly = session.actor.role === "reader";
+  const readonly = session.actor.role === "reader" || Boolean(record.trashed);
   el("research").hidden = readonly || !researchEnabled || !fileSelect.options.length;
   el("researchState").textContent = "";
   el("researchForm").querySelector("button").disabled = false;
@@ -258,14 +261,17 @@ function inspect(record, pending = null) {
 }
 
 function trackLibrary(active) {
-  let refreshCollections = false;
-  const schedule = collections => {
+  let refreshCollections = false, refreshTrash = false;
+  const schedule = (collections, trash = false) => {
     refreshCollections ||= collections;
+    refreshTrash ||= trash;
     clearTimeout(listRefresh);
     listRefresh = setTimeout(async () => {
       if (session !== active) return;
       const reloadCollections = refreshCollections;
+      const reloadTrash = refreshTrash;
       refreshCollections = false;
+      refreshTrash = false;
       try {
         if (reloadCollections) {
           await organization.load();
@@ -273,7 +279,7 @@ function trackLibrary(active) {
         }
         // Keep pages a reader has already expanded. The next explicit search
         // or page request will obtain the updated results.
-        if (el("items").children.length <= 50) await browse(false, true);
+        if (reloadTrash || el("items").children.length <= 50) await browse(false, true);
       } catch {
         // The change socket can reconnect and the library remains usable.
       }
@@ -285,7 +291,13 @@ function trackLibrary(active) {
     const annotations = changes.filter(change => change.kind === "annotation");
     if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
-    if (collectionChanged || indexChanged || changes.some(change => !change.kind)) schedule(collectionChanged);
+    if (collectionChanged || indexChanged || changes.some(change => !change.kind)) {
+      schedule(collectionChanged, changes.some(change => typeof change.trashed === "boolean"));
+    }
+    if (changes.some(change => change.id === selected?.id && typeof change.trashed === "boolean" &&
+      change.trashed !== Boolean(selected?.trashed))) {
+      el("status").textContent = "The reference changed Trash state. Reopen it to see the current state.";
+    }
   }});
 }
 
@@ -353,6 +365,53 @@ el("searchMode").onchange = action(async () => {
   await browse();
 });
 el("more").onclick = action(() => browse(true));
+function closeInspector() {
+  ++selection;
+  noteSession?.abort();
+  selected = null;
+  selectedEdit = null;
+  el("inspector").hidden = true;
+}
+el("trashView").onclick = action(async () => {
+  viewingTrash = !viewingTrash;
+  closeInspector();
+  clearTimeout(debounce);
+  el("trashView").setAttribute("aria-pressed", String(viewingTrash));
+  el("workspaceHeading").textContent = viewingTrash ? "Trash" : "Library";
+  el("new").hidden = viewingTrash || session.actor.role === "reader";
+  const modes = el("searchMode");
+  modes.querySelector('option[value="pdf"]').disabled = viewingTrash;
+  if (viewingTrash && modes.value === "pdf") {
+    modes.value = "titles";
+    await modes.onchange();
+  } else {
+    await browse();
+  }
+});
+el("setTrash").onclick = action(async () => {
+  const record = selected;
+  if (!record?.revision || selectedEdit) return;
+  if (!record.trashed) {
+    const edits = metadata.read(record.data, null);
+    if (Object.keys(edits.fields).length || edits.removeFields.length) throw new Error("Save your edits before moving this reference to Trash.");
+  }
+  const button = el("setTrash");
+  if (button.disabled) return;
+  const key = trashAttempts.get(record) ?? crypto.randomUUID();
+  trashAttempts.set(record, key);
+  button.disabled = true;
+  try {
+    await json("/items/" + record.id + "/trash", {
+      method: "PUT", headers: {"idempotency-key": key},
+      body: JSON.stringify({baseRevision: record.revision, trashed: !record.trashed})
+    });
+    if (selected === record) closeInspector();
+    await browse();
+    el("status").textContent = record.trashed ? "Reference restored." : "Reference moved to Trash.";
+  } finally {
+    button.disabled = false;
+  }
+});
 el("new").onclick = () => {
   ++selection;
   inspect({id: crypto.randomUUID(), revision: 0, data: {title: "", type: "article-journal"}});
@@ -360,7 +419,7 @@ el("new").onclick = () => {
 function showEdit(entry) {
   selectedEdit = entry;
   const conflict = entry?.conflict;
-  const readonly = session.actor.role === "reader";
+  const readonly = session.actor.role === "reader" || Boolean(selected?.trashed);
   const body = entry ? JSON.parse(entry.body) : {};
   const values = body.fields ?? body.data ?? {};
   const removed = body.removeFields ?? [];
@@ -368,6 +427,8 @@ function showEdit(entry) {
   metadata.apply(values, removed);
   if (entry) metadata.reveal(staged);
   metadata.editable(readonly || (entry && !conflict) ? new Set() : conflict ? staged : null);
+  el("setTrash").hidden = session.actor.role === "reader" || !selected?.revision || Boolean(entry);
+  el("setTrash").textContent = selected?.trashed ? "Restore reference" : "Move to Trash";
   el("saveReference").disabled = readonly || Boolean(entry) || saving;
   el("editStatus").hidden = !entry;
   el("editStatus").textContent = entry?.error ?? (entry ? "Saved on this device. Waiting to sync." : "");

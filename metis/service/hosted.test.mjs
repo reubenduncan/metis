@@ -541,6 +541,7 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal((await send("/items/" + item)).status, 503);
   const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau"};
   const receipt = await source.patch(item, tailKey, revision, tail);
+  const trashed = await source.setTrash(item, randomUUID(), {baseRevision: receipt.revision, trashed: true});
   const parkedBytes = Buffer.from("acknowledged after the snapshot with no item link");
   const parkedDigest = digestOf(parkedBytes);
   const blobs = fileBlobs(westFiles, id);
@@ -548,7 +549,10 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   await blobs.put(parkedDigest, Readable.from(parkedBytes), publish => source.publishBlob(undefined, publish, parkedDigest));
   assert.deepEqual(await hosted.move(id, "east"), {id, shard: "east", region: "asia"});
   const moved = (await hosted.resolveLibrary(id)).library;
-  assert.equal(await moved.changeCursor(), receipt.cursor);
+  assert.equal(await moved.changeCursor(), trashed.cursor);
+  assert.equal((await moved.get(item)).trashed, true);
+  assert.deepEqual((await moved.list(null, "", {view: "trash"})).items.map(row => row.id), [item]);
+  await moved.setTrash(item, randomUUID(), {baseRevision: trashed.revision, trashed: false});
   assert.deepEqual(await moved.patch(item, tailKey, revision, tail), receipt);
   assert.equal((await moved.get(item)).data.title, tail.title);
   assert.deepEqual((await moved.tags()).tags, ["Moved live"]);

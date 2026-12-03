@@ -133,22 +133,27 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     return libraryChange(db, library, requestId, command, actor, async (trx, recordChanged) => {
       if (capture) {
         const [key, url] = identifiers(data);
-        const find = ({kind, digest}) => trx("metis_item_identifiers as identifiers")
+        const find = ({kind, digest}, trashed = false) => trx("metis_item_identifiers as identifiers")
           .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
-          .where({"identifiers.library": library, "identifiers.kind": kind, "identifiers.digest": digest})
+          .where({"identifiers.library": library, "identifiers.kind": kind, "identifiers.digest": digest, "items.trashed": trashed})
           .select("items.id", "items.revision").limit(2);
-        let matches = await find(key);
         // arXiv assigns both identifiers to the same preprint across versions.
         const arxiv = "https://arxiv.org/abs/";
-        if (matches.length === 0 && url && data.URL.startsWith(arxiv) &&
-            data.DOI === "10.48550/arxiv." + data.URL.slice(arxiv.length).toLowerCase()) {
-          matches = await find(url).whereNotExists(trx("metis_item_identifiers as doi")
+        const arxivAlias = url && data.URL.startsWith(arxiv) &&
+          data.DOI === "10.48550/arxiv." + data.URL.slice(arxiv.length).toLowerCase();
+        async function matching(trashed) {
+          const matches = await find(key, trashed);
+          if (matches.length || !arxivAlias) return matches;
+          return find(url, trashed).whereNotExists(trx("metis_item_identifiers as doi")
             .where({"doi.library": library, "doi.kind": "doi"}).whereColumn("doi.item", "items.id"));
         }
+        const matches = await matching(false);
         if (matches.length > 1) throw new ApiError(409, "Multiple references already match this capture");
         if (matches[0]) return {...matches[0], created: false};
+        if ((await matching(true)).length) throw new ApiError(409, "Restore the matching reference from Trash before capturing it");
       }
       const existing = await trx("metis_items").where({library, id}).first();
+      if (existing?.trashed) throw new ApiError(409, "Restore this reference from Trash before editing it");
       const head = existing?.revision ?? 0;
       if (patch && !existing) throw new ApiError(404, "Item not found");
       if (baseRevision > head || (!patch && head !== baseRevision)) throw new ApiError(409, "Item revision conflict");
@@ -193,6 +198,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
           const id = await capturedReference(tx, receiptId, actor);
           const existing = await tx("metis_items").where({library, id}).first();
           if (!existing) throw new ApiError(404, "Reference not found");
+          if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
           const previous = JSON.parse(existing.payload);
           const files = Array.isArray(previous.attachments) ? previous.attachments : [];
           const present = files.some(entry => entry?.sha256 === file.sha256);
@@ -279,9 +285,27 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
         return revision;
       });
     },
-    async list(after, search, {collection, tag, mode = "title"} = {}) {
+    async setTrash(id, requestId, {baseRevision, trashed}, actor) {
+      uuid(id);
+      if (!Number.isSafeInteger(baseRevision) || baseRevision < 1 || typeof trashed !== "boolean") {
+        throw new ApiError(400, "Expected a base revision and trash state");
+      }
+      return libraryChange(db, library, requestId, ["reference-trash", id, baseRevision, trashed], actor, async tx => {
+        const rows = tx("metis_items").where({library, id});
+        const item = await rows.clone().first("revision", "trashed");
+        if (!item) throw new ApiError(404, "Reference not found");
+        if (item.revision !== baseRevision) {
+          throw new ApiError(409, "Reference revision conflict", {revision: item.revision, trashed: Boolean(item.trashed)});
+        }
+        const revision = item.revision + 1;
+        await rows.update({trashed, revision});
+        return {id, revision, trashed};
+      });
+    },
+    async list(after, search, {collection, tag, mode = "title", view = "active"} = {}) {
       if (mode !== "title" && mode !== "metadata") throw new ApiError(400, "Unknown reference search mode");
-      const query = db("metis_items").where({library}).orderBy("id").limit(51);
+      if (view !== "active" && view !== "trash") throw new ApiError(400, "Unknown reference view");
+      const query = db("metis_items").where({library, trashed: view === "trash"}).orderBy("id").limit(51);
       if (after) query.where("id", ">", uuid(after));
       if (collection) query.whereIn("id", db("metis_collection_items").where({library, collection: uuid(collection)}).select("item"));
       if (tag?.trim()) query.whereIn("id", db("metis_item_tags").where({library, digest: tagDigest(tag)}).select("item"));
@@ -300,7 +324,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     async get(id) {
       const row = await db("metis_items").where({library, id: uuid(id)}).first();
       if (!row) throw new ApiError(404, "Item not found");
-      return {id, revision: row.revision, data: JSON.parse(row.payload)};
+      return {id, revision: row.revision, data: JSON.parse(row.payload), ...(row.trashed && {trashed: true})};
     },
     async changeCursor() {
       const row = await db("metis_libraries").where({id: library}).first("cursor");

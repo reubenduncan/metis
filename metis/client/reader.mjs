@@ -11,7 +11,7 @@ function sortedRect(x1, y1, x2, y2) {
 export async function openReader({record, file, session, json, startPage = 1}) {
   const dialog = el("readerDialog");
   if (dialog.open) return;
-  const writable = session.actor.role !== "reader";
+  const writable = session.actor.role !== "reader" && !record.trashed;
   const path = "/items/" + record.id + "/annotations";
   const pane = el("readerScroll");
   const sheet = el("readerSheet");

@@ -132,6 +132,7 @@ export async function searchPdfs(db, library, query, {after, collection, tag} = 
   }
   if (collectionId) pages.whereIn("link.item", db("metis_collection_items").where({library, collection: collectionId}).select("item"));
   if (tagHash) pages.whereIn("link.item", db("metis_item_tags").where({library, digest: tagHash}).select("item"));
+  pages.whereNotIn("link.item", db("metis_items").where({library, trashed: true}).select("id"));
   if (cursor) pages.whereRaw("(link.item, link.sha256, term.page) > (?, ?, ?)", cursor);
   const pageKeys = pages.orderBy(["link.item", "link.sha256", "term.page"]).limit(limit + 1)
     .select("link.library", "link.item", "link.sha256", "term.page").as("matches");

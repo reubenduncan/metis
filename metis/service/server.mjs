@@ -85,11 +85,12 @@ export function apiServer(resolveLibrary, {
       const {library, blobs} = context;
       const membership = resource === "collections" && id && rest.length === 2 && rest[0] === "items" && rest[1];
       const itemCollections = resource === "items" && id && rest.length === 1 && rest[0] === "collections";
+      const itemTrash = resource === "items" && id && rest.length === 1 && rest[0] === "trash";
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
-      if (rest.length && !membership && !itemCollections && !itemAnnotations && !retryJob && !capturePdf) {
+      if (rest.length && !membership && !itemCollections && !itemTrash && !itemAnnotations && !retryJob && !capturePdf) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -192,10 +193,12 @@ export function apiServer(resolveLibrary, {
       } else if (itemCollections && method === "GET") {
         await library.get(id);
         output = {collections: await library.collections.forItem(id)};
+      } else if (itemTrash && method === "PUT") {
+        output = await library.setTrash(id, req.headers["idempotency-key"], await readBody(req), actor);
       } else if (resource === "items" && !id && req.method === "GET") {
         output = await library.list(url.searchParams.get("after"), url.searchParams.get("q") ?? "", {
           collection: url.searchParams.get("collection"), tag: url.searchParams.get("tag"),
-          mode: url.searchParams.get("mode") ?? "title"
+          mode: url.searchParams.get("mode") ?? "title", view: url.searchParams.get("view") ?? "active"
         });
       } else if (resource === "items" && id && !rest.length && req.method === "GET") output = await library.get(id);
       else if (resource === "items" && id && !rest.length && req.method === "PUT") {

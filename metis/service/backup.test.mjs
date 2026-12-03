@@ -93,6 +93,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const legacyRows = [];
   for (const line of original.trimEnd().split("\n")) {
     const [name, row] = JSON.parse(line);
+    if (name === "items") delete row.trashed;
     if (name === "jobs") {
       if (row.id === extraction.id) continue;
       delete row.mode;

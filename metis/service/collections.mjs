@@ -81,7 +81,9 @@ export function collections(db, library) {
       return libraryChange(db, library, requestId, ["collection-membership", id, item, present], actor, async tx => {
         const collection = await collectionRows(tx, library).where({id, deleted: false}).first("revision");
         if (!collection) throw new ApiError(404, "Collection not found");
-        if (!await tx("metis_items").where({library, id: item}).first("id")) throw new ApiError(404, "Reference not found");
+        const reference = await tx("metis_items").where({library, id: item}).first("trashed");
+        if (!reference) throw new ApiError(404, "Reference not found");
+        if (reference.trashed) throw new ApiError(409, "Restore this reference from Trash before changing its collections");
         if (present) {
           await tx("metis_collection_items").insert({library, id: randomUUID(), collection: id, item})
             .onConflict(["library", "collection", "item"]).ignore();

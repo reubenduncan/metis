@@ -45,6 +45,7 @@
         "attached": {"type": "boolean"},
         "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "deleted": {"type": "boolean"},
+        "trashed": {"type": "boolean"},
         "item": {"type": "string", "format": "uuid"},
         "name": {"type": "string"},
         "parent": {"type": ["string", "null"], "format": "uuid"},

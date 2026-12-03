@@ -19,14 +19,16 @@ async function readMatches(tx, library, sought) {
   const isbns = values.filter(entry => entry.kind === "isbn").map(entry => entry.value);
   const indexed = new Map();
   const minimum = {item: tx.raw("cast(?? as char(36))", ["item"])};
+  const active = () => tx("metis_items").where({library, trashed: false}).select("id");
   if (identifiers.length) {
     const rows = await tx("metis_item_identifiers").where({library})
-      .whereIn(["kind", "digest"], identifiers).groupBy("kind", "digest")
+      .whereIn("item", active()).whereIn(["kind", "digest"], identifiers).groupBy("kind", "digest")
       .select("kind", "digest as value").count({count: "*"}).min(minimum);
     for (const row of rows) indexed.set(key(row), row);
   }
   for (let offset = 0; offset < isbns.length; offset += 1000) {
-    const rows = await tx("metis_item_isbns").where({library}).whereIn("isbn", isbns.slice(offset, offset + 1000))
+    const rows = await tx("metis_item_isbns").where({library}).whereIn("item", active())
+      .whereIn("isbn", isbns.slice(offset, offset + 1000))
       .groupBy("isbn").select("isbn as value").count({count: "*"}).min(minimum);
     for (const row of rows) {
       const match = {...row, kind: "isbn"};

@@ -43,6 +43,8 @@ ul {padding:0;list-style:none}
 #findings blockquote {margin:.5rem 0 1rem;border-left:2px solid #9fafa2;padding-left:.8rem}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
+#setTrash {margin-bottom:1rem;background:#edf3e9;color:#173d33}
+#trashView[aria-pressed="true"] {background:#edf3e9;color:#173d33;border-color:#93a79e}
 #teamDialog,#discoveryDialog,#collectionDialog,#citationTransferDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
 #teamDialog::backdrop,#discoveryDialog::backdrop,#collectionDialog::backdrop,#citationTransferDialog::backdrop {background:rgb(34 48 40 / .48)}
 #relinkedBibliography {margin-top:1rem;overflow-wrap:anywhere}

@@ -217,6 +217,45 @@ test("researcher can create, search, edit and cite through the web client", {tim
   }
 });
 
+test("moving a reference to Trash and restoring it updates both open libraries", {timeout: 20000}, async t => {
+  const scope = randomUUID(), token = randomUUID(), id = randomUUID(), title = "Reference with durable identity";
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  await db.put(id, randomUUID(), 0, {type: "book", title});
+  const server = api(db, scope, token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await server.shutdown(); await db.close(); });
+  async function connect() {
+    const page = await browser.newPage();
+    const ready = page.waitForEvent("websocket", socket => socket.url().endsWith("/events")).then(socket =>
+      socket.waitForEvent("framereceived", frame => JSON.parse(frame.payload).type === "ready"));
+    await page.goto("http://127.0.0.1:" + server.address().port);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(token);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("button", {name: title, exact: true}).waitFor();
+    await ready;
+    return page;
+  }
+  const [page, peer] = await Promise.all([connect(), connect()]);
+  const reference = where => where.getByRole("button", {name: title, exact: true});
+  await reference(page).click();
+  await page.getByRole("button", {name: "Move to Trash"}).click();
+  await page.getByText("Reference moved to Trash.", {exact: true}).waitFor();
+  await reference(peer).waitFor({state: "hidden"});
+  await page.getByRole("button", {name: "Trash", exact: true}).click();
+  await reference(page).click();
+  await page.getByRole("button", {name: "Restore reference"}).waitFor();
+  assert.equal(await page.getByLabel("Title", {exact: true}).isDisabled(), true);
+  await page.getByRole("button", {name: "Restore reference"}).click();
+  await page.getByText("Reference restored.", {exact: true}).waitFor();
+  await reference(peer).waitFor();
+  assert.equal((await db.get(id)).revision, 3);
+  await page.getByRole("button", {name: "Trash", exact: true}).click();
+  await reference(page).waitFor();
+});
+
 test("the inspector edits ordered CSL creators, dates and identifiers and renders them in citations", {timeout: 45000}, async t => {
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);
