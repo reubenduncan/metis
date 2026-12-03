@@ -3,15 +3,82 @@ import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {fileURLToPath} from "node:url";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
 import {chromium} from "playwright";
 import * as Y from "yjs";
 import {decodeTransfer} from "../citations/manifest.mjs";
+import {libraryContext} from "../service/context.mjs";
 import {openLibrary} from "../service/library.mjs";
-import {api} from "../service/server.mjs";
+import {tokenDigest} from "../service/members.mjs";
+import {api, apiServer} from "../service/server.mjs";
+
+test("bibliography files transfer multiple pages and update a collaborator's library", {timeout: 60000}, async t => {
+  const from = randomUUID(), to = randomUUID(), token = randomUUID();
+  const source = await openLibrary(process.env.DATABASE_URL, from);
+  t.after(() => source.close());
+  const target = await openLibrary(process.env.DATABASE_URL, to);
+  t.after(() => target.close());
+  const libraries = new Map([[from, source], [to, target]].map(([id, library]) =>
+    [id, libraryContext(library, id, tokenDigest(token), "/unused")]));
+  const server = apiServer(id => libraries.get(id), {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.shutdown());
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const {token: reader} = await target.members.issue({name: "Bibliography reader", role: "reader"});
+  const references = Array.from({length: 101}, (_, i) => ({id: randomUUID(), type: "book",
+    title: "Survey volume " + (i + 1), author: [{literal: "Field Society"}], issued: {"date-parts": [[2000 + i]]}}));
+  await source.importBibliography(references.slice(0, 100), randomUUID());
+  await source.importBibliography(references.slice(100), randomUUID());
+  const browser = await chromium.launch();
+  try {
+    async function open(id, credential) {
+      const page = await browser.newPage();
+      await page.goto(origin);
+      await page.getByLabel("Library ID").fill(id);
+      await page.getByLabel("Access token").fill(credential);
+      await page.getByRole("button", {name: "Open library"}).click();
+      await page.getByRole("heading", {name: "Library", exact: true}).waitFor();
+      return page;
+    }
+    const original = await open(from, token);
+    await original.getByRole("button", {name: "Bibliography", exact: true}).click();
+    const [download] = await Promise.all([
+      original.waitForEvent("download"),
+      original.getByRole("button", {name: "Export library as CSL JSON"}).click()
+    ]);
+    assert.equal(download.suggestedFilename(), "metis-bibliography.json");
+    const contents = await readFile(await download.path());
+    assert.deepEqual(JSON.parse(contents).map(item => item.id).sort(), references.map(item => item.id).sort());
+    await original.getByText("101 references exported.", {exact: true}).waitFor();
+    const importer = await open(to, token), observer = await open(to, reader);
+    await observer.getByRole("button", {name: "Bibliography", exact: true}).click();
+    assert.equal(await observer.getByRole("button", {name: "Import bibliography"}).count(), 0);
+    await observer.getByRole("button", {name: "Close", exact: true}).click();
+    await observer.getByLabel("Search titles").fill("Survey volume 101");
+    await importer.getByRole("button", {name: "Bibliography", exact: true}).click();
+    const file = importer.getByLabel("CSL JSON file");
+    const submit = importer.getByRole("button", {name: "Import bibliography"});
+    await file.setInputFiles({name: "invalid.json", mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify([...references, {type: "book"}]))});
+    await submit.click();
+    await importer.getByText("Reference 102 is invalid. Expected a nonempty title", {exact: true}).waitFor();
+    assert.equal(await target.changeCursor(), "0");
+    const payload = {name: download.suggestedFilename(), mimeType: "application/json", buffer: contents};
+    await file.setInputFiles(payload);
+    await submit.click();
+    await importer.getByText("Imported 101 · Already present 0 · In Trash 0", {exact: true}).waitFor();
+    await observer.getByRole("button", {name: "Survey volume 101", exact: true}).waitFor();
+    await file.setInputFiles(payload);
+    await submit.click();
+    await importer.getByText("Imported 0 · Already present 101 · In Trash 0", {exact: true}).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
 
 test("researcher can create, search, edit and cite through the web client", {timeout: 60000}, async t => {
   const scope = randomUUID(), token = randomUUID();

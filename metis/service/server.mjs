@@ -21,6 +21,7 @@ import {pathToFileURL} from "node:url";
 import {ApiError, openLibrary, uuid} from "./library.mjs";
 import {databaseUnavailable} from "./database.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
+import {bibliographyBatchBytes} from "../citations/bibliography.mjs";
 
 async function readBody(req, maxBytes = 2_200_000) {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
@@ -195,6 +196,11 @@ export function apiServer(resolveLibrary, {
         output = {collections: await library.collections.forItem(id)};
       } else if (itemTrash && method === "PUT") {
         output = await library.setTrash(id, req.headers["idempotency-key"], await readBody(req), actor);
+      } else if (resource === "bibliography" && !id && method === "GET") {
+        output = await library.bibliography(url.searchParams.get("after"));
+      } else if (resource === "bibliography" && id === "import" && method === "POST") {
+        const {items} = await readBody(req, bibliographyBatchBytes);
+        output = await library.importBibliography(items, req.headers["idempotency-key"], actor);
       } else if (resource === "items" && !id && req.method === "GET") {
         output = await library.list(url.searchParams.get("after"), url.searchParams.get("q") ?? "", {
           collection: url.searchParams.get("collection"), tag: url.searchParams.get("tag"),

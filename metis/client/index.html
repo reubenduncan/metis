@@ -29,7 +29,7 @@
       <ul id="noteQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openBibliography">Bibliography</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
       <dialog id="readerDialog" aria-labelledby="readerTitle">
         <header class="reader-header">
           <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
@@ -60,6 +60,15 @@
             <button id="moreAnnotations" hidden>Load more annotations</button>
           </aside>
         </div>
+      </dialog>
+      <dialog id="bibliographyDialog" aria-labelledby="bibliographyHeading">
+        <div class="heading"><h2 id="bibliographyHeading">Bibliography</h2><button id="closeBibliography">Close</button></div>
+        <button id="exportBibliography">Export library as CSL JSON</button>
+        <form id="bibliographyImport" hidden>
+          <label>CSL JSON file <input id="bibliographyFile" type="file" accept=".json,application/json" required></label>
+          <button id="importBibliography">Import bibliography</button>
+        </form>
+        <p id="bibliographyStatus" role="status"></p>
       </dialog>
       <dialog id="citationTransferDialog" aria-labelledby="citationTransferHeading">
         <div class="heading"><h2 id="citationTransferHeading">Relink citations</h2><button id="closeCitationTransfer">Close</button></div>

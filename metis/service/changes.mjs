@@ -36,7 +36,8 @@ export function libraryChange(db, library, requestId, payload, actor, apply, {
     const records = [];
     const change = await apply(tx, (...keys) => records.push(keys));
     const result = await appendReceipt(tx, library, clock, requestId, digest, actor, change);
-    await recordMoveChanges(tx, library, clock, journal(result), ["changes", result.cursor], ...records);
+    const primary = journal ? [journal(result)] : [];
+    await recordMoveChanges(tx, library, clock, ...primary, ["changes", result.cursor], ...records);
     return result;
   });
 }

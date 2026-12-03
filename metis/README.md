@@ -208,7 +208,9 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | PATCH /items/{uuid} | Send `baseRevision`, an object named `fields`, and an Idempotency-Key UUID. Use `removeFields` to delete optional fields. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
 | PUT /items/{uuid}/trash | Send `baseRevision`, `trashed`, and an Idempotency-Key UUID. Use `true` to move to Trash or `false` to restore. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
-| GET /changes?after=0 | Returns up to 100 change receipts in cursor order. Use the last cursor for the next page and GET the current item for its contents. |
+| GET /bibliography | Returns active CSL JSON records in `items` and a `next` cursor. Pass `next` as `after` until it is null. |
+| POST /bibliography/import | Send up to 100 CSL JSON references in `items` with an Idempotency-Key UUID. Returns an `imported`, `present`, or `trashed` status per reference. |
+| GET /changes?after=0 | Returns up to 100 change receipts in cursor order. Use the last cursor for the next page. A `bibliography-import` receipt groups a batch's reference IDs and statuses. |
 | POST /citations/export | Send version 1, style, styleVersion, locale, localeVersion and clusters. Each cluster has an occurrence id and ordered references to item IDs. Returns a portable ASCII marker with bibliographic snapshots. |
 | GET /citations/styles | Discover the installed CSL styles, locales and bundle revisions. |
 | POST /citations/render | Send a transfer marker with installed bundle revisions and receive ordered citation strings and bibliography entries. |
@@ -220,6 +222,12 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 ### Search references
 
 Choose **Reference details** under **Search in** to find titles, creators, publishers, publication dates, identifiers, and tags. A text query matches all its words across those fields. The last word can be a prefix while you type. Enter a full DOI, ISBN, or URL to look up that identifier. Latin accents are optional in text searches. Collection and tag filters apply in this mode, and **Titles** searches for a literal substring.
+
+### Transfer a bibliography
+
+Open **Bibliography** in the library to download the active bibliography as a CSL JSON array or import a CSL JSON file. Readers can export. Editors and owners can import files up to 64 MiB. Each imported reference needs a CSL type and title. Export includes citation metadata such as creators, dates, DOI, ISBN, and public web links. Use a library backup to move the complete library with its collections, credentials, files, Trash, notes, and annotations. [CSL JSON schema](https://github.com/citation-style-language/schema/blob/master/schemas/input/csl-data.json)
+
+Metis keeps UUIDs from the file so portable citation markers relink by ID in the receiving library. For other records Metis assigns IDs from the normalized citation metadata. Repeating an import reports existing references and leaves their edits and Trash state intact. A batch commits as a unit. If a later batch fails, the dialog reports how much was processed and the same file can be imported again.
 
 ### Move references to Trash
 

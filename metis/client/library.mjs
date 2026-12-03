@@ -4,6 +4,7 @@ import {editQueue} from "./edit-queue.mjs";
 import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
+import {bibliographyDialog} from "./bibliography.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
@@ -13,6 +14,7 @@ let viewingTrash = false;
 const trashAttempts = new WeakMap();
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
+const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
 
 async function api(path, options = {}) {
   const active = session;
@@ -291,7 +293,9 @@ function trackLibrary(active) {
     const annotations = changes.filter(change => change.kind === "annotation");
     if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
-    if (collectionChanged || indexChanged || changes.some(change => !change.kind)) {
+    const imported = changes.some(change => change.kind === "bibliography-import" &&
+      change.items.some(item => item.status === "imported"));
+    if (collectionChanged || indexChanged || imported || changes.some(change => !change.kind)) {
       schedule(collectionChanged, changes.some(change => typeof change.trashed === "boolean"));
     }
     if (changes.some(change => change.id === selected?.id && typeof change.trashed === "boolean" &&
@@ -325,6 +329,7 @@ el("connect").onsubmit = async event => {
     await organization.load();
     if (session !== active) return;
     el("new").hidden = actor.role === "reader";
+    bibliography.setWritable(["owner", "editor"].includes(actor.role));
     el("team").hidden = actor.role !== "owner";
     el("askSources").hidden = actor.role === "reader" || !caps.modes.includes("discover");
     const allowed = caps.enabled ? caps.modes : caps.modes.filter(mode => mode === "extract");

@@ -2,7 +2,7 @@ import {queuePdfIndex, refreshPdfIndexOnUpload, researchJobs} from "./jobs.mjs";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {annotations} from "./annotations.mjs";
 import {libraryChange, parseCursor} from "./changes.mjs";
 import {collections} from "./collections.mjs";
@@ -14,12 +14,24 @@ import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
 import {postgresNotifications} from "./notifications.mjs";
+import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
 
-import {ApiError, uuid} from "./errors.mjs";
+import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {assertEditor, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
 const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+const bibliographyPageSize = 50;
+
+function bibliographyId(id, data) {
+  const supplied = typeof id === "string" ? id.toLowerCase() : id;
+  if (isUuid(supplied)) return supplied;
+  // Keep repeated imports independent of the source catalogue's local IDs.
+  const digest = createHash("sha256").update("metis:csl-json:v1\0").update(JSON.stringify(data)).digest();
+  digest[6] = (digest[6] & 0x0f) | 0x80;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  return [[0, 4], [4, 6], [6, 8], [8, 10], [10, 16]].map(([start, end]) => digest.toString("hex", start, end)).join("-");
+}
 
 export async function openLibrary(connection, libraryId) {
   uuid(libraryId);
@@ -325,6 +337,49 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
       const row = await db("metis_items").where({library, id: uuid(id)}).first();
       if (!row) throw new ApiError(404, "Item not found");
       return {id, revision: row.revision, data: JSON.parse(row.payload), ...(row.trashed && {trashed: true})};
+    },
+    async bibliography(after) {
+      const query = db("metis_items").where({library, trashed: false}).orderBy("id").limit(bibliographyPageSize + 1);
+      if (after != null) query.where("id", ">", uuid(after));
+      const rows = await query.select("id", "payload");
+      const page = rows.slice(0, bibliographyPageSize);
+      const items = [];
+      for (const {id, payload} of page) {
+        const data = JSON.parse(payload);
+        if (data.zotero?.type === "note") continue;
+        items.push(bibliographyRecord({...data, id}, {forExport: true}));
+      }
+      return {items, next: rows.length > bibliographyPageSize ? page.at(-1).id : null};
+    },
+    async importBibliography(input, requestId, actor) {
+      if (!Array.isArray(input) || !input.length || input.length > bibliographyBatchSize) {
+        throw new ApiError(400, "Expected 1 to " + bibliographyBatchSize + " CSL JSON references");
+      }
+      const records = input.map((item, index) => {
+        try {
+          const {id, ...data} = bibliographyRecord(item);
+          return {...data, id: bibliographyId(id, data)};
+        } catch (error) {
+          throw new ApiError(422, "Reference " + (index + 1) + " is invalid. " + error.message);
+        }
+      });
+      return libraryChange(db, library, requestId, ["bibliography-import", records], actor, async (tx, recordChanged) => {
+        const rows = await tx("metis_items").where({library}).whereIn("id", records.map(item => item.id)).select("id", "trashed");
+        const states = new Map(rows.map(({id, trashed}) => [id, trashed ? "trashed" : "present"]));
+        const items = [];
+        for (const data of records) {
+          const {id} = data;
+          let status = states.get(id);
+          if (!status) {
+            await saveItem(tx, id, null, {}, data, fieldState(null), recordChanged);
+            recordChanged("items", id);
+            states.set(id, "present");
+            status = "imported";
+          }
+          items.push({id, status});
+        }
+        return {kind: "bibliography-import", items};
+      }, {journal: null});
     },
     async changeCursor() {
       const row = await db("metis_libraries").where({id: library}).first("cursor");
