@@ -1,4 +1,4 @@
-import {isUuid} from "../service/errors.mjs";
+import {libraryConnection} from "./connection.mjs";
 
 export class MetisRequestError extends Error {
   constructor(message, {status, details, retryAfter} = {}) {
@@ -10,20 +10,7 @@ export class MetisRequestError extends Error {
 }
 
 export function metisApi(env = process.env) {
-  let origin;
-  try { origin = new URL(env.METIS_API_ORIGIN); }
-  catch { throw new Error("Set METIS_API_ORIGIN to the Metis service origin."); }
-  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
-  if ((origin.protocol !== "https:" && !(loopback && origin.protocol === "http:")) ||
-      origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) {
-    throw new Error("Use an HTTPS Metis origin or a loopback HTTP origin, with only its hostname and port.");
-  }
-  const {METIS_LIBRARY_ID: library, METIS_TOKEN: token} = env;
-  if (!isUuid(library)) throw new Error("Set METIS_LIBRARY_ID to a lowercase library UUID.");
-  if (typeof token !== "string" || token.length < 32 || /[^!-~]/.test(token)) {
-    throw new Error("Set METIS_TOKEN to the library credential.");
-  }
-  const base = origin.origin + "/v1/libraries/" + library;
+  const {base, authorization} = libraryConnection({origin: env.METIS_API_ORIGIN, library: env.METIS_LIBRARY_ID, token: env.METIS_TOKEN});
   return async function request(path, {method = "GET", query, body, key, signal} = {}) {
     const url = new URL(base + path);
     for (const [name, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(name, value);
@@ -31,7 +18,7 @@ export function metisApi(env = process.env) {
     let response, output;
     try {
       response = await fetch(url, {method, redirect: "error", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-        headers: {authorization: "Bearer " + token, accept: "application/json",
+        headers: {authorization, accept: "application/json",
           ...(body !== undefined && {"content-type": "application/json"}), ...(key && {"idempotency-key": key})},
         body: body === undefined ? undefined : JSON.stringify(body)});
       if (response.headers.get("content-type")?.split(";", 1)[0] === "application/json") output = await response.json();

@@ -74,9 +74,10 @@ components:
     CaptureMetadata:
       type: object
       required: [title, type]
-      anyOf:
-        - required: [DOI]
-        - required: [URL]
+      if:
+        not: {required: [DOI]}
+      then:
+        required: [URL]
       properties:
         title: {type: string, minLength: 1}
         type:
@@ -105,7 +106,7 @@ components:
       properties:
         mode: {const: discover}
         question: {type: string, minLength: 1, maxLength: 2000, pattern: '\S'}
-        sources: {type: array, maxItems: 0}
+        sources: {type: array, maxItems: 0, items: {}}
     PdfResearchInput:
       type: object
       required: [mode, sources]
@@ -217,7 +218,11 @@ components:
                 properties:
                   field: {type: string}
                   claim: {type: string}
-                  value: {type: [string, array, object, 'null'], description: Typed CSL value when supplied by a metadata job.}
+                  value:
+                    description: Typed CSL value when supplied by a metadata job.
+                    anyOf:
+                      - {$ref: '#/components/schemas/CslMetadataValue'}
+                      - type: 'null'
                   evidence:
                     type: array
                     items:
@@ -241,7 +246,13 @@ components:
                   index: {type: integer, minimum: 0, maximum: 63, description: Zero-based index into findings.}
                   itemId: {type: string, format: uuid}
                   field: {type: string}
-                  value: {type: [string, array, object]}
+                  value: {$ref: '#/components/schemas/CslMetadataValue'}
+    CslMetadataValue:
+      anyOf:
+        - type: string
+        - type: array
+          items: {type: object}
+        - type: object
     Collection:
       type: object
       required: [id, name, revision]
@@ -290,6 +301,7 @@ components:
         id: {type: string, format: uuid}
         revision: {type: integer}
         cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
         trashed: {type: boolean}
         duplicateOf: {type: [string, 'null'], format: uuid, description: Retained reference or null when a duplicate is restored.}
         metadataApproval: {$ref: '#/components/schemas/MetadataApproval'}
@@ -309,8 +321,10 @@ components:
       required: [type, title]
       properties:
         id:
-          type: [string, integer]
           description: A UUID is kept. Other IDs are scoped to the source file and Metis assigns a UUID from the citation metadata.
+          anyOf:
+            - type: string
+            - type: integer
         type: {type: string, description: CSL item type.}
         title: {type: string, minLength: 1}
       additionalProperties: true
@@ -320,6 +334,7 @@ components:
       properties:
         kind: {const: bibliography-import}
         cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
         items:
           type: array
           minItems: 1
@@ -335,13 +350,33 @@ components:
       anyOf:
         - {$ref: '#/components/schemas/Receipt'}
         - {$ref: '#/components/schemas/BibliographyImportReceipt'}
-        - type: object
-          required: [kind, id, state, cursor]
-          properties:
-            kind: {const: research-job}
-            id: {type: string, format: uuid}
-            state: {enum: [queued, running, succeeded, failed, cancelled]}
-            cursor: {type: string, pattern: '^[0-9]+$'}
+        - {$ref: '#/components/schemas/ResearchJobReceipt'}
+        - {$ref: '#/components/schemas/PdfIndexReceipt'}
+    ResearchJobReceipt:
+      type: object
+      required: [kind, id, state, cursor]
+      properties:
+        kind: {const: research-job}
+        id: {type: string, format: uuid}
+        state: {enum: [queued, running, succeeded, failed, cancelled]}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+    PdfIndexReceipt:
+      type: object
+      required: [kind, id, attachments, cursor]
+      properties:
+        kind: {const: pdf-index}
+        id: {type: string, format: uuid}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+        attachments:
+          type: array
+          items:
+            type: object
+            required: [sha256, itemId]
+            properties:
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+              itemId: {type: string, format: uuid}
     Transfer:
       type: object
       required: [marker]
@@ -424,7 +459,7 @@ components:
           schema:
             type: object
             required: [error]
-            properties: {error: {type: string}}
+            properties: {error: {type: string}, details: {}}
   requestBodies:
     Marker:
       required: true
@@ -677,12 +712,13 @@ paths:
             schema:
               type: object
               required: [baseRevision, fields]
-              anyOf:
-                - properties:
-                    fields: {minProperties: 1}
-                - required: [removeFields]
-                  properties:
-                    removeFields: {minItems: 1}
+              if:
+                properties:
+                  fields: {maxProperties: 0}
+              then:
+                required: [removeFields]
+                properties:
+                  removeFields: {minItems: 1}
               properties:
                 baseRevision: {type: integer, minimum: 1}
                 fields:
@@ -1189,12 +1225,7 @@ paths:
                 properties:
                   changes:
                     type: array
-                    items:
-                      allOf:
-                        - {$ref: '#/components/schemas/ChangeReceipt'}
-                        - type: object
-                          properties:
-                            actor: {type: [string, 'null']}
+                    items: {$ref: '#/components/schemas/ChangeReceipt'}
         default: {$ref: '#/components/responses/Error'}
 
   /capture:

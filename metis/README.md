@@ -347,6 +347,44 @@ Set these environment variables for the launched process.
 
 Agents can search references and PDFs, read shared notes and page annotations, render or relink citations, and inspect research history. Editor tools also capture or edit references, add them to collections, append to shared notes, start research and apply reviewed metadata proposals. Tool calls return structured results. Writers reuse the same idempotency key if the same request needs a retry. Use `library_info` to discover which research modes the installation supports.
 
+## Use the CLI and SDKs
+
+The CLI uses the same connection settings as MCP. From `metis`, inspect the operations defined in the HTTP contract and run them with your library credential.
+
+```sh
+npm run -s cli -- --list
+npm run -s cli -- listItems --query mode=metadata --query q=ecology
+npm run -s cli -- patchItemFields --help
+npm run -s cli -- patchItemFields --path id="$ITEM_ID" --header Idempotency-Key="$REQUEST_ID" --json edit.json
+npm run -s cli -- downloadBlob --path sha256="$SHA256" --output source.pdf
+```
+
+The CLI writes responses to standard output unless you set `--output`. Use `--json -` or `--input -` to read a JSON or binary request body from standard input. A failed request exits with status 1 and writes a JSON error to standard error. For retryable writes, pass the original request body and `Idempotency-Key` again.
+
+Run `npm run build:sdks` from `metis` to generate the npm archive and Python wheel in `build/sdks`. The Python build requires `uv` and Java. Pass `-- typescript` or `-- python` to build one client. These packages are also workflow artifacts when the contract job runs. [TypeScript generation](https://openapi-ts.dev/introduction) · [Python generation](https://openapi-generator.tech/docs/generators/python/)
+
+Install the npm archive with `npm install /path/to/metis-reference-client-0.1.0.tgz`. It includes the `metis` command, which you can run with `npm exec -- metis --list` from the installation project. The client types cover the paths, methods, parameters and responses in `openapi.yaml`.
+
+```ts
+import {createMetisClient} from "@metis-reference/client";
+
+const client = createMetisClient({origin, library, token});
+const {data, error, response} = await client.GET("/items", {params: {query: {q: "ecology", mode: "metadata"}}});
+```
+
+For binary requests pass a `Blob` and the documented `Content-Type`. Use `parseAs: "blob"` for a blob download. The HTTP response allows callers to read headers such as `Retry-After`.
+
+Install the wheel with `python -m pip install /path/to/metis_client-0.1.0-py3-none-any.whl`. `connect()` reads the connection environment variables and returns the generated API inside a context manager.
+
+```python
+from metis_client import connect
+
+with connect() as api:
+    references = api.list_items(q="ecology", mode="metadata")
+```
+
+The generated Python methods use snake_case operation names. Call the corresponding `_with_http_info` method to read response headers and status alongside the parsed result. Run `npm run test:sdks` with a disposable `DATABASE_URL` after building the packages to verify their installation and shared workflow.
+
 ## Offline reference edits
 
 In the reference inspector, open **Creators** to add or reorder authors, editors, and translators. Use **Bibliographic details** for publication information and dates, and **Identifiers and link** for DOI, ISBN, ISSN, and URL. Dates accept a year, a partial or full date such as `2024-06-01`, a range such as `2020 / 2024`, or text. Clear an optional field and save to remove it from the reference.

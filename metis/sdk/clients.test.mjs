@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import {createHash, randomUUID} from "node:crypto";
+import {once} from "node:events";
+import {cp, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test from "node:test";
+import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
+import {parse} from "yaml";
+import {openLibrary} from "../service/library.mjs";
+import {api} from "../service/server.mjs";
+
+const exec = promisify(execFile);
+const local = path => fileURLToPath(new URL(path, import.meta.url));
+const {version} = JSON.parse(await readFile(local("../package.json"), "utf8"));
+
+test("the installed SDKs and CLI share an authenticated import, edit, attachment and citation workflow", {timeout: 90000}, async t => {
+  const consumer = await mkdtemp(join(tmpdir(), "metis-sdk-consumer-"));
+  const [scope, owner] = Array.from({length: 2}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const server = api(library, scope, owner, join(consumer, "blobs"), null, null);
+  t.after(async () => {
+    await server.shutdown();
+    await library.close();
+    await rm(consumer, {recursive: true, force: true});
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const editor = await library.members.issue({name: "SDK editor", role: "editor"});
+  const pdf = local("../../test/tests/data/wonderland_short.pdf");
+  const schema = parse(await readFile(local("../openapi.yaml"), "utf8"));
+  const operations = Object.values(schema.paths).flatMap(path => Object.values(path).flatMap(operation => operation.operationId ?? []));
+  const env = {...process.env, METIS_API_ORIGIN: "http://127.0.0.1:" + server.address().port,
+    METIS_LIBRARY_ID: scope, METIS_TOKEN: editor.token, METIS_SMOKE_PDF: pdf,
+    METIS_SMOKE_DIGEST: createHash("sha256").update(await readFile(pdf)).digest("hex"),
+    METIS_SMOKE_OPERATIONS: String(operations.length)};
+
+  const npmFile = process.env.npm_execpath;
+  const tarball = local("../build/sdks/metis-reference-client-" + version + ".tgz");
+  const wheel = local("../build/sdks/metis_client-" + version + "-py3-none-any.whl");
+  await writeFile(join(consumer, "package.json"), JSON.stringify({private: true}));
+  await cp(local("./typescript/smoke.mts"), join(consumer, "smoke.mts"));
+  await exec(process.execPath, [npmFile, "install", "--no-save", "--ignore-scripts", "--no-audit", "--no-fund", tarball], {cwd: consumer});
+  await exec(process.execPath, [local("../node_modules/typescript/bin/tsc"), "--strict", "--module", "NodeNext", "--target", "ES2022", "smoke.mts"],
+    {cwd: consumer}).catch(error => { throw new Error(error.stdout || error.message); });
+
+  const cliEntry = join(consumer, "node_modules", "@metis-reference", "client", "bin", "metis.mjs");
+  const cli = (...args) => exec(process.execPath, [cliEntry, ...args], {env});
+  const listed = (await cli("--list")).stdout.trim().split("\n").map(line => line.split("\t")[0]);
+  assert.deepEqual(listed.sort(), operations.sort());
+  const data = join(consumer, "reference.json");
+  await writeFile(data, JSON.stringify({type: "book", title: "SDK contract reference", DOI: "10.5100/sdk"}));
+  const capture = await cli("captureReference", "--header", "Idempotency-Key=" + randomUUID(), "--json", data);
+  env.METIS_SMOKE_ITEM = JSON.parse(capture.stdout).id;
+  await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
+  await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
+  const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);
+  assert.equal(updated.publisher, "Verified publisher");
+});

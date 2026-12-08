@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {execFileSync} from "node:child_process";
-import {mkdir, mkdtemp, readFile, rm} from "node:fs/promises";
+import {execFile, execFileSync} from "node:child_process";
+import {randomUUID} from "node:crypto";
+import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
 import {_electron} from "playwright";
+
+const exec = promisify(execFile);
 
 async function launchDesktop(profile, executablePath = process.env.METIS_PACKAGED_APP) {
   const args = executablePath ? [] : [fileURLToPath(new URL("./main.mjs", import.meta.url))];
@@ -76,6 +80,38 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByLabel("Title", {exact: true}).waitFor({state: "visible"});
     assert.equal(await window.getByLabel("Title", {exact: true}).inputValue(), "Desktop persistence");
     await window.waitForFunction(() => document.getElementById("note").value === "A note saved through the private library");
+    await window.getByRole("button", {name: "Team access"}).click();
+    await window.getByLabel("Credential label").fill("Desktop CLI editor");
+    await window.getByLabel("Role", {exact: true}).selectOption("editor");
+    await window.getByRole("button", {name: "Create credential"}).click();
+    const issued = window.getByLabel("Copy this token now");
+    await issued.waitFor();
+    const env = {...process.env, METIS_API_ORIGIN: new URL(window.url()).origin, METIS_LIBRARY_ID: reopened.library,
+      METIS_TOKEN: await issued.inputValue()};
+    await window.getByRole("button", {name: "Close", exact: true}).click();
+    const cli = process.env.METIS_PACKAGED_APP ? join(await app.evaluate(() => process.resourcesPath), "app", "metis", "agents", "cli.mjs")
+      : fileURLToPath(new URL("../agents/cli.mjs", import.meta.url));
+    async function runCli(operation, ...args) { return JSON.parse((await exec(process.execPath, [cli, operation, ...args], {env})).stdout); }
+    async function jsonRequest(name, payload) {
+      const path = join(profile, name + ".json");
+      await writeFile(path, JSON.stringify(payload));
+      return ["--json", path];
+    }
+    const {items: [listed]} = await runCli("listItems", "--query", "q=Desktop persistence");
+    const item = ["--path", "id=" + listed.id];
+    const record = await runCli("getItem", ...item);
+    await runCli("patchItemFields", ...item, "--header", "Idempotency-Key=" + randomUUID(),
+      ...await jsonRequest("cli-edit", {baseRevision: record.revision, fields: {publisher: "Local library press"}}));
+    await window.getByRole("button", {name: "Desktop persistence", exact: true}).click();
+    await window.getByText("Bibliographic details", {exact: true}).click();
+    await window.waitForFunction(() => document.querySelector('[data-field="publisher"]').value === "Local library press");
+    const {styleVersion, localeVersion} = await runCli("listStyles");
+    const transfer = await runCli("exportCitations", ...await jsonRequest("cli-citation", {
+      version: 1, style: "apa", styleVersion, locale: "en-US", localeVersion,
+      clusters: [{id: "desktop", references: [{id: listed.id}]}]
+    }));
+    const rendered = await runCli("renderCitations", ...await jsonRequest("cli-marker", transfer));
+    assert.match(rendered.bibliography[0], /Desktop persistence/);
     await window.getByRole("button", {name: "Read wonderland_short.pdf", exact: true}).click();
     await window.locator("#readerSheet").waitFor({state: "visible"});
     assert.equal(await window.getByText("Saved locally on page two", {exact: true}).count(), 0);

@@ -54,6 +54,14 @@ jobs:
       - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
       - run: npm ci
         working-directory: metis
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: astral-sh/setup-uv@v6
+      - name: Generate and package the API clients
+        run: npm run build:sdks
+        working-directory: metis
       - name: Start independent disposable S3 test services
         run: |
           for port in 9000 9001 9002; do
@@ -85,6 +93,16 @@ jobs:
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
           RESTORE_DATABASE_URL: ${{ env.MYSQL_TEST_URL }}
+      - name: Verify the installed SDKs against both database engines
+        run: |
+          DATABASE_URL="$MYSQL_TEST_URL" npm run test:sdks
+          DATABASE_URL="$POSTGRES_TEST_URL" npm run test:sdks
+        working-directory: metis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metis-api-clients
+          path: metis/build/sdks/*
+          if-no-files-found: error
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
         working-directory: metis

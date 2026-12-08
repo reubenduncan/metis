@@ -9,7 +9,10 @@
   "scripts": {
     "start": "node service/server.mjs",
     "mcp": "node agents/stdio.mjs",
+    "cli": "node agents/cli.mjs",
+    "build:sdks": "node sdk/build.mjs",
     "test": "node --test --test-concurrency=1 agents/*.test.mjs citations/*.test.mjs service/*.test.mjs",
+    "test:sdks": "node --test sdk/clients.test.mjs",
     "test:browser": "node --test --test-concurrency=1 client/library.browser.test.mjs connector/connector.browser.test.mjs",
     "test:ha": "node deploy/ha/smoke.mjs",
     "test:regions": "node deploy/regions/drill.mjs",
@@ -33,6 +36,7 @@
     "proper-lockfile": "4.1.2",
     "tesseract.js": "7.0.0",
     "ws": "8.23.1",
+    "yaml": "2.9.1",
     "yjs": "13.6.27",
     "zod": "4.6.7"
   },
@@ -40,6 +44,9 @@
     "@electron/packager": "20.3.1",
     "@modelcontextprotocol/client": "2.4.0",
     "electron": "45.5.0",
-    "playwright": "1.56.1"
+    "openapi-fetch": "0.17.0",
+    "openapi-typescript": "7.13.0",
+    "playwright": "1.56.1",
+    "typescript": "5.9.3"
   }
 }

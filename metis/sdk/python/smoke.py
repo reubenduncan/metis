@@ -1,0 +1,48 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from metis_client import DefaultApi, connect
+from metis_client.models import BibliographyReference, CaptureMetadata, PatchItemFieldsRequest, ResearchJob
+
+
+item = UUID(os.environ["METIS_SMOKE_ITEM"])
+digest = os.environ["METIS_SMOKE_DIGEST"]
+pdf = Path(os.environ["METIS_SMOKE_PDF"]).read_bytes()
+
+with connect() as api:
+    assert api.current_session().role == "editor"
+    record = api.get_item(item)
+    assert record.data.title == "SDK contract reference"
+    source = CaptureMetadata.from_dict({"title": record.data.title, "type": "book", "DOI": "10.5100/sdk"})
+    assert api.capture_reference(idempotency_key=uuid4(), capture_metadata=source).id == item
+    key = uuid4()
+    body = PatchItemFieldsRequest(base_revision=record.revision, fields={"publisher": "Verified publisher"})
+    edited = api.patch_item_fields(id=item, idempotency_key=key, patch_item_fields_request=body)
+    replayed = api.patch_item_fields(id=item, idempotency_key=key, patch_item_fields_request=body)
+    assert edited.to_dict() == replayed.to_dict()
+    assert edited.revision == record.revision + 1
+    assert any(change.actual_instance.cursor == edited.cursor for change in api.list_changes().changes)
+    assert api.upload_blob(digest, pdf).digest == digest
+    response = api.download_blob_without_preload_content(digest)
+    try:
+        assert hashlib.sha256(response.read()).hexdigest() == digest
+    finally:
+        response.release_conn()
+
+# Keep the wider OpenAPI surface and known polymorphic fields in the generated client.
+assert len([name for name in vars(DefaultApi) if name.endswith("_with_http_info")]) == int(os.environ["METIS_SMOKE_OPERATIONS"])
+assert CaptureMetadata.from_dict({"title": "Atlas", "type": "book", "DOI": "10.5100/atlas"}).to_dict()["DOI"] == "10.5100/atlas"
+assert BibliographyReference.from_dict({"id": 7, "title": "Atlas", "type": "book"}).to_dict()["id"] == 7
+authors = [{"family": "Rivera"}]
+job = ResearchJob.from_dict({
+    "id": str(uuid4()), "state": "succeeded", "attempts": 1, "createdAt": 1000,
+    "input": {"mode": "parse", "sources": [{"itemId": str(item), "sha256": digest}]}, "error": None,
+    "result": {"findings": [{"field": "author", "value": authors}],
+               "metadataProposals": [{"index": 0, "itemId": str(item), "field": "author", "value": authors}]},
+})
+result = json.loads(job.to_json())["result"]
+assert result["findings"][0]["value"] == authors
+assert result["metadataProposals"][0]["value"] == authors

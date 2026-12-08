@@ -1,0 +1,32 @@
+import {createMetisClient} from "@metis-reference/client";
+
+// The test runner installs the archive in a standalone consumer project.
+declare const process: {env: Record<string, string>};
+const {METIS_API_ORIGIN: origin, METIS_LIBRARY_ID: library, METIS_TOKEN: token, METIS_SMOKE_ITEM: id,
+  METIS_SMOKE_DIGEST: sha256} = process.env;
+const client = createMetisClient({origin, library, token});
+
+const record = await client.GET("/items/{id}", {params: {path: {id}}});
+if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
+const styles = (await client.GET("/citations/styles")).data;
+if (!styles?.styleVersion || !styles.localeVersion) throw new Error("The API did not report citation bundle versions");
+const {data: transfer} = await client.POST("/citations/export", {body: {
+  version: 1, style: "apa", locale: "en-US", styleVersion: styles.styleVersion, localeVersion: styles.localeVersion,
+  clusters: [{id: "survey", references: [{id, locator: "4"}]}]
+}});
+if (!transfer?.marker) throw new Error("The typed client did not get a portable citation marker");
+const {data: rendered} = await client.POST("/citations/render", {body: transfer});
+if (!rendered?.bibliography?.[0]?.includes("SDK contract reference")) throw new Error("The citation did not render the same reference");
+
+const {data: blob} = await client.GET("/blobs/{sha256}", {params: {path: {sha256}}, parseAs: "blob"});
+if (!blob) throw new Error("The typed client did not receive the attachment");
+const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+const hex = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+if (hex !== sha256) throw new Error("The binary response digest did not match the attachment");
+const uploaded = await client.PUT("/blobs/{sha256}", {params: {path: {sha256}}, body: blob,
+  headers: {"Content-Type": "application/octet-stream"}});
+if (uploaded.data?.digest !== sha256) throw new Error("The typed client did not upload the attachment");
+let refused = false;
+try { await client.GET("/session", {baseUrl: origin + "/v1/libraries/00000000-0000-0000-0000-000000000000"}); }
+catch (error) { refused = error instanceof Error && error.message.includes("configured Metis library"); }
+if (!refused) throw new Error("The typed client allowed a request outside its library");
