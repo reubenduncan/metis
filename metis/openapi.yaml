@@ -28,6 +28,11 @@ components:
       in: path
       required: true
       schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+    bibliographyFormat:
+      name: format
+      in: path
+      required: true
+      schema: {type: string, enum: [ris, bibtex]}
   schemas:
     NoteSnapshot:
       type: object
@@ -347,6 +352,24 @@ components:
             properties:
               id: {type: string, format: uuid}
               status: {enum: [imported, present, trashed]}
+    BibliographyConversionReport:
+      type: object
+      required: [processed, converted, skipped, issueCount, issues]
+      properties:
+        processed: {type: integer, minimum: 0}
+        converted: {type: integer, minimum: 0}
+        skipped: {type: integer, minimum: 0}
+        issueCount: {type: integer, minimum: 0}
+        issues:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [record, kind]
+            properties:
+              record: {type: integer, minimum: 1, description: One-based record number in the conversion.}
+              kind: {enum: [missing-end-marker, unresolved-cross-reference, invalid-reference, fields-omitted, fields-changed, citation-key-changed]}
+              fields: {type: array, maxItems: 64, items: {type: string}}
     ChangeReceipt:
       anyOf:
         - {$ref: '#/components/schemas/Receipt'}
@@ -535,6 +558,49 @@ paths:
                 properties:
                   items: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/BibliographyReference'}}
                   next: {type: [string, 'null'], format: uuid}
+        default: {$ref: '#/components/responses/Error'}
+  /bibliography/parse/{format}:
+    post:
+      operationId: parseBibliographyText
+      description: >
+        Convert up to 16 MiB of UTF-8 bibliography text to CSL JSON for an editor or owner.
+        Submit converted items to the batch import operation to save them.
+      parameters:
+        - {$ref: '#/components/parameters/bibliographyFormat'}
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema: {type: string}
+      responses:
+        '200':
+          description: Converted references and a report about format limitations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, report]
+                properties:
+                  items: {type: array, maxItems: 50000, items: {$ref: '#/components/schemas/BibliographyReference'}}
+                  report: {$ref: '#/components/schemas/BibliographyConversionReport'}
+        default: {$ref: '#/components/responses/Error'}
+  /bibliography/export/{format}:
+    get:
+      operationId: exportFormattedBibliography
+      description: Export citation metadata for active references. Concatenate the parts in order without a separator.
+      parameters:
+        - {$ref: '#/components/parameters/bibliographyFormat'}
+      responses:
+        '200':
+          description: Bibliography text and a report about format limitations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [parts, report]
+                properties:
+                  parts: {type: array, items: {type: string}}
+                  report: {$ref: '#/components/schemas/BibliographyConversionReport'}
         default: {$ref: '#/components/responses/Error'}
   /bibliography/import:
     post:

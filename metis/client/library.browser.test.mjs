@@ -438,7 +438,7 @@ test("bibliography files transfer multiple pages and update a collaborator's lib
     await observer.getByRole("button", {name: "Close", exact: true}).click();
     await observer.getByLabel("Search titles").fill("Survey volume 101");
     await importer.getByRole("button", {name: "Bibliography", exact: true}).click();
-    const file = importer.getByLabel("CSL JSON file");
+    const file = importer.getByLabel("Bibliography file");
     const submit = importer.getByRole("button", {name: "Import bibliography"});
     await file.setInputFiles({name: "invalid.json", mimeType: "application/json",
       buffer: Buffer.from(JSON.stringify([...references, {type: "book"}]))});
@@ -453,6 +453,19 @@ test("bibliography files transfer multiple pages and update a collaborator's lib
     await file.setInputFiles(payload);
     await submit.click();
     await importer.getByText("Imported 0 · Already present 101 · In Trash 0", {exact: true}).waitFor();
+    await original.getByLabel("Export format").selectOption("bibtex");
+    const [bibtex] = await Promise.all([
+      original.waitForEvent("download"),
+      original.getByRole("button", {name: "Export library as BibTeX"}).click()
+    ]);
+    assert.equal(bibtex.suggestedFilename(), "metis-bibliography.bib");
+    assert.ok((await readFile(await bibtex.path(), "utf8")).includes("metisid = {" + references[100].id + "}"));
+    await file.setInputFiles({name: "field.ris", mimeType: "text/plain", buffer: Buffer.from(
+      "TY  - BOOK\nTI  - RIS field work\nAB  - Public abstract\nN1  - Private notes\nER  - \nTY  - BOOK\n")});
+    await submit.click();
+    await importer.getByText("Imported 1 · Already present 0 · In Trash 0 · Skipped 1", {exact: true}).waitFor();
+    await importer.getByText(/Conversion issues/).click();
+    await importer.getByText("Reference 1 · Omitted fields · N1", {exact: true}).waitFor();
   } finally {
     await browser.close();
   }

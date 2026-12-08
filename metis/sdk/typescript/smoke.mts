@@ -18,6 +18,15 @@ if (!transfer?.marker) throw new Error("The typed client did not get a portable 
 const {data: rendered} = await client.POST("/citations/render", {body: transfer});
 if (!rendered?.bibliography?.[0]?.includes("SDK contract reference")) throw new Error("The citation did not render the same reference");
 
+const ris = {path: {format: "ris" as const}};
+const {data: parsed} = await client.POST("/bibliography/parse/{format}", {params: ris,
+  body: "TY  - BOOK\nTI  - SDK bibliography sample\nER  - \n", headers: {"Content-Type": "text/plain"}});
+if (parsed?.items[0]?.title !== "SDK bibliography sample" || parsed.report.converted !== 1) {
+  throw new Error("The typed client did not convert the plain-text bibliography");
+}
+const {data: exported} = await client.GET("/bibliography/export/{format}", {params: ris});
+if (!exported?.parts.join("").includes(id)) throw new Error("The typed client did not export the reference ID");
+
 const {data: blob} = await client.GET("/blobs/{sha256}", {params: {path: {sha256}}, parseAs: "blob"});
 if (!blob) throw new Error("The typed client did not receive the attachment");
 const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());

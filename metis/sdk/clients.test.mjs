@@ -54,6 +54,10 @@ test("the installed SDKs and CLI share an authenticated import, edit, attachment
   await writeFile(data, JSON.stringify({type: "book", title: "SDK contract reference", DOI: "10.5100/sdk"}));
   const capture = await cli("captureReference", "--header", "Idempotency-Key=" + randomUUID(), "--json", data);
   env.METIS_SMOKE_ITEM = JSON.parse(capture.stdout).id;
+  const ris = join(consumer, "sample.ris");
+  await writeFile(ris, "TY  - BOOK\nTI  - CLI bibliography sample\nER  - \n");
+  const converted = await cli("parseBibliographyText", "--path", "format=ris", "--input", ris);
+  assert.equal(JSON.parse(converted.stdout).items[0].title, "CLI bibliography sample");
   await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
   await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);

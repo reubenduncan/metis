@@ -4,7 +4,10 @@ import {libraryConnection} from "../../agents/connection.mjs";
 export function createMetisClient(options) {
   const {base, origin, path, authorization} = libraryConnection(options);
   const client = createClient({baseUrl: base, fetch: options.fetch, redirect: "error",
-    bodySerializer: body => body instanceof Blob ? body : JSON.stringify(body)});
+    bodySerializer(body, headers) {
+      const plainText = headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "text/plain";
+      return body instanceof Blob || (plainText && typeof body === "string") ? body : JSON.stringify(body);
+    }});
   client.use({onRequest({request}) {
     const url = new URL(request.url);
     if (url.origin !== origin || !url.pathname.startsWith(path + "/")) {

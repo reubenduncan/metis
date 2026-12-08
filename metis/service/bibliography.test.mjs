@@ -51,6 +51,31 @@ test("CSL JSON transfers metadata and citation IDs across libraries without repl
   const before = await target.changeCursor();
   const {token: editor} = await target.members.issue({name: "Editor", role: "editor"});
   const {token: readTarget} = await target.members.issue({name: "Read only", role: "reader"});
+  const parse = (format, body, {credential = editor, type = "text/plain; charset=utf-8"} = {}) =>
+    fetch("http://127.0.0.1:" + server.address().port + "/v1/libraries/" + targetId + "/bibliography/parse/" + format, {
+      method: "POST", body, headers: {authorization: "Bearer " + credential, "content-type": type}
+    });
+  for (const format of ["ris", "bibtex"]) {
+    const exported = await send(sourceId, "/bibliography/export/" + format, {credential: reader});
+    assert.equal(exported.status, 200);
+    const {parts, report} = await exported.json(), formatted = parts.join("");
+    assert.equal(report.converted, 1);
+    assert.ok(formatted.includes(id));
+    assert.doesNotMatch(formatted, /private|Standalone note|Discarded work/i);
+    assert.equal((await parse(format, formatted, {credential: readTarget})).status, 403);
+    const replied = await parse(format, formatted);
+    assert.equal(replied.status, 200);
+    const parsed = await replied.json();
+    assert.equal(parsed.report.converted, 1);
+    assert.equal(parsed.items[0].id, id);
+    assert.equal(parsed.items[0].title, book.title);
+    assert.equal(await target.changeCursor(), before);
+  }
+  assert.equal((await send(sourceId, "/bibliography/export/ris", {credential: capture})).status, 403);
+  assert.equal((await parse("other", "text")).status, 400);
+  assert.equal((await parse("ris", "{}", {type: "application/json"})).status, 415);
+  assert.equal((await parse("ris", Buffer.from([0xc3, 0x28]))).status, 422);
+  assert.equal((await parse("bibtex", "No references")).status, 422);
   const importBatch = (options = {}) => send(targetId, "/bibliography/import", {data, credential: editor, ...options});
   assert.equal((await importBatch({credential: readTarget})).status, 403);
   assert.equal((await importBatch({data: {items: Array(101).fill(book)}})).status, 400);

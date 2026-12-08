@@ -25,6 +25,10 @@ with connect() as api:
     assert edited.to_dict() == replayed.to_dict()
     assert edited.revision == record.revision + 1
     assert any(change.actual_instance.cursor == edited.cursor for change in api.list_changes().changes)
+    bibliography = api.parse_bibliography_text("bibtex", "@book{sdk, title={Python bibliography sample}}")
+    assert bibliography.items[0].title == "Python bibliography sample"
+    exported = api.export_formatted_bibliography("bibtex")
+    assert str(item) in "".join(exported.parts)
     assert api.upload_blob(digest, pdf).digest == digest
     response = api.download_blob_without_preload_content(digest)
     try:

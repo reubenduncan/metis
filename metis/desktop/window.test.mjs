@@ -112,6 +112,12 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     }));
     const rendered = await runCli("renderCitations", ...await jsonRequest("cli-marker", transfer));
     assert.match(rendered.bibliography[0], /Desktop persistence/);
+    const ris = join(profile, "desktop.ris"), format = ["--path", "format=ris"];
+    const bibliography = await runCli("exportFormattedBibliography", ...format);
+    await writeFile(ris, bibliography.parts.join(""));
+    const parsed = await runCli("parseBibliographyText", ...format, "--input", ris);
+    assert.deepEqual(parsed.items.map(({id, title}) => ({id, title})), [{id: listed.id, title: "Desktop persistence"}]);
+    assert.ok(bibliography.report.issues.some(issue => issue.fields?.includes("publisher")));
     await window.getByRole("button", {name: "Read wonderland_short.pdf", exact: true}).click();
     await window.locator("#readerSheet").waitFor({state: "visible"});
     assert.equal(await window.getByText("Saved locally on page two", {exact: true}).count(), 0);

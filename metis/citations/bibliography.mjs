@@ -28,6 +28,7 @@ const nameOptions = ["comma-suffix", "static-ordering", "parse-names"];
 
 export const bibliographyBatchSize = 100;
 export const bibliographyBatchBytes = 2_200_000;
+export const bibliographyTextBytes = 16 * 1024 * 1024;
 const utf8 = new TextEncoder();
 
 function string(value) {

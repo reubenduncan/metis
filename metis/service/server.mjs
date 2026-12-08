@@ -22,21 +22,28 @@ import {ApiError, openLibrary, uuid} from "./library.mjs";
 import {databaseUnavailable} from "./database.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
 import {bibliographyBatchBytes} from "../citations/bibliography.mjs";
+import {exportBibliography, parseBibliography} from "./bibliography-interchange.mjs";
 import {institutionalAccess, oidcSettings} from "./oidc.mjs";
+
+async function readBytes(req, maxBytes) {
+  if (Number(req.headers["content-length"]) > maxBytes) throw new ApiError(413, "Request exceeds size limit");
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({destroyOnReturn: false})) {
+    size += chunk.length;
+    if (size > maxBytes) throw new ApiError(413, "Request exceeds size limit");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
 
 async function readBody(req, maxBytes = 2_200_000) {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
     throw new ApiError(415, "Expected application/json");
   }
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > maxBytes) throw new ApiError(413, "Request exceeds size limit");
-    chunks.push(chunk);
-  }
+  const bytes = await readBytes(req, maxBytes);
   try {
-    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const value = JSON.parse(bytes.toString("utf8"));
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
     return value;
   } catch {
@@ -102,8 +109,9 @@ export function apiServer(resolveLibrary, {
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
+      const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !appendNote && !capturePdf) {
+          !itemMetadata && !itemAnnotations && !retryJob && !appendNote && !capturePdf && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -223,6 +231,12 @@ export function apiServer(resolveLibrary, {
         output = await library.approveMetadata(id, req.headers["idempotency-key"], await readBody(req), actor);
       } else if (resource === "bibliography" && !id && method === "GET") {
         output = await library.bibliography(url.searchParams.get("after"));
+      } else if (bibliographyFormat && id === "parse" && method === "POST") {
+        output = await parseBibliography(rest[0], req, res, readBytes);
+        if (res.destroyed) return;
+      } else if (bibliographyFormat && id === "export" && method === "GET") {
+        await exportBibliography(rest[0], library, res);
+        return;
       } else if (resource === "bibliography" && id === "import" && method === "POST") {
         const {items} = await readBody(req, bibliographyBatchBytes);
         output = await library.importBibliography(items, req.headers["idempotency-key"], actor);

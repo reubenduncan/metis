@@ -212,6 +212,8 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | PUT /items/{uuid}/duplicate | Send `baseRevision`, `target`, `targetRevision`, and an Idempotency-Key UUID. Archives the selected copy and redirects citation relinking to the retained reference. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
 | GET /bibliography | Returns active CSL JSON records in `items` and a `next` cursor. Pass `next` as `after` until it is null. |
+| GET /bibliography/export/{format} | Choose `ris` or `bibtex`. Concatenate the returned `parts` and inspect the conversion `report`. |
+| POST /bibliography/parse/{format} | Send up to 16 MiB as UTF-8 `text/plain`, with `ris` or `bibtex` as the format. Returns converted `items` and a `report`. |
 | POST /bibliography/import | Send up to 100 CSL JSON references in `items` with an Idempotency-Key UUID. Returns an `imported`, `present`, or `trashed` status per reference. |
 | GET /changes?after=0 | Returns up to 100 change receipts in cursor order. Use the last cursor for the next page. A `bibliography-import` receipt groups a batch's reference IDs and statuses. |
 | POST /citations/export | Send version 1, style, styleVersion, locale, localeVersion and clusters. Each cluster has an occurrence id and ordered references to item IDs. Returns a portable ASCII marker with bibliographic snapshots. |
@@ -228,7 +230,9 @@ Choose **Reference details** under **Search in** to find titles, creators, publi
 
 ### Transfer a bibliography
 
-Open **Bibliography** in the library to download the active bibliography as a CSL JSON array or import a CSL JSON file. Readers can export. Editors and owners can import files up to 64 MiB. Each imported reference needs a CSL type and title. Export includes citation metadata such as creators, dates, DOI, ISBN, and public web links. Use a library backup to move the complete library with its collections, credentials, files, Trash, notes, and annotations. [CSL JSON schema](https://github.com/citation-style-language/schema/blob/master/schemas/input/csl-data.json)
+Open **Bibliography** in the library to import or export CSL JSON, RIS or BibTeX. Readers can export. Editors and owners can import CSL JSON files up to 64 MiB and RIS or BibTeX files up to 16 MiB. Export includes citation metadata such as creators, dates, DOI, ISBN, and public web links. Use a library backup to move the complete library with its collections, credentials, files, Trash, notes, and annotations. [CSL JSON schema](https://github.com/citation-style-language/schema/blob/master/schemas/input/csl-data.json)
+
+RIS and BibTeX conversions report skipped records and metadata the format drops or changes. RIS keeps Metis UUIDs in `ID`. BibTeX keeps them in `metisid` and preserves usable citation keys. If a key is reused, the first reference in UUID order keeps it and later references receive unique keys. Keep these identifiers when editing exported files if you want citation markers to reconnect by ID. [Citation.js](https://citation.js.org/)
 
 Metis keeps UUIDs from the file so portable citation markers relink by ID in the receiving library. For other records Metis assigns IDs from the normalized citation metadata. Repeating an import reports existing references and leaves their edits and Trash state intact. A batch commits as a unit. If a later batch fails, the dialog reports how much was processed and the same file can be imported again.
 

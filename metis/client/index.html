@@ -107,12 +107,19 @@
       </dialog>
       <dialog id="bibliographyDialog" aria-labelledby="bibliographyHeading">
         <div class="heading"><h2 id="bibliographyHeading">Bibliography</h2><button id="closeBibliography">Close</button></div>
+        <label>Export format <select id="bibliographyFormat">
+          <option value="json">CSL JSON</option><option value="ris">RIS</option><option value="bibtex">BibTeX</option>
+        </select></label>
         <button id="exportBibliography">Export library as CSL JSON</button>
         <form id="bibliographyImport" hidden>
-          <label>CSL JSON file <input id="bibliographyFile" type="file" accept=".json,application/json" required></label>
+          <label>Bibliography file <input id="bibliographyFile" type="file" accept=".json,.ris,.bib,.bibtex,application/json,text/plain" required></label>
           <button id="importBibliography">Import bibliography</button>
         </form>
         <p id="bibliographyStatus" role="status"></p>
+        <details id="bibliographyReport" hidden>
+          <summary id="bibliographyReportSummary">Conversion issues</summary>
+          <ul id="bibliographyIssues"></ul>
+        </details>
       </dialog>
       <dialog id="duplicatesDialog" aria-labelledby="duplicatesHeading">
         <div class="heading"><h2 id="duplicatesHeading">Duplicates</h2><button id="closeDuplicates">Close</button></div>
