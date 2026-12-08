@@ -894,6 +894,8 @@ function teamAction(run) {
   };
 }
 el("team").onclick = teamAction(async () => {
+  el("agentOrigin").value = location.origin;
+  el("agentLibrary").value = session.base.split("/").at(-1);
   el("teamDialog").showModal();
   await listMembers();
 });

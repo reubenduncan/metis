@@ -60,6 +60,16 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     for (const {id, revision, snapshot} of rows) result.set(id, {revision, snapshot});
     return result;
   }
+  async function saveNoteUpdate(trx, id, row, update) {
+    const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
+    if (merged.length > MAX_NOTE_SNAPSHOT_BYTES) throw new ApiError(413, "Note exceeds snapshot limit");
+    const snapshot = Buffer.from(merged).toString("base64");
+    if (row && snapshot === row.snapshot) return row.revision;
+    const revision = (row?.revision ?? 0) + 1;
+    if (row) await trx("metis_notes").where({library, id}).update({revision, snapshot});
+    else await trx("metis_notes").insert({library, id, revision, snapshot});
+    return revision;
+  }
   function fieldState(existing) {
     // Older rows have no field history. Their revision is our merge floor.
     return existing?.field_revisions ? JSON.parse(existing.field_revisions) : {floor: existing?.revision ?? 0, fields: {}};
@@ -302,16 +312,29 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
         const clock = await lockWritableLibrary(trx, library);
         await assertEditor(trx, library, actor);
         const row = await trx("metis_notes").where({library, id}).first();
-        const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
-        if (merged.length > MAX_NOTE_SNAPSHOT_BYTES) throw new ApiError(413, "Note exceeds snapshot limit");
-        const snapshot = Buffer.from(merged).toString("base64");
-        if (row && snapshot === row.snapshot) return row.revision;
-        const revision = (row?.revision ?? 0) + 1;
-        if (row) await trx("metis_notes").where({library, id}).update({revision, snapshot});
-        else await trx("metis_notes").insert({library, id, revision, snapshot});
-        await recordMoveChanges(trx, library, clock, ["notes", id]);
+        const revision = await saveNoteUpdate(trx, id, row, update);
+        if (revision !== row?.revision) await recordMoveChanges(trx, library, clock, ["notes", id]);
         return revision;
       });
+    },
+    appendNote(id, requestId, text, actor) {
+      uuid(id);
+      if (typeof text !== "string" || !text.trim()) throw new ApiError(400, "Expected text to append");
+      if (Buffer.byteLength(text) > 65_536) throw new ApiError(413, "Text exceeds the note append limit");
+      return libraryChange(db, library, requestId, ["note-append", id, text], actor, async trx => {
+        const item = await trx("metis_items").where({library, id}).first("trashed");
+        if (!item) throw new ApiError(404, "Reference not found");
+        if (item.trashed) throw new ApiError(409, "Restore this reference from Trash before appending to its note");
+        const row = await trx("metis_notes").where({library, id}).first();
+        const doc = new Y.Doc();
+        try {
+          if (row) Y.applyUpdate(doc, Buffer.from(row.snapshot, "base64"));
+          const before = Y.encodeStateVector(doc), body = doc.getText("body");
+          body.insert(body.length, text);
+          const revision = await saveNoteUpdate(trx, id, row, Y.encodeStateAsUpdate(doc, before));
+          return {kind: "note-append", id, revision};
+        } finally { doc.destroy(); }
+      }, {journal: () => ["notes", id]});
     },
     async setTrash(id, requestId, {baseRevision, trashed}, actor) {
       uuid(id);

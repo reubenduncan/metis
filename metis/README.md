@@ -331,6 +331,22 @@ The API exposes identity at GET /session. The owner can use GET and POST /member
 
 Revocation and item or note commits serialize at the library. Live note sessions recheck membership and disconnect expired or revoked users. An editor can download pending note drafts using the original credential. Copies that a collaborator already downloaded remain on their device.
 
+## Connect an agent over MCP
+
+In **Team access**, open **Agent connection** to find the API origin and library ID. Issue a reader credential for a research assistant that only needs to look things up, or an editor credential for a workflow that will save references or run research jobs.
+
+Have the MCP host launch `node` with the absolute path to `metis/agents/stdio.mjs`. For a source checkout, run `npm ci` in the `metis` directory first. The installed desktop bundle includes the entry point and dependencies under its `app/metis` resource directory. In desktop mode, keep Metis open while the agent connects to its loopback API. [MCP stdio transport](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/stdio.md)
+
+Set these environment variables for the launched process.
+
+| Variable | Value |
+| --- | --- |
+| `METIS_API_ORIGIN` | The origin shown under **Agent connection**, such as `http://127.0.0.1:8091` or `https://metis.example.org`. |
+| `METIS_LIBRARY_ID` | The UUID of that library. |
+| `METIS_TOKEN` | The issued credential. Supply it through the host's secret or environment configuration. |
+
+Agents can search references and PDFs, read shared notes and page annotations, render or relink citations, and inspect research history. Editor tools also capture or edit references, add them to collections, append to shared notes, start research and apply reviewed metadata proposals. Tool calls return structured results. Writers reuse the same idempotency key if the same request needs a retry. Use `library_info` to discover which research modes the installation supports.
+
 ## Offline reference edits
 
 In the reference inspector, open **Creators** to add or reorder authors, editors, and translators. Use **Bibliographic details** for publication information and dates, and **Identifiers and link** for DOI, ISBN, ISSN, and URL. Dates accept a year, a partial or full date such as `2024-06-01`, a range such as `2020 / 2024`, or text. Clear an optional field and save to remove it from the reference.
@@ -360,6 +376,8 @@ Agents can call GET /search with `q`, `collection`, `tag`, and `after`. Results 
 The browser saves each shared note edit in IndexedDB before sending it. It retries pending edits after sign-in and reconnection, including for notes that stay closed. Open an older cached note once to bring its local edits into the queue. **Pending shared notes** offers plain-text downloads. If access was revoked, enter the original library ID and credential to recover drafts stored in that browser profile. Server acknowledgments clear the queued updates.
 
 Agents can read a snapshot with GET /notes/{id} and merge a base64-encoded Yjs v1 update with PUT /notes/{id}. A successful merge returns the durable revision. Resending the same bytes after a lost response is safe. A single update can contain up to 256 KiB of decoded data. [Yjs document updates](https://docs.yjs.dev/api/document-updates)
+
+To append plain text, POST `{"text":"\nA finding to review."}` to /notes/{id}/append with an Idempotency-Key UUID and an editor credential. Metis adds the text through Yjs, so concurrent and offline edits can merge. The receipt identifies the note revision and appears in the library change feed with kind `note-append`.
 
 Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSON frame with type `auth` and the bearer credential in `token`. Apply received `snapshot` frames using Y.applyUpdate on their base64-decoded snapshot field. Send base64 Yjs updates in frames with type `update` and an `update` field. Keep unacknowledged updates locally and send one at a time. After reconnect, combine the authoritative snapshot with local edits. The server acknowledges after durable storage and distributes changes to connected clients across service instances.
 

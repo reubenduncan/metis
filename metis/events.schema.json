@@ -45,7 +45,7 @@
         "id": {"type": "string", "format": "uuid"},
         "revision": {"type": "integer"},
         "cursor": {"$ref": "#/$defs/Cursor"},
-        "kind": {"enum": ["collection", "collection-membership", "annotation", "pdf-index", "bibliography-import", "research-job"]},
+        "kind": {"enum": ["collection", "collection-membership", "annotation", "pdf-index", "bibliography-import", "research-job", "note-append"]},
         "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
         "items": {"type": "array", "minItems": 1, "maxItems": 100, "items": {
           "type": "object", "required": ["id", "status"],

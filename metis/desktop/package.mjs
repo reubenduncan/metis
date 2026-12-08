@@ -22,7 +22,7 @@ const metadata = JSON.parse(await readFile(join(source, "package.json"), "utf8")
 const signIdentity = process.env.METIS_MAC_SIGN_IDENTITY;
 try {
   await mkdir(moduleDir, {recursive: true});
-  for (const path of ["package.json", "package-lock.json", "openapi.yaml", "events.schema.json", "client", "citations", "service", "desktop"]) {
+  for (const path of ["package.json", "package-lock.json", "openapi.yaml", "events.schema.json", "agents", "client", "citations", "service", "desktop"]) {
     await cp(join(source, path), join(moduleDir, path), {recursive: true,
       filter: file => !file.endsWith(".test.mjs") && !["build", "package.mjs", "fetch-mysql.mjs", "installer.mjs", "windows.iss"].includes(basename(file))});
   }

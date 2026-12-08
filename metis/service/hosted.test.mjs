@@ -532,6 +532,8 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   doc.getText("body").insert(0, "Collaboration during online copy");
   const noteUpdate = Buffer.from(Y.encodeStateAsUpdate(doc));
   await source.mergeNote(note, noteUpdate);
+  const agentKey = randomUUID(), agentText = "The agent added a finding during the move.";
+  const agentNote = await source.appendNote(item, agentKey, agentText);
   const beforeResearch = await source.changeCursor();
   await source.jobs.submit(job, {mode: "parse", sources: [{itemId: item, sha256: liveDigest}]});
   const lease = await source.jobs.claim();
@@ -597,6 +599,11 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual((await moved.collections.list()).collections.map(entry => entry.id), [replacement]);
   assert.equal((await moved.annotations.list(item, {attachment: liveDigest})).annotations[0].comment, "After the snapshot");
   assert.equal((await moved.note(note)).snapshot, noteUpdate.toString("base64"));
+  assert.deepEqual(await moved.appendNote(item, agentKey, agentText), agentNote);
+  const agentDoc = new Y.Doc();
+  Y.applyUpdate(agentDoc, Buffer.from((await moved.note(item)).snapshot, "base64"));
+  assert.equal(agentDoc.getText("body").toString(), agentText);
+  agentDoc.destroy();
   assert.deepEqual((await moved.jobs.job(job)).result, {findings: [finding],
     metadataProposals: [{index: 0, itemId: item, field: "genre", value: "Field report"}]});
   const approved = await moved.approveMetadata(item, randomUUID(), {jobId: job, findings: [0],

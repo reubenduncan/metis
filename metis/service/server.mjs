@@ -92,9 +92,10 @@ export function apiServer(resolveLibrary, {
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
+      const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !capturePdf) {
+          !itemMetadata && !itemAnnotations && !retryJob && !appendNote && !capturePdf) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -128,9 +129,13 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
         output = await discover(url.searchParams);
-      } else if (resource === "notes" && id && method === "GET") {
+      } else if (appendNote && method === "POST") {
+        const {text} = await readBody(req, 400_000);
+        output = await library.appendNote(id, req.headers["idempotency-key"], text, actor);
+        notes.changed(scope, id, context.shard);
+      } else if (resource === "notes" && id && !rest.length && method === "GET") {
         output = await library.note(id);
-      } else if (resource === "notes" && id && method === "PUT") {
+      } else if (resource === "notes" && id && !rest.length && method === "PUT") {
         const {update} = await readBody(req, 350_000);
         if (typeof update !== "string" || !update.length) throw new ApiError(400, "Expected a base64 note update");
         const bytes = Buffer.from(update, "base64");

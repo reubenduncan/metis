@@ -1094,6 +1094,36 @@ paths:
                 properties:
                   revision: {type: integer, minimum: 0}
         default: {$ref: '#/components/responses/Error'}
+  /notes/{id}/append:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    post:
+      operationId: appendSharedNoteText
+      description: Append plain text to the current Yjs note for an active reference. Repeating the same request with its original key returns the same receipt.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string, minLength: 1, description: Exact text to add, up to 65,536 UTF-8 bytes.}
+      responses:
+        '200':
+          description: Durable note revision and library change cursor.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    properties:
+                      kind: {const: note-append}
+        '409':
+          description: The key already belongs to a different request or the reference is in Trash.
+        default: {$ref: '#/components/responses/Error'}
   /members:
     get:
       operationId: listMembers

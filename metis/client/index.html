@@ -175,6 +175,11 @@
       </dialog>
       <dialog id="teamDialog" aria-labelledby="teamHeading">
         <div class="heading"><h2 id="teamHeading">Team access</h2><button id="closeTeam">Close</button></div>
+        <details id="agentConnection">
+          <summary>Agent connection</summary>
+          <label>API origin <input id="agentOrigin" readonly></label>
+          <label>Library UUID <input id="agentLibrary" readonly></label>
+        </details>
         <form id="addMember">
           <label>Credential label <input id="memberName" required maxlength="120"></label>
           <label for="memberRole">Role</label><select id="memberRole"><option value="reader">Reader</option><option value="editor">Editor</option><option value="capture">Browser capture</option></select>

@@ -79,6 +79,8 @@ ul {padding:0;list-style:none}
 #relinkedEntries li {margin:.5rem 0}
 #issuedCredential {display:block;margin-top:1rem}
 #issuedToken {width:100%}
+#agentConnection {margin-bottom:1rem}
+#agentConnection label {margin-top:.5rem}
 #memberList {padding:0;list-style:none}
 #memberList li {display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.5rem 0;border-bottom:1px solid #d2dcd3}
 

@@ -373,6 +373,9 @@ test("researcher can create, search, edit and cite through the web client", {tim
     assert.match(originalMarker, /^\[\[METIS-CITES\/1\//);
     assert.equal(decodeTransfer(originalMarker).items[0].publisher, "Coastal Editions");
     await page.getByRole("button", {name: "Team access"}).click();
+    await page.getByText("Agent connection", {exact: true}).click();
+    assert.equal(await page.getByLabel("API origin", {exact: true}).inputValue(), new URL(page.url()).origin);
+    assert.equal(await page.getByLabel("Library UUID", {exact: true}).inputValue(), scope);
     await page.getByLabel("Credential label").fill("Field reviewer");
     await page.getByLabel("Role", {exact: true}).selectOption("editor");
     await page.getByRole("button", {name: "Create credential"}).click();
@@ -392,6 +395,15 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await peer.waitForFunction(() => document.querySelector("#note").value === "Check the field measurements.");
     await peer.getByLabel("Shared note", {exact: true}).fill("Checked both field measurements.");
     await page.waitForFunction(() => document.querySelector("#note").value === "Checked both field measurements.");
+    const agentNote = "\nAn agent checked the figures.";
+    const [{id: noteId}] = (await db.list(null, "Coastal Ecology Revised")).items;
+    const appended = await fetch("http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/notes/" + noteId + "/append", {
+      method: "POST", headers: {authorization: "Bearer " + peerToken, "content-type": "application/json", "idempotency-key": randomUUID()},
+      body: JSON.stringify({text: agentNote})
+    });
+    assert.equal(appended.status, 200);
+    await page.waitForFunction(() => document.querySelector("#note").value.endsWith("An agent checked the figures."));
+    await peer.waitForFunction(() => document.querySelector("#note").value.endsWith("An agent checked the figures."));
     const titleField = {exact: true};
     await page.getByLabel("Title", titleField).fill("Owner's coastal records");
     await peer.getByLabel("Title", titleField).fill("Reviewer's coastal records");
@@ -429,7 +441,7 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByText("Field reviewer · editor · Revoked").waitFor();
     await page.getByRole("button", {name: "Close", exact: true}).click();
     await peer.getByText("Sync rejected. Local edits are retained.").waitFor();
-    assert.equal(await peer.getByLabel("Shared note", {exact: true}).inputValue(), "Checked both field measurements.");
+    assert.equal(await peer.getByLabel("Shared note", {exact: true}).inputValue(), "Checked both field measurements." + agentNote);
     await peer.close();
     await page.getByRole("button", {name: "Manage collections", exact: true}).click();
     await page.getByLabel("Name", {exact: true}).fill("Research");

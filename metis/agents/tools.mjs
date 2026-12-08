@@ -1,0 +1,178 @@
+import {McpServer} from "@modelcontextprotocol/server";
+import * as z from "zod/v4";
+import * as Y from "yjs";
+import {MetisRequestError} from "./api.mjs";
+
+const uuid = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const idempotencyKey = uuid.describe("A new UUID for this action. Use the same UUID when retrying the same request.");
+const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const cursor = z.string().min(1).max(4000).describe("Pass the previous tool result's next value.");
+const question = z.string().trim().max(2000);
+const metadata = z.looseObject({
+  type: z.string().trim().min(1).describe("CSL item type, for example book or article-journal."),
+  title: z.string().trim().min(1)
+});
+const cluster = z.strictObject({
+  id: z.string().min(1).max(240),
+  noteIndex: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  references: z.array(z.strictObject({
+    id: uuid, locator: z.string().min(1).max(240).optional(), label: z.string().min(1).max(80).optional(),
+    prefix: z.string().min(1).max(1000).optional(), suffix: z.string().min(1).max(1000).optional(),
+    "suppress-author": z.boolean().optional()
+  })).min(1).max(100)
+});
+const pageRange = z.strictObject({from: z.number().int().min(1).max(1_000_000), to: z.number().int().min(1).max(1_000_000)})
+  .refine(range => range.to >= range.from, "The end page must follow or equal the start page.");
+const pdfSource = z.strictObject({itemId: uuid, sha256: digest, pageRange: pageRange.optional()});
+const requestFilters = {after: cursor.optional(), collection: uuid.optional(), tag: z.string().max(150).optional()};
+
+function toolResult(value, isError = false) {
+  return {content: [{type: "text", text: JSON.stringify(value)}], ...(isError ? {isError} : {structuredContent: value})};
+}
+
+function researchOverview(job) {
+  if (job.input.mode !== "extract" || !Array.isArray(job.result?.sources)) return job;
+  const sources = job.result.sources.map(({pages, ...source}, sourceIndex) => ({
+    ...source, sourceIndex, pages: pages.length, firstPage: pages[0]?.page ?? null, lastPage: pages.at(-1)?.page ?? null
+  }));
+  return {...job, result: {...job.result, sources}};
+}
+
+export function libraryTools(request, actor) {
+  const server = new McpServer({name: "metis", version: "0.1.0"}, {
+    instructions: "These tools use one Metis library. Get the latest revision before editing. Use new UUIDs for new write actions and reuse their keys when retrying. PDF evidence identifies the immutable attachment and its page."
+  });
+  function tool(name, description, schema, handler, {write = false, destructive = false, external = false, idempotent = true} = {}) {
+    server.registerTool(name, {
+      description, inputSchema: schema, annotations: {
+        readOnlyHint: !write, destructiveHint: destructive, idempotentHint: idempotent, openWorldHint: external
+      }
+    }, async (input, context) => {
+      const call = (path, options) => request(path, {...options, signal: context.signal});
+      try { return toolResult(await handler(input, call)); }
+      catch (error) {
+        return toolResult(error instanceof MetisRequestError ? {
+          error: error.message, status: error.status, details: error.details, retryAfter: error.retryAfter
+        } : {error: "Metis could not produce the requested tool result."}, true);
+      }
+    });
+  }
+  const empty = z.strictObject({});
+
+  if (actor.role !== "reader") {
+    tool("capture_reference", "Save CSL metadata from an external source or reuse the unique DOI or URL match. Returns the reference ID.",
+      z.strictObject({data: metadata, idempotencyKey}),
+      ({data, idempotencyKey: key}, call) => call("/capture", {method: "POST", body: data, key}), {write: true});
+    if (actor.zoteroTranslation) {
+      tool("preview_web_reference", "Ask the configured Zotero translation service to identify one reference from a public HTTPS page.",
+        z.strictObject({url: z.url({protocol: /^https$/}).max(4000)}),
+        (body, call) => call("/capture/translate", {method: "POST", body}), {external: true});
+    }
+  }
+  if (actor.role === "capture") return server;
+
+  tool("library_info", "Read the library credential role and available research modes.", empty, async (_, call) => {
+    const [session, research] = await Promise.all([call("/session"), call("/research/capabilities")]);
+    return {session, research};
+  });
+  tool("search_references", "Search bibliographic fields or list references. Returns IDs, revisions and an optional next cursor.",
+    z.strictObject({q: z.string().max(500).optional(), ...requestFilters,
+      mode: z.enum(["metadata", "title"]).default("metadata"), view: z.enum(["active", "trash"]).optional()}),
+    (query, call) => call("/items", {query}));
+  tool("get_reference", "Read a reference's CSL metadata, library details, revision and managed attachment digests.",
+    z.strictObject({id: uuid}), ({id}, call) => call("/items/" + id));
+  tool("search_pdf_text", "Search text or OCR from the library's PDFs. Results give an item ID, attachment digest, page and excerpt.",
+    z.strictObject({q: z.string().trim().min(1).max(300), ...requestFilters}), (query, call) => call("/search", {query}));
+  tool("list_collections", "List collections and parent IDs. Use a collection ID to scope a search.",
+    z.strictObject({after: uuid.optional()}), (query, call) => call("/collections", {query}));
+  tool("list_library_changes", "Read shared library change receipts. Continue with the last returned receipt's cursor.",
+    z.strictObject({after: z.string().regex(/^\d{1,19}$/).default("0")}), (query, call) => call("/changes", {query}));
+  tool("find_sources", "Look up an exact DOI or search for new scholarly references in Crossref when enabled.",
+    z.strictObject({doi: z.string().trim().min(1).max(500).optional(), q: z.string().trim().min(1).max(300).optional()})
+      .refine(input => Boolean(input.doi) !== Boolean(input.q), "Supply a DOI or a search query."),
+    (query, call) => call("/discovery", {query}), {external: true});
+  tool("read_shared_note", "Read a page of plain text from a reference's collaborative note.",
+    z.strictObject({id: uuid, after: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0)}),
+    async ({id, after}, call) => {
+      const {revision, snapshot} = await call("/notes/" + id);
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, Buffer.from(snapshot, "base64"));
+        const text = doc.getText("body").toString();
+        let end = Math.min(text.length, after + 16000);
+        if (end < text.length && /[\uDC00-\uDFFF]/u.test(text.charAt(end))) end--;
+        return {id, revision, text: text.slice(after, end), next: end < text.length ? end : null};
+      } finally { doc.destroy(); }
+    });
+  tool("list_page_annotations", "Read highlights and comments anchored to a PDF attachment and optional page.",
+    z.strictObject({id: uuid, attachment: digest, page: z.number().int().min(1).max(1_000_000).optional(), after: cursor.optional()}),
+    ({id, ...query}, call) => call("/items/" + id + "/annotations", {query}));
+  tool("citation_styles", "List installed citation styles, locales and bundle revisions.", empty, (_, call) => call("/citations/styles"));
+  tool("render_citations", "Render ordered citation clusters and their bibliography, and return the portable citation marker.",
+    z.strictObject({style: z.string().min(1).max(200).default("apa"), locale: z.string().min(1).max(40).default("en-US"),
+      clusters: z.array(cluster).min(1).max(100)}),
+    async (input, call) => {
+      const {styleVersion, localeVersion} = await call("/citations/styles");
+      const {marker} = await call("/citations/export", {method: "POST", body: {...input, version: 1, styleVersion, localeVersion}});
+      const output = await call("/citations/render", {method: "POST", body: {marker}});
+      return {...output, marker};
+    });
+  tool("relink_citations", "Relink document-ordered portable occurrence markers to this library. Returns unresolved sources and updated markers.",
+    z.strictObject({markers: z.array(z.string().min(1).max(2_000_000)).min(1).max(100)}),
+    (body, call) => call("/citations/relink", {method: "POST", body}));
+  tool("list_research_jobs", "Page through the shared research history from newest to oldest.",
+    z.strictObject({after: cursor.optional()}), (query, call) => call("/jobs", {query}));
+  tool("get_research_job", "Read a job's status, findings, verified evidence and metadata proposals. Extract jobs list source indexes for read_extracted_pages.",
+    z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id)));
+  tool("read_extracted_pages", "Read text and extraction methods from a completed extract job. Pass the next page number as after on the next call.",
+    z.strictObject({id: uuid, sourceIndex: z.number().int().min(0).max(7).default(0),
+      after: z.number().int().min(0).max(1_000_000).default(0), limit: z.number().int().min(1).max(4).default(1)}),
+    async ({id, sourceIndex, after, limit}, call) => {
+      const job = await call("/jobs/" + id);
+      const source = job.input.mode === "extract" && job.result?.sources?.[sourceIndex];
+      if (job.state !== "succeeded" || !source) throw new MetisRequestError("Choose a source from a completed extract job.");
+      const {pages: extracted, ...reference} = source;
+      const available = extracted.filter(page => page.page > after).slice(0, limit + 1);
+      const pages = available.slice(0, limit);
+      return {id, sourceIndex, ...reference, pages, next: available.length > limit ? pages.at(-1).page : null};
+    });
+  if (actor.role === "reader") return server;
+
+  tool("create_reference", "Create a reference with a new UUID and CSL metadata. Use capture_reference for DOI or URL deduplication.",
+    z.strictObject({id: uuid, data: metadata, idempotencyKey}),
+    ({id, data, idempotencyKey: key}, call) => call("/items/" + id, {method: "PUT", body: {baseRevision: 0, data}, key}),
+    {write: true});
+  tool("edit_reference", "Patch bibliographic fields at a known revision. Disjoint edits merge, and changes to the same field report a conflict.",
+    z.strictObject({id: uuid, baseRevision: revision, fields: z.record(z.string(), z.unknown()),
+      removeFields: z.array(z.string().min(1)).max(100).optional(), idempotencyKey}),
+    ({id, idempotencyKey: key, ...body}, call) => call("/items/" + id, {method: "PATCH", body, key}),
+    {write: true, destructive: true});
+  tool("add_reference_to_collection", "Add a reference to an existing collection.",
+    z.strictObject({collection: uuid, id: uuid, idempotencyKey}),
+    ({collection, id, idempotencyKey: key}, call) => call("/collections/" + collection + "/items/" + id, {method: "PUT", key}),
+    {write: true});
+  tool("append_shared_note", "Append exact text to a reference's collaborative note. Include a newline when starting a new paragraph.",
+    z.strictObject({id: uuid, text: z.string().min(1).max(65_536), idempotencyKey}),
+    ({id, text, idempotencyKey: key}, call) => call("/notes/" + id + "/append", {method: "POST", key, body: {text}}),
+    {write: true});
+  tool("start_research", "Queue analysis of pinned PDF attachments or discovery from a question. Poll get_research_job. Model jobs can send selected text to the configured provider.",
+    z.strictObject({mode: z.enum(["extract", "find", "parse", "summarise", "analyse", "discover"]),
+      question: question.optional(), sources: z.array(pdfSource).min(1).max(8).optional(), idempotencyKey})
+      .refine(input => input.mode === "discover" ? input.question && !input.sources : input.sources,
+        "Discovery requires a question. Other modes require sources."),
+    async ({idempotencyKey: key, ...body}, call) => researchOverview(await call("/jobs", {method: "POST", body, key})),
+    {write: true, external: true});
+  tool("cancel_research_job", "Cancel a queued or running research job.",
+    z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id, {method: "DELETE"})),
+    {write: true, destructive: true, idempotent: false});
+  tool("retry_research_job", "Requeue a failed or cancelled job using its original pinned inputs.",
+    z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id + "/retry", {method: "POST"})),
+    {write: true, external: true, idempotent: false});
+  tool("approve_metadata", "Apply selected, evidence-backed findings from a completed parse job after reviewing them against the reference.",
+    z.strictObject({id: uuid, baseRevision: revision, jobId: uuid,
+      findings: z.array(z.number().int().min(0).max(63)).min(1).max(64), idempotencyKey}),
+    ({id, idempotencyKey: key, ...body}, call) => call("/items/" + id + "/metadata-approval", {method: "POST", body, key}),
+    {write: true, destructive: true});
+  return server;
+}
