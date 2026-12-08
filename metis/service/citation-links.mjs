@@ -2,6 +2,7 @@ import {isUuid} from "./errors.mjs";
 import {identifiers} from "./identifiers.mjs";
 import {bookIsbns} from "./isbns.mjs";
 import {bibliographicSnapshot} from "../citations/manifest.mjs";
+import {duplicateTargets} from "./duplicates.mjs";
 
 const key = ({kind, value}) => kind + ":" + value;
 
@@ -44,10 +45,11 @@ async function readSnapshots(tx, library, ids) {
   // the portable fields and bound the raw payloads buffered per query.
   for (let offset = 0; offset < ids.length; offset += 32) {
     const batch = ids.slice(offset, offset + 32);
-    const rows = await tx("metis_items").where({library}).whereIn("id", batch).select("id", "payload");
-    for (const {id, payload} of rows) {
-      try { snapshots.set(id, bibliographicSnapshot(JSON.parse(payload))); }
-      catch { snapshots.set(id, null); }
+    const rows = await tx("metis_items").where({library}).whereIn("id", batch).select("id", "payload", "duplicate_of");
+    for (const {id, payload, duplicate_of: duplicateOf} of rows) {
+      let item = null;
+      try { item = bibliographicSnapshot(JSON.parse(payload)); } catch {}
+      snapshots.set(id, {item, duplicateOf});
     }
   }
   return snapshots;
@@ -56,6 +58,10 @@ async function readSnapshots(tx, library, ids) {
 export function citationLinks(db, library, sources) {
   return db.transaction(async tx => {
     const exact = await readSnapshots(tx, library, [...sources.keys()].filter(isUuid));
+    const duplicates = [...exact].filter(([, row]) => row.duplicateOf).map(([id, row]) => [id, row.duplicateOf]);
+    const redirects = duplicates.length ? await duplicateTargets(tx, library, duplicates) : new Map();
+    const retainedIds = new Set([...redirects.values()].filter(id => id && !exact.has(id)));
+    const retained = await readSnapshots(tx, library, [...retainedIds]);
     const claims = new Map(), sought = new Map();
     for (const [id, snapshots] of sources) {
       if (exact.has(id)) continue;
@@ -67,7 +73,9 @@ export function citationLinks(db, library, sources) {
     const links = new Map(), candidates = new Map();
     for (const [id, snapshots] of sources) {
       if (exact.has(id)) {
-        links.set(id, {item: exact.get(id), matchedBy: "id"});
+        const canonical = redirects.get(id);
+        const replacement = canonical && (exact.get(canonical) ?? retained.get(canonical))?.item;
+        links.set(id, replacement ? {item: replacement, matchedBy: "duplicate"} : {item: exact.get(id).item, matchedBy: "id"});
         continue;
       }
       const entries = claims.get(id);
@@ -95,7 +103,7 @@ export function citationLinks(db, library, sources) {
     const candidateIds = [...new Set([...candidates.values()].map(({itemId}) => itemId))];
     const records = await readSnapshots(tx, library, candidateIds);
     for (const [id, {itemId, matchedBy, types, isbns, dois}] of candidates) {
-      const item = records.get(itemId);
+      const item = records.get(itemId)?.item;
       if (!item || (types.size && (types.size !== 1 || !types.has(item.type)))) continue;
       if (isbns.size) {
         const present = new Set(bookIsbns(item));

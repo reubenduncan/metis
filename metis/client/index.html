@@ -29,7 +29,7 @@
       <ul id="noteQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openDuplicates">Duplicates</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
       <dialog id="readerDialog" aria-labelledby="readerTitle">
         <header class="reader-header">
           <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
@@ -113,6 +113,27 @@
         </form>
         <p id="bibliographyStatus" role="status"></p>
       </dialog>
+      <dialog id="duplicatesDialog" aria-labelledby="duplicatesHeading">
+        <div class="heading"><h2 id="duplicatesHeading">Duplicates</h2><button id="closeDuplicates">Close</button></div>
+        <label for="duplicateKind">Match by</label> <select id="duplicateKind">
+          <option value="doi">DOI</option><option value="isbn">Book ISBN</option><option value="url">Web link</option>
+        </select>
+        <p id="duplicateStatus" role="status"></p>
+        <div class="duplicate-columns">
+          <section aria-label="Matching groups">
+            <p id="duplicateEmpty" hidden>No matches for this identifier type.</p>
+            <ul id="duplicateGroups"></ul>
+            <button id="moreDuplicateGroups" hidden>More groups</button>
+          </section>
+          <section id="duplicateComparison" aria-labelledby="duplicateComparisonHeading" hidden>
+            <h3 id="duplicateComparisonHeading">Matching references</h3>
+            <p id="keepDuplicateHint" hidden>Choose the reference to keep. Archiving sends the other copy to Trash and redirects its citations.</p>
+            <ul id="duplicateMembers"></ul>
+            <p id="duplicateResolved" hidden>One active reference remains.</p>
+            <button id="moreDuplicateMembers" hidden>More references</button>
+          </section>
+        </div>
+      </dialog>
       <dialog id="citationTransferDialog" aria-labelledby="citationTransferHeading">
         <div class="heading"><h2 id="citationTransferHeading">Relink citations</h2><button id="closeCitationTransfer">Close</button></div>
         <form id="citationTransferForm">
@@ -176,6 +197,7 @@
         </section>
         <article id="inspector" aria-label="Reference details" hidden>
           <h2 id="detail"></h2>
+          <button id="openRetainedReference" type="button" hidden>Open retained reference</button>
           <button id="setTrash" type="button" hidden>Move to Trash</button>
           <form id="edit">
             <label>Title <input id="title" data-field="title" required></label>

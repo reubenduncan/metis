@@ -291,6 +291,7 @@ components:
         revision: {type: integer}
         cursor: {type: string, pattern: '^[0-9]+$'}
         trashed: {type: boolean}
+        duplicateOf: {type: [string, 'null'], format: uuid, description: Retained reference or null when a duplicate is restored.}
         metadataApproval: {$ref: '#/components/schemas/MetadataApproval'}
     MetadataApproval:
       type: object
@@ -531,6 +532,65 @@ paths:
         '422':
           description: An invalid reference stopped the batch before it was written.
         default: {$ref: '#/components/responses/Error'}
+  /duplicates:
+    get:
+      operationId: listDuplicateGroups
+      description: Find groups of active references that share an indexed identifier.
+      parameters:
+        - {name: kind, in: query, schema: {enum: [doi, isbn, url], default: doi}}
+        - {name: after, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Up to 25 groups and a cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, next]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      required: [key, title, count]
+                      properties:
+                        key: {type: string}
+                        identifier: {type: [string, 'null']}
+                        title: {type: string}
+                        count: {type: integer, minimum: 2}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /duplicates/{key}:
+    get:
+      operationId: listDuplicateGroupReferences
+      parameters:
+        - {name: key, in: path, required: true, schema: {type: string}}
+        - {name: kind, in: query, schema: {enum: [doi, isbn, url], default: doi}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Up to 25 active references in the selected group.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, revision, title, type]
+                      properties:
+                        id: {type: string, format: uuid}
+                        revision: {type: integer}
+                        title: {type: string}
+                        type: {type: string}
+                        date: {type: string}
+                        creator: {type: string}
+                        doi: {type: [string, 'null']}
+                  next: {type: [string, 'null'], format: uuid}
+        default: {$ref: '#/components/responses/Error'}
   /items:
     get:
       operationId: listItems
@@ -563,6 +623,7 @@ paths:
                         id: {type: string, format: uuid}
                         revision: {type: integer}
                         title: {type: string}
+                        duplicateOf: {type: string, format: uuid, description: Direct link from an archived duplicate.}
                   next: {type: [string, 'null']}
         default: {$ref: '#/components/responses/Error'}
   /items/{id}:
@@ -581,6 +642,7 @@ paths:
                   revision: {type: integer}
                   data: {$ref: '#/components/schemas/Record'}
                   trashed: {type: boolean, description: Present and true for a reference in Trash.}
+                  duplicateOf: {type: string, format: uuid, description: Current retained reference for an archived duplicate.}
         default: {$ref: '#/components/responses/Error'}
     put:
       operationId: putItem
@@ -658,6 +720,33 @@ paths:
                             remote: {}
                             proposed: {}
                             remove: {type: boolean, description: The proposed change removes the field.}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/duplicate:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    put:
+      operationId: archiveDuplicate
+      description: Move an item to recoverable Trash and make citation relinking follow its retained reference.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, target, targetRevision]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+                target: {type: string, format: uuid}
+                targetRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Archive receipt with the retained reference ID.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: A reference changed or was moved to Trash since review.
         default: {$ref: '#/components/responses/Error'}
   /items/{id}/metadata-approval:
     parameters: [{$ref: '#/components/parameters/item'}]
@@ -886,7 +975,7 @@ paths:
                             sourceId: {type: string}
                             status: {type: string, enum: [linked, embedded, ambiguous]}
                             itemId: {type: string, format: uuid, description: Destination reference ID for a linked source.}
-                            matchedBy: {type: string, enum: [id, doi, isbn, url]}
+                            matchedBy: {type: string, enum: [id, duplicate, doi, isbn, url]}
         default: {$ref: '#/components/responses/Error'}
 
   /research/capabilities:

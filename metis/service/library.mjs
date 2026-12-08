@@ -17,6 +17,7 @@ import {postgresNotifications} from "./notifications.mjs";
 import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
 
 import {ApiError, isUuid, uuid} from "./errors.mjs";
+import {duplicateReview, duplicateTargets} from "./duplicates.mjs";
 import {assertEditor, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
@@ -215,6 +216,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     annotations: annotations(db, library),
     citationLinks: sources => citationLinks(db, library, sources),
     collections: collections(db, library),
+    duplicates: duplicateReview(db, library),
     tags: after => listTags(db, library, after),
     searchPdfs: (query, options) => searchPdfs(db, library, query, options),
     checkCapture: (receiptId, actor) => capturedReference(db, receiptId, actor),
@@ -318,14 +320,35 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
       }
       return libraryChange(db, library, requestId, ["reference-trash", id, baseRevision, trashed], actor, async tx => {
         const rows = tx("metis_items").where({library, id});
-        const item = await rows.clone().first("revision", "trashed");
+        const item = await rows.clone().first("revision", "trashed", "duplicate_of");
         if (!item) throw new ApiError(404, "Reference not found");
         if (item.revision !== baseRevision) {
           throw new ApiError(409, "Reference revision conflict", {revision: item.revision, trashed: Boolean(item.trashed)});
         }
         const revision = item.revision + 1;
-        await rows.update({trashed, revision});
-        return {id, revision, trashed};
+        const restoreDuplicate = item.duplicate_of && !trashed;
+        await rows.update({trashed, revision, ...(restoreDuplicate && {duplicate_of: null})});
+        return {id, revision, trashed, ...(restoreDuplicate && {duplicateOf: null})};
+      });
+    },
+    async markDuplicate(id, requestId, {baseRevision, target, targetRevision}, actor) {
+      uuid(id);
+      uuid(target);
+      if (id === target || !Number.isSafeInteger(baseRevision) || baseRevision < 1 ||
+          !Number.isSafeInteger(targetRevision) || targetRevision < 1) {
+        throw new ApiError(400, "Choose two distinct references and their current revisions");
+      }
+      return libraryChange(db, library, requestId, ["mark-duplicate", id, baseRevision, target, targetRevision], actor, async tx => {
+        const rows = await tx("metis_items").where({library}).whereIn("id", [id, target]).select("id", "revision", "trashed");
+        const archived = rows.find(row => row.id === id), retained = rows.find(row => row.id === target);
+        if (!archived || !retained) throw new ApiError(404, "Reference not found");
+        if (archived.trashed || retained.trashed || archived.revision !== baseRevision || retained.revision !== targetRevision) {
+          throw new ApiError(409, "The references changed. Review the current copies before archiving a duplicate");
+        }
+        // An active reference cannot have an outgoing redirect. This keeps the graph acyclic.
+        const revision = baseRevision + 1;
+        await tx("metis_items").where({library, id}).update({trashed: true, duplicate_of: target, revision});
+        return {id, revision, trashed: true, duplicateOf: target};
       });
     },
     async list(after, search, {collection, tag, mode = "title", view = "active"} = {}) {
@@ -343,14 +366,16 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
         const literal = search.replace(/[!%_]/g, char => "!" + char);
         query.whereRaw("lower(title) like lower(?) escape '!'", ["%" + literal + "%"]);
       }
-      const rows = await query.select("id", "revision", "title");
-      const items = rows.slice(0, 50);
+      const rows = await query.select("id", "revision", "title", "duplicate_of");
+      const items = rows.slice(0, 50).map(({duplicate_of: duplicateOf, ...item}) => ({...item, ...(duplicateOf && {duplicateOf})}));
       return {items, next: rows.length > 50 ? items.at(-1).id : null};
     },
     async get(id) {
       const row = await db("metis_items").where({library, id: uuid(id)}).first();
       if (!row) throw new ApiError(404, "Item not found");
-      return {id, revision: row.revision, data: JSON.parse(row.payload), ...(row.trashed && {trashed: true})};
+      const canonical = row.duplicate_of && (await duplicateTargets(db, library, [[id, row.duplicate_of]])).get(id);
+      return {id, revision: row.revision, data: JSON.parse(row.payload), ...(row.trashed && {trashed: true}),
+        ...(canonical && {duplicateOf: canonical})};
     },
     async bibliography(after) {
       const query = db("metis_items").where({library, trashed: false}).orderBy("id").limit(bibliographyPageSize + 1);

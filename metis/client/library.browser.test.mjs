@@ -15,6 +15,57 @@ import {openLibrary} from "../service/library.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
 
+test("duplicate review archives and restores copies while a collaborator sees the groups update", {timeout: 60000}, async t => {
+  const [scope, token, retained, duplicate] = Array.from({length: 4}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await library.members.issue({name: "Catalogue reader", role: "reader"});
+  await library.put(retained, randomUUID(), 0, {type: "book", title: "Library edition", ISBN: "9780306406157"});
+  await library.put(duplicate, randomUUID(), 0, {type: "book", title: "Imported edition", ISBN: "0306406152"});
+  const server = api(library, scope, token, undefined, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); });
+  const browser = await chromium.launch();
+  try {
+    async function open(credential) {
+      const page = await browser.newPage();
+      await page.goto("http://127.0.0.1:" + server.address().port);
+      await page.getByLabel("Library ID").fill(scope);
+      await page.getByLabel("Access token").fill(credential);
+      await page.getByRole("button", {name: "Open library"}).click();
+      await page.getByRole("button", {name: "Duplicates", exact: true}).click();
+      const dialog = page.getByRole("dialog", {name: "Duplicates"});
+      await dialog.getByLabel("Match by").selectOption("isbn");
+      return {page, dialog};
+    }
+    const owner = await open(token), collaborator = await open(reader.token);
+    for (const {dialog} of [owner, collaborator]) {
+      await dialog.getByRole("button", {name: / · 2 references$/}).click();
+      await dialog.getByRole("button", {name: "Open Imported edition"}).waitFor();
+    }
+    assert.equal(await collaborator.dialog.getByRole("button", {name: "Archive Imported edition"}).count(), 0);
+    const archive = owner.dialog.getByRole("button", {name: "Archive Imported edition"});
+    assert.equal(await archive.isDisabled(), true);
+    await owner.dialog.getByRole("radio", {name: "Keep Library edition"}).check();
+    await archive.click();
+    await owner.dialog.getByText("Duplicate archived.", {exact: true}).waitFor();
+    await collaborator.dialog.getByText("No matches for this identifier type.", {exact: true}).waitFor();
+
+    await owner.dialog.getByRole("button", {name: "Close", exact: true}).click();
+    await owner.page.getByRole("button", {name: "Trash", exact: true}).click();
+    const archived = owner.page.getByRole("button", {name: "Imported edition · Duplicate", exact: true});
+    await archived.click();
+    await owner.page.getByRole("button", {name: "Open retained reference"}).click();
+    await owner.page.getByRole("heading", {name: "Library edition", exact: true}).waitFor();
+    await archived.click();
+    await owner.page.getByRole("button", {name: "Restore reference"}).click();
+    await owner.page.getByText("Reference restored.", {exact: true}).waitFor();
+    await collaborator.dialog.getByRole("button", {name: / · 2 references$/}).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 test("metadata review keeps unselected fields and checks edits made while the evidence is open", {timeout: 60000}, async t => {
   const scope = randomUUID(), owner = randomUUID(), id = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-metadata-review-"));

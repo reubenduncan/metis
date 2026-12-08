@@ -549,6 +549,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal((await send("/items/" + item)).status, 503);
   const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau"};
   const receipt = await source.patch(item, tailKey, revision, tail);
+  const duplicate = randomUUID();
+  await source.put(duplicate, randomUUID(), 0, {type: "book", title: "Older transferred copy"});
+  await source.markDuplicate(duplicate, randomUUID(), {baseRevision: 1, target: item, targetRevision: receipt.revision});
   const trashed = await source.setTrash(item, randomUUID(), {baseRevision: receipt.revision, trashed: true});
   const batchKey = randomUUID(), batch = [
     {type: "book", title: "Stratigraphy handbook", publisher: "Regional Geology Society"},
@@ -568,10 +571,15 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual((await moved.list(null, "stratigraphy", {mode: "metadata"})).items.map(row => row.id).sort(),
     imported.items.filter(row => row.status === "imported").map(row => row.id).sort());
   assert.equal((await moved.get(item)).trashed, true);
-  assert.deepEqual((await moved.list(null, "", {view: "trash"})).items.map(row => row.id), [item]);
+  assert.deepEqual((await moved.list(null, "", {view: "trash"})).items.map(row => row.id), [item, duplicate].sort());
   await moved.setTrash(item, randomUUID(), {baseRevision: trashed.revision, trashed: false});
   assert.deepEqual(await moved.patch(item, tailKey, revision, tail), receipt);
   assert.equal((await moved.get(item)).data.title, tail.title);
+  const archived = await moved.get(duplicate);
+  assert.equal(archived.duplicateOf, item);
+  const link = (await moved.citationLinks(new Map([[duplicate, [archived.data]]]))).get(duplicate);
+  assert.equal(link.item.id, item);
+  assert.equal(link.matchedBy, "duplicate");
   assert.deepEqual((await moved.tags()).tags, ["Moved live"]);
   assert.equal((await moved.capture(randomUUID(), {type: "book", DOI: "10.1000/online-move", title: "Duplicate"})).id, item);
   const previousBook = randomUUID(), updatedBook = randomUUID();

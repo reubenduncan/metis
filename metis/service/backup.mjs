@@ -7,7 +7,8 @@ import {createInterface} from "node:readline";
 import {pathToFileURL} from "node:url";
 import {database} from "./database.mjs";
 import {fileBlobs, libraryBlobs} from "./blobs.mjs";
-import {ApiError, uuid} from "./errors.mjs";
+import {ApiError, isUuid, uuid} from "./errors.mjs";
+import {canonicalIds} from "./duplicates.mjs";
 import {verifyCollectionTree} from "./collections.mjs";
 import {tagRows} from "./tags.mjs";
 import {indexItem} from "./identifiers.mjs";
@@ -17,7 +18,7 @@ import {indexReference} from "./reference-search.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
-  items: {key: "id", columns: ["id", "revision", "payload", "title", "field_revisions", "trashed"]},
+  items: {key: "id", columns: ["id", "revision", "payload", "title", "field_revisions", "trashed", "duplicate_of"]},
   annotations: {key: "id", columns: ["id", "item", "attachment", "page", "revision", "payload", "deleted"]},
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
@@ -113,7 +114,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 8, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 9, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -124,7 +125,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
 
 export async function readArchiveManifest(directory, scope) {
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (!manifest || ![1, 2, 3, 4, 5, 6, 7, 8].includes(manifest.version) ||
+  if (!manifest || ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(manifest.version) ||
       (scope !== undefined && manifest.scope !== scope) || typeof manifest.sha256 !== "string" || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
@@ -177,6 +178,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
       const source = fileBlobs(join(directory, "blobs"), scope);
       const destination = libraryBlobs(storage, scope);
       const hash = createHash("sha256"), counts = emptyCounts();
+      const duplicateLinks = new Map();
       let changeCursor = 0n;
       const input = createReadStream(join(directory, "records.ndjson"));
       input.on("data", chunk => hash.update(chunk));
@@ -195,12 +197,17 @@ export async function restore(connection, scope, storage, directory, {moveId, re
             if (manifest.version < 6 && name === "jobs") value.mode = JSON.parse(value.input).mode;
             if (manifest.version < 7 && name === "jobs") value.index_sha = null;
             if (manifest.version < 8 && name === "items") value.trashed = false;
+            if (manifest.version < 9 && name === "items") value.duplicate_of = null;
             const {columns} = archiveTables[name];
             if (Object.keys(value).length !== columns.length || columns.some(k => !Object.hasOwn(value, k))) {
               throw new Error("Invalid record columns in archive");
             }
             if (name === "changes" && BigInt(value.cursor) !== ++changeCursor) throw new Error("Change cursor gap");
             if (name === "items" && typeof value.trashed !== "boolean") throw new Error("Invalid archived trash state");
+            if (name === "items" && value.duplicate_of !== null) {
+              if (!value.trashed || !isUuid(value.duplicate_of)) throw new Error("Invalid archived duplicate link");
+              duplicateLinks.set(value.id, value.duplicate_of);
+            }
             if (name === "jobs") resetJobLease(value);
             await tx("metis_" + name).insert({...value, library: scope});
             if (name === "items") await indexRestoredItem(tx, scope, value);
@@ -211,6 +218,13 @@ export async function restore(connection, scope, storage, directory, {moveId, re
       } finally { lines.close(); input.destroy(); }
       if (hash.digest("hex") !== manifest.sha256 || String(changeCursor) !== manifest.cursor ||
           Object.keys(counts).some(key => counts[key] !== archivedCounts[key])) throw new Error("Archive verification failed");
+      const targets = [...new Set(canonicalIds(duplicateLinks).values())];
+      if (targets.includes(null)) throw new Error("Duplicate links in archive form a cycle");
+      for (let offset = 0; offset < targets.length; offset += 500) {
+        const batch = targets.slice(offset, offset + 500);
+        const rows = await tx("metis_items").where({library: scope}).whereIn("id", batch).select("id");
+        if (rows.length !== batch.length) throw new Error("Duplicate link target is missing from archive");
+      }
       await verifyCollectionTree(tx, scope);
       await tx("metis_libraries").where({id: scope}).update({cursor: manifest.cursor, ...(adoption && {restore_id: adoption.id})});
     });

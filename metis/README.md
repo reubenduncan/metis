@@ -208,6 +208,8 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | PATCH /items/{uuid} | Send `baseRevision`, an object named `fields`, and an Idempotency-Key UUID. Use `removeFields` to delete optional fields. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
 | POST /items/{uuid}/metadata-approval | Send `baseRevision`, `jobId`, selected zero-based `findings` indices, and an Idempotency-Key UUID. Returns the item revision and the approved job and findings. |
 | PUT /items/{uuid}/trash | Send `baseRevision`, `trashed`, and an Idempotency-Key UUID. Use `true` to move to Trash or `false` to restore. |
+| GET /duplicates | Page groups of active references sharing a DOI, book ISBN, or URL. Use `kind` and `after`. Fetch `/duplicates/{key}` to page the members of one group. |
+| PUT /items/{uuid}/duplicate | Send `baseRevision`, `target`, `targetRevision`, and an Idempotency-Key UUID. Archives the selected copy and redirects citation relinking to the retained reference. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
 | GET /bibliography | Returns active CSL JSON records in `items` and a `next` cursor. Pass `next` as `after` until it is null. |
 | POST /bibliography/import | Send up to 100 CSL JSON references in `items` with an Idempotency-Key UUID. Returns an `imported`, `present`, or `trashed` status per reference. |
@@ -234,9 +236,15 @@ Metis keeps UUIDs from the file so portable citation markers relink by ID in the
 
 Choose **Move to Trash** in the reference inspector. The **Trash** view lists recoverable references and offers **Restore reference**. Active library and PDF searches exclude references in Trash. Agents can list them with `GET /items?view=trash`. Moving or restoring a reference creates a change receipt with its current `trashed` state.
 
-Trash preserves the reference UUID, collections, notes, annotations, and attachments. Direct lookups and citations that already use the UUID can still resolve it. Relinking by DOI, ISBN, or URL searches active references. Version 8 library archives preserve Trash state, and older archives restore their references as active.
+Trash preserves the reference UUID, collections, notes, annotations, and attachments. Direct lookups and citations that already use the UUID can still resolve it. Relinking by DOI, ISBN, or URL searches active references. Library archive version 8 introduced Trash state. Version 9 also preserves duplicate links.
 
 In a hosted deployment, apply migration 018 and update every gateway for a shard before using Trash there. Older gateways still include trashed references in active lists.
+
+### Review duplicate references
+
+Open **Duplicates** to compare references that share a DOI, book ISBN, or web link. Choose the reference to keep and archive the other copy. Its original record, notes, annotations, collections, and PDFs remain in Trash. Use **Open retained reference** to follow the link, or **Restore reference** to bring the archived copy back with its original UUID and remove its redirect.
+
+Relinking a portable citation follows duplicate links to the retained reference and retains the original locator and citation options. The API reports `matchedBy: duplicate`. Apply migration 020 and update the gateways on each shard before using duplicate review in a hosted deployment.
 
 ### Relink citations after transfer
 

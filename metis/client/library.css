@@ -57,6 +57,18 @@ ul {padding:0;list-style:none}
 #metadataReviewFields input[type=radio] {width:auto}
 #metadataReviewFields ul {margin:.2rem 0 .6rem 1.75rem}
 #metadataReviewFields li {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.35rem 0}
+#duplicatesDialog {width:min(60rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem;overflow-wrap:anywhere}
+#duplicatesDialog::backdrop {background:rgb(34 48 40 / .48)}
+.duplicate-columns {display:grid;grid-template-columns:minmax(13rem,1fr) minmax(0,1.65fr);gap:1.25rem;align-items:start}
+#duplicateGroups li,#duplicateMembers li {padding:.6rem 0;border-bottom:1px solid #d2dcd3}
+#duplicateGroups button {display:block;text-align:left}
+#duplicateGroups button[aria-current=true] {background:#edf3e9;color:#173d33}
+#duplicateGroups small {display:block;margin-top:.25rem}
+#duplicateMembers li {display:flex;flex-wrap:wrap;align-items:center;gap:.45rem}
+#duplicateMembers li > span {flex-basis:100%}
+#duplicateMembers input {width:auto;margin-right:.25rem}
+#openRetainedReference {margin-bottom:1rem}
+@media(max-width:48rem) {.duplicate-columns{grid-template-columns:1fr}}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
 #setTrash {margin-bottom:1rem;background:#edf3e9;color:#173d33}

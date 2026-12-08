@@ -7,6 +7,7 @@ import {referenceEditor} from "./reference-editor.mjs";
 import {bibliographyDialog} from "./bibliography.mjs";
 import {renderResearchResult, researchWorkspace} from "./research.mjs";
 import {metadataReview} from "./metadata-review.mjs";
+import {duplicateDialog} from "./duplicates.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
@@ -17,6 +18,7 @@ const trashAttempts = new WeakMap();
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
 const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
+const duplicates = duplicateDialog({json, openReference: id => action(() => openReference(id))(), refresh: () => browse(false, true)});
 const reviewMetadata = metadataReview({json, label: metadata.label, describe: metadata.describe,
   openEvidence: readResearchEvidence, saved: receipt => { void reflectMetadataApproval(receipt); }});
 const research = researchWorkspace({json, openPage: readResearchEvidence, reviewMetadata, openDiscovery(result) {
@@ -57,6 +59,17 @@ function button(label, handler) {
   li.append(control);
   return li;
 }
+async function openReference(id) {
+  const ticket = ++selection;
+  el("inspector").hidden = true;
+  noteSession?.abort();
+  const pending = !viewingTrash && (await edits.list()).find(edit => edit.id === id);
+  const record = pending?.original ?? await json("/items/" + id);
+  if (ticket !== selection) return;
+  inspect(record, pending);
+  return record;
+}
+
 async function browse(append = false, quiet = false) {
   const version = ++pageRequest;
   const mode = el("searchMode").value;
@@ -74,16 +87,10 @@ async function browse(append = false, quiet = false) {
   for (const item of pdf ? result.hits : result.items) {
     const id = pdf ? item.itemId : item.id;
     const key = pdf ? [id, item.sha256, item.page].join("/") : id;
-    const title = pdf ? item.title + " · page " + item.page : item.title;
+    const title = pdf ? item.title + " · page " + item.page : item.title + (item.duplicateOf ? " · Duplicate" : "");
     const row = button(title, async () => {
-      const ticket = ++selection;
-      el("inspector").hidden = true;
-      noteSession?.abort();
-      const pending = !viewingTrash && (await edits.list()).find(edit => edit.id === id);
-      const record = pending?.original ?? await json("/items/" + id);
-      if (ticket !== selection) return;
-      inspect(record, pending);
-      if (pdf) {
+      const record = await openReference(id);
+      if (pdf && record) {
         const file = objectList(record.data.attachments).find(file => file.sha256 === item.sha256);
         if (file) await readPdf(record, file, item.page);
       }
@@ -244,6 +251,7 @@ function inspect(record, pending = null, focus = true) {
   selectedEdit = null;
   el("inspector").hidden = false;
   el("detail").textContent = record.data.title || "New reference";
+  el("openRetainedReference").hidden = !record.duplicateOf;
   metadata.load(record.data);
   el("source").hidden = !record.revision;
   el("citation").textContent = "";
@@ -326,6 +334,7 @@ function trackLibrary(active) {
   };
   return watchLibrary({...active, ready: () => schedule(true), connected: () => {
     research.refresh();
+    duplicates.refresh();
     void replayNotes(active).catch(() => {});
   }, receive(changes) {
     if (session !== active) return;
@@ -336,6 +345,7 @@ function trackLibrary(active) {
     if (changes.some(change => change.kind === "research-job")) research.refresh(changes);
     const imported = changes.some(change => change.kind === "bibliography-import" &&
       change.items.some(item => item.status === "imported"));
+    if (imported || changes.some(change => !change.kind)) duplicates.refresh();
     if (collectionChanged || indexChanged || imported || changes.some(change => !change.kind)) {
       schedule(collectionChanged, changes.some(change => typeof change.trashed === "boolean"));
     }
@@ -371,6 +381,7 @@ el("connect").onsubmit = async event => {
     if (session !== active) return;
     el("new").hidden = actor.role === "reader";
     bibliography.setWritable(["owner", "editor"].includes(actor.role));
+    duplicates.setWritable(["owner", "editor"].includes(actor.role));
     el("team").hidden = actor.role !== "owner";
     el("askSources").hidden = actor.role === "reader" || !caps.modes.includes("discover");
     const allowed = caps.enabled ? caps.modes : caps.modes.filter(mode => mode === "extract");
@@ -412,6 +423,7 @@ el("searchMode").onchange = action(async () => {
   await browse();
 });
 el("more").onclick = action(() => browse(true));
+el("openRetainedReference").onclick = action(() => openReference(selected.duplicateOf));
 function closeInspector() {
   ++selection;
   noteSession?.abort();
