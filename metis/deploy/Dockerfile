@@ -3,6 +3,7 @@ WORKDIR /opt/metis/metis
 COPY metis/package*.json ./
 RUN npm ci --omit=dev
 COPY metis/client client
+COPY metis/citations citations
 RUN npm run build:client
 
 FROM node:22-slim
