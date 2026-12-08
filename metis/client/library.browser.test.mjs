@@ -15,6 +15,91 @@ import {openLibrary} from "../service/library.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
 
+test("metadata review keeps unselected fields and checks edits made while the evidence is open", {timeout: 60000}, async t => {
+  const scope = randomUUID(), owner = randomUUID(), id = randomUUID();
+  const files = await mkdtemp(join(tmpdir(), "metis-metadata-review-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const model = createServer(async (req, res) => {
+    const prompt = JSON.parse(Buffer.concat(await req.toArray()));
+    const {passages} = JSON.parse(prompt.messages.at(-1).content);
+    const passage = passages.find(({text}) => text.includes("Zotero"));
+    const evidence = [{passage: passage.id, quote: "Zotero"}];
+    const content = JSON.stringify({findings: [
+      {field: "title", claim: "Tool name", value: "Zotero"},
+      {field: "publisher", claim: "Publisher candidate", value: "Candidate Press", evidence}
+    ]});
+    res.end(JSON.stringify({choices: [{message: {content}}], model: "metadata-fixture"}));
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  const provider = {url: new URL("http://127.0.0.1:" + model.address().port), model: "metadata-fixture"};
+  const server = api(db, scope, owner, files, provider);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await server.shutdown();
+    await db.close();
+    await new Promise(resolve => model.close(resolve));
+    await rm(files, {recursive: true, force: true});
+  });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const upload = await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha256, {
+    method: "PUT", headers: {authorization: "Bearer " + owner, "content-type": "application/octet-stream"}, body: bytes
+  });
+  assert.equal(upload.status, 200);
+  await db.put(id, randomUUID(), 0, {type: "report", title: "Captured reference", publisher: "Current Press",
+    attachments: [{sha256, name: "source.pdf", contentType: "application/pdf"}]});
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(owner);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("button", {name: "Captured reference", exact: true}).click();
+    await page.getByText("Identifiers and link", {exact: true}).click();
+    const url = page.getByLabel("URL", {exact: true});
+    const draft = "https://example.org/guide";
+    await url.fill(draft);
+    await page.getByRole("combobox", {name: "Task", exact: true}).selectOption("parse");
+    await page.getByRole("button", {name: "Run analysis", exact: true}).click();
+    await page.getByRole("button", {name: "Review extracted fields", exact: true}).click();
+    const dialog = page.getByRole("dialog", {name: "Review extracted fields"});
+    const suggested = dialog.getByRole("radio", {name: "Zotero", exact: true});
+    await suggested.check();
+    assert.equal((await db.get(id)).data.title, "Captured reference");
+    await dialog.getByText("Exact text match", {exact: true}).waitFor();
+    assert.equal(await dialog.getByRole("radio", {name: "Keep current · Current Press"}).isChecked(), true);
+    await dialog.getByRole("group", {name: "Title", exact: true}).getByRole("button", {name: "Read page 1"}).click();
+    await page.getByRole("dialog", {name: "source.pdf"}).locator("#readerSheet").waitFor({state: "visible"});
+    await page.getByRole("button", {name: "Close reader"}).click();
+
+    await db.patch(id, randomUUID(), 1, {title: "Coauthor correction"});
+    const approve = dialog.getByRole("button", {name: "Approve selected fields"});
+    await approve.click();
+    await dialog.getByText("The reference changed. Compare the current fields and choose your proposals again.").waitFor();
+    assert.equal(await dialog.getByRole("radio", {name: "Keep current · Coauthor correction"}).isChecked(), true);
+    assert.equal(await approve.isDisabled(), true);
+    await suggested.check();
+    await approve.click();
+    await dialog.getByText("Field approved.", {exact: true}).waitFor();
+    assert.equal((await db.get(id)).data.title, "Zotero");
+    assert.equal((await db.get(id)).data.publisher, "Current Press");
+    await dialog.getByRole("button", {name: "Close", exact: true}).click();
+    assert.equal(await url.inputValue(), draft);
+    await page.getByRole("button", {name: "Save reference", exact: true}).click();
+    await page.getByText("Reference saved.", {exact: true}).waitFor();
+    const final = await db.get(id);
+    assert.equal(final.revision, 4);
+    assert.equal(final.data.URL, draft);
+    assert.equal(final.data.title, "Zotero");
+  } finally {
+    await browser.close();
+  }
+});
+
 test("research workspace analyses two PDFs and shares durable page-linked findings", {timeout: 60000}, async t => {
   const scope = randomUUID(), owner = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-research-workspace-"));

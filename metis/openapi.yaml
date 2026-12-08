@@ -217,6 +217,7 @@ components:
                 properties:
                   field: {type: string}
                   claim: {type: string}
+                  value: {type: [string, array, object, 'null'], description: Typed CSL value when supplied by a metadata job.}
                   evidence:
                     type: array
                     items:
@@ -229,6 +230,18 @@ components:
                         end: {type: integer}
                         quote: {type: string}
                         method: {enum: [pdf-text, ocr]}
+                        attribution: {const: literal-match, description: The service located the proposed text verbatim in the single reference.}
+            metadataProposals:
+              type: array
+              description: Supported, typed proposals from a completed parse job. Each proposal uses evidence from one reference.
+              items:
+                type: object
+                required: [index, itemId, field, value]
+                properties:
+                  index: {type: integer, minimum: 0, maximum: 63, description: Zero-based index into findings.}
+                  itemId: {type: string, format: uuid}
+                  field: {type: string}
+                  value: {type: [string, array, object]}
     Collection:
       type: object
       required: [id, name, revision]
@@ -278,6 +291,18 @@ components:
         revision: {type: integer}
         cursor: {type: string, pattern: '^[0-9]+$'}
         trashed: {type: boolean}
+        metadataApproval: {$ref: '#/components/schemas/MetadataApproval'}
+    MetadataApproval:
+      type: object
+      required: [jobId, findings]
+      properties:
+        jobId: {type: string, format: uuid}
+        findings:
+          type: array
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+          items: {type: integer, minimum: 0, maximum: 63}
     BibliographyReference:
       type: object
       required: [type, title]
@@ -633,6 +658,35 @@ paths:
                             remote: {}
                             proposed: {}
                             remove: {type: boolean, description: The proposed change removes the field.}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/metadata-approval:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    post:
+      operationId: approveResearchMetadata
+      description: Apply explicitly selected proposals from a completed parse job for this reference. Field-level revision checks apply.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/MetadataApproval'}
+                - type: object
+                  required: [baseRevision]
+                  properties:
+                    baseRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Reference revision and the job and findings that were approved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: One or more selected fields changed or the reference is in Trash.
+        '422':
+          description: A selected finding cannot be applied to this reference.
         default: {$ref: '#/components/responses/Error'}
   /items/{id}/trash:
     parameters: [{$ref: '#/components/parameters/item'}]

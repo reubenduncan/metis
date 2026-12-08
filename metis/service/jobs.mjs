@@ -4,6 +4,7 @@ import {assertEditor} from "./members.mjs";
 import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {indexExtractedPages} from "./pdf-search.mjs";
 import {appendReceipt} from "./changes.mjs";
+import {metadataProposals} from "./metadata-proposals.mjs";
 
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
@@ -58,7 +59,12 @@ function jobSummary(row) {
 }
 
 function publicJob(row) {
-  return {...jobSummary(row), result: row.output ? JSON.parse(row.output) : null};
+  const summary = jobSummary(row);
+  const result = row.output ? JSON.parse(row.output) : null;
+  const proposals = metadataProposals(summary.input, result);
+  if (proposals.length) result.metadataProposals = proposals;
+  else if (result?.metadataProposals !== undefined) delete result.metadataProposals;
+  return {...summary, result};
 }
 
 export function researchJobs(db, library) {

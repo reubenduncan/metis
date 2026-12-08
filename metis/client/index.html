@@ -67,10 +67,10 @@
           <h3>PDFs for the next job</h3>
           <p id="researchSourcesEmpty">Add PDFs from reference details to analyse them together.</p>
           <ul id="researchSources"></ul>
-          <label>Task <select id="workspaceResearchMode">
+          <div><label for="workspaceResearchMode">Task</label> <select id="workspaceResearchMode">
             <option value="analyse">Analyse</option><option value="summarise">Summarise</option>
             <option value="find">Find passages</option><option value="parse">Extract fields</option><option value="extract">Extract text</option>
-          </select></label>
+          </select></div>
           <label id="workspaceResearchQuestionLabel">Research question <textarea id="workspaceResearchQuestion" rows="2" maxlength="2000"></textarea></label>
           <button id="startWorkspaceResearch" disabled>Run research</button>
         </form>
@@ -89,9 +89,20 @@
             <p id="researchJobState" role="status"></p>
             <button id="cancelWorkspaceResearch" hidden>Cancel job</button>
             <button id="retryWorkspaceResearch" hidden>Retry job</button>
+            <button id="reviewWorkspaceMetadata" hidden>Review extracted fields</button>
             <ol id="workspaceFindings" class="research-findings"></ol>
           </section>
         </div>
+      </dialog>
+      <dialog id="metadataReviewDialog" aria-labelledby="metadataReviewHeading">
+        <div class="heading"><h2 id="metadataReviewHeading">Review extracted fields</h2><button id="closeMetadataReview">Close</button></div>
+        <div id="metadataReviewSourceLabel"><label for="metadataReviewSource">Reference</label> <select id="metadataReviewSource"></select></div>
+        <p id="metadataReviewReference"></p>
+        <form id="metadataReviewForm">
+          <fieldset id="metadataReviewFields" aria-label="Field proposals"></fieldset>
+          <button id="approveMetadata" disabled>Approve selected fields</button>
+        </form>
+        <p id="metadataReviewStatus" role="status"></p>
       </dialog>
       <dialog id="bibliographyDialog" aria-labelledby="bibliographyHeading">
         <div class="heading"><h2 id="bibliographyHeading">Bibliography</h2><button id="closeBibliography">Close</button></div>
@@ -270,17 +281,18 @@
             <h3>Source analysis</h3>
             <form id="researchForm">
               <label>PDF <select id="researchFile"></select></label>
-              <label>Task <select id="researchMode">
+              <div><label for="researchMode">Task</label><select id="researchMode">
                 <option value="summarise">Summarise</option><option value="find">Find passages</option>
                 <option value="parse">Extract fields</option><option value="analyse">Analyse</option>
                 <option value="extract">Extract text</option>
-              </select></label>
+              </select></div>
               <label id="researchQuestionLabel">Research question <input id="researchQuestion" maxlength="2000"></label>
               <button id="runResearch">Run analysis</button>
               <button id="pinResearchPdf" type="button">Add PDF to research workspace</button>
             </form>
             <p id="researchState" role="status"></p>
             <button id="cancelResearch" hidden>Cancel analysis</button>
+            <button id="reviewInlineMetadata" hidden>Review extracted fields</button>
             <ol id="findings" class="research-findings"></ol>
           </section>
           <section id="importedEvidence" aria-labelledby="importedEvidenceHeading" hidden>

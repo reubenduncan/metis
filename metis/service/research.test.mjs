@@ -192,6 +192,37 @@ test("research API verifies page quotes and allows a failed job to be retried", 
   assert.equal((await db.jobs.job(another.id)).state, "cancelled");
 });
 
+test("metadata extraction anchors exact text for one reference and rejects ambiguous or partial matches", async t => {
+  let value = "Zotero";
+  const provider = http.createServer(async (req, res) => {
+    await req.toArray();
+    const content = JSON.stringify({findings: [{field: "title", claim: "Title of the work", value}]});
+    res.end(JSON.stringify({choices: [{message: {content}}]}));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  t.after(() => new Promise(resolve => provider.close(resolve)));
+  const {request, input, finish, itemId, sha256, db} = await researchLibrary(t, {
+    url: new URL("http://127.0.0.1:" + provider.address().port), model: "metadata-fixture"
+  });
+  const parse = {...input, mode: "parse"};
+  async function run(data) {
+    const id = randomUUID();
+    assert.equal((await request("/jobs", "POST", data, id)).status, 202);
+    return finish(id);
+  }
+  const job = await run(parse);
+  assert.equal(job.state, "succeeded", job.error);
+  assert.deepEqual(job.result.findings[0].evidence[0], {itemId, sha256, page: 1, start: 0, end: 6,
+    quote: value, method: "pdf-text", attribution: "literal-match"});
+  value = "Zoter";
+  assert.match((await run(parse)).error, /without evidence/);
+  value = "Zotero";
+  const second = randomUUID();
+  await db.put(second, randomUUID(), 0, {type: "book", title: "A different reference", attachments: [{sha256}]});
+  assert.match((await run({...parse, sources: [...parse.sources, {itemId: second, sha256}]})).error, /without evidence/);
+});
+
 test("model findings from a scanned page include OCR provenance and reject invented quotes", {timeout: 20000}, async t => {
   const expected = "the archive opened in 1974";
   let quote = "the archive opened in 1984";

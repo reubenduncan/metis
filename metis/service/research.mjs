@@ -1,13 +1,22 @@
 import {createHash} from "node:crypto";
 import {extractPdf, ocrSettings} from "./extract.mjs";
+import {proposalField, proposalValue} from "./metadata-proposals.mjs";
 
 const promptVersion = "research-evidence-v2";
+const metadataPromptVersion = "research-metadata-v1";
 const discoveryPromptVersion = "discovery-queries-v1";
+const literalFields = new Set(["title", "container-title", "collection-title", "publisher", "DOI", "ISBN", "ISSN", "URL"]);
 const instructions = {
   summarise: "Summarise the source material in concise factual claims.",
   analyse: "Compare the sources, including agreements, differences and limitations.",
   find: "Identify passages relevant to the research question and explain their relevance.",
-  parse: "Extract bibliographic fields. For each finding set field to the CSL field name and claim to the proposed value."
+  parse: "Extract bibliographic fields. Propose only fields shown in the supplied passages. " +
+    'For each finding include a CSL field name in "field" and its value in "value". ' +
+    'Use a CSL name array for authors, editors or translators, such as [{"given":"Jane","family":"Smith"}]. ' +
+    'Use an ISO date string or CSL date-parts for dates. Include a short readable description in "claim". ' +
+    'Use this structure and replace every example value with information from the input. ' +
+    '{"findings":[{"field":"title","value":"Sample book","claim":"Title of the work",' +
+    '"evidence":[{"passage":"s0p1c0","quote":"Sample book"}]}]}.'
 };
 export function researchProvider(env = process.env) {
   if (!env.METIS_AI_URL || !env.METIS_AI_MODEL) return null;
@@ -92,6 +101,18 @@ function selectPassages(pages, question, budget) {
   return candidates.slice(0, budget);
 }
 
+function literalEvidence(finding, field, passages) {
+  if (!literalFields.has(field) || typeof finding.value !== "string") return;
+  const quote = finding.value.trim();
+  if (quote.length < 4 || quote.length > 1200 || !proposalValue(field, quote)) return;
+  const escaped = quote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp("(?<![\\p{L}\\p{N}])" + escaped + "(?![\\p{L}\\p{N}])", "u");
+  for (const passage of passages) {
+    const match = pattern.exec(passage.text);
+    if (match) return {passage: passage.id, quote, offset: match.index};
+  }
+}
+
 export async function runResearch(input, blobs, provider, signal, ocr = ocrSettings()) {
   const extractOnly = input.mode === "extract";
   if (!extractOnly && !provider) throw new Error("Research provider is unavailable");
@@ -124,20 +145,31 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
   const {output, model} = await researchCompletion(provider, system, {question: input.question, passages: context}, signal);
   const findings = output?.findings;
   if (!Array.isArray(findings) || findings.length > 64) throw new Error("Provider returned invalid findings");
+  const singleReferenceParse = input.mode === "parse" && new Set(input.sources.map(source => source.itemId)).size === 1;
   const result = findings.map(finding => {
-    if (typeof finding?.claim !== "string" || !finding.claim.trim() || !Array.isArray(finding.evidence) || !finding.evidence.length) {
+    const field = proposalField(finding?.field);
+    const suppliedEvidence = finding?.evidence;
+    const missingEvidence = suppliedEvidence === undefined || (Array.isArray(suppliedEvidence) && !suppliedEvidence.length);
+    const literal = singleReferenceParse && finding && missingEvidence ? literalEvidence(finding, field, passages) : undefined;
+    const supplied = literal ? [literal] : finding?.evidence;
+    if (typeof finding?.claim !== "string" || !finding.claim.trim() || !Array.isArray(supplied) || !supplied.length) {
       throw new Error("Provider returned a claim without evidence");
     }
-    const evidence = finding.evidence.map(ref => {
+    const evidence = supplied.map(ref => {
       const passage = passages.find(p => p.id === ref?.passage);
       if (!passage || typeof ref.quote !== "string" || !ref.quote.trim()) throw new Error("Unknown evidence passage");
-      const offset = passage.text.indexOf(ref.quote);
+      const offset = literal ? literal.offset : passage.text.indexOf(ref.quote);
       if (offset < 0) throw new Error("Evidence quote does not match the PDF passage");
       return {itemId: passage.source.itemId, sha256: passage.source.sha256, page: passage.page,
-        start: passage.start + offset, end: passage.start + offset + ref.quote.length, quote: ref.quote, method: passage.method};
+        start: passage.start + offset, end: passage.start + offset + ref.quote.length, quote: ref.quote, method: passage.method,
+        ...(literal && {attribution: "literal-match"})};
     });
-    return {claim: finding.claim, ...(input.mode === "parse" && typeof finding.field === "string" ? {field: finding.field} : {}), evidence};
+    const metadata = input.mode === "parse" && typeof field === "string" ? {
+      field, ...(Object.hasOwn(finding, "value") && {value: proposalValue(field, finding.value) ?? null})
+    } : {};
+    return {claim: finding.claim, ...metadata, evidence};
   });
-  return {findings: result, coverage, ocrLanguages: ocr.languages, provider: provider.url.origin, model, promptVersion,
+  return {findings: result, coverage, ocrLanguages: ocr.languages, provider: provider.url.origin, model,
+    promptVersion: input.mode === "parse" ? metadataPromptVersion : promptVersion,
     inputHash: createHash("sha256").update(JSON.stringify({input, context})).digest("hex")};
 }

@@ -87,11 +87,12 @@ export function apiServer(resolveLibrary, {
       const membership = resource === "collections" && id && rest.length === 2 && rest[0] === "items" && rest[1];
       const itemCollections = resource === "items" && id && rest.length === 1 && rest[0] === "collections";
       const itemTrash = resource === "items" && id && rest.length === 1 && rest[0] === "trash";
+      const itemMetadata = resource === "items" && id && rest.length === 1 && rest[0] === "metadata-approval";
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
-      if (rest.length && !membership && !itemCollections && !itemTrash && !itemAnnotations && !retryJob && !capturePdf) {
+      if (rest.length && !membership && !itemCollections && !itemTrash && !itemMetadata && !itemAnnotations && !retryJob && !capturePdf) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -198,6 +199,8 @@ export function apiServer(resolveLibrary, {
         output = {collections: await library.collections.forItem(id)};
       } else if (itemTrash && method === "PUT") {
         output = await library.setTrash(id, req.headers["idempotency-key"], await readBody(req), actor);
+      } else if (itemMetadata && method === "POST") {
+        output = await library.approveMetadata(id, req.headers["idempotency-key"], await readBody(req), actor);
       } else if (resource === "bibliography" && !id && method === "GET") {
         output = await library.bibliography(url.searchParams.get("after"));
       } else if (resource === "bibliography" && id === "import" && method === "POST") {

@@ -1,25 +1,10 @@
-import {dateText} from "../citations/dates.mjs";
+import {dateText, readDate} from "../citations/dates.mjs";
 
 const personalFields = ["given", "family", "suffix", "dropping-particle", "non-dropping-particle"];
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
 function text(value) {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
-}
-
-function dateParts(value) {
-  const match = /^(-?\d{4,})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(value.trim());
-  if (!match) return null;
-  const parts = match.slice(1).filter(part => part !== undefined).map(Number);
-  const [year, month = 1, day = 1] = parts;
-  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return Number.isSafeInteger(year) && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] ? parts : null;
-}
-
-function readDate(value) {
-  const dates = value.split("/").map(dateParts);
-  return dates.length <= 2 && dates.every(Boolean) ? {"date-parts": dates} : {literal: value};
 }
 
 function tags(value) {

@@ -38,7 +38,7 @@ function scalar(value) {
   return typeof value === "boolean" || Number.isFinite(value) ? value : string(value);
 }
 
-function creator(value) {
+export function cslName(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const name = {};
   for (const field of nameFields) {
@@ -53,7 +53,7 @@ function creator(value) {
   return name;
 }
 
-function date(value) {
+export function cslDate(value) {
   if (string(value)) return {literal: value};
   if (Number.isSafeInteger(value)) return {"date-parts": [[value]]};
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
@@ -82,13 +82,15 @@ function webUrl(value) {
   } catch { /* Invalid or local link. */ }
 }
 
+export const isCslType = value => types.has(value);
+
 export function bibliographyRecord(source, {forExport = false} = {}) {
   if (!source || typeof source !== "object" || Array.isArray(source)) throw new TypeError("Expected a reference object");
   const title = string(source.title) ?? (forExport ? "[Untitled]" : undefined);
   if (!title) throw new TypeError("Expected a nonempty title");
   if (!forExport && utf8.encode(title).length > 65_535) throw new TypeError("Title exceeds size limit");
-  if (!forExport && !types.has(source.type)) throw new TypeError("Expected a CSL item type");
-  const data = {type: types.has(source.type) ? source.type : "document", title};
+  if (!forExport && !isCslType(source.type)) throw new TypeError("Expected a CSL item type");
+  const data = {type: isCslType(source.type) ? source.type : "document", title};
   const id = string(source.id) ?? (Number.isSafeInteger(source.id) ? source.id : undefined);
   if (id !== undefined) data.id = id;
   for (const field of texts) {
@@ -101,11 +103,11 @@ export function bibliographyRecord(source, {forExport = false} = {}) {
   if (url !== undefined) data.URL = url;
   for (const field of creators) {
     if (!Array.isArray(source[field])) continue;
-    const names = source[field].map(creator).filter(Boolean);
+    const names = source[field].map(cslName).filter(Boolean);
     if (names.length) data[field] = names;
   }
   for (const field of dates) {
-    const value = date(source[field]);
+    const value = cslDate(source[field]);
     if (value) data[field] = value;
   }
   return data;

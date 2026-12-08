@@ -12,9 +12,11 @@ function button(label, onclick) {
   return element;
 }
 
-export function renderResearchResult({job, status, findings, openPage, openDiscovery, showSources = false}) {
+export function renderResearchResult({job, status, findings, openPage, openDiscovery, review, reviewMetadata, showSources = false}) {
   findings.replaceChildren();
   const {input, result} = job;
+  review.hidden = job.state !== "succeeded" || !reviewMetadata || !result?.metadataProposals?.length;
+  review.onclick = review.hidden ? null : () => reviewMetadata(job);
   status.textContent = job.error ?? job.state;
   if (job.state !== "succeeded" || !result) return;
   const titles = new Map(input.sources.map(source => [sourceKey(source), source.title]));
@@ -61,7 +63,7 @@ export function renderResearchResult({job, status, findings, openPage, openDisco
   }
 }
 
-export function researchWorkspace({json, openPage, openDiscovery}) {
+export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata}) {
   const dialog = el("researchDialog"), form = el("workspaceResearchForm"), mode = el("workspaceResearchMode");
   const status = el("workspaceResearchStatus"), submit = el("startWorkspaceResearch"), history = el("researchHistory");
   const findings = el("workspaceFindings"), detail = el("researchJobDetails");
@@ -130,7 +132,8 @@ export function researchWorkspace({json, openPage, openDiscovery}) {
     el("researchJobSources").hidden = !names;
     el("cancelWorkspaceResearch").hidden = !writable || !pending(job);
     el("retryWorkspaceResearch").hidden = !writable || !["failed", "cancelled"].includes(job.state);
-    renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery, showSources: true});
+    renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery,
+      review: el("reviewWorkspaceMetadata"), reviewMetadata: writable ? reviewMetadata : null, showSources: true});
   }
 
   async function select(id, initial) {

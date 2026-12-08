@@ -6,6 +6,7 @@ import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
 import {bibliographyDialog} from "./bibliography.mjs";
 import {renderResearchResult, researchWorkspace} from "./research.mjs";
+import {metadataReview} from "./metadata-review.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
@@ -16,7 +17,9 @@ const trashAttempts = new WeakMap();
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
 const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
-const research = researchWorkspace({json, openPage: readResearchEvidence, openDiscovery(result) {
+const reviewMetadata = metadataReview({json, label: metadata.label, describe: metadata.describe,
+  openEvidence: readResearchEvidence, saved: receipt => { void reflectMetadataApproval(receipt); }});
+const research = researchWorkspace({json, openPage: readResearchEvidence, reviewMetadata, openDiscovery(result) {
   el("discoveryDialog").showModal();
   return showDiscovery(() => result);
 }});
@@ -203,7 +206,7 @@ el("attachPdf").onsubmit = action(async event => {
     }
   } finally { submit.disabled = false; }
 });
-function inspect(record, pending = null) {
+function inspect(record, pending = null, focus = true) {
   noteSession?.abort();
   noteSession = new AbortController();
   const signal = noteSession.signal;
@@ -236,6 +239,7 @@ function inspect(record, pending = null) {
   el("researchState").textContent = "";
   el("researchForm").querySelector("button").disabled = false;
   el("cancelResearch").hidden = true;
+  el("reviewInlineMetadata").hidden = true;
   el("findings").replaceChildren();
   selectedEdit = null;
   el("inspector").hidden = false;
@@ -274,7 +278,25 @@ function inspect(record, pending = null) {
   showImportedEvidence(record);
   showEdit(pending);
   void organization.memberships(record).catch(() => {});
-  el("title").focus();
+  if (focus) el("title").focus();
+}
+
+async function reflectMetadataApproval({id}) {
+  void browse(false, true).catch(() => {});
+  const record = selected;
+  if (record?.id !== id) return;
+  function unchanged() {
+    if (selected !== record || selectedEdit || saving) return false;
+    const {fields, removeFields} = metadata.read(record.data, null);
+    return !Object.keys(fields).length && !removeFields.length;
+  }
+  try {
+    if (!unchanged()) return;
+    const updated = await json("/items/" + id);
+    if (unchanged()) inspect(updated, null, false);
+  } catch {
+    // The saved result remains available in the review dialog.
+  }
 }
 
 function trackLibrary(active) {
@@ -804,6 +826,7 @@ el("researchForm").onsubmit = action(async () => {
   const mode = el("researchMode").value;
   submit.disabled = true;
   el("findings").replaceChildren();
+  el("reviewInlineMetadata").hidden = true;
   el("researchState").textContent = "Submitting…";
   researchJob = id;
   try {
@@ -820,7 +843,8 @@ el("researchForm").onsubmit = action(async () => {
       job = await json("/jobs/" + id);
     }
     if (researchJob !== id || selected !== record) return;
-    renderResearchResult({job, status: el("researchState"), findings: el("findings"), openPage: readResearchEvidence});
+    renderResearchResult({job, status: el("researchState"), findings: el("findings"), openPage: readResearchEvidence,
+      review: el("reviewInlineMetadata"), reviewMetadata: result => reviewMetadata(result, record.id)});
   } finally {
     if (researchJob === id) { submit.disabled = false; el("cancelResearch").hidden = true; }
   }

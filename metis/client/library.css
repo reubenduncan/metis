@@ -49,6 +49,14 @@ ul {padding:0;list-style:none}
 #researchHistory button {text-align:left}
 #researchHistory button[aria-current=true] {background:#edf3e9;color:#173d33}
 @media(max-width:48rem) {.research-columns{grid-template-columns:1fr}}
+#metadataReviewDialog {width:min(46rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem;overflow-wrap:anywhere}
+#metadataReviewDialog::backdrop {background:rgb(34 48 40 / .48)}
+#metadataReviewFields {width:100%;margin:0;padding:0;border:0}
+#metadataReviewFields fieldset {min-width:0;margin:0 0 .8rem;padding:.6rem;border:1px solid #ced8cf;border-radius:.35rem}
+#metadataReviewFields label {display:flex;align-items:baseline;gap:.5rem;padding:.2rem 0}
+#metadataReviewFields input[type=radio] {width:auto}
+#metadataReviewFields ul {margin:.2rem 0 .6rem 1.75rem}
+#metadataReviewFields li {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.35rem 0}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
 #setTrash {margin-bottom:1rem;background:#edf3e9;color:#173d33}

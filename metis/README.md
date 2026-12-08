@@ -206,6 +206,7 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | GET /items | Search with `q` and page with `after`. Use `mode=metadata` for indexed reference details. Returns items and next. |
 | PUT /items/{uuid} | Send an Idempotency-Key UUID, baseRevision and data with CSL type and title. Use revision zero to create. Returns id, revision and change cursor. Conflicts return HTTP 409. |
 | PATCH /items/{uuid} | Send `baseRevision`, an object named `fields`, and an Idempotency-Key UUID. Use `removeFields` to delete optional fields. Concurrent edits to separate fields merge. A conflicting field returns HTTP 409 with the current revision and proposed and stored values. |
+| POST /items/{uuid}/metadata-approval | Send `baseRevision`, `jobId`, selected zero-based `findings` indices, and an Idempotency-Key UUID. Returns the item revision and the approved job and findings. |
 | PUT /items/{uuid}/trash | Send `baseRevision`, `trashed`, and an Idempotency-Key UUID. Use `true` to move to Trash or `false` to restore. |
 | GET /items/{uuid} | Returns id, revision and complete item data. |
 | GET /bibliography | Returns active CSL JSON records in `items` and a `next` cursor. Pass `next` as `after` until it is null. |
@@ -306,7 +307,11 @@ A worker reads the PDF text layer and runs local OCR on pages that have little o
 
 Choose **Extract text** in the reference inspector or submit a job with `mode: "extract"` to obtain normalized page text without a chat model. Results label each page’s extraction method and include the original attachment digest. The worker examines up to 200 pages per source and attempts OCR on up to 12 of them. Use an inclusive `pageRange` with `from` and `to` on each API source to process a later section of a long scan. Coverage reports pages examined, pages recovered by OCR, unreadable pages, and text omitted due to limits.
 
-For model jobs, the worker selects passages and checks each quote against its cited passage. Results include the item ID, immutable attachment digest, page, offsets in normalized page text, extraction method, model, input hash, prompt version, and coverage. Review OCR quotes against the linked scan when exact wording matters. Field suggestions are returned for review.
+For model jobs, the worker selects passages and checks each quote against its cited passage. Results include the item ID, immutable attachment digest, page, offsets in normalized page text, extraction method, model, input hash, prompt version, and coverage. Review OCR quotes against the linked scan when exact wording matters.
+
+After **Extract fields**, choose **Review extracted fields** to compare proposals with the current reference, read their evidence, and approve individual fields. Metis checks for concurrent edits to the chosen fields before saving and records the job and approved findings in the edit history. Agents can read `result.metadataProposals` on completed parse jobs and use the metadata approval endpoint with the reference revision they reviewed.
+
+When a model omits its quote for a title, publisher or identifier, Metis can link an exact text match in the supplied passages of a single reference. The review labels these matches so you can check the field against the page.
 
 Jobs persist in both SQL engines. A local API process can run the worker. Set `METIS_AI_WORKER=external` to run it separately with `node service/worker.mjs` and the same library, storage, and OCR configuration. A worker without a chat model claims extraction jobs. Hosted mode runs workers separately. Competing workers lease jobs. A cancelled or superseded worker cannot commit its result. Restoring a library requeues interrupted jobs.
 

@@ -536,7 +536,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   await source.jobs.submit(job, {mode: "parse", sources: [{itemId: item, sha256: liveDigest}]});
   const lease = await source.jobs.claim();
   await source.jobs.renew(lease);
-  await source.jobs.finish(lease, {pages: 1});
+  const finding = {field: "genre", claim: "Field report", evidence: [{itemId: item, sha256: liveDigest,
+    page: 1, start: 0, end: liveBytes.length, quote: liveBytes.toString(), method: "pdf-text"}]};
+  await source.jobs.finish(lease, {findings: [finding]});
   assert.equal((await hosted.prepareMove(id, "east")).state, "copying");
   assert.ok(BigInt((await staged()).move_replayed) > checkpointAfterFailure);
   assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
@@ -587,7 +589,12 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual((await moved.collections.list()).collections.map(entry => entry.id), [replacement]);
   assert.equal((await moved.annotations.list(item, {attachment: liveDigest})).annotations[0].comment, "After the snapshot");
   assert.equal((await moved.note(note)).snapshot, noteUpdate.toString("base64"));
-  assert.deepEqual((await moved.jobs.job(job)).result, {pages: 1});
+  assert.deepEqual((await moved.jobs.job(job)).result, {findings: [finding],
+    metadataProposals: [{index: 0, itemId: item, field: "genre", value: "Field report"}]});
+  const approved = await moved.approveMetadata(item, randomUUID(), {jobId: job, findings: [0],
+    baseRevision: (await moved.get(item)).revision});
+  assert.deepEqual(approved.metadataApproval, {jobId: job, findings: [0]});
+  assert.equal((await moved.get(item)).data.genre, "Field report");
   assert.deepEqual((await moved.jobs.list()).jobs.map(({id, state}) => ({id, state})), [{id: job, state: "succeeded"}]);
   assert.deepEqual((await moved.changes(beforeResearch)).filter(change => change.kind === "research-job")
     .map(({id, state}) => ({id, state})), ["queued", "running", "succeeded"].map(state => ({id: job, state})));
