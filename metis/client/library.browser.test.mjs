@@ -471,6 +471,90 @@ test("bibliography files transfer multiple pages and update a collaborator's lib
   }
 });
 
+test("large result sets keep a bounded grid, keyboard position and accessible names", {timeout: 40000}, async t => {
+  const [scope, owner] = Array.from({length: 2}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const longTitle = "Reference 2 " + "long title with detailed words ".repeat(15).trim();
+  const items = Array.from({length: 301}, (_, index) => ({id: "00000000-0000-4000-8000-" + String(index).padStart(12, "0"),
+    type: "book", title: index === 1 ? longTitle : "Reference " + (index + 1)}));
+  for (let offset = 0; offset < items.length; offset += 100) {
+    await library.importBibliography(items.slice(offset, offset + 100), randomUUID());
+  }
+  const server = api(library, scope, owner, "/unused", null, null);
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await server.shutdown(); await library.close(); });
+  const page = await browser.newPage({viewport: {width: 1200, height: 800}});
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(owner);
+  await page.getByRole("button", {name: "Open library"}).click();
+  const search = page.getByLabel("Search titles"), grid = page.getByRole("grid", {name: "Search results"});
+  const rows = grid.getByRole("row"), more = page.getByRole("button", {name: "Load more", exact: true});
+  const focused = () => grid.locator("button:focus").textContent();
+  await grid.getByRole("button", {name: "Reference 1", exact: true}).waitFor();
+  assert.equal(await grid.getAttribute("aria-rowcount"), "-1");
+  await search.press("Tab");
+  assert.equal(await focused(), "Reference 1");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focused(), longTitle);
+  assert.equal(await grid.getByRole("button", {name: longTitle, exact: true}).count(), 1);
+  await grid.locator("button:focus").evaluate(button => { button.dataset.initial = "true"; });
+
+  await library.patch(items[1].id, randomUUID(), 1, {title: "Reference 2 updated live"});
+  await grid.getByRole("button", {name: "Reference 2 updated live", exact: true}).waitFor();
+  assert.equal(await focused(), "Reference 2 updated live");
+  assert.equal(await grid.locator("button:focus").getAttribute("data-initial"), "true");
+  await page.keyboard.press("PageDown");
+  assert.ok(Number(await grid.locator('li:has(button:focus)').getAttribute("aria-rowindex")) > 2);
+  await page.keyboard.press("End");
+  assert.equal(await focused(), "Reference 50");
+  await page.keyboard.press("Tab");
+  assert.equal(await more.evaluate(button => button === document.activeElement), true);
+  for (let first = 51; first <= 301; first += 50) {
+    await more.press("Enter");
+    await grid.locator("button:focus").filter({hasText: new RegExp("^Reference " + first + "$")}).waitFor();
+    assert.ok(await rows.count() <= 20);
+  }
+  assert.equal(await grid.getAttribute("aria-rowcount"), "301");
+  assert.equal(await grid.locator('li:has(button:focus)').getAttribute("aria-rowindex"), "301");
+  await page.keyboard.press("Enter");
+  await page.getByRole("heading", {name: "Reference 301", exact: true}).waitFor();
+  await page.getByRole("button", {name: "Back to results", exact: true}).click();
+  assert.equal(await focused(), "Reference 301");
+  await page.keyboard.press("Control+Home");
+  assert.equal(await focused(), "Reference 1");
+
+  await page.setViewportSize({width: 320, height: 690});
+  await page.evaluate(() => { document.documentElement.style.fontSize = "32px"; });
+  const reset = page.waitForResponse(response => new URL(response.url()).searchParams.get("q") === "Reference");
+  await search.fill("Reference");
+  await reset;
+  await more.waitFor();
+  const pending = Promise.withResolvers(), gate = Promise.withResolvers(), finished = Promise.withResolvers();
+  t.after(gate.resolve);
+  await page.route("**/items?*after=*", async route => {
+    const response = await route.fetch();
+    pending.resolve();
+    await gate.promise;
+    try { await route.fulfill({response}); }
+    catch { /* The search can abort the previous request before it responds. */ }
+    finally { finished.resolve(); }
+  });
+  await more.press("Enter");
+  await pending.promise;
+  await search.fill("Reference 300");
+  await grid.getByRole("button", {name: "Reference 300", exact: true}).waitFor();
+  gate.resolve();
+  await finished.promise;
+  assert.equal(await grid.getAttribute("aria-rowcount"), "1");
+  await search.press("Tab");
+  assert.equal(await focused(), "Reference 300");
+  const reflow = await page.evaluate(() => ({page: document.documentElement.scrollWidth, viewport: window.innerWidth,
+    result: document.getElementById("items").scrollWidth}));
+  assert.ok(reflow.page <= reflow.viewport && reflow.result <= reflow.viewport, JSON.stringify(reflow));
+});
+
 test("researcher can create, search, edit and cite through the web client", {timeout: 60000}, async t => {
   const scope = randomUUID(), token = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);

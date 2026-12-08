@@ -207,9 +207,14 @@
           <label for="searchMode">Search in</label><select id="searchMode"><option value="titles">Titles</option><option value="metadata">Reference details</option><option value="pdf">PDF text</option></select>
           <label id="searchLabel" for="search">Search titles</label>
           <input id="search" type="search" maxlength="500" autocomplete="off">
-          <ul id="items"></ul><button id="more" hidden>Load more</button>
+          <div id="itemsViewport" hidden>
+            <div id="resultMeasure" aria-hidden="true"></div>
+            <ul id="items" role="grid" aria-label="Search results"></ul>
+          </div>
+          <button id="more" aria-controls="items" hidden>Load more</button>
         </section>
         <article id="inspector" aria-label="Reference details" hidden>
+          <button id="backToResults" type="button">Back to results</button>
           <h2 id="detail"></h2>
           <p id="referencePresence" role="status" hidden></p>
           <button id="openRetainedReference" type="button" hidden>Open retained reference</button>

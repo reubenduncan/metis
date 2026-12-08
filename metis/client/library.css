@@ -8,6 +8,7 @@ header span {border-left:1px solid #66877c;padding-left:1.5rem}
 header button {margin-left:auto;background:#edf3e9;color:#173d33}
 main {max-width:90rem;margin:0 auto;padding:clamp(1rem,4vw,4rem)}
 h1,h2 {font-family:Georgia,serif;line-height:1.12;font-weight:normal;overflow-wrap:anywhere}
+h3 {overflow-wrap:anywhere}
 h1 {font-size:clamp(2.5rem,5vw,4.5rem);margin:.25em 0 .55em}
 h2 {font-size:2rem;margin:0 0 1.4rem}
 .heading {display:flex;align-items:center;justify-content:space-between;gap:1rem}
@@ -18,20 +19,34 @@ button:disabled {opacity:.6;cursor:wait}
 :focus-visible {outline:3px solid #be781c;outline-offset:3px}
 input,#discoveryQuestion,#citationMarkers,#citationMarker {display:block;width:100%;padding:.65rem .8rem;border:1px solid #93a79e;background:white;border-radius:.35rem;color:inherit}
 label {display:block;font-weight:600}
-form {display:grid;gap:1rem;justify-items:start}
+form {display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;justify-items:start}
 form label {width:100%}
 #connection {max-width:32rem}
 .panes {display:grid;grid-template-columns:minmax(16rem,1.25fr) minmax(16rem,1fr);gap:clamp(1rem,4vw,4rem);align-items:start}
 article {background:white;border:1px solid #c7d3ca;padding:clamp(1rem,2.5vw,2.5rem);border-radius:.5rem}
 ul {padding:0;list-style:none}
-#items li {border-bottom:1px solid #ced8cf}
-#items button {width:100%;text-align:left;color:inherit;background:transparent;padding:1rem .5rem;font-weight:550;overflow-wrap:anywhere}
+#itemsViewport {--result-height:4.5rem;position:relative;max-block-size:min(32rem,58vh);overflow:auto;overflow-anchor:none;scrollbar-gutter:stable;margin-block:.75rem;background:white;border-radius:.35rem;box-shadow:inset 0 0 0 1px #ced8cf}
+#itemsViewport[data-pdf] {--result-height:7.25rem}
+#resultMeasure {position:absolute;visibility:hidden;block-size:var(--result-height);inline-size:0;pointer-events:none}
+#items {position:relative;margin:0}
+#items li {position:absolute;inset-inline:0;block-size:var(--result-height);border-bottom:1px solid #ced8cf}
+.result-cell {block-size:100%}
+#items button {display:block;inline-size:100%;block-size:100%;text-align:left;color:inherit;background:transparent;padding:.55rem .65rem;font-weight:550;overflow-wrap:anywhere}
+#itemsViewport[data-pdf] button {block-size:4.4rem}
+#items button:focus-visible {outline-offset:-3px}
 #items button:hover,#items button[aria-current=true] {background:#e2ebe1}
-.search-excerpt {margin:0 .5rem .8rem;font-size:.9rem;overflow-wrap:anywhere}
+.result-title,.search-excerpt {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.search-excerpt {margin:0 .65rem;font-size:.9rem}
+#more[aria-disabled=true] {opacity:.6;cursor:wait}
+#backToResults {margin-bottom:.75rem;background:#edf3e9;color:#173d33}
 #source {margin-top:1.5rem;border-top:1px solid #d2dcd3}
 #citation {display:block;white-space:pre-wrap;margin-top:1rem}
 #status {min-height:1.5em}
-@media(max-width:48rem) {.panes{grid-template-columns:1fr}header span{display:none}}
+@media(max-width:48rem) {
+  .panes {grid-template-columns:minmax(0,1fr)}
+  header {flex-wrap:wrap;gap:.5rem}
+  header span {display:none}
+}
 
 #notes {margin-top:1.5rem;border-top:1px solid #d2dcd3;padding-top:1rem}
 #note {width:100%;font:inherit;color:inherit;border:1px solid #93a79e;border-radius:.35rem;padding:.65rem;resize:vertical}
@@ -72,6 +87,11 @@ ul {padding:0;list-style:none}
 @media(max-width:48rem) {.duplicate-columns{grid-template-columns:1fr}}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:48rem) {
+  #workspace > .heading {align-items:flex-start;flex-direction:column;margin-bottom:1rem}
+  .library-actions {justify-content:flex-start;max-inline-size:100%}
+  .library-actions button {max-inline-size:100%;overflow-wrap:anywhere}
+}
 #setTrash {margin-bottom:1rem;background:#edf3e9;color:#173d33}
 #trashView[aria-pressed="true"] {background:#edf3e9;color:#173d33;border-color:#93a79e}
 #teamDialog,#discoveryDialog,#collectionDialog,#citationTransferDialog {width:min(44rem, calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem}
@@ -130,6 +150,7 @@ ul {padding:0;list-style:none}
 
 #files li {display:flex;gap:.4rem;flex-wrap:wrap;margin:.35rem 0}
 #attachPdf {margin:.5rem 0 .8rem}
+#pdfFile {padding-inline:.4rem;overflow:hidden;text-overflow:ellipsis}
 #readerDialog {width:min(94vw,90rem);max-width:none;height:min(94vh,67rem);max-height:none;padding:0;border:1px solid #bac8bd;border-radius:.6rem;background:#f7f8f4;color:#19362b}
 #readerDialog[open] {display:grid;grid-template-rows:auto auto minmax(0,1fr)}
 #readerDialog::backdrop {background:rgb(23 36 29 / .62)}

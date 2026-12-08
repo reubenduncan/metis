@@ -8,13 +8,22 @@ import {bibliographyDialog} from "./bibliography.mjs";
 import {renderResearchResult, researchWorkspace} from "./research.mjs";
 import {metadataReview} from "./metadata-review.mjs";
 import {duplicateDialog} from "./duplicates.mjs";
+import {resultWindow} from "./results.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
-let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
+let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
 let selectedEdit, edits, syncTask, saving = false;
 let libraryEvents, listRefresh;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
+const results = resultWindow({viewport: el("itemsViewport"), list: el("items"), measure: el("resultMeasure"),
+  activate: entry => action(async () => {
+    const record = await openReference(entry.id);
+    if (entry.page && record) {
+      const file = objectList(record.data.attachments).find(file => file.sha256 === entry.sha256);
+      if (file) await readPdf(record, file, entry.page);
+    }
+  })()});
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
 const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
@@ -72,46 +81,45 @@ async function openReference(id) {
 }
 
 async function browse(append = false, quiet = false) {
-  const version = ++pageRequest;
   const mode = el("searchMode").value;
   const pdf = mode === "pdf";
   const params = new URLSearchParams({q: el("search").value,
     collection: el("collectionFilter").value, tag: el("tagFilter").value.trim()});
   if (mode === "metadata") params.set("mode", mode);
   if (viewingTrash) params.set("view", "trash");
-  if (append && nextPage) params.set("after", nextPage);
-  const result = await json((pdf ? "/search?" : "/items?") + params);
-  if (version !== pageRequest) return;
-  const list = el("items");
-  const focused = document.activeElement?.dataset.id;
-  if (!append) list.replaceChildren();
-  for (const item of pdf ? result.hits : result.items) {
-    const id = pdf ? item.itemId : item.id;
-    const key = pdf ? [id, item.sha256, item.page].join("/") : id;
-    const title = pdf ? item.title + " · page " + item.page : item.title + (item.duplicateOf ? " · Duplicate" : "");
-    const row = button(title, async () => {
-      const record = await openReference(id);
-      if (pdf && record) {
-        const file = objectList(record.data.attachments).find(file => file.sha256 === item.sha256);
-        if (file) await readPdf(record, file, item.page);
-      }
-    });
-    row.firstChild.dataset.id = key;
-    if (id === selected?.id) row.firstChild.setAttribute("aria-current", "true");
-    if (pdf) {
-      const excerpt = document.createElement("p");
-      excerpt.className = "search-excerpt";
-      excerpt.textContent = (item.method === "ocr" ? "OCR · " : "") + item.snippet;
-      row.append(excerpt);
+  const route = pdf ? "/search?" : "/items?";
+  const query = route + params;
+  if ((append && (!nextPage || displayedQuery !== query || pageRequest)) || (quiet && pageRequest)) return;
+  if (append) params.set("after", nextPage);
+  pageRequest?.abort();
+  const request = pageRequest = new AbortController();
+  const more = el("more");
+  more.setAttribute("aria-disabled", "true");
+  try {
+    const payload = await json(route + params, {signal: request.signal});
+    if (request.signal.aborted) return;
+    const rows = pdf ? payload.hits.map(hit => ({id: hit.itemId, key: [hit.itemId, hit.sha256, hit.page].join("/"),
+      page: hit.page, sha256: hit.sha256, title: hit.title + " · page " + hit.page,
+      excerpt: (hit.method === "ocr" ? "OCR · " : "") + hit.snippet})) : payload.items.map(item => ({id: item.id,
+      key: item.id, title: item.title + (item.duplicateOf ? " · Duplicate" : "")}));
+    const reveal = document.activeElement === more;
+    const focusLost = results.set(rows, {append, preserve: displayedQuery === query, pdf, next: Boolean(payload.next), reveal}) === false;
+    if (focusLost) el("search").focus();
+    if (reveal && !payload.next && document.activeElement === more && !results.restoreFocus()) el("search").focus();
+    displayedQuery = query;
+    nextPage = payload.next;
+    more.hidden = !nextPage;
+    const status = el("status");
+    if (!quiet || ["No matching references.", "No matching PDF text."].includes(status.textContent)) {
+      status.textContent = results.count ? "" : pdf ? "No matching PDF text." : "No matching references.";
     }
-    list.append(row);
-    if (key === focused) row.firstChild.focus({preventScroll: true});
-  }
-  nextPage = result.next;
-  el("more").hidden = !nextPage;
-  const status = el("status");
-  if (!quiet || ["No matching references.", "No matching PDF text."].includes(status.textContent)) {
-    status.textContent = list.children.length ? "" : pdf ? "No matching PDF text." : "No matching references.";
+  } catch (error) {
+    if (!request.signal.aborted) throw error;
+  } finally {
+    if (pageRequest === request) {
+      pageRequest = null;
+      more.removeAttribute("aria-disabled");
+    }
   }
 }
 function objectList(value) {
@@ -282,9 +290,7 @@ function inspect(record, pending = null, focus = true) {
     }
     el("files").append(row);
   }
-  for (const node of el("items").querySelectorAll("button")) {
-    node.setAttribute("aria-current", String(node.dataset.id === record.id));
-  }
+  results.select(record.id);
   showImportedEvidence(record);
   showEdit(pending);
   void organization.memberships(record).catch(() => {});
@@ -328,7 +334,7 @@ function trackLibrary(active) {
         }
         // Keep pages a reader has already expanded. The next explicit search
         // or page request will obtain the updated results.
-        if (reloadTrash || el("items").children.length <= 50) await browse(false, true);
+        if (reloadTrash || results.count <= 50) await browse(false, true);
       } catch {
         // The change socket can reconnect and the library remains usable.
       }
@@ -373,6 +379,9 @@ async function connectLibrary(library, {token, sessionId, member}) {
   el("referencePresence").hidden = true;
   noteSession?.abort();
   session?.notesController?.abort();
+  pageRequest?.abort();
+  displayedQuery = nextPage = null;
+  results.set([]);
   session = active;
   el("disconnect").hidden = !active.sessionId;
   edits = null;
@@ -441,7 +450,7 @@ el("institutionSignIn").onclick = action(async () => {
   } finally { control.disabled = false; }
 });
 el("search").oninput = el("tagFilter").oninput = () => {
-  ++pageRequest;
+  pageRequest?.abort();
   clearTimeout(debounce);
   debounce = setTimeout(action(() => browse()), 140);
 };
@@ -456,11 +465,13 @@ el("searchMode").onchange = action(async () => {
   await browse();
 });
 el("more").onclick = action(() => browse(true));
+el("backToResults").onclick = () => { if (!results.restoreFocus()) el("search").focus(); };
 el("openRetainedReference").onclick = action(() => openReference(selected.duplicateOf));
 function closeInspector() {
   ++selection;
   noteSession?.abort();
   selected = null;
+  results.select(null);
   libraryEvents?.focus(null);
   selectedEdit = null;
   el("inspector").hidden = true;
