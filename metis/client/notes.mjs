@@ -40,7 +40,7 @@ export async function sharedNote({base, token, itemId, title, outbox, editable, 
   if (snapshot || updates.length) editor.disabled = !editable;
   const url = new URL(base + "/notes/" + itemId, location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  let socket, timer, retrySave, firstSnapshot = true, collecting, saving = false;
+  let socket, timer, retrySave, collecting, saving = false;
   const unsaved = [];
 
   function message(text) { if (!signal.aborted) status.textContent = text; }
@@ -90,20 +90,29 @@ export async function sharedNote({base, token, itemId, title, outbox, editable, 
   if (editable) editor.addEventListener("input", input);
   function connect() {
     if (signal.aborted) return;
+    let checkpoint, revision, firstSnapshot = true;
     socket = new WebSocket(url);
-    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token}));
+    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, deltas: true}));
     socket.onmessage = event => {
       if (signal.aborted) return;
       const frame = JSON.parse(event.data);
-      if (frame.type !== "snapshot") return;
-      const update = decodeNoteUpdate(frame.snapshot);
+      let update;
+      if (frame.type === "snapshot") {
+        update = decodeNoteUpdate(frame.snapshot);
+        checkpoint = update;
+      } else if (frame.type === "delta") {
+        if (!checkpoint || frame.baseRevision !== revision) { socket.close(); return; }
+        update = decodeNoteUpdate(frame.update);
+        checkpoint = Y.mergeUpdates([checkpoint, update]);
+      } else return;
+      revision = frame.revision;
       apply(update);
       editor.disabled = !editable;
       if (firstSnapshot) {
         firstSnapshot = false;
         if (!unsaved.length) message("Connected");
       }
-      void outbox.saveSnapshot(itemId, update, frame.revision).catch(() => message("Device storage unavailable. Keep this note open."));
+      void outbox.saveSnapshot(itemId, checkpoint, revision).catch(() => message("Device storage unavailable. Keep this note open."));
     };
     socket.onclose = event => {
       if (signal.aborted) return;

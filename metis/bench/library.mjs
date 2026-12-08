@@ -98,6 +98,12 @@ try {
   replica = api(replicaLibrary, scope, token, undefined, null);
   const replicaPort = await listen(replica);
   const latencyPorts = await Promise.all([delayedProxy(port), delayedProxy(replicaPort)]);
+  const noteText = "Record the location, weather, and measurements from the field log.\n".repeat(2000);
+  const initialNote = new Y.Doc();
+  initialNote.getText("body").insert(0, noteText);
+  await library.mergeNote(noteId, Buffer.from(Y.encodeStateAsUpdate(initialNote)));
+  initialNote.destroy();
+  const initialNoteFrameBytes = Buffer.byteLength(JSON.stringify({type: "snapshot", ...await library.note(noteId)}));
   const observer = [];
   async function client(index) {
     const {token} = await library.members.issue({name: "Benchmark editor " + index, role: "editor"});
@@ -107,14 +113,14 @@ try {
     const initial = new Promise((resolve, reject) => {
       socket.on("error", reject);
       socket.on("close", code => reject(new Error("Socket closed before first snapshot (" + code + ")")));
-      socket.on("open", () => socket.send(JSON.stringify({type: "auth", token})));
+      socket.on("open", () => socket.send(JSON.stringify({type: "auth", token, deltas: true})));
       socket.on("message", raw => {
         const message = JSON.parse(raw);
-        if (message.type !== "snapshot") return;
+        if (message.type !== "snapshot" && message.type !== "delta") return;
         const received = performance.now();
-        Y.applyUpdate(doc, Buffer.from(message.snapshot, "base64"));
+        Y.applyUpdate(doc, Buffer.from(message.snapshot ?? message.update, "base64"));
         resolve(doc);
-        if (observer[index]) observer[index](received);
+        if (observer[index]) observer[index](received, raw.length);
       });
     });
     const ready = await Promise.race([initial, sleep(5000, null, {ref: false})]);
@@ -123,13 +129,15 @@ try {
   }
   const clients = await Promise.all(Array.from({length: peers}, (_, i) => client(i)));
   const realtimeMs = [];
+  let noteFrameBytes = 0;
   for (let sample = 0; sample < 30; sample++) {
     const writer = clients[sample % peers];
     const lastSeen = new Set();
     const seen = Promise.all(clients.map((entry, i) => {
       if (entry === writer) return Promise.resolve(0);
       return new Promise(resolve => {
-        observer[i] = received => {
+        observer[i] = (received, bytes) => {
+          noteFrameBytes += bytes;
           if (!entry.doc.getText("body").toString().includes("[" + sample + "]")) return;
           lastSeen.add(i);
           observer[i] = null;
@@ -149,11 +157,14 @@ try {
     if (visibleAt === "TIMEOUT" || lastSeen.size !== peers - 1) throw new Error("Peers did not converge");
     realtimeMs.push(visibleAt - start);
   }
+  const meanNoteFrameBytes = Math.round(noteFrameBytes / (realtimeMs.length * (peers - 1)));
   const report = {engine: new URL(connection).protocol, node: process.version, host: [platform(), arch(), cpus()[0].model],
     itemCount, peers, searchSamples: samples, peerSamples: realtimeMs.length, seedSeconds: Number(seedSeconds),
-    searchMs, peerVisibleMs: latency(realtimeMs), simulatedRttMs: rtt};
+    searchMs, peerVisibleMs: latency(realtimeMs), simulatedRttMs: rtt,
+    initialNoteTextBytes: Buffer.byteLength(noteText), initialNoteFrameBytes, meanNoteFrameBytes};
   console.log(JSON.stringify(report, null, 2));
-  if (Object.values(searchMs).some(metric => metric.p95 > 250) || report.peerVisibleMs.p95 > 300) {
+  if (Object.values(searchMs).some(metric => metric.p95 > 250) || report.peerVisibleMs.p95 > 300 ||
+      meanNoteFrameBytes > report.initialNoteTextBytes / 100) {
     process.exitCode = 1;
   }
 } finally {

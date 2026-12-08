@@ -9,7 +9,7 @@ import {mkdir, mkdtemp, rename, rm, readFile, symlink, writeFile} from "node:fs/
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {once} from "node:events";
+import {on, once} from "node:events";
 import {openLibrary} from "./library.mjs";
 import {api} from "./server.mjs";
 import {backup, restore} from "./backup.mjs";
@@ -466,4 +466,82 @@ test("independent gateways converge offline note edits and recover the document 
       await db.close();
     }
   }
+});
+
+test("note subscribers get small deltas, preserve delete sets and receive a complete checkpoint on reconnect", {timeout: 15000}, async t => {
+  const [scope, note, token] = Array.from({length: 3}, randomUUID);
+  const connection = process.env.DATABASE_URL;
+  const source = await openLibrary(connection, scope), replica = await openLibrary(connection, scope);
+  const servers = [], clients = [];
+  const writer = new Y.Doc(), reader = new Y.Doc();
+  t.after(async () => {
+    for (const client of clients) client.terminate();
+    await Promise.all(servers.map(server => server.shutdown()));
+    await Promise.all([source.close(), replica.close()]);
+    writer.destroy();
+    reader.destroy();
+  });
+  async function listen(library) {
+    const server = api(library, scope, token, undefined, null, null);
+    servers.push(server);
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return "ws://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/notes/" + note;
+  }
+  async function connect(address, credential, options = {}) {
+    const socket = new WebSocket(address);
+    const messages = on(socket, "message", {signal: AbortSignal.timeout(9000)});
+    clients.push(socket);
+    await once(socket, "open");
+    socket.send(JSON.stringify({type: "auth", token: credential, ...options}));
+    return {socket, async next() { return JSON.parse((await messages.next()).value[0].toString()); }};
+  }
+  const body = writer.getText("body"), received = reader.getText("body");
+  body.insert(0, "Existing field notes about the site.\n".repeat(3500));
+  await source.mergeNote(note, Buffer.from(Y.encodeStateAsUpdate(writer)));
+  const [primary, secondary] = await Promise.all([listen(source), listen(replica)]);
+  const member = await source.members.issue({name: "Field reader", role: "reader"});
+  const incremental = await connect(secondary, member.token, {deltas: true});
+  const legacy = await connect(primary, token);
+  const first = await incremental.next();
+  assert.equal(first.type, "snapshot");
+  assert.equal(first.revision, 1);
+  assert.deepEqual(await legacy.next(), first);
+  Y.applyUpdate(reader, Buffer.from(first.snapshot, "base64"));
+  assert.equal(received.toString(), body.toString());
+
+  let previousRevision = first.revision;
+  async function acceptDelta(revision) {
+    const frame = await incremental.next();
+    assert.equal(frame.type, "delta");
+    assert.equal(frame.baseRevision, previousRevision);
+    assert.equal(frame.revision, revision);
+    assert.ok(frame.update.length < 500);
+    Y.applyUpdate(reader, Buffer.from(frame.update, "base64"));
+    assert.deepEqual(await legacy.next(), {type: "snapshot", ...await source.note(note)});
+    previousRevision = revision;
+  }
+  function edit(callback) {
+    const vector = Y.encodeStateVector(writer);
+    callback();
+    return Buffer.from(Y.encodeStateAsUpdate(writer, vector));
+  }
+  const suffix = edit(() => body.insert(body.length, "Latest measurement.\n"));
+  await acceptDelta(await source.mergeNote(note, suffix));
+  assert.equal(received.toString(), body.toString());
+
+  const deletion = edit(() => body.delete(0, 9));
+  await acceptDelta(await source.mergeNote(note, deletion));
+  assert.equal(received.toString(), body.toString());
+
+  const earlier = edit(() => body.insert(body.length, "Earlier offline edit.\n"));
+  const later = edit(() => body.insert(body.length, "Later offline edit.\n"));
+  await acceptDelta(await source.mergeNote(note, later));
+  assert.ok(received.toString().endsWith("Latest measurement.\n"));
+  await acceptDelta(await source.mergeNote(note, earlier));
+  assert.equal(received.toString(), body.toString());
+
+  incremental.socket.terminate();
+  const fresh = await connect(primary, member.token, {deltas: true});
+  assert.deepEqual(await fresh.next(), {type: "snapshot", ...await source.note(note)});
 });

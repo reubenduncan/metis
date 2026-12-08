@@ -430,24 +430,29 @@ test("researcher can create, search, edit and cite through the web client", {tim
     const peerToken = await issued.inputValue();
     assert.match(peerToken, /^[0-9a-f]{64}$/);
     await page.getByRole("button", {name: "Close", exact: true}).click();
+    const [{id: noteId}] = (await db.list(null, "Coastal Ecology Revised")).items;
     const peer = await browser.newPage();
     await peer.goto(page.url());
     await peer.getByLabel("Library ID").fill(scope);
     await peer.getByLabel("Access token").fill(peerToken);
     await peer.getByRole("button", {name: "Open library"}).click();
+    const noteSocket = peer.waitForEvent("websocket", socket => socket.url().endsWith("/notes/" + noteId));
     await peer.getByRole("button", {name: "Coastal Ecology Revised"}).click();
+    const stream = await noteSocket;
     await peer.getByText("Connected", {exact: true}).waitFor();
     await page.getByLabel("Shared note", {exact: true}).fill("Check the field measurements.");
     await peer.waitForFunction(() => document.querySelector("#note").value === "Check the field measurements.");
-    await peer.getByLabel("Shared note", {exact: true}).fill("Checked both field measurements.");
-    await page.waitForFunction(() => document.querySelector("#note").value === "Checked both field measurements.");
+    const fieldNotes = "Checked both field measurements.\n" + "Reviewed the field log.\n".repeat(1200);
+    await peer.getByLabel("Shared note", {exact: true}).fill(fieldNotes);
+    await page.waitForFunction(expected => document.querySelector("#note").value === expected, fieldNotes);
     const agentNote = "\nAn agent checked the figures.";
-    const [{id: noteId}] = (await db.list(null, "Coastal Ecology Revised")).items;
+    const delta = stream.waitForEvent("framereceived", frame => JSON.parse(frame.payload).type === "delta");
     const appended = await fetch("http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/notes/" + noteId + "/append", {
       method: "POST", headers: {authorization: "Bearer " + peerToken, "content-type": "application/json", "idempotency-key": randomUUID()},
       body: JSON.stringify({text: agentNote})
     });
     assert.equal(appended.status, 200);
+    assert.ok((await delta).payload.length < 500);
     await page.waitForFunction(() => document.querySelector("#note").value.endsWith("An agent checked the figures."));
     await peer.waitForFunction(() => document.querySelector("#note").value.endsWith("An agent checked the figures."));
     const titleField = {exact: true};
@@ -487,7 +492,7 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByText("Field reviewer · editor · Revoked").waitFor();
     await page.getByRole("button", {name: "Close", exact: true}).click();
     await peer.getByText("Sync rejected. Local edits are retained.").waitFor();
-    assert.equal(await peer.getByLabel("Shared note", {exact: true}).inputValue(), "Checked both field measurements." + agentNote);
+    assert.equal(await peer.getByLabel("Shared note", {exact: true}).inputValue(), fieldNotes + agentNote);
     await peer.close();
     await page.getByRole("button", {name: "Manage collections", exact: true}).click();
     await page.getByLabel("Name", {exact: true}).fill("Research");

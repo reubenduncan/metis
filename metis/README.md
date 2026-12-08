@@ -385,7 +385,9 @@ Agents can read a snapshot with GET /notes/{id} and merge a base64-encoded Yjs v
 
 To append plain text, POST `{"text":"\nA finding to review."}` to /notes/{id}/append with an Idempotency-Key UUID and an editor credential. Metis adds the text through Yjs, so concurrent and offline edits can merge. The receipt identifies the note revision and appears in the library change feed with kind `note-append`.
 
-Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSON frame with type `auth` and the bearer credential in `token`. Apply received `snapshot` frames using Y.applyUpdate on their base64-decoded snapshot field. Send base64 Yjs updates in frames with type `update` and an `update` field. Keep unacknowledged updates locally and send one at a time. After reconnect, combine the authoritative snapshot with local edits. The server acknowledges after durable storage and distributes changes to connected clients across service instances.
+Connect to `/v1/libraries/{library}/notes/{noteUUID}` over WebSocket. Send a JSON frame with type `auth` and the bearer credential in `token`. Apply received `snapshot` frames using `Y.applyUpdate` on their base64-decoded `snapshot` field. Send base64 Yjs updates in frames with type `update` and an `update` field. Keep unacknowledged updates locally and send one at a time. After reconnect, combine the authoritative snapshot with local edits. The server acknowledges after durable storage and distributes changes to connected clients across service instances.
+
+Include `"deltas":true` in the auth frame to receive smaller incremental updates. Each connection starts with a complete `snapshot`. Later frames can be `snapshot` or `delta`. A delta carries `baseRevision`, `revision`, and a base64 `update` to apply with `Y.applyUpdate`. Check that `baseRevision` matches the last applied snapshot or delta, then advance to `revision`. Reconnect to get a full snapshot if the base is missing.
 
 ## Run tests
 
@@ -395,14 +397,14 @@ To exercise the object storage contract, set `METIS_TEST_S3_ENDPOINT` and the SD
 
 ## Large-library performance
 
-Run `node bench/library.mjs` with DATABASE_URL pointing to a disposable database. The script seeds 100,000 items and their metadata index, warms and measures 80 sequential searches per term for both search modes, then propagates 30 note edits among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. It measures the time until the last peer applies each update. The script removes its test library and exits with an error if the 250 ms search or 300 ms note propagation p95 budget is exceeded.
+Run `node bench/library.mjs` with DATABASE_URL pointing to a disposable database. The script seeds 100,000 items and their metadata index, warms and measures 80 sequential searches per term for both search modes, then propagates 30 edits to a 134 kB note among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. The benchmark measures the time until the last peer applies each update and the mean bytes sent to each observer per edit. It removes its test library and exits with an error if the 250 ms search or 300 ms note propagation p95 budget is exceeded, or an average edit frame exceeds 1% of the initial note size.
 
-A local run on Linux ARM64 with Cortex-X925 and Cortex-A725 cores and Node 24.14.0 produced these p95 values. SQL ran in containers on the same host.
+A local run on Linux ARM64 with Node 24.14.0 and both databases in containers produced these measurements. A full frame for the initial note was 178,738 bytes.
 
-| Database | Common title search | Rare title search | No title match | Note visible to all peers |
-| --- | ---: | ---: | ---: | ---: |
-| MySQL 8.4.13 | 1.46 ms | 66.29 ms | 66.04 ms | 103.46 ms |
-| PostgreSQL 17.12 | 32.67 ms | 30.21 ms | 29.35 ms | 197.63 ms |
+| Database | Common title search p95 | Rare title search p95 | No title match p95 | Note visible to all peers p95 | Mean bytes per edit frame |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MySQL 8.4 | 1.74 ms | 67.22 ms | 67.32 ms | 188.88 ms | 88 |
+| PostgreSQL 17 | 22.20 ms | 21.24 ms | 21.51 ms | 72.89 ms | 92 |
 
 The indexed reference search measured these p95 latencies on 100,000 references with both SQL engines running locally.
 

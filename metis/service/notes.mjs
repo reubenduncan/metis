@@ -1,4 +1,5 @@
 import {WebSocketServer, WebSocket} from "ws";
+import * as Y from "yjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
 
@@ -8,9 +9,50 @@ export function serveNotes(server, resolveLibrary) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   const groups = new Map();
   function send(socket, message) {
-    if (socket.readyState !== WebSocket.OPEN) return;
-    if (socket.bufferedAmount > 6_000_000) return socket.close(1013, "Reconnect to resync");
-    socket.send(JSON.stringify(message));
+    if (socket.readyState !== WebSocket.OPEN) return false;
+    if (socket.bufferedAmount > 6_000_000) {
+      socket.close(1013, "Reconnect to resync");
+      return false;
+    }
+    socket.send(message);
+    return true;
+  }
+  function distribute(room, state, ids, active) {
+    let snapshotFrame, bytes;
+    const deltas = new Map();
+    for (const client of room.sockets) {
+      if (client.actor.role !== "owner" && !active.has(client.actor.id)) {
+        // A new socket may have joined after the membership query began.
+        if (ids.has(client.actor.id)) client.close(1008, "Library access has ended");
+        continue;
+      }
+      if (!state || client.revision === state.revision) continue;
+      let frame;
+      if (client.acceptsDeltas) {
+        const base = client.checkpoint;
+        if (room.checkpoint?.revision !== state.revision) {
+          bytes ??= Buffer.from(state.snapshot, "base64");
+          room.checkpoint = {revision: state.revision, vector: Y.encodeStateVectorFromUpdate(bytes)};
+        }
+        if (base && base.revision < state.revision) {
+          if (!deltas.has(base)) {
+            bytes ??= Buffer.from(state.snapshot, "base64");
+            const update = Buffer.from(Y.diffUpdate(bytes, base.vector)).toString("base64");
+            const delta = JSON.stringify({type: "delta", baseRevision: base.revision, revision: state.revision, update});
+            deltas.set(base, delta.length < state.snapshot.length ? delta : null);
+          }
+          frame = deltas.get(base);
+        }
+      }
+      if (!frame) {
+        snapshotFrame ??= JSON.stringify({type: "snapshot", ...state});
+        frame = snapshotFrame;
+      }
+      if (send(client, frame)) {
+        client.revision = state.revision;
+        if (client.acceptsDeltas) client.checkpoint = room.checkpoint;
+      }
+    }
   }
   async function refresh({library, hosted}, roomsToRefresh) {
     const batch = [];
@@ -35,19 +77,7 @@ export function serveNotes(server, resolveLibrary) {
       const changed = batch.filter(room => [...room.sockets]
         .some(client => client.revision !== (revisions.get(room.id) ?? 0)));
       const states = changed.length ? await library.notes(changed.map(room => room.id)) : new Map();
-      for (const room of batch) {
-        const state = states.get(room.id);
-        for (const client of room.sockets) {
-          if (client.actor.role !== "owner" && !active.has(client.actor.id)) {
-            // A new socket may have joined after the membership query began.
-            if (ids.has(client.actor.id)) client.close(1008, "Library access has ended");
-            continue;
-          }
-          if (!state || client.revision === state.revision) continue;
-          send(client, {type: "snapshot", ...state});
-          client.revision = state.revision;
-        }
-      }
+      for (const room of batch) distribute(room, states.get(room.id), ids, active);
     } catch {
       for (const room of batch) for (const client of room.sockets) client.close(1011, "Storage unavailable");
     } finally {
@@ -99,7 +129,8 @@ export function serveNotes(server, resolveLibrary) {
           const msg = JSON.parse(bytes.toString());
           if (!room) {
             if (authenticating || msg.type !== "auth" || typeof msg.token !== "string" ||
-                msg.token.length < 32 || msg.token.length > 4096) {
+                msg.token.length < 32 || msg.token.length > 4096 ||
+                (msg.deltas !== undefined && typeof msg.deltas !== "boolean")) {
               return socket.close(1008, "Unauthorized");
             }
             authenticating = true;
@@ -108,6 +139,7 @@ export function serveNotes(server, resolveLibrary) {
             if (socket.readyState !== WebSocket.OPEN) return;
             if (!actor || actor.role === "capture") return socket.close(1008, "Unauthorized");
             socket.actor = actor;
+            socket.acceptsDeltas = msg.deltas === true;
             clearTimeout(timeout);
             key = (context.shard ?? "") + "/" + libraryId;
             group = groups.get(key);
@@ -129,13 +161,13 @@ export function serveNotes(server, resolveLibrary) {
             await refresh(group, [room]);
           } else if (msg.type === "update" && typeof msg.update === "string" && !writing) {
             if (socket.actor.role === "reader") {
-              send(socket, {type: "rejected", reason: "This credential is read-only"});
+              send(socket, JSON.stringify({type: "rejected", reason: "This credential is read-only"}));
               return;
             }
             writing = true;
             const revision = await group.library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
             writing = false;
-            send(socket, {type: "ack", revision});
+            send(socket, JSON.stringify({type: "ack", revision}));
             if (!group.observer?.connected()) await refresh(group, [room]);
           } else {
             socket.close(1008, "Expected one update at a time");
