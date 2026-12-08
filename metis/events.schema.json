@@ -1,11 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Metis library change stream v1",
-  "description": "Frames for /v1/libraries/{library}/events. A client sends auth once, then receives ready and changes frames. On close code 1012, reconnect and authenticate with the last applied cursor.",
+  "description": "Frames for /v1/libraries/{library}/events. A client sends auth once, then receives ready and changes frames. Clients can also opt into reference presence. On close code 1012, reconnect and authenticate with the last applied cursor.",
   "oneOf": [
     {"$ref": "#/$defs/Auth"},
     {"$ref": "#/$defs/Ready"},
-    {"$ref": "#/$defs/Changes"}
+    {"$ref": "#/$defs/Changes"},
+    {"$ref": "#/$defs/Focus"},
+    {"$ref": "#/$defs/Presence"}
   ],
   "$defs": {
     "Cursor": {"type": "string", "pattern": "^[0-9]{1,19}$", "description": "Unsigned decimal cursor bounded by the signed SQL BIGINT range."},
@@ -15,7 +17,8 @@
       "properties": {
         "type": {"const": "auth"},
         "token": {"type": "string", "minLength": 32, "maxLength": 4096},
-        "after": {"$ref": "#/$defs/Cursor"}
+        "after": {"$ref": "#/$defs/Cursor"},
+        "presence": {"type": "boolean", "description": "Request support for reference presence."}
       }
     },
     "Ready": {
@@ -23,7 +26,38 @@
       "required": ["type", "cursor"],
       "properties": {
         "type": {"const": "ready"},
-        "cursor": {"$ref": "#/$defs/Cursor"}
+        "cursor": {"$ref": "#/$defs/Cursor"},
+        "presence": {"const": true, "description": "The server accepted the presence opt-in."}
+      }
+    },
+    "Focus": {
+      "type": "object",
+      "required": ["type", "item"],
+      "properties": {
+        "type": {"const": "focus"},
+        "item": {"type": ["string", "null"], "format": "uuid"}
+      }
+    },
+    "Presence": {
+      "type": "object",
+      "required": ["type", "item", "viewers", "more"],
+      "properties": {
+        "type": {"const": "presence"},
+        "item": {"type": "string", "format": "uuid"},
+        "more": {"type": "boolean"},
+        "viewers": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "role"],
+            "properties": {
+              "id": {"anyOf": [{"const": "owner"}, {"type": "string", "format": "uuid"}]},
+              "name": {"type": "string"},
+              "role": {"enum": ["owner", "editor", "reader"]}
+            }
+          }
+        }
       }
     },
     "Receipt": {

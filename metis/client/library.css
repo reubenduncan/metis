@@ -68,6 +68,7 @@ ul {padding:0;list-style:none}
 #duplicateMembers li > span {flex-basis:100%}
 #duplicateMembers input {width:auto;margin-right:.25rem}
 #openRetainedReference {margin-bottom:1rem}
+#referencePresence {margin:-.6rem 0 1rem;color:#46645b;font-size:.9rem;overflow-wrap:anywhere}
 @media(max-width:48rem) {.duplicate-columns{grid-template-columns:1fr}}
 
 .library-actions {display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}

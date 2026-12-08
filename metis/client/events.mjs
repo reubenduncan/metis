@@ -1,12 +1,23 @@
-export function watchLibrary({base, token, receive, ready, connected}) {
+export function watchLibrary({base, token, receive, ready, connected, presence}) {
   const url = new URL(base + "/events", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   let socket, timer, cursor, stopped = false, retry = 250;
+  let focused = null, sentFocus, supportsPresence = false;
+
+  function currentView() { return document.visibilityState === "visible" ? focused : null; }
+  function announceFocus() {
+    const item = currentView();
+    if (!item) presence?.(null);
+    if (!supportsPresence || socket?.readyState !== WebSocket.OPEN || sentFocus === item) return;
+    sentFocus = item;
+    socket.send(JSON.stringify({type: "focus", item}));
+  }
+  if (presence) document.addEventListener("visibilitychange", announceFocus);
 
   function connect() {
     if (stopped) return;
     socket = new WebSocket(url);
-    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, after: cursor}));
+    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, after: cursor, ...(presence && {presence: true})}));
     socket.onmessage = event => {
       const message = JSON.parse(event.data);
       if (message.type === "ready") {
@@ -14,13 +25,20 @@ export function watchLibrary({base, token, receive, ready, connected}) {
         const first = cursor === undefined;
         cursor = message.cursor;
         if (first) ready();
+        supportsPresence = Boolean(presence && message.presence);
+        sentFocus = null;
+        announceFocus();
         connected?.();
       } else if (message.type === "changes") {
         receive(message.changes);
         cursor = message.cursor;
+      } else if (message.type === "presence" && message.item === currentView()) {
+        presence?.(message);
       }
     };
     socket.onclose = event => {
+      supportsPresence = false;
+      presence?.(null);
       if (stopped || event.code === 1008) return;
       timer = setTimeout(connect, retry);
       retry = Math.min(retry * 2, 5000);
@@ -28,10 +46,19 @@ export function watchLibrary({base, token, receive, ready, connected}) {
   }
 
   connect();
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    if (socket?.readyState === WebSocket.CONNECTING) socket.onopen = () => socket.close();
-    else socket?.close();
+  return {
+    focus(item) {
+      if (item === focused) return;
+      focused = item;
+      presence?.(null);
+      announceFocus();
+    },
+    close() {
+      stopped = true;
+      document.removeEventListener("visibilitychange", announceFocus);
+      clearTimeout(timer);
+      if (socket?.readyState === WebSocket.CONNECTING) socket.onopen = () => socket.close();
+      else socket?.close();
+    }
   };
 }

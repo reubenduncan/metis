@@ -1,7 +1,7 @@
 import {Client} from "pg";
 
 const channel = "metis_live_v1";
-const payload = /^([a-f0-9-]{36})\/(changes|access|notes)(?:\/([a-f0-9-]{36}))?$/;
+const payload = /^([a-f0-9-]{36})\/(changes|access|notes|presence)(?:\/([a-f0-9-]{36}))?$/;
 export const liveRecheckMs = 2000;
 
 export function postgresNotifications(connection, env = process.env) {

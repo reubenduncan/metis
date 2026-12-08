@@ -2,6 +2,7 @@ import {WebSocket, WebSocketServer} from "ws";
 import {ApiError, uuid} from "./errors.mjs";
 import {parseCursor} from "./changes.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
+import {presenceFeed} from "./presence-feed.mjs";
 
 export function serveEvents(server, resolveLibrary) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
@@ -33,6 +34,7 @@ export function serveEvents(server, resolveLibrary) {
       }
       const nonOwners = clients.filter(socket => socket.actor.role !== "owner");
       const active = await group.library.members.active([...new Set(nonOwners.map(socket => socket.actor.id))]);
+      if (!group.observer?.connected()) void group.presence.refresh(active);
       const ranges = new Map();
       for (const socket of clients) {
         if (socket.readyState !== WebSocket.OPEN) continue;
@@ -89,6 +91,7 @@ export function serveEvents(server, resolveLibrary) {
       socket.on("pong", () => { socket.alive = true; });
       socket.on("close", () => {
         clearTimeout(timeout);
+        group?.presence.close(socket);
         group?.clients.delete(socket);
         if (group && !group.clients.size) {
           group.observer?.close();
@@ -98,8 +101,15 @@ export function serveEvents(server, resolveLibrary) {
       socket.on("message", async raw => {
         try {
           const message = JSON.parse(raw.toString());
+          if (!message || typeof message !== "object") throw new ApiError(400, "Invalid event message");
+          if (socket.actor) {
+            if (!socket.presence || message.type !== "focus") throw new ApiError(400, "Expected reference focus");
+            group.presence.focus(socket, message.item === null ? null : uuid(message.item));
+            return;
+          }
           if (authenticating || message.type !== "auth" || typeof message.token !== "string" ||
-              message.token.length < 32 || message.token.length > 4096) throw new ApiError(400, "Expected authentication");
+              message.token.length < 32 || message.token.length > 4096 ||
+              (message.presence !== undefined && typeof message.presence !== "boolean")) throw new ApiError(400, "Expected authentication");
           authenticating = true;
           const context = await resolveLibrary(libraryId);
           const actor = await context?.authenticate(message.token);
@@ -107,18 +117,22 @@ export function serveEvents(server, resolveLibrary) {
           const head = await context.library.changeCursor();
           const after = message.after ?? head;
           if (parseCursor(after) > parseCursor(head)) throw new ApiError(400, "Change cursor is ahead of this library");
-          if (!send(socket, {type: "ready", cursor: after})) return;
+          const presence = message.presence === true;
+          if (!send(socket, {type: "ready", cursor: after, ...(presence && {presence: true})})) return;
 
           clearTimeout(timeout);
           socket.actor = actor;
+          socket.presence = presence;
           socket.cursor = String(parseCursor(after));
           key = (context.shard ?? "") + "/" + libraryId;
           group = groups.get(key);
           if (!group) {
             const created = {library: context.library, hosted: Boolean(context.shard),
               clients: new Set(), offset: 0, running: false, checkedAt: 0};
+            created.presence = presenceFeed(context.library, send);
             created.observer = context.library.observe?.(kind => {
-              if (kind !== "notes") void pump(created);
+              if (["presence", "access", "resync"].includes(kind)) void created.presence.refresh();
+              if (kind !== "notes" && kind !== "presence") void pump(created);
             });
             group = created;
             groups.set(key, group);
@@ -138,7 +152,9 @@ export function serveEvents(server, resolveLibrary) {
   const ticker = setInterval(() => {
     const now = performance.now();
     for (const group of groups.values()) {
-      if (!group.running && (!group.observer?.connected() || group.replaying || now - group.checkedAt >= liveRecheckMs)) {
+      const notified = group.observer?.connected();
+      group.presence.tick(now, notified);
+      if (!group.running && (!notified || group.replaying || now - group.checkedAt >= liveRecheckMs)) {
         void pump(group);
       }
     }

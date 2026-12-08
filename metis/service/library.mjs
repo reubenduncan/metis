@@ -18,6 +18,7 @@ import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliograp
 
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {duplicateReview, duplicateTargets} from "./duplicates.mjs";
+import {referencePresence} from "./presence.mjs";
 import {assertEditor, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
@@ -227,6 +228,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     citationLinks: sources => citationLinks(db, library, sources),
     collections: collections(db, library),
     duplicates: duplicateReview(db, library),
+    presence: referencePresence(db, library),
     tags: after => listTags(db, library, after),
     searchPdfs: (query, options) => searchPdfs(db, library, query, options),
     checkCapture: (receiptId, actor) => capturedReference(db, receiptId, actor),

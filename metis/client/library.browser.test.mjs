@@ -15,6 +15,52 @@ import {openLibrary} from "../service/library.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
 
+test("a reference shows other viewers and clears their presence when they leave", {timeout: 30000}, async t => {
+  const [scope, owner, inCommon, another] = Array.from({length: 4}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await library.members.issue({name: "Field reviewer", role: "reader"});
+  await library.put(inCommon, randomUUID(), 0, {type: "book", title: "Shared reference"});
+  await library.put(another, randomUUID(), 0, {type: "book", title: "Separate reference"});
+  const server = api(library, scope, owner, undefined, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); });
+  const browser = await chromium.launch();
+  try {
+    async function pageFor(token) {
+      const page = await browser.newPage();
+      await page.goto("http://127.0.0.1:" + server.address().port);
+      await page.getByLabel("Library ID").fill(scope);
+      await page.getByLabel("Access token").fill(token);
+      await page.getByRole("button", {name: "Open library"}).click();
+      await page.getByRole("button", {name: "Shared reference", exact: true}).click();
+      return page;
+    }
+    const editor = await pageFor(owner), peer = await pageFor(reader.token);
+    const badge = editor.getByText("Viewing with Field reviewer", {exact: true});
+    await badge.waitFor();
+    await peer.getByText("Viewing with Installation owner", {exact: true}).waitFor();
+    await peer.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", {configurable: true, value: "hidden"});
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await badge.waitFor({state: "hidden"});
+    await peer.evaluate(() => {
+      delete document.visibilityState;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await badge.waitFor();
+    await peer.getByRole("button", {name: "Separate reference", exact: true}).click();
+    await badge.waitFor({state: "hidden"});
+    await peer.getByRole("button", {name: "Shared reference", exact: true}).click();
+    await badge.waitFor();
+    await peer.close();
+    await badge.waitFor({state: "hidden"});
+  } finally {
+    await browser.close();
+  }
+});
+
 test("duplicate review archives and restores copies while a collaborator sees the groups update", {timeout: 60000}, async t => {
   const [scope, token, retained, duplicate] = Array.from({length: 4}, randomUUID);
   const library = await openLibrary(process.env.DATABASE_URL, scope);

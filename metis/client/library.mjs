@@ -12,7 +12,7 @@ const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest = 0, selection = 0, debounce;
 let selectedEdit, edits, syncTask, saving = false;
-let closeEvents, listRefresh;
+let libraryEvents, listRefresh;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
@@ -61,6 +61,7 @@ function button(label, handler) {
 }
 async function openReference(id) {
   const ticket = ++selection;
+  libraryEvents?.focus(null);
   el("inspector").hidden = true;
   noteSession?.abort();
   const pending = !viewingTrash && (await edits.list()).find(edit => edit.id === id);
@@ -233,6 +234,7 @@ function inspect(record, pending = null, focus = true) {
     } else el("noteStatus").textContent = "Device note storage is unavailable.";
   }
   selected = record;
+  libraryEvents?.focus(record.revision ? record.id : null);
   researchJob = null;
   const fileSelect = el("researchFile");
   fileSelect.replaceChildren();
@@ -332,7 +334,13 @@ function trackLibrary(active) {
       }
     }, 100);
   };
-  return watchLibrary({...active, ready: () => schedule(true), connected: () => {
+  return watchLibrary({...active, ready: () => schedule(true), presence(frame) {
+    if (session !== active) return;
+    const status = el("referencePresence");
+    const names = frame?.viewers.slice(0, 3).map(viewer => viewer.name) ?? [];
+    status.hidden = !names.length;
+    status.textContent = names.length ? "Viewing with " + names.join(", ") + (frame.more || frame.viewers.length > 3 ? " and others" : "") : "";
+  }, connected: () => {
     research.refresh();
     duplicates.refresh();
     void replayNotes(active).catch(() => {});
@@ -360,7 +368,9 @@ el("connect").onsubmit = async event => {
   event.preventDefault();
   const active = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim().toLowerCase()),
     token: el("token").value, notesController: new AbortController()};
-  closeEvents?.();
+  libraryEvents?.close();
+  libraryEvents = null;
+  el("referencePresence").hidden = true;
   noteSession?.abort();
   session?.notesController?.abort();
   session = active;
@@ -396,7 +406,7 @@ el("connect").onsubmit = async event => {
     el("workspace").hidden = false;
     el("disconnect").hidden = Boolean(window.metisDesktop);
     el("search").focus();
-    closeEvents = trackLibrary(active);
+    libraryEvents = trackLibrary(active);
     void replayNotes(active).catch(() => {});
     await replayEdits();
   } catch (error) {
@@ -428,6 +438,7 @@ function closeInspector() {
   ++selection;
   noteSession?.abort();
   selected = null;
+  libraryEvents?.focus(null);
   selectedEdit = null;
   el("inspector").hidden = true;
 }
@@ -675,6 +686,7 @@ function replayEdits(retryBlocked = false) {
             el("inspector").hidden = true;
             noteSession?.abort();
             selected = null;
+            libraryEvents?.focus(null);
             selectedEdit = null;
           }
         }

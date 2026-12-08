@@ -363,6 +363,12 @@ The browser uses receipts to refresh the reference list, collections and the ope
 
 PostgreSQL gateways share one notification session per shard with active WebSocket subscribers. Database commits wake the affected library's event stream or note room. The gateway reads receipts and snapshots from SQL, and checks for missed updates about every two seconds while the listener is connected. It polls at the normal rate while the listener reconnects. MySQL continues to use polling. Use a direct writer endpoint or a session-mode pool for PostgreSQL notifications. Set `METIS_POSTGRES_NOTIFICATIONS=0` on gateways that use transaction-mode pooling. [PostgreSQL LISTEN](https://www.postgresql.org/docs/17/sql-listen.html) · [PgBouncer feature map](https://www.pgbouncer.org/features.html)
 
+### See who is viewing a reference
+
+The inspector shows the names of other credentials viewing the same reference, across gateways. Selecting a different reference or hiding the tab changes your presence. A disconnected gateway's entries expire within 45 seconds of their last renewal. Presence stays outside saved changes and library archives.
+
+Clients can include `"presence":true` in the event socket's auth frame. When the ready frame confirms support, send `{"type":"focus","item":"…"}` for the displayed reference or use `null` when leaving it. The server sends presence snapshots for that reference, with one entry per other credential and a flag when more names are available. Resume focus after reconnecting. Hosted installations need migration 021 on each library shard.
+
 ## Search inside PDFs
 
 Choose **PDF text** from **Search in**. All query words must occur on the same page. Results show an excerpt and open the matching page of the original attachment. The collection and tag filters apply to the reference linking that page.

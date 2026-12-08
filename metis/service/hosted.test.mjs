@@ -15,7 +15,7 @@ import {backup, restore} from "./backup.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {openHosted} from "./hosted.mjs";
 import {apiServer} from "./server.mjs";
-import {tokenDigest} from "./members.mjs";
+import {owner as ownerActor, tokenDigest} from "./members.mjs";
 import {runResearch} from "./research.mjs";
 import {startHostedWorker} from "./worker.mjs";
 
@@ -551,6 +551,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal((await send("/items/" + item)).status, 503);
   const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau"};
   const receipt = await source.patch(item, tailKey, revision, tail);
+  const oldPresence = randomUUID();
+  await source.presence.set(oldPresence, item, ownerActor);
+  assert.deepEqual((await source.presence.list([item])).get(item), [ownerActor]);
   const duplicate = randomUUID();
   await source.put(duplicate, randomUUID(), 0, {type: "book", title: "Older transferred copy"});
   await source.markDuplicate(duplicate, randomUUID(), {baseRevision: 1, target: item, targetRevision: receipt.revision});
@@ -568,6 +571,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(await hosted.move(id, "east"), {id, shard: "east", region: "asia"});
   const moved = (await hosted.resolveLibrary(id)).library;
   assert.equal(await moved.changeCursor(), imported.cursor);
+  assert.equal((await moved.presence.list([item])).size, 0);
+  await moved.presence.set(randomUUID(), item, ownerActor);
+  assert.deepEqual((await moved.presence.list([item])).get(item), [ownerActor]);
   assert.deepEqual(await moved.changes(trashed.cursor), [imported]);
   assert.deepEqual(await moved.importBibliography(batch, batchKey), imported);
   assert.deepEqual((await moved.list(null, "stratigraphy", {mode: "metadata"})).items.map(row => row.id).sort(),
