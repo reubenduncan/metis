@@ -327,9 +327,27 @@ Jobs persist in both SQL engines. A local API process can run the worker. Set `M
 
 Use **Team access** in the owner session to create reader and editor credentials. Share each library ID and its token over a private channel. Readers can browse, download sources, render citations and view live notes. Editors can also edit records and notes, upload files and submit research jobs. The owner can manage credentials and review the item write receipts. Capture credentials accept new references through the connector.
 
-The API exposes identity at GET /session. The owner can use GET and POST /members, DELETE /members/{id}, and GET /audit?after=0. The issue response contains the bearer token once. For expiring credentials send expiresAt as Unix epoch milliseconds. Tokens are stored as hashes. Backups restore the membership state from the time of the archive. Review membership after restoring an older archive and revoke any credentials that should remain retired.
+The API exposes identity at GET /session. The owner can use GET and POST /members, DELETE /members/{id}, and GET /audit?after=0. The issue response contains a new bearer token once. For expiring credentials send expiresAt as Unix epoch milliseconds. Tokens are stored as hashes. Backups restore the membership state from the time of the archive. Review membership after restoring an older archive and revoke any credentials that should remain retired.
 
 Revocation and item or note commits serialize at the library. Live note sessions recheck membership and disconnect expired or revoked users. An editor can download pending note drafts using the original credential. Copies that a collaborator already downloaded remain on their device.
+
+### Institutional sign-in
+
+Register Metis as a confidential OpenID Connect web client. Use the authorization code flow with PKCE and register the exact redirect URI `https://metis.example.org/auth/callback` for your public origin. The reverse proxy forwards HTTP requests and WebSocket upgrades to Metis. Apply migration 022 to each library shard before upgrading the gateways. [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html) · [OAuth security best practice](https://www.rfc-editor.org/rfc/rfc9700)
+
+| Setting | Value |
+| --- | --- |
+| `METIS_PUBLIC_ORIGIN` | The browser-facing HTTPS origin, such as `https://metis.example.org`. |
+| `METIS_OIDC_ISSUER` | The exact issuer identifier advertised by the identity provider. |
+| `METIS_OIDC_CLIENT_ID` and `METIS_OIDC_CLIENT_SECRET` | The registered confidential client credentials. |
+| `METIS_OIDC_CLIENT_AUTH` | `client_secret_basic` by default. Use `client_secret_post` when configured by the provider. |
+| `METIS_OIDC_COOKIE_KEY` | 64 hexadecimal characters from `openssl rand -hex 32`. Use the same value on all gateways serving this origin. |
+
+Set these values in the service environment or the Compose environment file. For local development, Metis accepts HTTP loopback origins. Use HTTPS for shared installations.
+
+In **Team access**, enter the person's exact `sub` value from the registered client and choose **Reader** or **Editor**. The scoped subject can differ from their username or email. Metis matches the issuer and subject against the library's membership. Each collaborator enters their library ID and chooses **Sign in with your institution**. Owners can also send `subject` to `POST /members`. That response contains the member ID and role. Agents and browser capture continue to use issued bearer tokens.
+
+Browser sessions last up to eight hours. **Disconnect** ends that Metis browser session. Changes made at the identity provider take effect the next time the user signs in. To end active library access immediately, revoke the member in **Team access**. Revocation reaches all gateways, including open note and change streams. While a session cookie still exists, revoked collaborators can download pending drafts from that browser. Reissuing access for the same institutional account preserves its member ID and local drafts. Archive version 10 preserves institutional memberships. Restore and shard cutover require users to sign in again, because browser sessions are local to the database that issued them.
 
 ## Connect an agent over MCP
 

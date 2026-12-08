@@ -22,6 +22,7 @@ import {ApiError, openLibrary, uuid} from "./library.mjs";
 import {databaseUnavailable} from "./database.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
 import {bibliographyBatchBytes} from "../citations/bibliography.mjs";
+import {institutionalAccess, oidcSettings} from "./oidc.mjs";
 
 async function readBody(req, maxBytes = 2_200_000) {
   if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
@@ -55,9 +56,10 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 
 export function apiServer(resolveLibrary, {
   ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
-  region = process.env.METIS_GATEWAY_REGION
+  region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings()
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
+  const identity = institutionalAccess(identitySettings, resolveLibrary);
   function requireProvider(mode) {
     if (!provider && researchModes.includes(mode) && mode !== "extract") {
       throw new ApiError(503, "Configure a research provider for this library");
@@ -76,12 +78,18 @@ export function apiServer(resolveLibrary, {
         return;
       }
       if (req.method === "GET" && await staticAsset(req.url, res)) return;
-      const credential = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
-      if (!credential) throw new ApiError(401, "Unauthorized");
       const url = new URL(req.url, "http://localhost");
+      if (url.pathname.startsWith("/auth/")) {
+        if (identity) return await identity.route(req, res, url, readBody);
+        if (req.method === "GET" && url.pathname === "/auth/session") return res.end(JSON.stringify({enabled: false}));
+        throw new ApiError(404, "Unknown sign-in route");
+      }
+      const credential = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
+      const sessionId = req.headers["x-metis-session"];
+      if (!credential && !(identity && sessionId && !req.headers.authorization)) throw new ApiError(401, "Unauthorized");
       const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
       const context = version === "v1" && libraries === "libraries" ? await resolveLibrary(scope) : null;
-      const actor = await context?.authenticate(credential);
+      const actor = credential ? await context?.authenticate(credential) : await identity.authenticate(req, context, sessionId);
       if (!actor) throw new ApiError(401, "Unauthorized");
       const {library, blobs} = context;
       const membership = resource === "collections" && id && rest.length === 2 && rest[0] === "items" && rest[1];
@@ -109,7 +117,7 @@ export function apiServer(resolveLibrary, {
       if (writes && actor.role === "reader") throw new ApiError(403, "This credential is read-only");
       let output;
       if (resource === "session" && !id && method === "GET") {
-        output = translate ? {...actor, zoteroTranslation: true} : actor;
+        output = {id: actor.id, name: actor.name, role: actor.role, ...(translate && {zoteroTranslation: true})};
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
@@ -146,7 +154,7 @@ export function apiServer(resolveLibrary, {
         if (actor.role !== "owner") throw new ApiError(403, "Membership management requires the installation owner");
         if (!id && method === "GET") output = {members: await library.members.list()};
         else if (!id && method === "POST") {
-          output = await library.members.issue(await readBody(req));
+          output = await library.members.issue(await readBody(req), identity?.issuer);
           res.statusCode = 201;
         } else if (id && method === "DELETE") output = await library.members.revoke(id);
         else throw new ApiError(404, "Unknown route");
@@ -284,8 +292,8 @@ export function apiServer(resolveLibrary, {
       res.end(JSON.stringify({error: message, details}));
     }
   });
-  const notes = serveNotes(server, resolveLibrary);
-  const disconnectEvents = serveEvents(server, resolveLibrary);
+  const notes = serveNotes(server, resolveLibrary, identity);
+  const disconnectEvents = serveEvents(server, resolveLibrary, identity);
   server.on("close", () => { void worker?.close(); });
   server.shutdown = async () => {
     await worker?.close();

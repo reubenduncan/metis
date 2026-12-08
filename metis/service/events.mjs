@@ -3,8 +3,10 @@ import {ApiError, uuid} from "./errors.mjs";
 import {parseCursor} from "./changes.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
 import {presenceFeed} from "./presence-feed.mjs";
+import {authenticateSocket, socketCredential} from "./context.mjs";
+import {memberAccessKey} from "./members.mjs";
 
-export function serveEvents(server, resolveLibrary) {
+export function serveEvents(server, resolveLibrary, identity) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
   const groups = new Map();
 
@@ -33,12 +35,12 @@ export function serveEvents(server, resolveLibrary) {
         return;
       }
       const nonOwners = clients.filter(socket => socket.actor.role !== "owner");
-      const active = await group.library.members.active([...new Set(nonOwners.map(socket => socket.actor.id))]);
+      const active = await group.library.members.active(nonOwners.map(socket => socket.actor));
       if (!group.observer?.connected()) void group.presence.refresh(active);
       const ranges = new Map();
       for (const socket of clients) {
         if (socket.readyState !== WebSocket.OPEN) continue;
-        if (socket.actor.role !== "owner" && !active.has(socket.actor.id)) {
+        if (socket.actor.role !== "owner" && !active.has(memberAccessKey(socket.actor))) {
           socket.close(1008, "Library access has ended");
           continue;
         }
@@ -107,12 +109,11 @@ export function serveEvents(server, resolveLibrary) {
             group.presence.focus(socket, message.item === null ? null : uuid(message.item));
             return;
           }
-          if (authenticating || message.type !== "auth" || typeof message.token !== "string" ||
-              message.token.length < 32 || message.token.length > 4096 ||
+          if (authenticating || !socketCredential(message) ||
               (message.presence !== undefined && typeof message.presence !== "boolean")) throw new ApiError(400, "Expected authentication");
           authenticating = true;
           const context = await resolveLibrary(libraryId);
-          const actor = await context?.authenticate(message.token);
+          const actor = await authenticateSocket(context, identity, req, message);
           if (!actor || actor.role === "capture") throw new ApiError(401, "Unauthorized");
           const head = await context.library.changeCursor();
           const after = message.after ?? head;

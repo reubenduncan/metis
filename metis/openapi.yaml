@@ -60,6 +60,7 @@ components:
         id: {type: string, format: uuid}
         name: {type: string}
         role: {enum: [reader, editor, capture]}
+        institutional: {type: boolean, description: The credential uses an institutional account.}
         createdAt: {type: integer}
         expiresAt: {type: [integer, 'null']}
         revokedAt: {type: [integer, 'null']}
@@ -1175,6 +1176,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     post:
       operationId: issueMember
+      description: Create a bearer credential or grant library access to a configured OpenID Connect account. Reissuing a revoked or expired account keeps its member ID and ends previous browser sessions.
       requestBody:
         required: true
         content:
@@ -1186,16 +1188,20 @@ paths:
                 name: {type: string, minLength: 1, maxLength: 120}
                 role: {enum: [reader, editor, capture]}
                 expiresAt: {type: [integer, 'null'], description: Expiry as Unix epoch milliseconds.}
+                subject:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: Exact subject from the configured issuer. Requires a reader or editor role.
       responses:
         '201':
-          description: The new member and its bearer token, shown once to the owner.
+          description: The member record. A bearer credential includes a token shown once to the owner.
           content:
             application/json:
               schema:
                 allOf:
                   - {$ref: '#/components/schemas/Member'}
                   - type: object
-                    required: [token]
                     properties:
                       token: {type: string, pattern: '^[0-9a-f]{64}$'}
         default: {$ref: '#/components/responses/Error'}

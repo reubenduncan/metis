@@ -14,6 +14,105 @@ import {libraryContext} from "../service/context.mjs";
 import {openLibrary} from "../service/library.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
+import {oidcSettings} from "../service/oidc.mjs";
+import {testIssuer} from "../fixtures/oidc-provider.mjs";
+
+test("institutional sign-in gives collaborators access to the reader and their recoverable note drafts", {timeout: 40000}, async t => {
+  const issuer = await testIssuer(t);
+  const [scope, owner, item] = Array.from({length: 3}, randomUUID);
+  const files = await mkdtemp(join(tmpdir(), "metis-oidc-browser-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  await library.put(item, randomUUID(), 0, {type: "book", title: "Shared institutional reference"});
+  const context = libraryContext(library, scope, tokenDigest(owner), files);
+  // Give the browser a concrete public origin before constructing the application.
+  const gateway = createServer();
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const origin = "http://127.0.0.1:" + gateway.address().port;
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null,
+    identitySettings: oidcSettings(issuer.settings(origin))});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  gateway.on("request", (...args) => server.emit("request", ...args));
+  gateway.on("upgrade", (...args) => server.emit("upgrade", ...args));
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await server.shutdown();
+    await new Promise(resolve => gateway.close(resolve));
+    await library.close();
+    await rm(files, {recursive: true, force: true});
+  });
+  const admin = await browser.newPage();
+  await admin.goto(origin);
+  await admin.getByLabel("Library ID").fill(scope);
+  await admin.getByLabel("Access token").fill(owner);
+  await admin.getByRole("button", {name: "Open library"}).click();
+  async function grant() {
+    await admin.getByRole("button", {name: "Team access"}).click();
+    await admin.getByLabel("Credential label").fill("Field researcher");
+    await admin.getByLabel("Role", {exact: true}).selectOption("editor");
+    await admin.getByLabel("Institutional account subject", {exact: false}).fill(issuer.state.subject);
+    await admin.getByRole("button", {name: "Create credential"}).click();
+    await admin.getByText("Institutional access granted.", {exact: true}).waitFor();
+    assert.equal(await admin.getByLabel("Copy this token now").isVisible(), false);
+    await admin.getByRole("button", {name: "Close", exact: true}).click();
+  }
+  await grant();
+
+  const editor = await browser.newPage();
+  async function signIn() {
+    await editor.getByLabel("Library ID").fill(scope);
+    await editor.getByRole("button", {name: "Sign in with your institution"}).click();
+    await editor.getByRole("button", {name: "Shared institutional reference", exact: true}).click();
+  }
+  await editor.goto(origin);
+  await signIn();
+  await admin.getByRole("button", {name: "Shared institutional reference", exact: true}).click();
+  await admin.getByText("Viewing with Field researcher", {exact: true}).waitFor();
+  assert.ok((await editor.context().cookies()).some(cookie => cookie.name === "__Host-metis-session" && cookie.httpOnly && cookie.secure));
+  assert.ok(!(await editor.evaluate(() => document.cookie)).includes("metis-session"));
+  assert.equal(await editor.getByRole("button", {name: "Team access"}).isVisible(), false);
+
+  const pdf = fileURLToPath(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  await editor.getByLabel("PDF file").setInputFiles(pdf);
+  await editor.getByRole("button", {name: "Attach PDF", exact: true}).click();
+  await editor.getByRole("button", {name: "Read wonderland_short.pdf", exact: true}).click();
+  await editor.getByRole("button", {name: "Next page", exact: true}).click();
+  assert.equal(await editor.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await editor.getByRole("button", {name: "Close reader", exact: true}).click();
+
+  const note = editor.getByLabel("Shared note", {exact: true});
+  await note.fill("Institutional field notes");
+  await admin.waitForFunction(() => document.querySelector("#note").value === "Institutional field notes");
+  await editor.reload();
+  await editor.getByRole("button", {name: "Shared institutional reference", exact: true}).click();
+  await editor.waitForFunction(() => document.querySelector("#note").value === "Institutional field notes");
+  await editor.context().setOffline(true);
+  await note.fill("Institutional field notes and an offline addition");
+  const pending = editor.getByRole("heading", {name: "Pending shared notes"});
+  await pending.waitFor();
+  await admin.getByRole("button", {name: "Team access"}).click();
+  admin.once("dialog", dialog => dialog.accept());
+  await admin.getByRole("button", {name: "Revoke Field researcher", exact: true}).click();
+  await admin.getByText("Field researcher · editor · Institution · Revoked").waitFor();
+  await admin.getByRole("button", {name: "Close", exact: true}).click();
+  await editor.context().setOffline(false);
+  await editor.reload();
+  await pending.waitFor();
+  const recovery = editor.waitForEvent("download");
+  await editor.getByRole("button", {name: "Download note", exact: true}).click();
+  assert.equal(await readFile(await (await recovery).path(), "utf8"), "Institutional field notes and an offline addition");
+  assert.equal(await editor.getByRole("heading", {name: "Library", exact: true}).isVisible(), false);
+
+  await grant();
+  await signIn();
+  await pending.waitFor({state: "hidden"});
+  await admin.waitForFunction(() => document.querySelector("#note").value === "Institutional field notes and an offline addition");
+  await editor.getByRole("button", {name: "Disconnect", exact: true}).click();
+  await editor.getByRole("button", {name: "Sign in with your institution", exact: true}).waitFor();
+  assert.ok(!(await editor.context().cookies()).some(cookie => cookie.name === "__Host-metis-session"));
+});
 
 test("a reference shows other viewers and clears their presence when they leave", {timeout: 30000}, async t => {
   const [scope, owner, inCommon, another] = Array.from({length: 4}, randomUUID);

@@ -2,6 +2,18 @@ import {timingSafeEqual} from "node:crypto";
 import {owner, tokenDigest} from "./members.mjs";
 import {libraryBlobs} from "./blobs.mjs";
 
+export function socketCredential(message) {
+  if (message?.type !== "auth") return false;
+  if (message.sessionId !== undefined) {
+    return message.token === undefined && typeof message.sessionId === "string" && /^[a-f0-9]{64}$/.test(message.sessionId);
+  }
+  return typeof message.token === "string" && message.token.length >= 32 && message.token.length <= 4096;
+}
+
+export function authenticateSocket(context, identity, req, message) {
+  return message.sessionId ? identity?.authenticate(req, context, message.sessionId, {socket: true}) : context?.authenticate(message.token);
+}
+
 export function libraryContext(library, libraryId, ownerDigest, storage) {
   const expected = Buffer.from(ownerDigest, "hex");
   return {

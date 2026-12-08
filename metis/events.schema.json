@@ -13,10 +13,12 @@
     "Cursor": {"type": "string", "pattern": "^[0-9]{1,19}$", "description": "Unsigned decimal cursor bounded by the signed SQL BIGINT range."},
     "Auth": {
       "type": "object",
-      "required": ["type", "token"],
+      "required": ["type"],
+      "oneOf": [{"required": ["token"]}, {"required": ["sessionId"]}],
       "properties": {
         "type": {"const": "auth"},
         "token": {"type": "string", "minLength": 32, "maxLength": 4096},
+        "sessionId": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Binding for the browser's institutional session cookie."},
         "after": {"$ref": "#/$defs/Cursor"},
         "presence": {"type": "boolean", "description": "Request support for reference presence."}
       }

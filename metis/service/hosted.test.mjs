@@ -528,6 +528,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
     comment: "After the snapshot", attachment: liveDigest});
   await source.members.revoke(revoked.id);
   const editor = await source.members.issue({role: "editor", name: "Joined while copying"});
+  const issuer = "https://institution.example/oidc";
+  const institution = await source.members.issue({role: "editor", name: "Institutional researcher", subject: "moved-account"}, issuer);
+  const beforeSession = await source.members.openInstitution(issuer, "moved-account", Date.now() + 60000);
   const doc = new Y.Doc();
   doc.getText("body").insert(0, "Collaboration during online copy");
   const noteUpdate = Buffer.from(Y.encodeStateAsUpdate(doc));
@@ -571,6 +574,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(await hosted.move(id, "east"), {id, shard: "east", region: "asia"});
   const moved = (await hosted.resolveLibrary(id)).library;
   assert.equal(await moved.changeCursor(), imported.cursor);
+  assert.equal(await moved.members.authenticateSession(tokenDigest(beforeSession.token), issuer), null);
+  const freshSession = await moved.members.openInstitution(issuer, "moved-account", Date.now() + 60000);
+  assert.equal((await moved.members.authenticateSession(tokenDigest(freshSession.token), issuer)).id, institution.id);
   assert.equal((await moved.presence.list([item])).size, 0);
   await moved.presence.set(randomUUID(), item, ownerActor);
   assert.deepEqual((await moved.presence.list([item])).get(item), [ownerActor]);

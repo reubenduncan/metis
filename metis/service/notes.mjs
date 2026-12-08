@@ -2,10 +2,12 @@ import {WebSocketServer, WebSocket} from "ws";
 import * as Y from "yjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
+import {authenticateSocket, socketCredential} from "./context.mjs";
+import {memberAccessKey} from "./members.mjs";
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
-export function serveNotes(server, resolveLibrary) {
+export function serveNotes(server, resolveLibrary, identity) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   const groups = new Map();
   function send(socket, message) {
@@ -21,9 +23,9 @@ export function serveNotes(server, resolveLibrary) {
     let snapshotFrame, bytes;
     const deltas = new Map();
     for (const client of room.sockets) {
-      if (client.actor.role !== "owner" && !active.has(client.actor.id)) {
+      if (client.actor.role !== "owner" && !active.has(memberAccessKey(client.actor))) {
         // A new socket may have joined after the membership query began.
-        if (ids.has(client.actor.id)) client.close(1008, "Library access has ended");
+        if (ids.has(memberAccessKey(client.actor))) client.close(1008, "Library access has ended");
         continue;
       }
       if (!state || client.revision === state.revision) continue;
@@ -63,7 +65,8 @@ export function serveNotes(server, resolveLibrary) {
     }
     if (!batch.length) return;
     const clients = [...new Set(batch.flatMap(room => [...room.sockets]))];
-    const ids = new Set(clients.filter(client => client.actor.role !== "owner").map(client => client.actor.id));
+    const actors = clients.map(client => client.actor).filter(actor => actor.role !== "owner");
+    const ids = new Set(actors.map(memberAccessKey));
     for (const room of batch) room.loading = true;
     try {
       if (hosted && !await library.writable()) {
@@ -72,7 +75,7 @@ export function serveNotes(server, resolveLibrary) {
       }
       const [revisions, active] = await Promise.all([
         library.noteRevisions(batch.map(room => room.id)),
-        library.members.active([...ids])
+        library.members.active(actors)
       ]);
       const changed = batch.filter(room => [...room.sockets]
         .some(client => client.revision !== (revisions.get(room.id) ?? 0)));
@@ -128,14 +131,13 @@ export function serveNotes(server, resolveLibrary) {
         try {
           const msg = JSON.parse(bytes.toString());
           if (!room) {
-            if (authenticating || msg.type !== "auth" || typeof msg.token !== "string" ||
-                msg.token.length < 32 || msg.token.length > 4096 ||
+            if (authenticating || !socketCredential(msg) ||
                 (msg.deltas !== undefined && typeof msg.deltas !== "boolean")) {
               return socket.close(1008, "Unauthorized");
             }
             authenticating = true;
             const context = await resolveLibrary(libraryId);
-            const actor = await context?.authenticate(msg.token);
+            const actor = await authenticateSocket(context, identity, req, msg);
             if (socket.readyState !== WebSocket.OPEN) return;
             if (!actor || actor.role === "capture") return socket.close(1008, "Unauthorized");
             socket.actor = actor;

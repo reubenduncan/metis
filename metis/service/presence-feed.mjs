@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {maxVisibleViewers, presenceRenewMs} from "./presence.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
+import {memberAccessKey} from "./members.mjs";
 
 export function presenceFeed(library, send) {
   const store = library.presence;
@@ -15,11 +16,11 @@ export function presenceFeed(library, send) {
     checkedAt = performance.now();
     try {
       const items = new Set(watchers.map(([, state]) => state.item));
-      const actors = [...new Set(watchers.map(([socket]) => socket.actor.id).filter(id => id !== "owner"))];
+      const actors = watchers.map(([socket]) => socket.actor).filter(actor => actor.role !== "owner");
       const [visible, active] = await Promise.all([store.list([...items]), knownActive ?? library.members.active(actors)]);
       for (const [socket, state] of watchers) {
         if (!sessions.has(socket) || !state.item || state.item !== state.desired || !items.has(state.item) ||
-            (socket.actor.role !== "owner" && !active.has(socket.actor.id))) continue;
+            (socket.actor.role !== "owner" && !active.has(memberAccessKey(socket.actor)))) continue;
         const others = (visible.get(state.item) ?? []).filter(viewer => viewer.id !== socket.actor.id);
         const frame = {type: "presence", item: state.item, viewers: others.slice(0, maxVisibleViewers),
           more: others.length > maxVisibleViewers};

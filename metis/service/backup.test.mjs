@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import {backup, restore} from "./backup.mjs";
 import {openLibrary} from "./library.mjs";
 import {fileBlobs} from "./blobs.mjs";
+import {tokenDigest} from "./members.mjs";
 
 test("cross-engine restore preserves source identities, note state, retry receipts and bytes", {
   skip: !process.env.RESTORE_DATABASE_URL && "Set RESTORE_DATABASE_URL to a second dedicated database"
@@ -37,6 +38,9 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const reader = await source.members.issue({name: "Researcher", role: "reader"});
   const retired = await source.members.issue({name: "Former collaborator", role: "editor"});
   await source.members.revoke(retired.id);
+  const issuer = "https://id.example/oidc", subject = "archive-researcher";
+  const institutional = await source.members.issue({name: "Institutional researcher", role: "reader", subject}, issuer);
+  const previousSession = await source.members.openInstitution(issuer, subject, Date.now() + 60000);
   const collection = randomUUID(), child = randomUUID();
   await source.collections.put(collection, randomUUID(), {baseRevision: 0, name: "Research"});
   await source.collections.put(child, randomUUID(), {baseRevision: 0, name: "Field studies", parent: collection});
@@ -45,7 +49,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   await source.annotations.write(id, mark, randomUUID(), {baseRevision: 0, attachment: digest,
     page: 1, kind: "page-note", comment: "Keep after restore"});
   const manifest = await backup(from, scope, sourceFiles, archive);
-  assert.deepEqual(manifest.counts, {items: 1, annotations: 1, collections: 2, collection_items: 1, changes: 8, notes: 1, jobs: 2, members: 2, blobs: 1});
+  assert.deepEqual(manifest.counts, {items: 1, annotations: 1, collections: 2, collection_items: 1, changes: 8, notes: 1, jobs: 2, members: 3, blobs: 1});
   await assert.rejects(backup(from, scope, sourceFiles, archive), {code: "EEXIST"});
   const file = join(archive, "blobs", scope, digest);
   await writeFile(file, "corrupt");
@@ -62,6 +66,9 @@ test("cross-engine restore preserves source identities, note state, retry receip
   t.after(() => target.close());
   assert.equal((await target.members.authenticate(reader.token)).id, reader.id);
   assert.equal(await target.members.authenticate(retired.token), null);
+  assert.equal(await target.members.authenticateSession(tokenDigest(previousSession.token), issuer), null);
+  const nextSession = await target.members.openInstitution(issuer, subject, Date.now() + 60000);
+  assert.equal((await target.members.authenticateSession(tokenDigest(nextSession.token), issuer)).id, institutional.id);
   assert.equal((await target.jobs.job(submission.id)).state, "queued");
   assert.deepEqual(await target.changes("0"), await source.changes("0"));
   assert.deepEqual((await target.jobs.list()).jobs.map(job => job.id).sort(), [submission.id, extraction.id].sort());
@@ -103,15 +110,20 @@ test("cross-engine restore preserves source identities, note state, retry receip
       delete row.mode;
       delete row.index_sha;
     }
+    if (name === "members") {
+      if (row.id === institutional.id) continue;
+      delete row.identity;
+    }
     legacyRows.push(JSON.stringify([name, row]) + "\n");
   }
   const legacyRecords = legacyRows.join("");
   await writeFile(join(legacyArchive, "records.ndjson"), legacyRecords);
   await writeFile(join(legacyArchive, "manifest.json"), JSON.stringify({...manifest, scope: legacyScope, version: 5,
-    counts: {...manifest.counts, jobs: 1}, sha256: createHash("sha256").update(legacyRecords).digest("hex")}));
+    counts: {...manifest.counts, jobs: 1, members: 2}, sha256: createHash("sha256").update(legacyRecords).digest("hex")}));
   await restore(to, legacyScope, restoredFiles, legacyArchive);
   const legacy = await openLibrary(to, legacyScope);
   t.after(() => legacy.close());
+  assert.equal((await legacy.members.authenticate(reader.token)).id, reader.id);
   assert.equal(await legacy.jobs.claim({localOnly: true}), null);
   assert.equal((await legacy.jobs.claim()).id, submission.id);
 });

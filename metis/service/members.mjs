@@ -4,6 +4,11 @@ import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 
 export const owner = Object.freeze({id: "owner", role: "owner", name: "Installation owner"});
 export const tokenDigest = token => createHash("sha256").update(token).digest("hex");
+export const memberAccessKey = actor => actor.sessionId ?? actor.id;
+
+function validSessions(db, library) {
+  return db("metis_member_sessions").where({library}).where("expires_ms", ">", Date.now());
+}
 
 function activeRows(db, library) {
   return db("metis_members").where({library}).whereNull("revoked_ms")
@@ -14,13 +19,21 @@ export async function assertEditor(db, library, actor, capture = false) {
   // Trusted local callers and workers may use the repository directly.
   if (!actor || actor.role === "owner") return;
   const member = await activeRows(db, library).where({id: actor.id}).whereIn("role", capture ? ["editor", "capture"] : ["editor"]).first("id");
-  if (!member) throw new ApiError(403, "Write access has ended");
+  if (!member || (actor.sessionId && !await validSessions(db, library).where({digest: actor.sessionId, member: actor.id}).first("digest"))) {
+    throw new ApiError(403, "Write access has ended");
+  }
 }
 
 function details(row) {
   return {id: row.id, name: row.name, role: row.role, createdAt: Number(row.created_ms),
     expiresAt: row.expires_ms == null ? null : Number(row.expires_ms),
-    revokedAt: row.revoked_ms == null ? null : Number(row.revoked_ms)};
+    revokedAt: row.revoked_ms == null ? null : Number(row.revoked_ms),
+    ...(row.identity && {institutional: true})};
+}
+
+export function institutionalIdentity(issuer, subject) {
+  if (typeof subject !== "string" || !/^[ -~]{1,255}$/.test(subject)) throw new ApiError(400, "Expected an OpenID Connect subject identifier");
+  return tokenDigest(JSON.stringify([issuer, subject]));
 }
 
 export function memberships(db, library) {
@@ -30,16 +43,50 @@ export function memberships(db, library) {
       const row = await activeRows(db, library).where({digest: tokenDigest(token)}).first("id", "role", "name");
       return row ?? null;
     },
-    async active(ids) {
-      if (!ids.length) return new Set();
+    async authenticateSession(sessionId, issuer) {
+      const ticket = validSessions(db, library).where({digest: sessionId, issuer: tokenDigest(issuer)}).select("member");
+      const member = await activeRows(db, library).whereIn("id", ticket).first("id", "name", "role");
+      return member ? {...member, sessionId} : null;
+    },
+    async sessionMember(sessionId, issuer) {
+      return (await validSessions(db, library).where({digest: sessionId, issuer: tokenDigest(issuer)}).first("member"))?.member;
+    },
+    async openInstitution(issuer, subject, expiresAt) {
+      const identity = institutionalIdentity(issuer, subject);
+      const token = randomBytes(32).toString("hex");
+      return db.transaction(async tx => {
+        await lockWritableLibrary(tx, library);
+        const member = await activeRows(tx, library).where({identity}).first("id");
+        if (!member || expiresAt <= Date.now()) return null;
+        await tx("metis_member_sessions").where({library}).where("expires_ms", "<=", Date.now()).delete();
+        await tx("metis_member_sessions").insert({library, member: member.id, digest: tokenDigest(token),
+          issuer: tokenDigest(issuer), expires_ms: expiresAt});
+        return {token, expiresAt};
+      });
+    },
+    async closeSession(sessionId) {
+      await db.transaction(async tx => {
+        await lockWritableLibrary(tx, library);
+        const deleted = await tx("metis_member_sessions").where({library, digest: sessionId}).delete();
+        if (deleted && db.client.config.client === "pg") await tx.raw("select pg_notify('metis_live_v1', ?)", [library + "/access"]);
+      });
+    },
+    async active(actors) {
+      if (!actors.length) return new Set();
+      const ids = [...new Set(actors.map(actor => actor.id))];
+      const sessions = [...new Set(actors.map(actor => actor.sessionId).filter(Boolean))];
       const rows = await activeRows(db, library).whereIn("id", ids).select("id");
-      return new Set(rows.map(row => row.id));
+      const active = new Set(rows.map(row => row.id));
+      const activeSessions = sessions.length ? await validSessions(db, library).whereIn("digest", sessions).select("digest", "member") : [];
+      const byDigest = new Map(activeSessions.map(row => [row.digest, row.member]));
+      return new Set(actors.filter(actor => active.has(actor.id) && (!actor.sessionId || byDigest.get(actor.sessionId) === actor.id))
+        .map(memberAccessKey));
     },
     async list() {
       const rows = await db("metis_members").where({library}).orderBy("created_ms").orderBy("id");
       return rows.map(details);
     },
-    async issue(body) {
+    async issue(body, issuer) {
       const name = typeof body.name === "string" ? body.name.trim() : "";
       const now = Date.now();
       const expiresAt = body.expiresAt ?? null;
@@ -47,15 +94,27 @@ export function memberships(db, library) {
           (expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt <= now))) {
         throw new ApiError(400, "Expected a label, reader, editor or capture role, and optional future expiry");
       }
+      const institutional = Object.hasOwn(body, "subject");
+      if (institutional && (!issuer || body.role === "capture")) throw new ApiError(400, "Institutional sign-in requires a reader or editor role and a configured provider");
+      const identity = institutional ? institutionalIdentity(issuer, body.subject) : null;
       const token = randomBytes(32).toString("hex");
       const row = {id: randomUUID(), library, name, role: body.role, digest: tokenDigest(token),
-        created_ms: now, expires_ms: expiresAt, revoked_ms: null};
+        created_ms: now, expires_ms: expiresAt, revoked_ms: null, identity};
       await db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
-        await tx("metis_members").insert(row);
+        const existing = institutional && await tx("metis_members").where({library, identity}).first();
+        if (existing) {
+          if (existing.revoked_ms == null && (existing.expires_ms == null || Number(existing.expires_ms) > now)) {
+            throw new ApiError(409, "This institutional account already has library access");
+          }
+          row.id = existing.id;
+          row.created_ms = existing.created_ms;
+          await tx("metis_member_sessions").where({library, member: row.id}).delete();
+          await tx("metis_members").where({library, id: row.id}).update(row);
+        } else await tx("metis_members").insert(row);
         await recordMoveChanges(tx, library, clock, ["members", row.id]);
       });
-      return {...details(row), token};
+      return {...details(row), ...(!institutional && {token})};
     },
     async revoke(id) {
       uuid(id);

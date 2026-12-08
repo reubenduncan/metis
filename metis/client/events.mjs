@@ -1,4 +1,4 @@
-export function watchLibrary({base, token, receive, ready, connected, presence}) {
+export function watchLibrary({base, token, sessionId, receive, ready, connected, presence}) {
   const url = new URL(base + "/events", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   let socket, timer, cursor, stopped = false, retry = 250;
@@ -17,7 +17,7 @@ export function watchLibrary({base, token, receive, ready, connected, presence})
   function connect() {
     if (stopped) return;
     socket = new WebSocket(url);
-    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, after: cursor, ...(presence && {presence: true})}));
+    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, sessionId, after: cursor, ...(presence && {presence: true})}));
     socket.onmessage = event => {
       const message = JSON.parse(event.data);
       if (message.type === "ready") {

@@ -16,6 +16,7 @@
         <label>Library ID <input id="scope" required spellcheck="false" autocomplete="off"></label>
         <label>Access token <input id="token" type="password" required autocomplete="off"></label>
         <button>Open library</button>
+        <button id="institutionSignIn" type="button" hidden>Sign in with your institution</button>
       </form>
     </section>
     <section id="queuedEdits" aria-labelledby="queuedHeading" hidden>
@@ -183,6 +184,7 @@
         <form id="addMember">
           <label>Credential label <input id="memberName" required maxlength="120"></label>
           <label for="memberRole">Role</label><select id="memberRole"><option value="reader">Reader</option><option value="editor">Editor</option><option value="capture">Browser capture</option></select>
+          <label id="memberSubjectLabel" hidden>Institutional account subject (optional) <input id="memberSubject" maxlength="255" spellcheck="false" autocomplete="off"></label>
           <button>Create credential</button>
         </form>
         <label id="issuedCredential" hidden>Copy this token now <input id="issuedToken" readonly></label>

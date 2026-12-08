@@ -29,7 +29,7 @@ function editText(doc, body, value) {
   }
 }
 
-export async function sharedNote({base, token, itemId, title, outbox, editable, editor, status, signal, changed}) {
+export async function sharedNote({base, token, sessionId, itemId, title, outbox, editable, editor, status, signal, changed}) {
   const migrated = editable && await outbox.migrate(itemId, title);
   const {snapshot, updates} = await outbox.load(itemId);
   if (signal.aborted) return;
@@ -92,7 +92,7 @@ export async function sharedNote({base, token, itemId, title, outbox, editable, 
     if (signal.aborted) return;
     let checkpoint, revision, firstSnapshot = true;
     socket = new WebSocket(url);
-    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, deltas: true}));
+    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, sessionId, deltas: true}));
     socket.onmessage = event => {
       if (signal.aborted) return;
       const frame = JSON.parse(event.data);

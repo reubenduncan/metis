@@ -38,7 +38,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
 
   const task = getDocument({
     url: session.base + "/blobs/" + encodeURIComponent(file.sha256),
-    httpHeaders: {authorization: "Bearer " + session.token},
+    httpHeaders: session.headers,
     disableAutoFetch: true, disableStream: true, rangeChunkSize: 131072, useWasm: false,
     cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/"
   });

@@ -29,7 +29,7 @@ const research = researchWorkspace({json, openPage: readResearchEvidence, review
 async function api(path, options = {}) {
   const active = session;
   const response = await fetch(active.base + path, {...options, headers: {
-    authorization: "Bearer " + active.token, "content-type": "application/json", ...options.headers
+    ...active.headers, "content-type": "application/json", ...options.headers
   }});
   if (active !== session) throw new Error("Library connection changed");
   if (!response.ok) {
@@ -226,7 +226,7 @@ function inspect(record, pending = null, focus = true) {
   if (record.revision) {
     const active = session;
     if (active.notes) {
-      void sharedNote({base: active.base, token: active.token, itemId: record.id, title: record.data.title,
+      void sharedNote({base: active.base, token: active.token, sessionId: active.sessionId, itemId: record.id, title: record.data.title,
         outbox: active.notes, editable: active.actor.role !== "reader" && !record.trashed, editor: el("note"), status: el("noteStatus"), signal,
         changed: () => { void replayNotes(active).catch(() => {}); }}).catch(() => {
         if (!signal.aborted) el("noteStatus").textContent = "Unable to open the local note.";
@@ -364,22 +364,23 @@ function trackLibrary(active) {
   }});
 }
 
-el("connect").onsubmit = async event => {
-  event.preventDefault();
-  const active = {base: "/v1/libraries/" + encodeURIComponent(el("scope").value.trim().toLowerCase()),
-    token: el("token").value, notesController: new AbortController()};
+async function connectLibrary(library, {token, sessionId, member}) {
+  const active = {base: "/v1/libraries/" + encodeURIComponent(library), token, sessionId, notesController: new AbortController(),
+    headers: sessionId ? {"x-metis-session": sessionId} : {authorization: "Bearer " + token}};
+  const draftKey = sessionId ? "institution:" + member : token;
   libraryEvents?.close();
   libraryEvents = null;
   el("referencePresence").hidden = true;
   noteSession?.abort();
   session?.notesController?.abort();
   session = active;
+  el("disconnect").hidden = !active.sessionId;
   edits = null;
   el("queuedEdits").hidden = true;
   el("queuedNotes").hidden = true;
   try {
     const [queue, notes] = await Promise.all([
-      editQueue(active.base, active.token), noteOutbox(active.base, active.token).catch(() => null)
+      editQueue(active.base, draftKey), noteOutbox(active.base, draftKey).catch(() => null)
     ]);
     if (session !== active) return;
     edits = queue;
@@ -415,8 +416,30 @@ el("connect").onsubmit = async event => {
     if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
     if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
   }
+}
+el("connect").onsubmit = event => {
+  event.preventDefault();
+  return connectLibrary(el("scope").value.trim().toLowerCase(), {token: el("token").value});
 };
-el("disconnect").onclick = () => location.reload();
+el("disconnect").onclick = action(async () => {
+  if (session?.sessionId) {
+    const response = await fetch("/auth/sign-out", {method: "POST", headers: session.headers});
+    if (!response.ok) throw new Error("Unable to sign out of the institutional session.");
+  }
+  location.reload();
+});
+el("institutionSignIn").onclick = action(async () => {
+  if (!el("scope").reportValidity()) return;
+  const control = el("institutionSignIn");
+  control.disabled = true;
+  try {
+    const response = await fetch("/auth/start", {method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({library: el("scope").value.trim().toLowerCase()})});
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error);
+    location.assign(payload.location);
+  } finally { control.disabled = false; }
+});
 el("search").oninput = el("tagFilter").oninput = () => {
   ++pageRequest;
   clearTimeout(debounce);
@@ -827,6 +850,23 @@ if (window.metisDesktop) {
     el("token").value = credentials.token;
     el("connect").requestSubmit();
   } catch { el("status").textContent = "Unable to open the desktop library."; }
+} else {
+  void (async () => {
+    const response = await fetch("/auth/session");
+    if (!response.ok) return;
+    const existing = await response.json();
+    el("institutionSignIn").hidden = !existing.enabled;
+    el("memberSubjectLabel").hidden = !existing.enabled;
+    const returnStatus = new URL(location.href).searchParams.get("signIn");
+    if (returnStatus) {
+      history.replaceState(null, "", "/");
+      el("status").textContent = returnStatus === "denied" ? "This institutional account has no access to the library."
+        : "Institutional sign-in could not be completed. Try again.";
+    } else if (existing.member && !session) {
+      el("scope").value = existing.library;
+      await connectLibrary(existing.library, existing);
+    }
+  })().catch(() => {});
 }
 
 function researchModeChanged() {
@@ -881,7 +921,7 @@ async function listMembers() {
   list.replaceChildren();
   for (const member of members) {
     const row = document.createElement("li");
-    row.append(document.createTextNode(member.name + " · " + member.role));
+    row.append(document.createTextNode(member.name + " · " + member.role + (member.institutional ? " · Institution" : "")));
     if (member.revokedAt || (member.expiresAt && member.expiresAt <= Date.now())) {
       row.append(document.createTextNode(member.revokedAt ? " · Revoked" : " · Expired"));
     } else {
@@ -921,10 +961,12 @@ el("addMember").onsubmit = teamAction(async () => {
   const submit = form.querySelector("button");
   submit.disabled = true;
   try {
-    const member = await post("/members", {name: el("memberName").value, role: el("memberRole").value});
-    el("issuedToken").value = member.token;
-    el("issuedCredential").hidden = false;
-    el("issuedToken").select();
+    const subject = el("memberSubject").value;
+    const member = await post("/members", {name: el("memberName").value, role: el("memberRole").value, ...(subject && {subject})});
+    el("issuedToken").value = member.token ?? "";
+    el("issuedCredential").hidden = !member.token;
+    if (member.token) el("issuedToken").select();
+    else el("teamStatus").textContent = "Institutional access granted.";
     form.reset();
     await listMembers();
   } finally { submit.disabled = false; }

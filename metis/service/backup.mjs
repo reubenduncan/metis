@@ -24,7 +24,7 @@ export const archiveTables = {
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result", "actor"]},
   jobs: {key: "id", columns: ["id", "digest", "mode", "index_sha", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
-  members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms"]},
+  members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms", "identity"]},
   notes: {key: "id", columns: ["id", "revision", "snapshot"]}
 };
 const emptyCounts = () => Object.fromEntries([...Object.keys(archiveTables), "blobs"].map(name => [name, 0]));
@@ -114,7 +114,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 9, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 10, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -125,7 +125,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
 
 export async function readArchiveManifest(directory, scope) {
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (!manifest || ![1, 2, 3, 4, 5, 6, 7, 8, 9].includes(manifest.version) ||
+  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 10 ||
       (scope !== undefined && manifest.scope !== scope) || typeof manifest.sha256 !== "string" || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
@@ -198,11 +198,16 @@ export async function restore(connection, scope, storage, directory, {moveId, re
             if (manifest.version < 7 && name === "jobs") value.index_sha = null;
             if (manifest.version < 8 && name === "items") value.trashed = false;
             if (manifest.version < 9 && name === "items") value.duplicate_of = null;
+            if (manifest.version < 10 && name === "members") value.identity = null;
             const {columns} = archiveTables[name];
             if (Object.keys(value).length !== columns.length || columns.some(k => !Object.hasOwn(value, k))) {
               throw new Error("Invalid record columns in archive");
             }
             if (name === "changes" && BigInt(value.cursor) !== ++changeCursor) throw new Error("Change cursor gap");
+            if (name === "members" && value.identity !== null &&
+                (typeof value.identity !== "string" || !sha256.test(value.identity) || !["reader", "editor"].includes(value.role))) {
+              throw new Error("Invalid archived institutional member");
+            }
             if (name === "items" && typeof value.trashed !== "boolean") throw new Error("Invalid archived trash state");
             if (name === "items" && value.duplicate_of !== null) {
               if (!value.trashed || !isUuid(value.duplicate_of)) throw new Error("Invalid archived duplicate link");
