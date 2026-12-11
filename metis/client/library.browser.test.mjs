@@ -363,8 +363,10 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await access.getByText("Research policy", {exact: true}).click();
     await access.getByLabel("Inference provider").selectOption("local");
     await access.getByLabel("Daily inference request limit").fill("1");
-    await access.getByRole("button", {name: "Save research policy"}).click();
+    const savePolicy = access.getByRole("button", {name: "Save research policy"});
+    await savePolicy.click();
     await access.getByText(/0 of 1 inference requests admitted today/).waitFor();
+    assert.equal(await savePolicy.evaluate(button => document.activeElement === button), true);
     await access.getByRole("button", {name: "Close", exact: true}).click();
     const workspace = page => page.getByRole("dialog", {name: "Research workspace"});
     await reviewer.getByRole("button", {name: "Research workspace", exact: true}).click();

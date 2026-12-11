@@ -388,6 +388,7 @@ function applyResearchCapabilities(caps, role) {
 async function refreshResearchCapabilities(active) {
   const capabilities = await json("/research/capabilities");
   if (session === active) applyResearchCapabilities(capabilities, active.actor.role);
+  return capabilities;
 }
 
 async function connectLibrary(library, {token, sessionId, member}) {
@@ -981,14 +982,17 @@ el("teamDialog").onclose = () => {
   el("issuedCredential").hidden = true;
   el("researchPolicy").open = false;
 };
+function showResearchUsage(usage) {
+  const attempts = usage.limit === null ? String(usage.attempts) : usage.attempts + " of " + usage.limit;
+  el("inferenceUsage").textContent = attempts + " inference requests admitted today. Resets at "
+    + new Date(usage.resetsAt).toLocaleString();
+}
 async function loadResearchPolicy() {
   const {policy, usage} = await json("/research/policy");
   el("inferenceAccess").value = policy.inference;
   el("externalDiscovery").checked = policy.externalDiscovery;
   el("dailyRequests").value = policy.dailyRequests ?? "";
-  const attempts = usage.limit === null ? String(usage.attempts) : usage.attempts + " of " + usage.limit;
-  el("inferenceUsage").textContent = attempts + " inference requests admitted today. Resets at "
-    + new Date(usage.resetsAt).toLocaleString();
+  showResearchUsage(usage);
   el("researchPolicyForm").hidden = false;
 }
 el("researchPolicy").ontoggle = async event => {
@@ -1002,18 +1006,21 @@ let policyAttempt;
 el("researchPolicyForm").onsubmit = async event => {
   event.preventDefault();
   const submit = event.currentTarget.querySelector("button"), status = el("researchPolicyStatus");
+  if (submit.getAttribute("aria-disabled") === "true") return;
   const active = session, limit = el("dailyRequests");
   const body = JSON.stringify({inference: el("inferenceAccess").value, externalDiscovery: el("externalDiscovery").checked,
     dailyRequests: limit.value === "" ? null : limit.valueAsNumber});
   if (policyAttempt?.body !== body) policyAttempt = {body, key: crypto.randomUUID()};
-  submit.disabled = true;
+  submit.setAttribute("aria-disabled", "true");
+  status.textContent = "";
   try {
     await json("/research/policy", {method: "PUT", body, headers: {"idempotency-key": policyAttempt.key}});
     policyAttempt = null;
+    const updated = await refreshResearchCapabilities(active).catch(() => null);
+    if (updated?.usage && session === active) showResearchUsage(updated.usage);
     status.textContent = "Research policy saved.";
-    await Promise.allSettled([loadResearchPolicy(), refreshResearchCapabilities(active)]);
   } catch (error) { status.textContent = error.message; }
-  finally { submit.disabled = false; }
+  finally { submit.removeAttribute("aria-disabled"); }
 };
 el("addMember").onsubmit = teamAction(async () => {
   const form = el("addMember");

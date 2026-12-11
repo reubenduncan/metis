@@ -106,6 +106,7 @@ ul {padding:0;list-style:none}
 #researchPolicy form {margin-top:.75rem;gap:.55rem}
 #researchPolicy select {max-inline-size:100%;font:inherit}
 #researchPolicy input[type=checkbox] {display:inline;width:auto}
+#researchPolicy button[aria-disabled=true] {opacity:.6;cursor:wait}
 #inferenceUsage {margin:0;font-size:.9rem;color:#46645b}
 #memberList {padding:0;list-style:none}
 #memberList li {display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.5rem 0;border-bottom:1px solid #d2dcd3}
