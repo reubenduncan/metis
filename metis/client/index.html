@@ -31,7 +31,7 @@
       </form>
       <p id="desktopWorkspaceStatus" role="status"></p>
     </dialog></template>
-    <p id="hostedOffline" role="status" hidden>Showing saved library data. Reference and note edits will sync when the server reconnects.</p>
+    <p id="hostedOffline" role="status" hidden>Showing saved library data. Pending edits will sync when the server reconnects.</p>
     <section id="queuedEdits" aria-labelledby="queuedHeading" hidden>
       <div class="heading"><h2 id="queuedHeading">Pending reference edits</h2><button id="syncEdits" hidden>Retry sync</button></div>
       <p id="queueStatus" role="status"></p>
@@ -41,6 +41,10 @@
       <div class="heading"><h2 id="queuedNotesHeading">Pending shared notes</h2><button id="syncNotes" hidden>Retry note sync</button></div>
       <p id="noteQueueStatus" role="status"></p>
       <ul id="noteQueue"></ul>
+    </section>
+    <section id="queuedAnnotations" aria-labelledby="queuedAnnotationsHeading" hidden>
+      <div class="heading"><h2 id="queuedAnnotationsHeading">Pending PDF annotations</h2><button id="syncAnnotations" hidden>Retry annotation sync</button></div>
+      <ul id="annotationQueue"></ul>
     </section>
     <section id="workspace" hidden>
       <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openDuplicates">Duplicates</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>

@@ -1,6 +1,7 @@
 import {watchLibrary} from "./events.mjs";
 import {collectionControls} from "./collections.mjs";
 import {editQueue} from "./edit-queue.mjs";
+import {annotationDrafts} from "./annotation-drafts.mjs";
 import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
@@ -394,6 +395,7 @@ function trackLibrary(active) {
     el("status").textContent = "This shared library credential no longer has access.";
     void renderQueue("You can download the drafts saved on this device.").catch(() => {});
     if (active.notes) void renderNotes(active, "You can download the notes saved on this device.").catch(() => {});
+    if (active.annotations) void renderAnnotationDrafts(active).catch(() => {});
   }, presence(frame) {
     if (session !== active) return;
     const status = el("referencePresence");
@@ -410,6 +412,7 @@ function trackLibrary(active) {
     duplicates.refresh();
     void replayEdits().catch(() => {});
     void replayNotes(active).catch(() => {});
+    void replayAnnotationDrafts(active).catch(() => {});
   }, receive(changes) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
@@ -470,13 +473,27 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   edits = null;
   el("queuedEdits").hidden = true;
   el("queuedNotes").hidden = true;
+  el("queuedAnnotations").hidden = true;
   try {
-    const [queue, notes] = await Promise.all([
-      editQueue(active.base, draftIdentity), noteOutbox(active.base, draftIdentity).catch(() => null)
+    const [queue, notes, annotations] = await Promise.all([
+      editQueue(active.base, draftIdentity), noteOutbox(active.base, draftIdentity).catch(() => null),
+      origin && annotationDrafts(active.base, draftIdentity, {signal: active.notesController.signal,
+        send: entry => {
+          active.notesController.signal.throwIfAborted();
+          return json("/items/" + entry.item + "/annotations/" + entry.id, {method: entry.method, body: JSON.stringify(entry.body),
+            headers: {"idempotency-key": entry.key}, signal: AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)])});
+        },
+        changed: (entry, refresh) => {
+          if (active !== session) return;
+          window.dispatchEvent(new CustomEvent("metis-annotation-draft", {detail: {entry, refresh}}));
+          void renderAnnotationDrafts(active).catch(() => {});
+        }
+      }).catch(() => null)
     ]);
     if (session !== active) return;
     edits = queue;
     active.notes = notes;
+    active.annotations = annotations;
     const [, caps, actor] = await Promise.all([browse(), json("/research/capabilities"), json("/session")]);
     if (session !== active) return;
     active.actor = actor;
@@ -494,12 +511,14 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     el("search").focus();
     libraryEvents = trackLibrary(active);
     void replayNotes(active).catch(() => {});
+    void replayAnnotationDrafts(active).catch(() => {});
     await replayEdits();
   } catch (error) {
     if (session !== active) return;
     el("status").textContent = error.message;
     if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
     if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
+    if (active.annotations) await renderAnnotationDrafts(active).catch(() => {});
   }
 }
 el("connect").onsubmit = event => {
@@ -635,6 +654,40 @@ function downloadEdit(entry) {
   const data = {reference: entry.id, ...JSON.parse(entry.body)};
   downloadLocal(JSON.stringify(data, null, 2), "application/json", "metis-edit-" + entry.id + ".json");
 }
+
+async function renderAnnotationDrafts(active) {
+  const entries = await active.annotations.list();
+  if (session !== active) return;
+  const permitted = active.actor && active.actor.role !== "reader";
+  el("queuedAnnotations").hidden = !entries.length;
+  el("syncAnnotations").hidden = !permitted || active.notesController.signal.aborted;
+  el("annotationQueue").replaceChildren(...entries.map(entry => {
+    const row = document.createElement("li");
+    const title = document.createElement("span");
+    const state = entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : "Waiting to sync";
+    title.textContent = `${entry.title} · page ${entry.page} · ${state}`;
+    row.append(title);
+    if (permitted) {
+      const open = document.createElement("button");
+      open.textContent = "Open annotated page";
+      open.onclick = action(() => readResearchEvidence({itemId: entry.item, sha256: entry.attachment, page: entry.page}, entry.file));
+      row.append(open);
+    }
+    const save = document.createElement("button");
+    save.textContent = "Download annotation draft";
+    save.onclick = () => downloadLocal(JSON.stringify({item: entry.item, annotation: entry.id, attachment: entry.attachment,
+      page: entry.page, method: entry.method, body: entry.body}, null, 2), "application/json", "metis-annotation-" + entry.id + ".json");
+    row.append(save);
+    return row;
+  }));
+}
+
+async function replayAnnotationDrafts(active = session) {
+  if (!active?.annotations || active !== session) return;
+  await renderAnnotationDrafts(active);
+  if (active.actor && active.actor.role !== "reader" && navigator.onLine) await active.annotations.replay();
+}
+el("syncAnnotations").onclick = action(() => replayAnnotationDrafts());
 
 async function renderNotes(active, notice) {
   const drafts = await active.notes.pending();
@@ -862,6 +915,7 @@ el("syncEdits").onclick = action(() => replayEdits(true));
 el("syncNotes").onclick = action(() => replayNotes());
 window.addEventListener("online", action(() => replayEdits()));
 window.addEventListener("online", action(() => replayNotes()));
+window.addEventListener("online", action(() => replayAnnotationDrafts()));
 setInterval(() => {
   if (!navigator.onLine) return;
   void replayEdits().catch(() => {});

@@ -47,6 +47,13 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
     headers: {authorization: "Bearer " + token, "content-type": "application/octet-stream"}});
   assert.equal(upload.status, 200);
   await library.put(item, randomUUID(), 0, {type: "book", title: "Hosted notes", attachments: [{sha256, name: "Wonderland.pdf"}]});
+  const edited = randomUUID(), removed = randomUUID(), kept = randomUUID();
+  const pageNote = (comment, baseRevision = 0) => ({attachment: sha256, page: 1, baseRevision, kind: "page-note", comment});
+  const serverRects = [[55, 61, 110, 73]];
+  const sharedHighlight = {...pageNote("Shared comment"), kind: "highlight", quote: "Original quotation", rects: [[50, 60, 100, 70]]};
+  await library.annotations.write(item, edited, randomUUID(), sharedHighlight);
+  await library.annotations.write(item, removed, randomUUID(), pageNote("Note to remove"));
+  await library.annotations.write(item, kept, randomUUID(), pageNote("Note under review"));
   const document = new Y.Doc();
   document.getText("body").insert(0, "Shared library note");
   await library.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(document)));
@@ -78,6 +85,14 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   assert.deepEqual(ranged, {status: 206, text: "%PDF-"});
   await window.getByRole("button", {name: "Keep Wonderland.pdf offline"}).click();
   await window.getByRole("button", {name: "Remove offline copy of Wonderland.pdf"}).waitFor();
+  const readPdf = async () => {
+    await window.getByRole("button", {name: "Read Wonderland.pdf"}).click();
+    await window.locator("#readerSheet").waitFor({state: "visible"});
+  };
+  const annotation = comment => window.locator("#annotationList li").filter({has: window.getByText(comment, {exact: true})});
+  await readPdf();
+  await annotation("Shared comment").waitFor();
+  await window.getByRole("button", {name: "Close reader"}).click();
 
   await gateway.shutdown();
   await window.getByLabel("Title", {exact: true}).fill("Desktop title draft");
@@ -85,6 +100,33 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByText("Desktop title draft · Waiting to sync", {exact: true}).waitFor();
   await window.getByLabel("Shared note", {exact: true}).fill("Shared library note with an offline edit");
   await window.getByRole("heading", {name: "Pending shared notes"}).waitFor();
+  await readPdf();
+  await annotation("Shared comment").getByRole("button", {name: "Edit comment"}).click();
+  await window.getByLabel("Comment", {exact: true}).fill("Desktop comment");
+  await window.getByRole("button", {name: "Save annotation"}).click();
+  await annotation("Desktop comment").getByText("Annotation pending sync.", {exact: true}).waitFor();
+  window.once("dialog", dialog => dialog.accept());
+  await annotation("Note to remove").getByRole("button", {name: "Delete annotation"}).click();
+  await annotation("Note to remove").getByText("Deletion pending.", {exact: true}).waitFor();
+  window.once("dialog", dialog => dialog.accept());
+  await annotation("Note under review").getByRole("button", {name: "Delete annotation"}).click();
+  await annotation("Note under review").getByText("Deletion pending.", {exact: true}).waitFor();
+  await window.getByRole("button", {name: "Add page note"}).click();
+  await window.getByLabel("Comment", {exact: true}).fill("Offline page note");
+  await window.getByRole("button", {name: "Save annotation"}).click();
+  await annotation("Offline page note").getByText("Annotation pending sync.", {exact: true}).waitFor();
+  await window.locator("#readerText span").first().evaluate(span => {
+    const selection = getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await window.getByRole("button", {name: "Highlight selection"}).click();
+  await window.getByLabel("Comment", {exact: true}).fill("Offline highlight");
+  await window.getByRole("button", {name: "Save annotation"}).click();
+  await annotation("Offline highlight").getByText("Annotation pending sync.", {exact: true}).waitFor();
+  await window.getByRole("button", {name: "Close reader"}).click();
   await window.getByRole("button", {name: "Add reference"}).click();
   await window.getByLabel("Title", {exact: true}).fill("Created while offline");
   await window.getByRole("button", {name: "Save reference"}).click();
@@ -97,18 +139,57 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Hosted notes", exact: true}).click();
   await window.waitForFunction(() => document.getElementById("title").value === "Desktop title draft");
   await window.waitForFunction(() => document.getElementById("note").value === "Shared library note with an offline edit");
-  await window.getByRole("button", {name: "Read Wonderland.pdf"}).click();
-  await window.locator("#readerSheet").waitFor({state: "visible"});
+  await readPdf();
+  await annotation("Desktop comment").getByText("Annotation pending sync.", {exact: true}).waitFor();
+  await annotation("Offline page note").getByText("Annotation pending sync.", {exact: true}).waitFor();
+  await annotation("Offline highlight").getByText("Annotation pending sync.", {exact: true}).waitFor();
   await window.getByRole("button", {name: "Close reader"}).click();
 
   await library.patch(item, randomUUID(), 1, {publisher: "Remote editor"});
   const remoteUpdate = Y.encodeStateVector(document);
   document.getText("body").insert(0, "Remote prefix. ");
   await library.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(document, remoteUpdate)));
+  await library.annotations.write(item, edited, randomUUID(), {...sharedHighlight, comment: "Remote comment",
+    quote: "Updated quotation", rects: serverRects, baseRevision: 1});
+  await library.annotations.write(item, kept, randomUUID(), pageNote("Keep server note", 1));
+  const lostReply = Promise.withResolvers();
+  let drop = true;
+  await window.route("**/annotations/*", async route => {
+    if (drop && route.request().method() === "PUT" && route.request().postDataJSON().comment === "Offline page note") {
+      drop = false;
+      const response = await route.fetch();
+      lostReply.resolve(response.status());
+      return route.abort("failed");
+    }
+    return route.continue();
+  });
   await startGateway();
   await window.getByRole("button", {name: "Desktop title draft", exact: true}).waitFor();
   await window.getByRole("button", {name: "Created while offline", exact: true}).waitFor();
   await window.getByRole("heading", {name: "Pending shared notes"}).waitFor({state: "hidden"});
+  assert.equal(await lostReply.promise, 200);
+  await window.getByText(/ · page 1 · Needs review$/).first().waitFor();
+  await window.getByRole("button", {name: "Retry annotation sync"}).click();
+  const serverAnnotations = () => library.annotations.list(item, {attachment: sha256, page: 1}).then(result => result.annotations);
+  assert.equal((await serverAnnotations()).find(note => note.id === edited).comment, "Remote comment");
+  await readPdf();
+  await annotation("Desktop comment").getByText("Server comment: Remote comment", {exact: true}).waitFor();
+  await annotation("Desktop comment").getByRole("button", {name: "Apply my comment"}).click();
+  await annotation("Desktop comment").getByText("Annotation needs review.", {exact: true}).waitFor({state: "hidden"});
+  await annotation("Keep server note").getByRole("button", {name: "Keep server version"}).click();
+  await annotation("Keep server note").getByText("Annotation needs review.", {exact: true}).waitFor({state: "hidden"});
+  await window.getByRole("button", {name: "Close reader"}).click();
+  await window.getByRole("heading", {name: "Pending PDF annotations"}).waitFor({state: "hidden"});
+  const annotations = await serverAnnotations();
+  const updated = annotations.find(note => note.id === edited);
+  assert.equal(updated.comment, "Desktop comment");
+  assert.equal(updated.revision, 3);
+  assert.equal(updated.quote, "Updated quotation");
+  assert.deepEqual(updated.rects, serverRects);
+  assert.ok(!annotations.some(note => note.id === removed));
+  assert.equal(annotations.find(note => note.id === kept).comment, "Keep server note");
+  assert.deepEqual(annotations.filter(note => note.comment === "Offline page note").map(note => note.revision), [1]);
+  assert.ok(annotations.some(note => note.kind === "highlight" && note.comment === "Offline highlight" && note.rects.length));
   assert.equal((await library.get(item)).data.publisher, "Remote editor");
   const result = new Y.Doc();
   Y.applyUpdate(result, Buffer.from((await library.note(item)).snapshot, "base64"));

@@ -14,6 +14,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
   const data = await session.cache?.file(file.sha256).then(saved => saved?.arrayBuffer()).catch(() => undefined);
   if (dialog.open) return;
   const writable = !readOnly && session.actor.role !== "reader" && !record.trashed;
+  const outbox = session.annotations;
   const path = "/items/" + record.id + "/annotations";
   const pane = el("readerScroll");
   const sheet = el("readerSheet");
@@ -99,13 +100,38 @@ export async function openReader({record, file, session, json, startPage = 1, re
       headers: {"idempotency-key": key}});
   }
 
-  function updateList() {
-    const signature = JSON.stringify(visible);
+  function saveMutation(method, id, body, key, original) {
+    if (!outbox) return send(method, id, body, key);
+    return outbox.stage({id, item: record.id, attachment: file.sha256, page, title: record.data.title,
+      file: file.name, created: Date.now(), method, body, key, original});
+  }
+
+  function pendingButton(label, operation) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.onclick = async () => {
+      if (writing) return;
+      writing = true;
+      button.disabled = true;
+      try { await operation(); }
+      catch (error) { announce(error.message); }
+      finally { writing = false; button.disabled = false; }
+    };
+    return button;
+  }
+
+  let displayRequest = 0;
+  async function updateList() {
+    const request = ++displayRequest;
+    const shownPage = page;
+    const rows = outbox ? await outbox.page(visible, record.id, file.sha256, shownPage) : visible.map(annotation => ({annotation}));
+    if (signal.aborted || request !== displayRequest || shownPage !== page || !viewport) return;
+    const signature = JSON.stringify(rows);
     if (signature === rendered) return;
     rendered = signature;
     list.replaceChildren();
     highlights.replaceChildren();
-    for (const annotation of visible) {
+    for (const {annotation, current, draft: pending} of rows) {
       const row = document.createElement("li");
       const label = document.createElement("strong");
       label.textContent = annotation.kind === "highlight" ? "Highlight" : "Page note";
@@ -116,14 +142,31 @@ export async function openReader({record, file, session, json, startPage = 1, re
         body.textContent = value;
         row.append(body);
       }
-      for (const rect of annotation.rects ?? []) {
+      for (const rect of (pending?.method === "DELETE" && !pending.conflict ? [] : annotation.rects) ?? []) {
         const [left, top, right, bottom] = sortedRect(...viewport.convertToViewportPoint(rect[0], rect[1]),
           ...viewport.convertToViewportPoint(rect[2], rect[3]));
         const mark = document.createElement("span");
         Object.assign(mark.style, {left: left + "px", top: top + "px", width: right - left + "px", height: bottom - top + "px"});
         highlights.append(mark);
       }
-      if (writable) {
+      if (pending) {
+        const state = document.createElement("p");
+        state.textContent = pending.conflict ? "Annotation needs review." : pending.error ? "Annotation sync blocked: " + pending.error
+          : pending.method === "DELETE" ? "Deletion pending." : "Annotation pending sync.";
+        row.append(state);
+        if (pending.conflict) {
+          const remote = document.createElement("p");
+          remote.textContent = "Server comment: " + (current?.comment || "No comment");
+          row.append(remote);
+          if (writable) row.append(pendingButton(pending.method === "DELETE" ? "Delete updated annotation" : "Apply my comment", () => {
+            if (pending.method === "DELETE" && !confirm("Delete the updated annotation?")) return;
+            return outbox.resolve(pending);
+          }));
+        } else if (writable && pending.error) {
+          row.append(pendingButton("Retry this annotation", () => outbox.retry(pending)));
+        }
+        row.append(pendingButton(pending.conflict ? "Keep server version" : "Discard annotation draft", () => outbox.discard(pending)));
+      } else if (writable) {
         const change = document.createElement("button");
         change.textContent = "Edit comment";
         change.onclick = () => edit(annotation);
@@ -135,10 +178,11 @@ export async function openReader({record, file, session, json, startPage = 1, re
           writing = true;
           remove.disabled = true;
           try {
-            await send("DELETE", annotation.id, {baseRevision: annotation.revision}, key);
+            await saveMutation("DELETE", annotation.id, {baseRevision: annotation.revision}, key, annotation);
             if (draft?.id === annotation.id) closeDraft();
-            await refresh();
-            announce("Annotation deleted.");
+            if (outbox) await updateList();
+            else await refresh();
+            announce(outbox ? "Annotation deletion saved on this device." : "Annotation deleted.");
           } catch (error) { announce(error.message); }
           finally { writing = false; remove.disabled = false; }
         };
@@ -151,13 +195,19 @@ export async function openReader({record, file, session, json, startPage = 1, re
   let annotationRequest = 0;
   async function refresh(append = false) {
     const request = ++annotationRequest;
-    const response = await json(path + "?" + new URLSearchParams({attachment: file.sha256, page,
-      ...(append && next && {after: next})}), {signal});
+    let response;
+    try {
+      response = await json(path + "?" + new URLSearchParams({attachment: file.sha256, page,
+        ...(append && next && {after: next})}), {signal});
+    } catch (error) {
+      if (!append && outbox?.temporary(error) && !signal.aborted && request === annotationRequest) return updateList();
+      throw error;
+    }
     if (signal.aborted || request !== annotationRequest) return;
     visible = append ? visible.concat(response.annotations) : response.annotations;
     next = response.next;
     el("moreAnnotations").hidden = !next;
-    updateList();
+    await updateList();
   }
 
   function updateControls() {
@@ -182,6 +232,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
     el("readerPage").value = page;
     updateControls();
     ++annotationRequest;
+    ++displayRequest;
     renderTask?.cancel();
     textLayer?.cancel();
     viewport = null;
@@ -238,6 +289,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
   };
   el("closeReader").onclick = requestClose;
   dialog.addEventListener("close", close, {once: true, signal});
+  session.notesController.signal.addEventListener("abort", () => { close(); dialog.close(); }, {once: true, signal});
   dialog.addEventListener("cancel", event => { event.preventDefault(); requestClose(); }, {signal});
   document.addEventListener("selectionchange", selectionChanged, {signal});
   window.addEventListener("metis-annotation-changes", event => {
@@ -245,6 +297,10 @@ export async function openReader({record, file, session, json, startPage = 1, re
       change.item === record.id && change.attachment === file.sha256 && change.page === page)) {
       void refresh().catch(error => announce(error.message));
     }
+  }, {signal});
+  window.addEventListener("metis-annotation-draft", ({detail: {entry, refresh: reload}}) => {
+    if (entry.item !== record.id || entry.attachment !== file.sha256 || entry.page !== page || !viewport) return;
+    void (reload && !painting ? refresh() : updateList()).catch(error => announce(error.message));
   }, {signal});
   text.addEventListener("pointerdown", clearSelection, {signal});
   el("previousPage").onclick = () => renderPage(page - 1);
@@ -276,11 +332,12 @@ export async function openReader({record, file, session, json, startPage = 1, re
         quote, rects, comment: el("annotationComment").value};
       const signature = JSON.stringify(body);
       if (draft.signature !== signature) { draft.signature = signature; draft.key = crypto.randomUUID(); }
-      await send("PUT", draft.id, body, draft.key);
+      await saveMutation("PUT", draft.id, body, draft.key);
       closeDraft();
       clearSelection();
-      await refresh();
-      announce("Annotation saved.");
+      if (outbox) await updateList();
+      else await refresh();
+      announce(outbox ? "Annotation saved on this device." : "Annotation saved.");
     } catch (error) {
       if (error.details?.current) {
         announce("This annotation changed. Copy your draft before opening the current version.");
