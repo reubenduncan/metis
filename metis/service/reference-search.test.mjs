@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {api} from "./server.mjs";
+import {database} from "./database.mjs";
 import {openLibrary} from "./library.mjs";
+import {insertReferenceTerms, referenceTermRows} from "./reference-search.mjs";
 
 test("reference search finds scoped citation fields and maintains its index on edits", async t => {
   const scope = randomUUID(), token = randomUUID();
@@ -87,4 +89,36 @@ test("metadata prefix search pages through each reference once", async t => {
   await library.put(similar, randomUUID(), 0, {type: "book", title: terms.slice(1).join(" ")});
   assert.deepEqual((await list(null, terms.join(" "))).items.map(item => item.id), [long]);
   assert.deepEqual((await list(null, terms.slice(0, 30).join(" ") + " absent ")).items, []);
+});
+
+test("common metadata prefixes keep stable pages and honor library filters", async t => {
+  const scope = randomUUID();
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const db = database(process.env.DATABASE_URL);
+  t.after(async () => { await library.close(); await db.destroy(); });
+  const ids = Array.from({length: 4200}, (_, index) => "00000000-0000-4000-8000-" + String(index).padStart(12, "0"));
+  for (let offset = 0; offset < ids.length; offset += 300) {
+    const batch = ids.slice(offset, offset + 300).map(id => ({id, type: "book", title: "Field record", author: [{family: "Waterson"}]}));
+    await db.transaction(async tx => {
+      await tx("metis_items").insert(batch.map(data => ({library: scope, id: data.id, title: data.title, revision: 1, payload: JSON.stringify(data)})));
+      await insertReferenceTerms(tx, batch.flatMap(data => referenceTermRows(scope, data.id, data)));
+    });
+  }
+  // A reference with two distinct matching tokens still occupies one result.
+  await library.patch(ids[2], randomUUID(), 1, {author: [{family: "Waterson"}, {family: "Waters"}]});
+  await library.setTrash(ids[3], randomUUID(), {baseRevision: 1, trashed: true});
+  const kept = ids.filter(id => id !== ids[3]);
+  const list = (after, filters = {}) => library.list(after, "wat", {mode: "metadata", ...filters});
+  const first = await list(null);
+  assert.deepEqual(first.items.map(row => row.id), kept.slice(0, 50));
+  assert.equal(first.next, kept[49]);
+  assert.deepEqual((await list(first.next)).items.map(row => row.id), kept.slice(50, 100));
+  assert.deepEqual((await list(null, {view: "trash"})).items.map(row => row.id), [ids[3]]);
+  const collection = randomUUID(), chosen = ids.at(-1);
+  await library.patch(chosen, randomUUID(), 1, {tags: ["Target"]});
+  await library.collections.put(collection, randomUUID(), {baseRevision: 0, name: "Waters"});
+  await library.collections.membership(collection, chosen, randomUUID(), true);
+  const filtered = await list(first.next, {collection, tag: "target"});
+  assert.deepEqual(filtered.items.map(row => row.id), [chosen]);
+  assert.equal(filtered.next, null);
 });

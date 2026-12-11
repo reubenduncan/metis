@@ -115,9 +115,11 @@ export async function filterReferences(db, library, query, input, after) {
       return;
     }
     if (Number(count) === commonPrefixSample) {
-      // Scanning the ordered reference keys can stop at the page limit
-      // without sorting a large prefix range.
-      requireTerm(term);
+      // PostgreSQL can use a semi-join on ordered reference keys and stop at
+      // the page limit. A scalar subquery can make it probe every reference
+      // before sorting, particularly right after a large import.
+      if (db.client.config.client === "pg") query.whereExists(matchTerm(candidates(), term).select(db.raw("1")));
+      else requireTerm(term);
       return;
     }
   }

@@ -473,7 +473,16 @@ To exercise the object storage contract, set `METIS_TEST_S3_ENDPOINT` and the SD
 
 ## Large-library performance
 
-Run `node bench/library.mjs` with DATABASE_URL pointing to a disposable database. The script seeds 100,000 items and their metadata index, warms and measures 80 sequential searches per term for both search modes, then propagates 30 edits to a 134 kB note among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. The benchmark measures the time until the last peer applies each update and the mean bytes sent to each observer per edit. It removes its test library and exits with an error if the 250 ms search or 300 ms note propagation p95 budget is exceeded, or an average edit frame exceeds 1% of the initial note size.
+Run `node bench/library.mjs` with `DATABASE_URL` pointing to a disposable database. The script seeds 100,000 references, warms and measures 80 sequential searches per query, and measures 30 edits to a 134 kB note among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. It repeats the note test while 20 search clients use both API instances and wait 150 ms between responses and their next requests. The report includes search latency through response decoding, time until the last peer applies each edit, and average frame size. The benchmark removes its test library and exits with an error if search exceeds 250 ms p95, note delivery exceeds 300 ms p95, or an average edit frame exceeds 1% of the initial note size.
+
+To include browser timings, install Playwright Chromium, run `npm run build:client`, then run `METIS_BENCH_BROWSER=1 node bench/library.mjs`. This measures search from the input event through the result rows' first rendering opportunity. It also measures keystroke feedback in the shared note and metadata title editors while the browser is offline. The thresholds are 250 ms p95 for browser search and 50 ms p95 for editor feedback.
+
+The browser and concurrent-load checks on Linux ARM64 with Node 24.14.0 measured the following p95 latencies. The API column shows the slowest of the seven queries during collaboration. Browser timings are a separate run on the same seeded library.
+
+| Database | Slowest API search under load | Note visible to all peers under load | Browser search | Offline note typing | Offline title typing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MySQL 8.4 | 97.64 ms | 213.48 ms | 189.0 ms | 24.5 ms | 23.2 ms |
+| PostgreSQL 17 | 62.97 ms | 73.06 ms | 171.4 ms | 23.3 ms | 25.9 ms |
 
 A local run on Linux ARM64 with Node 24.14.0 and both databases in containers produced these measurements. A full frame for the initial note was 178,738 bytes.
 
@@ -489,7 +498,7 @@ The indexed reference search measured these p95 latencies on 100,000 references 
 | MySQL 8.4 | 7.08 ms | 3.04 ms | 5.65 ms | 1.76 ms |
 | PostgreSQL 17 | 6.78 ms | 1.57 ms | 4.24 ms | 1.92 ms |
 
-The search benchmark measures HTTP time through JSON parsing. Local editor feedback, concurrent search load and regional deployment remain separate measurements.
+These baseline measurements use local database containers. Regional performance requires a separate deployment and drill.
 
 A separate run on PostgreSQL 17 compared the two live delivery paths using the same 20 peers and 50 ms simulated round-trip latency. Note propagation to the last peer measured 98.82 ms p95 with `METIS_POSTGRES_NOTIFICATIONS=0` and 66.71 ms p95 with notifications enabled.
 

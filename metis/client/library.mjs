@@ -466,7 +466,7 @@ el("institutionSignIn").onclick = action(async () => {
 el("search").oninput = el("tagFilter").oninput = () => {
   pageRequest?.abort();
   clearTimeout(debounce);
-  debounce = setTimeout(action(() => browse()), 140);
+  debounce = setTimeout(action(() => browse()), 100);
 };
 el("searchMode").onchange = action(async () => {
   clearTimeout(debounce);
