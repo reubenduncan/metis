@@ -565,6 +565,15 @@ test("large result sets keep a bounded grid, keyboard position and accessible na
   assert.equal(await grid.getAttribute("aria-rowcount"), "1");
   await search.press("Tab");
   assert.equal(await focused(), "Reference 300");
+  const previousGrid = await grid.elementHandle();
+  const currentButton = await grid.getByRole("button", {name: "Reference 300", exact: true}).elementHandle();
+  await library.put("00000000-0000-4000-8000-000000000500", randomUUID(), 0, {type: "book", title: "Reference 300 supplement"});
+  await grid.getByRole("button", {name: "Reference 300 supplement", exact: true}).waitFor();
+  assert.equal(await grid.getAttribute("aria-rowcount"), "2");
+  assert.equal(await previousGrid.evaluate(node => node.isConnected), false);
+  assert.equal(await currentButton.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await focused(), "Reference 300 supplement");
   const reflow = await page.evaluate(() => ({page: document.documentElement.scrollWidth, viewport: window.innerWidth,
     result: document.getElementById("items").scrollWidth}));
   assert.ok(reflow.page <= reflow.viewport && reflow.result <= reflow.viewport, JSON.stringify(reflow));

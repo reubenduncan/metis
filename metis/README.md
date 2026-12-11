@@ -230,6 +230,8 @@ Choose **Reference details** under **Search in** to find titles, creators, publi
 
 Press Tab from the search field to enter the results. Use Up and Down to move one row, Page Up and Page Down to move a screenful, and Home and End to reach the first or last loaded result. Press Enter to inspect the reference or open its matching PDF page. **Back to results** returns focus to the list. **Load more** retrieves the next page and moves keyboard focus to its first result. The browser keeps only the visible rows and a short buffer mounted, while exposing each row's position to assistive technology. [WAI-ARIA grid pattern](https://www.w3.org/WAI/ARIA/apg/patterns/grid/)
 
+A packaged Linux check with Orca 46.1 verified the updated table total after adding a result, the row positions and reference titles, and focus returning from the inspector.
+
 ### Transfer a bibliography
 
 Open **Bibliography** in the library to import or export CSL JSON, RIS or BibTeX. Readers can export. Editors and owners can import CSL JSON files up to 64 MiB and RIS or BibTeX files up to 16 MiB. Export includes citation metadata such as creators, dates, DOI, ISBN, and public web links. Use a library backup to move the complete library with its collections, credentials, files, Trash, notes, and annotations. [CSL JSON schema](https://github.com/citation-style-language/schema/blob/master/schemas/input/csl-data.json)

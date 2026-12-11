@@ -35,14 +35,13 @@ export function resultWindow({viewport, list, measure, activate}) {
     return {row, button, title, excerpt};
   }
 
-  function render() {
+  function render(focused = focusedIndex()) {
     const height = rowHeight();
     if (!height) return;
     list.style.blockSize = entries.length * height + "px";
     const first = Math.min(Math.floor(viewport.scrollTop / height), Math.max(0, entries.length - 1));
     const start = Math.max(0, first - overscan);
     const end = Math.min(entries.length, Math.ceil((viewport.scrollTop + viewport.clientHeight) / height) + overscan);
-    const focused = focusedIndex();
     if (focused !== null) cursor = focused;
     else if (cursor < start || cursor >= end) cursor = first;
     const visible = Array.from({length: end - start}, (_, index) => start + index);
@@ -74,6 +73,22 @@ export function resultWindow({viewport, list, measure, activate}) {
     }
   }
 
+  function updateTotal(total) {
+    const value = String(total), previous = list.getAttribute("aria-rowcount");
+    if (previous === value) return;
+    if (previous === null) {
+      list.setAttribute("aria-rowcount", value);
+      return;
+    }
+    // Some screen readers cache table dimensions for the life of the grid.
+    // Publish a fresh grid when its total changes, retaining existing rows.
+    const replacement = list.cloneNode(false);
+    replacement.setAttribute("aria-rowcount", value);
+    replacement.append(...list.children);
+    list.replaceWith(replacement);
+    list = replacement;
+  }
+
   function focus(index) {
     if (!entries.length) return false;
     index = Math.max(0, Math.min(index, entries.length - 1));
@@ -91,15 +106,15 @@ export function resultWindow({viewport, list, measure, activate}) {
     if (frame) return;
     frame = requestAnimationFrame(() => { frame = undefined; render(); });
   }, {passive: true});
-  const sizes = new ResizeObserver(render);
+  const sizes = new ResizeObserver(() => render());
   sizes.observe(viewport);
   sizes.observe(measure);
-  list.addEventListener("focusin", render);
-  list.addEventListener("click", event => {
+  viewport.addEventListener("focusin", () => render());
+  viewport.addEventListener("click", event => {
     const button = event.target.closest("button[data-index]");
     if (button) void activate(entries[Number(button.dataset.index)]);
   });
-  list.addEventListener("keydown", event => {
+  viewport.addEventListener("keydown", event => {
     const index = focusedIndex();
     if (index === null || event.altKey || event.metaKey || event.shiftKey || (event.ctrlKey && !["Home", "End"].includes(event.key))) return;
     const page = Math.max(1, Math.floor(viewport.clientHeight / rowHeight()));
@@ -113,15 +128,16 @@ export function resultWindow({viewport, list, measure, activate}) {
   return {
     get count() { return entries.length; },
     set(rows, {append = false, preserve = false, pdf = false, next = false, reveal = false} = {}) {
+      const focused = focusedIndex();
       if (append) {
         const firstNew = entries.length;
         entries.push(...rows);
-        list.setAttribute("aria-rowcount", next ? -1 : entries.length);
-        render();
+        updateTotal(next ? -1 : entries.length);
+        render(focused);
         if (rows.length && reveal) focus(firstNew);
+        else if (focused !== null && focusedIndex() === null) mounted.get(focused)?.button.focus({preventScroll: true});
         return;
       }
-      const focused = focusedIndex();
       const focusKey = preserve && focused !== null ? entries[focused]?.key : undefined;
       const oldCursor = preserve ? entries[cursor]?.key : undefined;
       const oldScroll = preserve ? viewport.scrollTop : 0;
@@ -136,13 +152,18 @@ export function resultWindow({viewport, list, measure, activate}) {
         }
       }
       entries = rows;
-      list.setAttribute("aria-rowcount", next ? -1 : entries.length);
+      updateTotal(next ? -1 : entries.length);
       viewport.toggleAttribute("data-pdf", pdf);
       viewport.hidden = !rows.length;
       viewport.scrollTop = oldScroll;
       cursor = Math.max(0, entries.findIndex(entry => entry.key === oldCursor));
-      render();
+      const retained = focusKey !== undefined && entries[focused]?.key === focusKey ? focused : null;
+      render(retained);
       if (focused !== null && focusedIndex() === null) {
+        if (retained !== null) {
+          mounted.get(retained)?.button.focus({preventScroll: true});
+          return;
+        }
         const replacement = focusKey ? entries.findIndex(entry => entry.key === focusKey) : 0;
         if (!focus(replacement < 0 ? focused : replacement)) return false;
       }
