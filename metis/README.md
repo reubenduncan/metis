@@ -10,6 +10,14 @@ Metis protects its local API token and MySQL credentials with macOS Keychain, Wi
 
 To transfer a desktop library, sync pending edits, then choose **File → Back Up Library…** and select the parent folder for the new archive. Copy the entire archive to the other machine. In an empty Metis profile, choose **File → Restore Library…**, select that archive folder, and let Metis restart. The archive keeps the original library and reference IDs, member records, notes, annotations, managed PDFs and retry history. The new profile uses its own local API token and MySQL credentials. Keep the archive with your private research files. [Service backup and restore commands](#back-up-or-migrate-a-library)
 
+### Connect the desktop to a shared library
+
+Open **Library connection** and enter the server's HTTPS origin, the library ID, and a reader, editor, or owner access token. Loopback HTTP also works for a server running on the same machine. **Remember this connection** reopens the selected shared library at startup and stores the token with the system credential store. **Use local library** switches back to the private desktop library.
+
+The desktop saves recent reference and collection views for the selected shared library. Open a reference once while connected to make its details and shared note snapshot available offline. Use **Keep offline** beside a PDF to store its verified bytes for offline reading. Each shared library connection can keep eight PDFs of up to 32 MiB each. Open the same remembered connection after an offline restart to read saved data. [Electron credential storage](https://www.electronjs.org/docs/latest/api/safe-storage)
+
+Editors can stage new references, update saved references, and edit shared notes while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields and CRDT updates for notes. Drafts are scoped to the server, library ID, and credential. The shared server remains the source of truth for its library. File uploads and changes to annotations and collections need a connection. [Offline reference edits](#offline-reference-edits)
+
 Build a Linux desktop package on the target architecture from the checkout root:
 
 ```sh

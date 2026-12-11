@@ -1,4 +1,4 @@
-export function watchLibrary({base, token, sessionId, receive, ready, connected, presence}) {
+export function watchLibrary({base, token, sessionId, receive, ready, connected, denied, presence}) {
   const url = new URL(base + "/events", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   let socket, timer, cursor, stopped = false, retry = 250;
@@ -39,7 +39,8 @@ export function watchLibrary({base, token, sessionId, receive, ready, connected,
     socket.onclose = event => {
       supportsPresence = false;
       presence?.(null);
-      if (stopped || event.code === 1008) return;
+      if (stopped) return;
+      if (event.code === 1008) { denied?.(); return; }
       timer = setTimeout(connect, retry);
       retry = Math.min(retry * 2, 5000);
     };

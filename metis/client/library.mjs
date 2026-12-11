@@ -9,6 +9,7 @@ import {renderResearchResult, researchWorkspace} from "./research.mjs";
 import {metadataReview} from "./metadata-review.mjs";
 import {duplicateDialog} from "./duplicates.mjs";
 import {resultWindow} from "./results.mjs";
+import {cacheableLibraryRead, hostedCache} from "./hosted-cache.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
@@ -50,7 +51,27 @@ async function api(path, options = {}) {
   }
   return response;
 }
-async function json(path, options) { return (await api(path, options)).json(); }
+async function json(path, options) {
+  const active = session;
+  const cache = active.cache;
+  const save = cache && cacheableLibraryRead(path, options?.method);
+  try {
+    const value = await (await api(path, options)).json();
+    if (save) await cache.save(path, value).catch(() => {});
+    return value;
+  } catch (error) {
+    if (session !== active || !cache || options?.signal?.aborted) throw error;
+    if (error.status === 401) await cache.invalidate().catch(() => {});
+    if (save && (error instanceof TypeError || [502, 503, 504].includes(error.status))) {
+      const value = await cache.load(path).catch(() => undefined);
+      if (value !== undefined && active === session && !options?.signal?.aborted) {
+        el("hostedOffline").hidden = false;
+        return value;
+      }
+    }
+    throw error;
+  }
+}
 function post(path, data) { return json(path, {method: "POST", body: JSON.stringify(data)}); }
 function action(fn) {
   return async event => {
@@ -184,7 +205,7 @@ async function readResearchEvidence(evidence, title) {
 }
 
 async function downloadAttachment(file) {
-  const response = await api("/blobs/" + encodeURIComponent(file.sha256));
+  const response = await session.cache?.file(file.sha256).catch(() => undefined) ?? await api("/blobs/" + encodeURIComponent(file.sha256));
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.href = url;
@@ -287,6 +308,28 @@ function inspect(record, pending = null, focus = true) {
       open.textContent = "Read " + name;
       open.onclick = action(() => readPdf(record, file));
       row.prepend(open);
+      if (session.cache) {
+        const cache = session.cache;
+        const pin = document.createElement("button");
+        pin.hidden = true;
+        let saved = false;
+        function label(value) {
+          saved = value;
+          pin.textContent = value ? "Remove offline copy" : "Keep offline";
+          pin.setAttribute("aria-label", value ? "Remove offline copy of " + name : "Keep " + name + " offline");
+          pin.hidden = false;
+        }
+        void cache.file(file.sha256).then(value => label(Boolean(value))).catch(() => {});
+        pin.onclick = action(async () => {
+          pin.disabled = true;
+          try {
+            if (saved) await cache.removeFile(file.sha256);
+            else await cache.saveFile(file.sha256, await api("/blobs/" + encodeURIComponent(file.sha256)));
+            label(!saved);
+          } finally { pin.disabled = false; }
+        });
+        row.append(pin);
+      }
     }
     el("files").append(row);
   }
@@ -340,15 +383,32 @@ function trackLibrary(active) {
       }
     }, 100);
   };
-  return watchLibrary({...active, ready: () => schedule(true), presence(frame) {
+  return watchLibrary({...active, ready: () => schedule(true), denied() {
+    if (session !== active || !active.cache) return;
+    void active.cache.invalidate().catch(() => {});
+    active.actor = null;
+    active.notesController.abort();
+    noteSession?.abort();
+    el("workspace").hidden = true;
+    el("hostedOffline").hidden = true;
+    el("status").textContent = "This shared library credential no longer has access.";
+    void renderQueue("You can download the drafts saved on this device.").catch(() => {});
+    if (active.notes) void renderNotes(active, "You can download the notes saved on this device.").catch(() => {});
+  }, presence(frame) {
     if (session !== active) return;
     const status = el("referencePresence");
     const names = frame?.viewers.slice(0, 3).map(viewer => viewer.name) ?? [];
     status.hidden = !names.length;
     status.textContent = names.length ? "Viewing with " + names.join(", ") + (frame.more || frame.viewers.length > 3 ? " and others" : "") : "";
   }, connected: () => {
+    if (active.origin && !el("hostedOffline").hidden) {
+      el("hostedOffline").hidden = true;
+      schedule(true);
+      void refreshResearchCapabilities(active).catch(() => {});
+    }
     research.refresh();
     duplicates.refresh();
+    void replayEdits().catch(() => {});
     void replayNotes(active).catch(() => {});
   }, receive(changes) {
     if (session !== active) return;
@@ -391,10 +451,11 @@ async function refreshResearchCapabilities(active) {
   return capabilities;
 }
 
-async function connectLibrary(library, {token, sessionId, member}) {
-  const active = {base: "/v1/libraries/" + encodeURIComponent(library), token, sessionId, notesController: new AbortController(),
+async function connectLibrary(library, {token, sessionId, member, base = "/v1/libraries/" + encodeURIComponent(library), origin, draftKey}) {
+  const active = {base, token, sessionId, origin, notesController: new AbortController(),
     headers: sessionId ? {"x-metis-session": sessionId} : {authorization: "Bearer " + token}};
-  const draftKey = sessionId ? "institution:" + member : token;
+  if (origin && draftKey) active.cache = hostedCache(draftKey);
+  const draftIdentity = draftKey ?? (sessionId ? "institution:" + member : token);
   libraryEvents?.close();
   libraryEvents = null;
   el("referencePresence").hidden = true;
@@ -402,6 +463,7 @@ async function connectLibrary(library, {token, sessionId, member}) {
   session?.notesController?.abort();
   pageRequest?.abort();
   displayedQuery = nextPage = null;
+  el("hostedOffline").hidden = true;
   results.set([]);
   session = active;
   el("disconnect").hidden = !active.sessionId;
@@ -410,7 +472,7 @@ async function connectLibrary(library, {token, sessionId, member}) {
   el("queuedNotes").hidden = true;
   try {
     const [queue, notes] = await Promise.all([
-      editQueue(active.base, draftKey), noteOutbox(active.base, draftKey).catch(() => null)
+      editQueue(active.base, draftIdentity), noteOutbox(active.base, draftIdentity).catch(() => null)
     ]);
     if (session !== active) return;
     edits = queue;
@@ -765,7 +827,8 @@ async function saveReference() {
   const body = JSON.stringify(record.revision
     ? {baseRevision, fields, ...(removeFields.length && {removeFields})}
     : {baseRevision, data});
-  const original = {id: record.id, revision: record.revision, data: metadata.snapshot(record.data)};
+  const original = {id: record.id, revision: record.revision, data: {...metadata.snapshot(record.data),
+    ...(record.data.attachments && {attachments: record.data.attachments})}};
   const entry = {id: record.id, title: data.title, original, method, body, key: crypto.randomUUID(), created: Date.now()};
   saving = true;
   el("saveReference").disabled = true;
@@ -869,11 +932,38 @@ el("citationTransferForm").onsubmit = async event => {
 };
 
 if (window.metisDesktop) {
+  const desktop = window.metisDesktop;
+  const template = el("desktopWorkspaceTemplate");
+  template.replaceWith(template.content);
+  const dialog = el("desktopWorkspace"), issue = el("desktopWorkspaceStatus");
+  const open = el("connectDesktopWorkspace"), useLocal = el("useDesktopLocal");
+  el("desktopWorkspaceButton").hidden = false;
+  el("connection").hidden = true;
+  el("desktopWorkspaceButton").onclick = () => dialog.showModal();
+  el("closeDesktopWorkspace").onclick = () => dialog.close();
+  dialog.onclose = () => { el("desktopToken").value = ""; issue.textContent = ""; };
+  const switchLibrary = work => async event => {
+    event.preventDefault();
+    if (open.disabled) return;
+    open.disabled = useLocal.disabled = true;
+    issue.textContent = "";
+    try { await work(); location.reload(); }
+    catch (error) { issue.textContent = error.message; }
+    finally { open.disabled = useLocal.disabled = false; }
+  };
+  el("desktopWorkspaceForm").onsubmit = switchLibrary(() => desktop.connectWorkspace({origin: el("desktopOrigin").value.trim(),
+    library: el("desktopLibrary").value.trim().toLowerCase(), token: el("desktopToken").value.trim(), remember: el("desktopRemember").checked}));
+  useLocal.onclick = switchLibrary(() => desktop.useLocalWorkspace());
   try {
-    const credentials = await window.metisDesktop.session();
-    el("scope").value = credentials.library;
-    el("token").value = credentials.token;
-    el("connect").requestSubmit();
+    const credentials = await desktop.session();
+    if (credentials.origin) {
+      el("libraryLocation").textContent = new URL(credentials.origin).host;
+      el("desktopOrigin").value = credentials.origin;
+      el("desktopLibrary").value = credentials.library;
+      useLocal.hidden = false;
+    }
+    await connectLibrary(credentials.library, credentials);
+    if (credentials.warning) el("status").textContent = credentials.warning;
   } catch { el("status").textContent = "Unable to open the desktop library."; }
 } else {
   void (async () => {
@@ -971,7 +1061,7 @@ function teamAction(run) {
   };
 }
 el("team").onclick = teamAction(async () => {
-  el("agentOrigin").value = location.origin;
+  el("agentOrigin").value = session.origin ?? location.origin;
   el("agentLibrary").value = session.base.split("/").at(-1);
   el("teamDialog").showModal();
   await listMembers();

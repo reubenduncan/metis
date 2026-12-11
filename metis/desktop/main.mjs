@@ -17,10 +17,11 @@ function runArchiveOperation(work) {
 }
 
 function installMenu() {
+  const local = !runtime.session().origin;
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === "darwin" ? [{role: "appMenu"}] : []),
     {label: "File", submenu: [
-      {id: "backup-library", label: "Back Up Library…", click: () => runArchiveOperation(async () => {
+      {id: "backup-library", label: "Back Up Library…", enabled: local, click: () => runArchiveOperation(async () => {
         const {filePaths: [parent]} = await dialog.showOpenDialog(window, {title: "Select a folder for the library backup",
           properties: ["openDirectory", "createDirectory"]});
         if (!parent || exiting) return;
@@ -28,7 +29,7 @@ function installMenu() {
         await runtime.backup(directory);
         if (!exiting) await dialog.showMessageBox(window, {type: "info", message: "Library backup saved", detail: directory});
       })},
-      {id: "restore-library", label: "Restore Library…", click: () => runArchiveOperation(async () => {
+      {id: "restore-library", label: "Restore Library…", enabled: local, click: () => runArchiveOperation(async () => {
         const {filePaths: [directory]} = await dialog.showOpenDialog(window, {title: "Select an archive to restore into this empty library",
           properties: ["openDirectory"]});
         if (!directory || exiting) return;
@@ -61,10 +62,26 @@ async function openWindow() {
     if (url !== runtime.url + "/") event.preventDefault();
   });
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  ipcMain.handle("metis:session", event => {
+  function verifyFrame(event) {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
         event.senderFrame.url !== runtime.url + "/") throw new Error("Unknown desktop frame");
-    return {library: runtime.library, token: runtime.token};
+  }
+  ipcMain.handle("metis:session", event => {
+    verifyFrame(event);
+    return runtime.session();
+  });
+  ipcMain.handle("metis:connect-workspace", async (event, input) => {
+    verifyFrame(event);
+    if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
+    const result = await runtime.connectWorkspace(input);
+    installMenu();
+    return result;
+  });
+  ipcMain.handle("metis:local-workspace", async event => {
+    verifyFrame(event);
+    if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
+    await runtime.useLocalWorkspace();
+    installMenu();
   });
   await window.loadURL(runtime.url);
   installMenu();

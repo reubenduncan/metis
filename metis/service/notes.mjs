@@ -7,7 +7,7 @@ import {memberAccessKey} from "./members.mjs";
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
-export function serveNotes(server, resolveLibrary, identity) {
+export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   const groups = new Map();
   function send(socket, message) {
@@ -104,6 +104,7 @@ export function serveNotes(server, resolveLibrary, identity) {
     if (room && !group.observer?.connected()) void refresh(group, [room]);
   }
   server.on("upgrade", (req, stream, head) => {
+    if (ownsAlternateUpgrade?.(req)) return;
     const path = req.url?.split("/");
     if (path?.length === 5 && path[1] === "v1" && path[2] === "libraries" && path[4] === "events") return;
     if (path?.length !== 6 || path[1] !== "v1" || path[2] !== "libraries" ||

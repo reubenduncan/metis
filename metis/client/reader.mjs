@@ -11,6 +11,8 @@ function sortedRect(x1, y1, x2, y2) {
 export async function openReader({record, file, session, json, startPage = 1, readOnly = false}) {
   const dialog = el("readerDialog");
   if (dialog.open) return;
+  const data = await session.cache?.file(file.sha256).then(saved => saved?.arrayBuffer()).catch(() => undefined);
+  if (dialog.open) return;
   const writable = !readOnly && session.actor.role !== "reader" && !record.trashed;
   const path = "/items/" + record.id + "/annotations";
   const pane = el("readerScroll");
@@ -36,9 +38,10 @@ export async function openReader({record, file, session, json, startPage = 1, re
   closeDraft();
   dialog.showModal();
 
+  const source = data ? {data: new Uint8Array(data)}
+    : {url: session.base + "/blobs/" + encodeURIComponent(file.sha256), httpHeaders: session.headers};
   const task = getDocument({
-    url: session.base + "/blobs/" + encodeURIComponent(file.sha256),
-    httpHeaders: session.headers,
+    ...source,
     disableAutoFetch: true, disableStream: true, rangeChunkSize: 131072, useWasm: false,
     cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/"
   });

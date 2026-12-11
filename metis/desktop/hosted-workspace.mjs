@@ -1,0 +1,176 @@
+import {createHash, randomBytes, timingSafeEqual} from "node:crypto";
+import {readFile} from "node:fs/promises";
+import {join} from "node:path";
+import {Readable} from "node:stream";
+import {pipeline} from "node:stream/promises";
+import {WebSocket, WebSocketServer} from "ws";
+import {libraryConnection} from "../agents/connection.mjs";
+import {replaceProfileFile} from "./profile.mjs";
+
+const prefix = "/desktop/shared";
+const requestHeaders = ["content-type", "content-length", "idempotency-key", "range"];
+const responseHeaders = ["accept-ranges", "content-length", "content-range", "retry-after"];
+const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
+const safeMedia = /^(?:application\/(?:json|pdf|ris|x-bibtex)|text\/(?:plain|x-research-info-systems|x-bibtex))(?:;|$)/i;
+
+function workspace(input) {
+  if (!input || typeof input.token !== "string" || input.token.length > 4096) throw new Error("Enter a library access token.");
+  const {origin, path, base, authorization} = libraryConnection(input);
+  return {origin, library: input.library, token: input.token, path, base, authorization,
+    draftKey: createHash("sha256").update(base + "\n" + authorization).digest("hex"), capability: randomBytes(32).toString("hex")};
+}
+
+function matches(value, capability) {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value) &&
+    timingSafeEqual(Buffer.from(value, "hex"), Buffer.from(capability, "hex"));
+}
+
+function relayError(res, status, error) {
+  res.writeHead(status, {"content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff"});
+  res.end(JSON.stringify({error}));
+}
+
+export function hostedWorkspace(home, credentialStore) {
+  const file = join(home, "shared-library.json");
+  const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
+  let selected;
+
+  function choose(target) {
+    selected?.abort.abort();
+    for (const socket of sockets.clients) socket.terminate();
+    selected = target ? {...target, abort: new AbortController()} : undefined;
+  }
+
+  function route(raw) {
+    if (!raw?.startsWith(prefix + "/")) return null;
+    return URL.parse(raw, "http://127.0.0.1");
+  }
+
+  function remotePath(url, target) {
+    const path = url.pathname.slice(prefix.length);
+    return target && path.startsWith(target.path + "/") ? path + url.search : null;
+  }
+
+  async function forward(req, res, url, target) {
+    const path = remotePath(url, target);
+    if (!path || !matches(req.headers.authorization?.slice(7), target.capability) || !req.headers.authorization.startsWith("Bearer ")) {
+      relayError(res, 401, "No shared workspace session");
+      return;
+    }
+    if (!methods.has(req.method)) { relayError(res, 405, "Unsupported library request"); return; }
+    const headers = {authorization: target.authorization, "accept-encoding": "identity"};
+    for (const name of requestHeaders) if (typeof req.headers[name] === "string") headers[name] = req.headers[name];
+    const closed = new AbortController();
+    res.once("close", () => closed.abort());
+    const read = req.method === "GET" || req.method === "HEAD";
+    const timeout = read && !path.startsWith(target.path + "/blobs/") ? 8000 : 120000;
+    try {
+      const upstream = await fetch(target.origin + path, {method: req.method, headers, redirect: "manual",
+        signal: AbortSignal.any([target.abort.signal, closed.signal, AbortSignal.timeout(timeout)]),
+        ...(!read && {body: req, duplex: "half"})});
+      if (upstream.status >= 300 && upstream.status < 400) {
+        await upstream.body?.cancel();
+        relayError(res, 502, "The shared library redirected the request.");
+        return;
+      }
+      const contentType = upstream.headers.get("content-type") ?? "";
+      const outbound = {"content-type": safeMedia.test(contentType) ? contentType : "application/octet-stream",
+        "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "no-store"};
+      for (const name of responseHeaders) {
+        if (name === "content-length" && upstream.headers.has("content-encoding")) continue;
+        const value = upstream.headers.get(name);
+        if (value !== null) outbound[name] = value;
+      }
+      res.writeHead(upstream.status, outbound);
+      if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), res);
+      else res.end();
+    } catch {
+      if (res.destroyed) return;
+      if (res.headersSent) res.destroy();
+      else relayError(res, 503, "The shared library could not be reached.");
+    }
+  }
+
+  function upgrade(req, stream, head) {
+    const url = route(req.url);
+    if (!url) {
+      if (req.url?.startsWith(prefix + "/")) stream.destroy();
+      return;
+    }
+    const target = selected;
+    const path = remotePath(url, target);
+    if (!path || url.search || !/^\/(?:events|notes\/[0-9a-f-]+)$/.test(path.slice(target.path.length))) {
+      stream.destroy();
+      return;
+    }
+    sockets.handleUpgrade(req, stream, head, peer => {
+      let upstream;
+      const deadline = setTimeout(() => peer.close(1008, "Authentication required"), 5000);
+      const close = (code, reason) => {
+        if (peer.readyState === WebSocket.OPEN) peer.close(code >= 1000 && code !== 1005 && code !== 1006 ? code : 1013, reason);
+      };
+      peer.on("error", () => peer.terminate());
+      peer.on("close", () => { clearTimeout(deadline); upstream?.terminate(); });
+      peer.once("message", (bytes, binary) => {
+        clearTimeout(deadline);
+        let message;
+        try { if (!binary) message = JSON.parse(bytes); } catch {}
+        if (selected !== target || message?.type !== "auth" || !matches(message.token, target.capability)) return close(1008, "Unauthorized");
+        const endpoint = new URL(target.origin + path);
+        endpoint.protocol = endpoint.protocol === "https:" ? "wss:" : "ws:";
+        upstream = new WebSocket(endpoint, {handshakeTimeout: 10000, maxPayload: 4 * 1024 * 1024, perMessageDeflate: false});
+        upstream.on("error", () => close(1013, "Shared library unavailable"));
+        upstream.on("close", (code, reason) => close(code, reason));
+        upstream.on("open", () => upstream.send(JSON.stringify({type: "auth", token: target.token,
+          after: message.after, deltas: message.deltas, presence: message.presence})));
+        const send = (dest, data, isBinary) => {
+          if (dest.readyState !== WebSocket.OPEN || dest.bufferedAmount > 4 * 1024 * 1024) {
+            close(1013, "Reconnect to the shared library");
+            return;
+          }
+          dest.send(data, {binary: isBinary});
+        };
+        upstream.on("message", (data, isBinary) => send(peer, data, isBinary));
+        peer.on("message", (data, isBinary) => send(upstream, data, isBinary));
+      });
+    });
+  }
+
+  return {
+    get session() {
+      if (selected) return {library: selected.library, token: selected.capability, base: prefix + selected.path,
+        draftKey: selected.draftKey, origin: selected.origin};
+    },
+    async resume() {
+      let stored;
+      try { stored = JSON.parse(await readFile(file, "utf8")); }
+      catch (error) { if (error.code === "ENOENT") return; throw error; }
+      if (stored?.ciphertext == null) return;
+      const {result} = await credentialStore.open(Buffer.from(stored.ciphertext, "base64"));
+      choose(workspace(JSON.parse(result)));
+    },
+    async connect(input) {
+      const target = workspace(input);
+      let response;
+      try { response = await fetch(target.base + "/session", {headers: {authorization: target.authorization},
+        redirect: "error", signal: AbortSignal.timeout(8000)}); }
+      catch { throw new Error("Could not connect to the shared library."); }
+      let actor;
+      try { if (response.ok) actor = await response.json(); }
+      finally { await response.body?.cancel().catch(() => {}); }
+      if (!["owner", "editor", "reader"].includes(actor?.role)) throw new Error("Use a valid reader, editor or owner credential for this library.");
+      const sealed = input.remember === true && await credentialStore?.seal(JSON.stringify({origin: target.origin, library: target.library, token: target.token}));
+      await replaceProfileFile(file, {ciphertext: sealed ? sealed.toString("base64") : null});
+      choose(target);
+      return Boolean(sealed);
+    },
+    async useLocal() { await replaceProfileFile(file, {ciphertext: null}); choose(); },
+    ownsUpgrade(req) { return req.url?.startsWith(prefix + "/"); },
+    attach(server) { server.on("upgrade", upgrade); },
+    intercept(req, res) {
+      const url = route(req.url);
+      return url && forward(req, res, url, selected);
+    },
+    close() { choose(); sockets.close(); }
+  };
+}

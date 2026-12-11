@@ -53,7 +53,7 @@ async function readBody(req, maxBytes = 2_200_000) {
   }
 }
 
-export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog()) {
+export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
   const ocr = ocrSettings();
@@ -62,14 +62,14 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   const webhookWorker = process.env.METIS_AI_WORKER !== "external"
     ? startWebhookWorker([webhookQueue(library.webhooks, libraryId, targets)], targets) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
-    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr
+    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace
   });
 }
 
 export function apiServer(resolveLibrary, {
   ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
-  targets = webhookTargets(), webhookWorker = null
+  targets = webhookTargets(), webhookWorker = null, desktopWorkspace
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
@@ -79,6 +79,8 @@ export function apiServer(resolveLibrary, {
     res.setHeader("cache-control", "no-store");
     if (region) res.setHeader("x-metis-gateway-region", region);
     try {
+      const relay = desktopWorkspace?.intercept(req, res);
+      if (relay) return await relay;
       if (req.method === "GET" && req.url === "/ready") {
         const available = await ready().catch(() => false);
         res.statusCode = available ? 200 : 503;
@@ -324,8 +326,9 @@ export function apiServer(resolveLibrary, {
       res.end(JSON.stringify({error: message, details}));
     }
   });
-  const notes = serveNotes(server, resolveLibrary, identity);
+  const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade);
   const disconnectEvents = serveEvents(server, resolveLibrary, identity);
+  desktopWorkspace?.attach(server);
   const closeWorkers = () => Promise.all([worker?.close(), webhookWorker?.close()]);
   server.on("close", () => { void closeWorkers(); });
   server.shutdown = async () => {

@@ -11,6 +11,7 @@ import {api} from "../service/server.mjs";
 import {backup, readArchiveManifest} from "../service/backup.mjs";
 import {openLibrary} from "../service/library.mjs";
 import {loadProfile} from "./profile.mjs";
+import {hostedWorkspace} from "./hosted-workspace.mjs";
 import {pendingLibraryRestore, recoverLibraryRestore, restoreDesktopLibrary} from "./library-transfer.mjs";
 
 async function socketFor(home) {
@@ -52,6 +53,8 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
   await mkdir(profile, {recursive: true, mode: 0o700});
   const home = await realpath(profile);
   const unlock = await lockfile.lock(home, {stale: 15000, update: 3000});
+  const workspace = hostedWorkspace(home, credentialStore);
+  let workspaceWarning;
   let db, server, daemon, daemonExit, adminOptions, owned = false, closed, transfer, restarting;
   function transferLibrary(work) {
     if (closed || transfer || restarting) throw new Error("Metis already has a library operation in progress");
@@ -60,6 +63,7 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
   }
   async function stop() {
     try {
+      workspace.close();
       if (server?.listening) await server.shutdown();
       if (db) await db.close();
     } finally {
@@ -85,6 +89,8 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
   }
   try {
     const settings = await loadProfile(home, credentialStore);
+    try { await workspace.resume(); }
+    catch { workspaceWarning = "Metis could not reopen the saved shared library. Connect again to resume syncing."; }
     const socket = await socketFor(home);
     const common = ["--no-defaults", "--secure-file-priv=NULL", "--log-error=" + join(home, "mysql.log")];
     if (basedir) common.push("--basedir=" + resolve(basedir));
@@ -139,7 +145,7 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
     const blobs = join(home, "blobs");
     db = await openLibrary(connection.href, library);
     async function listen(localPort) {
-      server = api(db, library, settings.token, blobs);
+      server = api(db, library, settings.token, blobs, undefined, undefined, workspace);
       server.listen(localPort, "127.0.0.1");
       await once(server, "listening");
       return server.address().port;
@@ -148,6 +154,13 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
     await settings.savePort(localPort);
     return {
       library, token: settings.token, url: "http://127.0.0.1:" + localPort,
+      session: () => ({...(workspace.session ?? {library, token: settings.token}), warning: workspaceWarning}),
+      connectWorkspace: input => transferLibrary(async () => {
+        const remembered = await workspace.connect(input);
+        workspaceWarning = input.remember && !remembered ? "The connection will expire when you quit Metis. Unlock your system credential store to remember it." : undefined;
+        return {remembered};
+      }),
+      useLocalWorkspace: () => transferLibrary(async () => { await workspace.useLocal(); workspaceWarning = undefined; }),
       backup: directory => transferLibrary(() => backup(connection.href, library, blobs, directory)),
       restore: directory => transferLibrary(async () => {
         const manifest = await readArchiveManifest(directory);

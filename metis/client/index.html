@@ -8,7 +8,7 @@
   <script type="module" src="/library.mjs"></script>
 </head>
 <body>
-  <header><a href="/">Metis</a><span>Research library</span><button id="disconnect" hidden>Disconnect</button></header>
+  <header><a href="/">Metis</a><span id="libraryLocation">Research library</span><button id="desktopWorkspaceButton" hidden>Library connection</button><button id="disconnect" hidden>Disconnect</button></header>
   <main>
     <section id="connection">
       <h1>Open your library</h1>
@@ -19,6 +19,19 @@
         <button id="institutionSignIn" type="button" hidden>Sign in with your institution</button>
       </form>
     </section>
+    <template id="desktopWorkspaceTemplate"><dialog id="desktopWorkspace" aria-labelledby="desktopWorkspaceHeading">
+      <div class="heading"><h2 id="desktopWorkspaceHeading">Connect to a shared library</h2><button id="closeDesktopWorkspace">Close</button></div>
+      <form id="desktopWorkspaceForm">
+        <label>Server address <input id="desktopOrigin" type="url" required autocomplete="off" spellcheck="false" placeholder="https://library.example.org"></label>
+        <label>Shared library ID <input id="desktopLibrary" required autocomplete="off" spellcheck="false"></label>
+        <label>Shared library access token <input id="desktopToken" type="password" required autocomplete="off"></label>
+        <label><input id="desktopRemember" type="checkbox" checked> Remember this connection</label>
+        <button id="connectDesktopWorkspace">Open shared library</button>
+        <button id="useDesktopLocal" type="button" hidden>Use local library</button>
+      </form>
+      <p id="desktopWorkspaceStatus" role="status"></p>
+    </dialog></template>
+    <p id="hostedOffline" role="status" hidden>Showing saved library data. Reference and note edits will sync when the server reconnects.</p>
     <section id="queuedEdits" aria-labelledby="queuedHeading" hidden>
       <div class="heading"><h2 id="queuedHeading">Pending reference edits</h2><button id="syncEdits" hidden>Retry sync</button></div>
       <p id="queueStatus" role="status"></p>

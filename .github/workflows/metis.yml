@@ -130,6 +130,15 @@ jobs:
   desktop-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        ports: ["5432:5432"]
+        env:
+          POSTGRES_DB: metis
+          POSTGRES_USER: metis
+          POSTGRES_PASSWORD: test_password
+        options: --health-cmd="pg_isready -U metis -d metis" --health-interval=5s --health-timeout=4s --health-retries=24
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,7 +152,7 @@ jobs:
       - run: metis/desktop/linux-mysql.sh "$RUNNER_TEMP/mysql"
       - name: Private database lifecycle
         working-directory: metis
-        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs desktop/hosted-workspace.test.mjs
         env:
           METIS_MYSQLD: ${{ runner.temp }}/mysql/sbin/mysqld
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
@@ -166,11 +175,12 @@ jobs:
           export XDG_DATA_HOME="$credential_fixture/data" XDG_RUNTIME_DIR="$credential_fixture/runtime" XDG_CURRENT_DESKTOP=GNOME
           dbus-run-session -- bash -ec '
             printf %s metis-test-only | gnome-keyring-daemon --unlock --components=secrets
-            xvfb-run -a node --test desktop/window.test.mjs
+            xvfb-run -a node --test --test-concurrency=1 desktop/window.test.mjs desktop/hosted-window.test.mjs
           '
         env:
           METIS_PACKAGED_APP: /opt/metis/Metis
           METIS_TEST_PROTECTED_CREDENTIALS: '1'
+          DATABASE_URL: postgresql://metis:test_password@127.0.0.1:5432/metis
   desktop-native:
     name: Desktop installer (${{ matrix.target }})
     strategy:
