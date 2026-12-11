@@ -25,6 +25,7 @@ import {bibliographyBatchBytes} from "../citations/bibliography.mjs";
 import {exportBibliography, parseBibliography} from "./bibliography-interchange.mjs";
 import {institutionalAccess, oidcSettings} from "./oidc.mjs";
 import {allowedResearchProvider, configuredDailyRequests, requireExternalDiscovery} from "./research-controls.mjs";
+import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
 
 async function readBytes(req, maxBytes) {
   if (Number(req.headers["content-length"]) > maxBytes) throw new ApiError(413, "Request exceeds size limit");
@@ -56,15 +57,19 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
   const ocr = ocrSettings();
+  const targets = webhookTargets();
   const worker = process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, context.blobs, provider, ocr, discover) : null;
+  const webhookWorker = process.env.METIS_AI_WORKER !== "external"
+    ? startWebhookWorker([webhookQueue(library.webhooks, libraryId, targets)], targets) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
-    ready: () => library.ready(), provider, discover, worker, ocr
+    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr
   });
 }
 
 export function apiServer(resolveLibrary, {
   ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
-  region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests()
+  region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
+  targets = webhookTargets(), webhookWorker = null
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
@@ -103,11 +108,12 @@ export function apiServer(resolveLibrary, {
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
+      const retryWebhook = resource === "webhooks" && id && rest.length === 1 && rest[0] === "retry";
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !appendNote && !capturePdf && !bibliographyFormat) {
+          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -175,6 +181,14 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "research" && id === "policy" && method === "PUT") {
         if (actor.role !== "owner") throw new ApiError(403, "Research policy management requires the installation owner");
         output = await library.jobs.controls.set(req.headers["idempotency-key"], await readBody(req), actor);
+      } else if (resource === "webhooks" && !id && method === "GET") {
+        output = await library.webhooks.list(actor, targets);
+      } else if (resource === "webhooks" && id && !rest.length && method === "PUT") {
+        output = await library.webhooks.configure(id, req.headers["idempotency-key"], actor, targets, await readBody(req));
+        webhookWorker?.wake();
+      } else if (retryWebhook && method === "POST") {
+        output = await library.webhooks.retry(id, req.headers["idempotency-key"], actor, targets);
+        webhookWorker?.wake();
       } else if (resource === "jobs" && !id && method === "GET") {
         output = await library.jobs.list(url.searchParams.get("after"));
       } else if (resource === "jobs" && !id && req.method === "POST") {
@@ -312,9 +326,10 @@ export function apiServer(resolveLibrary, {
   });
   const notes = serveNotes(server, resolveLibrary, identity);
   const disconnectEvents = serveEvents(server, resolveLibrary, identity);
-  server.on("close", () => { void worker?.close(); });
+  const closeWorkers = () => Promise.all([worker?.close(), webhookWorker?.close()]);
+  server.on("close", () => { void closeWorkers(); });
   server.shutdown = async () => {
-    await worker?.close();
+    await closeWorkers();
     notes.disconnect();
     disconnectEvents();
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

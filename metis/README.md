@@ -343,6 +343,29 @@ When a model omits its quote for a title, publisher or identifier, Metis can lin
 
 Jobs persist in both SQL engines. A local API process can run the worker. Set `METIS_AI_WORKER=external` to run it separately with `node service/worker.mjs` and the same library, storage, and OCR configuration. A worker without a chat model claims extraction jobs. Hosted mode runs workers separately. Competing workers lease jobs. A cancelled or superseded worker cannot commit its result. Restoring a library requeues interrupted jobs.
 
+### Signed research webhooks
+
+An installation operator can configure named destinations in `METIS_RESEARCH_WEBHOOKS` as a JSON array, or set `METIS_RESEARCH_WEBHOOKS_FILE` to a file containing the array. Each destination belongs to one library. Set the same configuration and signing secret on the gateway and research workers. With Compose, pass the named signing variables into their containers through an override or secret-management configuration. If using a file, mount it read-only at the configured path in each container. Hosted workers deliver webhooks for the shards they serve.
+
+```json
+[
+  {
+    "id": "research-inbox",
+    "library": "b08c9427-ecd2-48e4-a144-4e5e95637919",
+    "url": "https://research.example.org/hooks/metis",
+    "secretEnv": "METIS_INBOX_SIGNING_KEY"
+  }
+]
+```
+
+Use a `whsec_` prefix followed by 32 random bytes encoded in base64 for the signing secret. Use an HTTPS destination. Loopback HTTP addresses are available for local tests. The sender retries redirects as delivery failures.
+
+With the owner credential, call `GET /webhooks` to see eligible destinations. Enable a destination with `PUT /webhooks/{target}`, an `Idempotency-Key` UUID, and `{"enabled":true}`. Delivery begins with subsequent job changes. Set `enabled` to `false` to stop delivery. Re-enabling starts at the current library cursor. A request already underway can reach its destination after disabling.
+
+The `research.job.completed` event identifies the library, job, status and change cursor. It includes succeeded, failed and cancelled user jobs. Fetch result details from `GET /jobs/{id}` with a library credential. The receiver verifies `webhook-signature` against the raw request body, `webhook-id` and `webhook-timestamp` before accepting it. Check the timestamp and deduplicate by `webhook-id`. A retry or interrupted shard move can deliver the same event again with the same ID and a newly signed timestamp. [Standard Webhooks specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md)
+
+The destination acknowledges receipt with HTTP 2xx. After a failure, retries begin at five seconds and increase to six hours. The sender can wait longer when the destination returns `Retry-After`. Seven unsuccessful attempts pause that destination at the pending event. Inspect delivery progress with `GET /webhooks` and resume with `POST /webhooks/{target}/retry` and an `Idempotency-Key` UUID. Archive version 12 and shard moves preserve subscription progress. Signing keys and URLs stay in the installation configuration. [OpenAPI contract](openapi.yaml)
+
 ## Team access
 
 Use **Team access** in the owner session to create reader and editor credentials. Share each library ID and its token over a private channel. Readers can browse, download sources, render citations and view live notes. Editors can also edit records and notes, upload files and submit research jobs. The owner can manage credentials and review the item write receipts. Capture credentials accept new references through the connector.

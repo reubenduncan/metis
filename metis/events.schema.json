@@ -63,6 +63,42 @@
       }
     },
     "Receipt": {
+      "oneOf": [
+        {"$ref": "#/$defs/ContentReceipt"},
+        {"$ref": "#/$defs/ResearchPolicyReceipt"},
+        {"$ref": "#/$defs/ResearchWebhookReceipt"}
+      ]
+    },
+    "ResearchPolicyReceipt": {
+      "type": "object",
+      "required": ["kind", "policy", "cursor"],
+      "properties": {
+        "kind": {"const": "research-policy"},
+        "cursor": {"$ref": "#/$defs/Cursor"},
+        "policy": {
+          "type": "object",
+          "required": ["inference", "externalDiscovery", "dailyRequests"],
+          "properties": {
+            "inference": {"enum": ["configured", "local", "disabled"]},
+            "externalDiscovery": {"type": "boolean"},
+            "dailyRequests": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000}
+          }
+        }
+      }
+    },
+    "ResearchWebhookReceipt": {
+      "type": "object",
+      "required": ["kind", "target", "cursor"],
+      "if": {"properties": {"kind": {"const": "webhook-configured"}}},
+      "then": {"required": ["enabled"]},
+      "properties": {
+        "kind": {"enum": ["webhook-configured", "webhook-retried"]},
+        "target": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"},
+        "enabled": {"type": "boolean"},
+        "cursor": {"$ref": "#/$defs/Cursor"}
+      }
+    },
+    "ContentReceipt": {
       "type": "object",
       "required": ["cursor"],
       "if": {"required": ["kind"], "properties": {"kind": {"const": "bibliography-import"}}},

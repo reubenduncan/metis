@@ -18,13 +18,14 @@ import {apiServer} from "./server.mjs";
 import {owner as ownerActor, tokenDigest} from "./members.mjs";
 import {runResearch} from "./research.mjs";
 import {startHostedWorker} from "./worker.mjs";
+import {startWebhookWorker, webhookTargets} from "./webhooks.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
   timeout: 30000
 };
 
-async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null, dailyRequests} = {}) {
+async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null, dailyRequests, targets} = {}) {
   const dir = await mkdtemp(join(tmpdir(), "metis-hosted-"));
   const leftUrl = process.env.DATABASE_URL, rightUrl = process.env.RESTORE_DATABASE_URL;
   const env = {DIRECTORY_URL: leftUrl, WEST_URL: leftUrl, EAST_URL: rightUrl};
@@ -50,7 +51,7 @@ async function hostedFixture(t, {west = "west", east = "east", provider = null, 
   await hosted.migrate();
   async function gateway() {
     const frontend = await openHosted(file, env);
-    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests});
+    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets});
     runners.push({hosted: frontend, server});
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -70,6 +71,80 @@ function distinctWorkerShards() {
   const suffix = randomUUID().slice(0, 8);
   return {west: "workers-west-" + suffix, east: "workers-east-" + suffix};
 }
+
+test("a cross-engine shard move keeps webhook checkpoints, leases and delivery IDs", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const scope = randomUUID(), token = randomBytes(32).toString("hex");
+  const received = [];
+  const receiver = createServer(async (req, res) => {
+    received.push({id: req.headers["webhook-id"], body: JSON.parse(Buffer.concat(await req.toArray()))});
+    res.writeHead(204).end();
+  });
+  receiver.listen(0, "127.0.0.1");
+  await once(receiver, "listening");
+  const key = "whsec_" + randomBytes(32).toString("base64");
+  const url = "http://127.0.0.1:" + receiver.address().port + "/events";
+  const targets = webhookTargets({INBOX_KEY: key, METIS_RESEARCH_WEBHOOKS: JSON.stringify([
+    {id: "inbox", library: scope, url, secretEnv: "INBOX_KEY"}
+  ])});
+  const {hosted, gateway, rightUrl, dir} = await hostedFixture(t, {west, east, targets});
+  const origin = await gateway();
+  await hosted.provision(scope, west, token);
+  const {library: source} = await hosted.resolveLibrary(scope);
+  const ask = (endpoint, options = {}) => request(origin, scope, endpoint, {token, ...options});
+  const makeJob = async () => {
+    const {id} = await source.jobs.submit(randomUUID(), {mode: "discover", question: "Scoped research topic"});
+    const claim = await source.jobs.claim({canDiscover: true});
+    assert.equal(claim.id, id);
+    assert.equal(await source.jobs.finish(claim, {}), true);
+    return id;
+  };
+  const status = async () => (await (await ask("/webhooks")).json()).webhooks[0];
+  async function waitForDelivery(count) {
+    for (let attempt = 0; attempt < 180; attempt++) {
+      if (received.length >= count && (await status()).pendingCursor === null) return;
+      await delay(30);
+    }
+    assert.fail("Webhook did not settle");
+  }
+  let worker;
+  try {
+    assert.equal((await ask("/webhooks/inbox", {method: "PUT", body: {enabled: true}})).status, 200);
+    const first = await makeJob();
+    worker = startWebhookWorker(hosted.webhookQueues(targets, [west]), targets);
+    await waitForDelivery(1);
+    await worker.close();
+    assert.equal(received[0].body.data.jobId, first);
+
+    await hosted.prepareMove(scope, east);
+    const second = await makeJob();
+    const [oldQueue] = hosted.webhookQueues(targets, [west]);
+    const leased = await oldQueue.claim();
+    assert.equal(leased.delivery.body.data.jobId, second);
+    await hosted.move(scope, east);
+    await assert.rejects(leased.store.finish(leased.delivery, {ok: true, status: 204}), error => error.status === 503);
+    assert.equal((await status()).pendingCursor, leased.delivery.cursor);
+    const [newQueue] = hosted.webhookQueues(targets, [east]);
+    assert.equal(await newQueue.claim(), null);
+    const eastDb = database(rightUrl);
+    try { await eastDb("metis_webhook_subscriptions").where({library: scope, id: "inbox"}).update({lease_until: 0}); }
+    finally { await eastDb.destroy(); }
+    worker = startWebhookWorker(hosted.webhookQueues(targets, [west, east]), targets);
+    await waitForDelivery(2);
+    assert.deepEqual(received.map(event => event.body.data.jobId), [first, second]);
+    assert.equal(received[1].id, leased.delivery.id);
+    await worker.close();
+
+    const archive = join(dir, "webhook-archive");
+    await hosted.backup(scope, archive);
+    const snapshot = await readFile(join(archive, "records.ndjson"), "utf8");
+    assert.ok(snapshot.includes('"webhook_subscriptions"'));
+    assert.ok(!snapshot.includes(url) && !snapshot.includes(key));
+  } finally {
+    await worker?.close();
+    await new Promise(resolve => receiver.close(resolve));
+  }
+});
 
 test("research attempts share a tenant budget across workers and keep it through a live shard move", requiresShards, async t => {
   const {west, east} = distinctWorkerShards();
@@ -238,6 +313,35 @@ test("shard queues skip locked libraries, rotate between tenants and follow a fe
   assert.equal(pending.size, 0);
   const {library: destination} = await hosted.resolveLibrary(moving);
   assert.equal((await destination.jobs.job(old.claim.id)).attempts, 3);
+});
+
+test("a hosted queue reaches assigned work beyond a page of unplaced copies", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const {hosted, leftUrl} = await hostedFixture(t, {west, east});
+  const scopedId = prefix => prefix + randomUUID().slice(8);
+  const scope = scopedId("00000001");
+  const copies = Array.from({length: 17}, () => scopedId("00000000"));
+  await hosted.provision(scope, west, randomBytes(32).toString("hex"));
+  const {library} = await hosted.resolveLibrary(scope);
+  const {id} = await library.jobs.submit(randomUUID(), {mode: "discover", question: "Assigned research"});
+  const db = database(leftUrl);
+  try {
+    await db.transaction(async tx => {
+      await tx("metis_libraries").insert(copies.map(id => ({id})));
+      await tx("metis_jobs").insert(copies.map(library => ({library, id: randomUUID(), digest: "0".repeat(64),
+        mode: "discover", state: "queued", created_ms: Date.now(), input: JSON.stringify({mode: "discover", question: "Unplaced copy"})})));
+    });
+    const [queue] = hosted.researchQueues([west]);
+    const claimed = await queue.claim({canDiscover: true});
+    assert.equal(claimed?.claim.id, id);
+    assert.equal(await claimed.jobs.finish(claimed.claim, {}), true);
+  } finally {
+    await db.transaction(async tx => {
+      await tx("metis_jobs").whereIn("library", copies).delete();
+      await tx("metis_libraries").whereIn("id", copies).delete();
+    });
+    await db.destroy();
+  }
 });
 
 test("hosted workers share capacity across shards and release jobs on shutdown", requiresShards, async t => {

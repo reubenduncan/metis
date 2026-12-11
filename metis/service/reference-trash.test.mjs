@@ -86,7 +86,7 @@ test("Trash preserves reference identity and assets across revisions and restore
   if (process.env.RESTORE_DATABASE_URL) {
     const archive = join(directory, "archive"), storage = join(directory, "restored");
     const manifest = await backup(connection, scope, files, archive);
-    assert.equal(manifest.version, 11);
+    assert.equal(manifest.version, 12);
     await restore(process.env.RESTORE_DATABASE_URL, scope, storage, archive);
     const copy = await openLibrary(process.env.RESTORE_DATABASE_URL, scope);
     try {

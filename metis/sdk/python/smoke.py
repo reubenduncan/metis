@@ -38,6 +38,9 @@ with connect() as api:
     finally:
         response.release_conn()
 
+with connect(token=os.environ["METIS_SMOKE_OWNER"]) as owner_api:
+    assert owner_api.list_research_webhooks().webhooks == []
+
 # Keep the wider OpenAPI surface and known polymorphic fields in the generated client.
 assert len([name for name in vars(DefaultApi) if name.endswith("_with_http_info")]) == int(os.environ["METIS_SMOKE_OPERATIONS"])
 assert CaptureMetadata.from_dict({"title": "Atlas", "type": "book", "DOI": "10.5100/atlas"}).to_dict()["DOI"] == "10.5100/atlas"

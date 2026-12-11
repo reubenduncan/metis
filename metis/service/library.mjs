@@ -1,4 +1,5 @@
 import {queuePdfIndex, refreshPdfIndexOnUpload, researchJobs} from "./jobs.mjs";
+import {researchWebhooks} from "./webhooks.mjs";
 import * as Y from "yjs";
 import {database} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
@@ -277,6 +278,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     },
     members: memberships(db, library),
     jobs: researchJobs(db, library),
+    webhooks: researchWebhooks(db, library),
     close,
     observe: signals ? receive => signals.subscribe(library, receive) : undefined,
     ready: async () => Boolean(await db("metis_libraries").where({id: library}).first("id")),

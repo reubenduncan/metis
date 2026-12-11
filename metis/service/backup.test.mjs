@@ -53,7 +53,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   await source.jobs.controls.reserve(claim, {provider: {url: new URL("http://127.0.0.1/")}});
   const manifest = await backup(from, scope, sourceFiles, archive);
   assert.deepEqual(manifest.counts, {items: 1, annotations: 1, collections: 2, collection_items: 1, changes: 9, notes: 1, jobs: 2,
-    research_controls: 1, members: 3, blobs: 1});
+    research_controls: 1, webhook_subscriptions: 0, members: 3, blobs: 1});
   await assert.rejects(backup(from, scope, sourceFiles, archive), {code: "EEXIST"});
   const file = join(archive, "blobs", scope, digest);
   await writeFile(file, "corrupt");
@@ -125,7 +125,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   }
   const legacyRecords = legacyRows.join("");
   await writeFile(join(legacyArchive, "records.ndjson"), legacyRecords);
-  const {research_controls: _controls, ...legacyCounts} = manifest.counts;
+  const {research_controls: _controls, webhook_subscriptions: _webhooks, ...legacyCounts} = manifest.counts;
   await writeFile(join(legacyArchive, "manifest.json"), JSON.stringify({...manifest, scope: legacyScope, version: 5, cursor: "8",
     counts: {...legacyCounts, changes: 8, jobs: 1, members: 2}, sha256: createHash("sha256").update(legacyRecords).digest("hex")}));
   await restore(to, legacyScope, restoredFiles, legacyArchive);

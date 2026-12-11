@@ -8,6 +8,7 @@ import {configuredDailyRequests} from "./research-controls.mjs";
 import {crossrefCatalog} from "./discovery.mjs";
 import {ocrSettings} from "./extract.mjs";
 import {ApiError, uuid} from "./errors.mjs";
+import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
 
 export function startWorker(jobs, blobs, provider, ocr, discover) {
   return pollWorker(() => ({jobs, blobs}), provider, ocr, discover);
@@ -104,10 +105,11 @@ function pollClaims(claimNext, provider, ocr, discover, dailyRequests = configur
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const provider = researchProvider();
+  const targets = webhookTargets();
   const {DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT, METIS_TOPOLOGY_FILE,
     METIS_WORKER_SHARDS, METIS_WORKER_CONCURRENCY} = process.env;
   if (METIS_LIBRARY_ID || !METIS_TOPOLOGY_FILE) uuid(METIS_LIBRARY_ID);
-  let worker, close;
+  let worker, webhooks, close;
   if (METIS_TOPOLOGY_FILE) {
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(METIS_TOPOLOGY_FILE);
@@ -118,10 +120,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           const context = await hosted.resolveLibrary(METIS_LIBRARY_ID);
           return context && {jobs: context.library.jobs, blobs: context.blobs};
         }, provider);
+        webhooks = startWebhookWorker([{async claim() {
+          const context = await hosted.resolveLibrary(METIS_LIBRARY_ID);
+          return context ? webhookQueue(context.library.webhooks, METIS_LIBRARY_ID, targets).claim() : null;
+        }}], targets);
       } else {
         const shards = METIS_WORKER_SHARDS?.trim() ? METIS_WORKER_SHARDS.split(",").map(shard => shard.trim()) : undefined;
         const concurrency = METIS_WORKER_CONCURRENCY === undefined ? undefined : Number(METIS_WORKER_CONCURRENCY);
         worker = startHostedWorker(hosted.researchQueues(shards), {provider, concurrency});
+        webhooks = startWebhookWorker(hosted.webhookQueues(targets, shards), targets);
       }
     } catch (error) {
       await close();
@@ -131,10 +138,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
     close = library.close;
     worker = startWorker(library.jobs, fileBlobs(METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), METIS_LIBRARY_ID), provider);
+    webhooks = startWebhookWorker([webhookQueue(library.webhooks, METIS_LIBRARY_ID, targets)], targets);
   }
   // Keep the standalone worker alive between jobs when the connection pool is idle.
   const keepAlive = setInterval(() => {}, 60000);
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, async () => {
-    clearInterval(keepAlive); await worker.close(); await close();
+    clearInterval(keepAlive); await Promise.all([worker.close(), webhooks?.close()]); await close();
   });
 }

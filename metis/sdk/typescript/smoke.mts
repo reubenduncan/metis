@@ -3,13 +3,17 @@ import {createMetisClient} from "@metis-reference/client";
 // The test runner installs the archive in a standalone consumer project.
 declare const process: {env: Record<string, string>};
 const {METIS_API_ORIGIN: origin, METIS_LIBRARY_ID: library, METIS_TOKEN: token, METIS_SMOKE_ITEM: id,
-  METIS_SMOKE_DIGEST: sha256} = process.env;
+  METIS_SMOKE_DIGEST: sha256, METIS_SMOKE_OWNER: owner} = process.env;
 const client = createMetisClient({origin, library, token});
 
 const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
 const {data: policy} = await client.GET("/research/policy");
 if (policy?.policy.inference !== "local" || policy.usage.remaining !== 0) throw new Error("The typed client did not see the CLI research policy");
+const {response: forbidden} = await client.GET("/webhooks");
+if (forbidden.status !== 403) throw new Error("The editor could access owner webhook settings");
+const {data: webhooks} = await createMetisClient({origin, library, token: owner}).GET("/webhooks");
+if (webhooks?.webhooks.length !== 0) throw new Error("The typed owner webhook list did not match the unconfigured library");
 const styles = (await client.GET("/citations/styles")).data;
 if (!styles?.styleVersion || !styles.localeVersion) throw new Error("The API did not report citation bundle versions");
 const {data: transfer} = await client.POST("/citations/export", {body: {

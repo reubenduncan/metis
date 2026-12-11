@@ -12,6 +12,7 @@ import {backup, restore} from "./backup.mjs";
 import {readyLibraries, researchJobs} from "./jobs.mjs";
 import {libraryBlobs} from "./blobs.mjs";
 import {postgresNotifications} from "./notifications.mjs";
+import {readyWebhookLibraries, researchWebhooks, webhookQueue} from "./webhooks.mjs";
 
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
@@ -138,7 +139,7 @@ export async function openHosted(topologyFile, env = process.env) {
     return context.blobs.reconcile((digest, publish) => context.library.publishBlob(undefined, publish, digest));
   }
 
-  function researchQueues(ids = [...shards.keys()]) {
+  function libraryQueues(ids, candidatesFor, claimFor) {
     if (!ids.length || new Set(ids).size !== ids.length || ids.some(id => !shards.has(id))) {
       throw new Error("Choose distinct configured shards for the research worker");
     }
@@ -146,29 +147,50 @@ export async function openHosted(topologyFile, env = process.env) {
       const shard = shards.get(id);
       let after;
       return {id, async claim(capabilities) {
-        let candidates = await readyLibraries(shard.db, capabilities, after);
-        if (!candidates.length && after) {
-          after = undefined;
-          candidates = await readyLibraries(shard.db, capabilities);
-        }
-        if (!candidates.length) return null;
-        const current = await control(placements).where({shard: id}).whereIn("id", candidates)
-          .whereIn("state", ["active", "copying"]).pluck("id");
-        const eligible = new Set(current);
-        for (const library of candidates) {
-          after = library;
-          if (!eligible.has(library)) continue;
-          const jobs = researchJobs(shard.db, library);
-          // Skip busy or newly fenced libraries so other tenants can run.
-          const claim = await jobs.claim(capabilities, {skipBusy: true});
-          if (claim) return {claim, jobs, blobs: libraryBlobs(shard.storage, library)};
+        const start = after;
+        let wrapped = false;
+        // A page can consist entirely of busy libraries or copies assigned elsewhere.
+        for (let page = 0; page < 8; page++) {
+          const candidates = await candidatesFor(shard, capabilities, after);
+          if (!candidates.length) {
+            after = undefined;
+            if (!start || wrapped) return null;
+            wrapped = true;
+            continue;
+          }
+          const current = await control(placements).where({shard: id}).whereIn("id", candidates)
+            .whereIn("state", ["active", "copying"]).pluck("id");
+          const eligible = new Set(current);
+          for (const library of candidates) {
+            if (wrapped && library > start) return null;
+            after = library;
+            if (!eligible.has(library)) continue;
+            const claimed = await claimFor(shard, library, capabilities);
+            if (claimed) return claimed;
+          }
         }
         return null;
       }};
     });
   }
 
-  return {resolveLibrary, researchQueues, close, migrate, provision, reconcileAttachments,
+  function researchQueues(ids = [...shards.keys()]) {
+    return libraryQueues(ids, (shard, capabilities, after) => readyLibraries(shard.db, capabilities, after),
+      async (shard, library, capabilities) => {
+        const jobs = researchJobs(shard.db, library);
+        const claim = await jobs.claim(capabilities, {skipBusy: true});
+        return claim && {claim, jobs, blobs: libraryBlobs(shard.storage, library)};
+      });
+  }
+
+  function webhookQueues(targets, ids = [...shards.keys()]) {
+    const names = [...targets.keys()];
+    if (!names.length) return [];
+    return libraryQueues(ids, (shard, _, after) => readyWebhookLibraries(shard.db, names, after),
+      (shard, library) => webhookQueue(researchWebhooks(shard.db, library), library, targets).claim());
+  }
+
+  return {resolveLibrary, researchQueues, webhookQueues, close, migrate, provision, reconcileAttachments,
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),
     move: (id, target) => moveLibrary(control, shards, id, target),

@@ -6,6 +6,7 @@ import {fileURLToPath} from "node:url";
 import {build} from "esbuild";
 import openapiTS, {astToString} from "openapi-typescript";
 import ts from "typescript";
+import {parse} from "yaml";
 
 const target = process.argv[2] ?? "all";
 if (!["all", "typescript", "python"].includes(target)) throw new Error("Expected typescript, python, or all");
@@ -44,8 +45,13 @@ try {
   }
   if (target !== "typescript") {
     const output = join(scratch, "python");
+    const clientSchema = parse(await readFile(schema, "utf8"));
+    // The Python generator treats outbound webhook handlers as API client methods.
+    delete clientSchema.webhooks;
+    const clientSpec = join(scratch, "openapi-client.json");
+    await writeFile(clientSpec, JSON.stringify(clientSchema));
     const log = execFileSync("uvx", ["--from", "openapi-generator-cli==7.21.0", "openapi-generator-cli", "generate",
-      "-i", fileURLToPath(schema), "-g", "python", "-o", output,
+      "-i", clientSpec, "-g", "python", "-o", output,
       "--git-user-id", "reubenduncan", "--git-repo-id", "metis",
       "--global-property", "apiTests=false,modelTests=false,apiDocs=false,modelDocs=false",
       "--additional-properties", `packageName=metis_client,packageVersion=${version},disallowAdditionalPropertiesIfNotPresent=false`

@@ -16,7 +16,7 @@ const exec = promisify(execFile);
 const local = path => fileURLToPath(new URL(path, import.meta.url));
 const {version} = JSON.parse(await readFile(local("../package.json"), "utf8"));
 
-test("the installed SDKs and CLI share an authenticated import, edit, attachment and citation workflow", {timeout: 90000}, async t => {
+test("the installed SDKs and CLI share authenticated reference workflows and owner controls", {timeout: 90000}, async t => {
   const consumer = await mkdtemp(join(tmpdir(), "metis-sdk-consumer-"));
   const [scope, owner] = Array.from({length: 2}, randomUUID);
   const library = await openLibrary(process.env.DATABASE_URL, scope);
@@ -33,7 +33,7 @@ test("the installed SDKs and CLI share an authenticated import, edit, attachment
   const schema = parse(await readFile(local("../openapi.yaml"), "utf8"));
   const operations = Object.values(schema.paths).flatMap(path => Object.values(path).flatMap(operation => operation.operationId ?? []));
   const env = {...process.env, METIS_API_ORIGIN: "http://127.0.0.1:" + server.address().port,
-    METIS_LIBRARY_ID: scope, METIS_TOKEN: editor.token, METIS_SMOKE_PDF: pdf,
+    METIS_LIBRARY_ID: scope, METIS_TOKEN: editor.token, METIS_SMOKE_OWNER: owner, METIS_SMOKE_PDF: pdf,
     METIS_SMOKE_DIGEST: createHash("sha256").update(await readFile(pdf)).digest("hex"),
     METIS_SMOKE_OPERATIONS: String(operations.length)};
 
@@ -64,6 +64,8 @@ test("the installed SDKs and CLI share an authenticated import, edit, attachment
   const saved = await exec(process.execPath, [cliEntry, "setResearchPolicy", "--header", "Idempotency-Key=" + randomUUID(),
     "--json", policyFile], {env: {...env, METIS_TOKEN: owner}});
   assert.deepEqual(JSON.parse(saved.stdout).policy, policy);
+  const webhooks = await exec(process.execPath, [cliEntry, "listResearchWebhooks"], {env: {...env, METIS_TOKEN: owner}});
+  assert.deepEqual(JSON.parse(webhooks.stdout), {webhooks: []});
   await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
   await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);

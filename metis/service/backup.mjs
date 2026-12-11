@@ -16,6 +16,7 @@ import {lockWritableLibrary} from "./fence.mjs";
 import {indexExtractedPages, updatePdfLinks} from "./pdf-search.mjs";
 import {indexReference} from "./reference-search.mjs";
 import {validArchivedResearchControls} from "./research-controls.mjs";
+import {archivedWebhook} from "./webhooks.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
@@ -26,6 +27,7 @@ export const archiveTables = {
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result", "actor"]},
   jobs: {key: "id", columns: ["id", "digest", "mode", "index_sha", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
   research_controls: {key: "id", columns: ["id", "inference", "external_discovery", "daily_limit", "epoch_day", "requests"]},
+  webhook_subscriptions: {key: "id", columns: ["id", "enabled", "cursor", "pending_cursor", "attempts", "lease", "lease_until", "retry_at", "last_status"]},
   members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms", "identity"]},
   notes: {key: "id", columns: ["id", "revision", "snapshot"]}
 };
@@ -100,6 +102,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
               if (name === "collections" || name === "annotations") row.deleted = Boolean(row.deleted);
               if (name === "items") row.trashed = Boolean(row.trashed);
               if (name === "research_controls") row.external_discovery = Boolean(row.external_discovery);
+              if (name === "webhook_subscriptions") row.enabled = Boolean(row.enabled);
               for (const digest of referencedBlobs(name, row)) referencedFiles.add(digest);
               await emit(name, row);
             }
@@ -117,7 +120,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 11, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 12, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -128,7 +131,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
 
 export async function readArchiveManifest(directory, scope) {
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 11 ||
+  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 12 ||
       (scope !== undefined && manifest.scope !== scope) || typeof manifest.sha256 !== "string" || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
@@ -153,6 +156,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
   }
   const manifest = await readArchiveManifest(directory, scope);
   const archivedCounts = {
+    ...(manifest.version < 12 ? {webhook_subscriptions: 0} : {}),
     ...(manifest.version < 11 ? {research_controls: 0} : {}),
     ...(manifest.version < 5 ? {annotations: 0} : {}),
     ...(manifest.version < 4 ? {collections: 0, collection_items: 0} : {}),
@@ -215,6 +219,9 @@ export async function restore(connection, scope, storage, directory, {moveId, re
             if (name === "items" && typeof value.trashed !== "boolean") throw new Error("Invalid archived trash state");
             if (name === "research_controls" && (manifest.version < 11 || !validArchivedResearchControls(value))) {
               throw new Error("Invalid archived research controls");
+            }
+            if (name === "webhook_subscriptions" && (manifest.version < 12 || !archivedWebhook(value, manifest.cursor))) {
+              throw new Error("Invalid archived research webhook subscription");
             }
             if (name === "items" && value.duplicate_of !== null) {
               if (!value.trashed || !isUuid(value.duplicate_of)) throw new Error("Invalid archived duplicate link");

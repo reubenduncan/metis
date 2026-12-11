@@ -377,6 +377,7 @@ components:
         - {$ref: '#/components/schemas/ResearchJobReceipt'}
         - {$ref: '#/components/schemas/PdfIndexReceipt'}
         - {$ref: '#/components/schemas/ResearchPolicyReceipt'}
+        - {$ref: '#/components/schemas/ResearchWebhookReceipt'}
     ResearchPolicy:
       type: object
       required: [inference, externalDiscovery, dailyRequests]
@@ -400,6 +401,42 @@ components:
         policy: {$ref: '#/components/schemas/ResearchPolicy'}
         cursor: {type: string, pattern: '^[0-9]+$'}
         actor: {type: [string, 'null']}
+    ResearchWebhook:
+      type: object
+      required: [id, available, enabled, cursor, pendingCursor, attempts, paused, retryAt, lastStatus]
+      properties:
+        id: {type: string}
+        available: {type: boolean, description: The installation configures this destination for the library.}
+        enabled: {type: boolean}
+        cursor: {type: string, description: The last examined or acknowledged change cursor.}
+        pendingCursor: {type: [string, 'null']}
+        attempts: {type: integer, minimum: 0}
+        paused: {type: boolean, description: The pending event exhausted its retry attempts.}
+        retryAt: {type: [integer, 'null'], description: Epoch milliseconds for the next attempt or current lease expiry.}
+        lastStatus: {type: [integer, 'null'], description: Last HTTP status, or zero for a network error.}
+    ResearchWebhookReceipt:
+      type: object
+      required: [kind, target, cursor]
+      properties:
+        kind: {type: string, enum: [webhook-configured, webhook-retried]}
+        target: {type: string}
+        enabled: {type: boolean}
+        cursor: {type: string}
+        actor: {type: [string, 'null']}
+    ResearchCompletionEvent:
+      type: object
+      required: [version, type, data]
+      properties:
+        version: {const: 1}
+        type: {const: research.job.completed}
+        data:
+          type: object
+          required: [libraryId, jobId, state, cursor]
+          properties:
+            libraryId: {type: string, format: uuid}
+            jobId: {type: string, format: uuid}
+            state: {type: string, enum: [succeeded, failed, cancelled]}
+            cursor: {type: string}
     ResearchJobReceipt:
       type: object
       required: [kind, id, state, cursor]
@@ -1183,6 +1220,57 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ResearchPolicyReceipt'}
         default: {$ref: '#/components/responses/Error'}
+  /webhooks:
+    get:
+      operationId: listResearchWebhooks
+      description: List available research webhooks and the current delivery progress for the library owner.
+      responses:
+        '200':
+          description: Configured and previously enabled destinations for this library.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [webhooks]
+                properties:
+                  webhooks: {type: array, items: {$ref: '#/components/schemas/ResearchWebhook'}}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks/{target}:
+    put:
+      operationId: setResearchWebhook
+      description: Enable or disable an operator-configured destination as library owner.
+      parameters:
+        - {name: target, in: path, required: true, schema: {type: string}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties: {enabled: {type: boolean}}
+      responses:
+        '200':
+          description: Library change receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResearchWebhookReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks/{target}/retry:
+    post:
+      operationId: retryResearchWebhook
+      description: Resume a pending delivery as library owner using the same event ID.
+      parameters:
+        - {name: target, in: path, required: true, schema: {type: string}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Library change receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResearchWebhookReceipt'}
+        default: {$ref: '#/components/responses/Error'}
   /jobs:
     get:
       operationId: listResearchJobs
@@ -1676,3 +1764,20 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Receipt'}
         default: {$ref: '#/components/responses/Error'}
+webhooks:
+  researchJobCompleted:
+    post:
+      description: A terminal research-job event sent to an enabled destination using Standard Webhooks HMAC headers.
+      security: []
+      parameters:
+        - {name: webhook-id, in: header, required: true, schema: {type: string}}
+        - {name: webhook-timestamp, in: header, required: true, schema: {type: integer}}
+        - {name: webhook-signature, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResearchCompletionEvent'}
+      responses:
+        '2XX': {description: The destination acknowledged the delivery.}
+        default: {description: The delivery remains pending and may be retried.}
