@@ -337,6 +337,12 @@ Choose **Extract text** in the reference inspector or submit a job with `mode: "
 
 For model jobs, the worker selects passages and checks each quote against its cited passage. Results include the item ID, immutable attachment digest, page, offsets in normalized page text, extraction method, model, input hash, prompt version, and coverage. Review OCR quotes against the linked scan when exact wording matters.
 
+Passage selection ranks question matches across the extracted pages and uses overlapping text windows to preserve evidence across chunk boundaries. Question-free summaries sample pages throughout each source. The worker sends up to 16 passages to the chat model, sharing those slots across the selected PDFs. [Robertson and Zaragoza on BM25](https://www.ccs.neu.edu/home/vip/teach/IRcourse/IR_surveys/robertson_foundations.pdf)
+
+For optional semantic reranking, set `METIS_AI_EMBEDDINGS_URL` to an OpenAI-compatible embeddings endpoint and `METIS_AI_EMBEDDINGS_MODEL` to its model. `METIS_AI_EMBEDDINGS_KEY` is a separate optional credential. For a question-bearing PDF job with more candidate passages than fit in the chat prompt, the embedding provider receives the question and up to 64 shortlisted passages in one request. Metadata extraction and question-free jobs use lexical selection. The library's inference policy applies to each provider, and remote providers require `METIS_AI_ALLOW_REMOTE=true`. [Embeddings API format](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
+
+An embedding request counts toward the daily inference limit. The worker skips reranking when the policy bars the provider or only one inference request remains, and uses lexical selection if the endpoint fails. Completed PDF inference jobs report the actual selection method in `result.retrieval.method` and include `embeddingModel` when reranking was applied.
+
 After **Extract fields**, choose **Review extracted fields** to compare proposals with the current reference, read their evidence, and approve individual fields. Metis checks for concurrent edits to the chosen fields before saving and records the job and approved findings in the edit history. Agents can read `result.metadataProposals` on completed parse jobs and use the metadata approval endpoint with the reference revision they reviewed.
 
 When a model omits its quote for a title, publisher or identifier, Metis can link an exact text match in the supplied passages of a single reference. The review labels these matches so you can check the field against the page.
@@ -533,3 +539,9 @@ Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP se
 | PostgreSQL 17 | 122.03 ms | 55.23 ms | 47.50 ms |
 
 These measurements come from local containers on one Linux ARM64 host. Search samples term postings and reads matching pages in one repeatable-read snapshot. When the rarest term fits within the sample limit, its posting list is selected before checking other terms, collection and tag filters, or Trash state.
+
+### Research evidence selection
+
+Run `node bench/research-retrieval.mjs /path/to/qasper-test-v0.3.json` with the extracted QASPER v0.3 test file. Append a loopback embeddings URL and its model name to measure semantic reranking on the same questions. The script treats paragraphs as page units and uses questions with at least one answer whose annotated evidence maps entirely to text. For each question it scores recall against the best-matching eligible annotation. This measures evidence passed to the model before answer generation or PDF extraction. [QASPER dataset](https://allenai.org/data/qasper)
+
+On 1,228 questions across the 416-paper test split, the previous selection reached 76.9% mean evidence recall. Lexical ranking reached 80.3%, and hybrid ranking with local `sentence-transformers/all-MiniLM-L6-v2` reached 86.9%. The average chat context was 10,125 characters with the previous selector, 9,084 with lexical ranking, and 8,950 with hybrid ranking. [MiniLM model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)

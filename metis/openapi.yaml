@@ -158,6 +158,13 @@ components:
             promptVersion: {type: string}
             provider: {type: string}
             inputHash: {type: string}
+            retrieval:
+              type: object
+              description: Passage selection used by a completed PDF inference job.
+              required: [method]
+              properties:
+                method: {type: string, enum: [lexical, hybrid]}
+                embeddingModel: {type: string, description: Configured embedding model when semantic reranking was applied.}
             source: {const: crossref, description: Catalog used by a source discovery job.}
             searches:
               type: array

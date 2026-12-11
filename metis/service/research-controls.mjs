@@ -93,17 +93,20 @@ export function researchControls(db, library) {
     async check(tx, mode, runtime) {
       if (runtime && mode !== "extract") checkAdmission(await state(tx, runtime.dailyRequests), mode, runtime);
     },
-    reserve(claim, runtime) {
+    reserve(claim, runtime, {optionalProvider} = {}) {
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
         const current = await state(tx, runtime.dailyRequests);
         await withClaim(claim, tx, current.now);
-        checkAdmission(current, claim.input.mode, runtime);
+        checkAdmission(current, claim.input.mode, runtime, {budget: !optionalProvider});
+        const remaining = current.usage.remaining ?? Infinity;
+        if (optionalProvider && (remaining < 2 || !allowedResearchProvider(optionalProvider, current.policy))) return false;
         const usage = {epoch_day: current.day, requests: current.usage.attempts + 1};
         if (current.exists) await rows(tx).update(usage);
         else await tx(table).insert({library, id: recordId, ...policyColumns(defaults), ...usage});
         // Reservations survive failures and protect against double spending after a move.
         await recordMoveChanges(tx, library, clock, journalRecord);
+        return true;
       });
     },
     checkCatalog(claim, runtime) {

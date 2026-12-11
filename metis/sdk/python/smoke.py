@@ -49,9 +49,11 @@ authors = [{"family": "Rivera"}]
 job = ResearchJob.from_dict({
     "id": str(uuid4()), "state": "succeeded", "attempts": 1, "createdAt": 1000,
     "input": {"mode": "parse", "sources": [{"itemId": str(item), "sha256": digest}]}, "error": None,
-    "result": {"findings": [{"field": "author", "value": authors}],
+    "result": {"retrieval": {"method": "hybrid", "embeddingModel": "local-embeddings"},
+               "findings": [{"field": "author", "value": authors}],
                "metadataProposals": [{"index": 0, "itemId": str(item), "field": "author", "value": authors}]},
 })
 result = json.loads(job.to_json())["result"]
+assert result["retrieval"] == {"method": "hybrid", "embeddingModel": "local-embeddings"}
 assert result["findings"][0]["value"] == authors
 assert result["metadataProposals"][0]["value"] == authors

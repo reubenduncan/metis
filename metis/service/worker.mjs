@@ -28,28 +28,33 @@ export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrS
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
     throw new Error("METIS_WORKER_CONCURRENCY must be an integer from 1 to 16");
   }
-  const entries = queues.map(queue => ({queue, probing: false, retryAt: 0}));
-  let next = 0;
+  const entries = queues.map(queue => ({queue, probe: null, retryAt: 0}));
+  let next = 0, closing = false;
   async function claimNext(capabilities) {
     const start = next;
     next = (next + 1) % entries.length;
-    for (let offset = 0; offset < entries.length; offset++) {
+    for (let offset = 0; offset < entries.length && !closing; offset++) {
       const entry = entries[(start + offset) % entries.length];
-      if (entry.probing || Date.now() < entry.retryAt) continue;
-      entry.probing = true;
+      if (entry.probe || Date.now() < entry.retryAt) continue;
+      entry.probe = Promise.resolve().then(() => entry.queue.claim(capabilities));
       try {
-        const job = await entry.queue.claim(capabilities);
+        const job = await entry.probe;
         if (job) return job;
         entry.retryAt = Date.now() + 1000;
       } catch {
         entry.retryAt = Date.now() + 5000;
         console.error("Research worker could not check shard " + entry.queue.id);
-      } finally { entry.probing = false; }
+      } finally { entry.probe = null; }
     }
     return null;
   }
   const workers = Array.from({length: concurrency}, () => pollClaims(claimNext, provider, ocr, discover, dailyRequests));
-  return {async close() { await Promise.all(workers.map(worker => worker.close())); }};
+  return {async close() {
+    closing = true;
+    // Drain admissions before releasing active leases so a stopping peer cannot reclaim them.
+    await Promise.allSettled(entries.map(entry => entry.probe));
+    await Promise.all(workers.map(worker => worker.close()));
+  }};
 }
 
 function pollClaims(claimNext, provider, ocr, discover, dailyRequests = configuredDailyRequests()) {
@@ -69,8 +74,8 @@ function pollClaims(claimNext, provider, ocr, discover, dailyRequests = configur
     }, 5000);
     try {
       attempt.signal.throwIfAborted();
-      const gate = operation => async () => {
-        try { await jobs.controls[operation](claim, runtime); }
+      const gate = operation => async options => {
+        try { return await jobs.controls[operation](claim, runtime, options); }
         catch (error) {
           if (error instanceof ApiError) throw error;
           throw new Error("Research controls are temporarily unavailable");
@@ -80,7 +85,8 @@ function pollClaims(claimNext, provider, ocr, discover, dailyRequests = configur
       const output = claim.input.mode === "discover"
         ? await runDiscovery(claim.input.question, discover, provider, attempt.signal,
           {beforeInference, beforeCatalog: gate("checkCatalog")})
-        : await runResearch(claim.input, blobs, provider, attempt.signal, ocr, beforeInference);
+        : await runResearch(claim.input, blobs, provider, attempt.signal, ocr, {beforeInference,
+          beforeEmbedding: () => beforeInference({optionalProvider: provider.embedding})});
       if (!attempt.signal.aborted) await jobs.finish(claim, output);
     } catch (error) {
       if (!attempt.signal.aborted) await jobs.finish(claim, null, String(error.message).slice(0, 255));

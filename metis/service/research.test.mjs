@@ -83,7 +83,7 @@ async function researchLibrary(t, provider, attachment = new URL("../../test/tes
     return fetch(base + path, {method, body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
       headers: {authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": id}});
   }
-  const bytes = await readFile(attachment);
+  const bytes = Buffer.isBuffer(attachment) ? attachment : await readFile(attachment);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   assert.equal((await request("/blobs/" + sha256, "PUT", bytes)).status, 200);
   assert.equal((await request("/items/" + itemId, "PUT", {baseRevision: 0,
@@ -107,6 +107,95 @@ test("AI policy requires opt-in before sending source text to a remote provider"
   assert.throws(() => researchProvider(env), /network policy/);
   assert.equal(researchProvider({...env, METIS_AI_ALLOW_REMOTE: "true"}).url.protocol, "https:");
   assert.throws(() => researchProvider({...env, METIS_AI_URL: "http://provider.example", METIS_AI_ALLOW_REMOTE: "true"}), /network policy/);
+});
+
+test("the optional embedding service has its own endpoint and key under the inference network policy", () => {
+  const localChat = {METIS_AI_URL: "http://127.0.0.1/chat", METIS_AI_MODEL: "chat", METIS_AI_KEY: "chat-only"};
+  const embedding = {METIS_AI_EMBEDDINGS_URL: "https://embedding.example/v1/embeddings", METIS_AI_EMBEDDINGS_MODEL: "embed"};
+  assert.throws(() => researchProvider({...localChat, ...embedding}), /network policy/);
+  assert.throws(() => researchProvider({...localChat, METIS_AI_EMBEDDINGS_MODEL: "missing URL"}), /both/);
+  const configured = researchProvider({...localChat, ...embedding, METIS_AI_ALLOW_REMOTE: "true"});
+  assert.equal(configured.embedding.url.hostname, "embedding.example");
+  assert.equal(configured.embedding.key, undefined);
+});
+
+function textPdf(lines) {
+  const objects = ["<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Count ${lines.length} /Kids [${lines.map((_, index) => `${4 + 2 * index} 0 R`).join(" ")}] >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
+  for (const [index, line] of lines.entries()) {
+    const text = `BT /F1 10 Tf 20 750 Td (${line}) Tj ET`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * index} 0 R >>`,
+      `<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
+  }
+  let pdf = "%PDF-1.4\n";
+  const records = objects.map((object, index) => {
+    const offset = pdf.length;
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  return Buffer.from(pdf + `xref\n0 ${records.length + 1}\n0000000000 65535 f \n${records.join("")}trailer\n<< /Size ${records.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
+}
+
+test("research jobs use a policy-approved embedding request and fall back with the final inference slot", {timeout: 30000}, async t => {
+  const quote = "Customers stopped renewing their subscriptions once prices increased.";
+  const pages = Array.from({length: 24}, (_, index) => "Administrative notes about the quarterly statements on page " + (index + 1));
+  pages[18] = quote;
+  const requests = [];
+  let malformed = false;
+  const endpoint = http.createServer(async (req, res) => {
+    const payload = JSON.parse(Buffer.concat(await req.toArray()));
+    requests.push({path: req.url, token: req.headers.authorization});
+    if (req.url === "/embeddings") {
+      const data = payload.input.map((text, index) => ({index: malformed ? 0 : index,
+        embedding: index === 0 || text === quote ? [1, 0] : [0, 1]}));
+      res.end(JSON.stringify({data: data.reverse()}));
+      return;
+    }
+    const {passages} = JSON.parse(payload.messages.at(-1).content);
+    const evidence = passages.find(passage => passage.text === quote);
+    const findings = evidence ? [{claim: "Customers did not renew after a price increase", evidence: [{passage: evidence.id, quote}]}] : [];
+    res.end(JSON.stringify({choices: [{message: {content: JSON.stringify({findings})}}]}));
+  });
+  endpoint.listen(0, "127.0.0.1");
+  await once(endpoint, "listening");
+  t.after(() => new Promise(resolve => endpoint.close(resolve)));
+  const origin = "http://127.0.0.1:" + endpoint.address().port;
+  const provider = researchProvider({METIS_AI_URL: origin + "/chat", METIS_AI_MODEL: "chat", METIS_AI_KEY: "chat-key",
+    METIS_AI_EMBEDDINGS_URL: origin + "/embeddings", METIS_AI_EMBEDDINGS_MODEL: "fixture", METIS_AI_EMBEDDINGS_KEY: "embedding-key"});
+  const {request, input, finish} = await researchLibrary(t, provider, textPdf(pages));
+  async function setLimit(dailyRequests) {
+    assert.equal((await request("/research/policy", "PUT", {inference: "local", dailyRequests, externalDiscovery: false})).status, 200);
+  }
+  async function run() {
+    const id = randomUUID();
+    assert.equal((await request("/jobs", "POST", {...input, mode: "find", question: "What caused client churn?"}, id)).status, 202);
+    const job = await finish(id);
+    assert.equal(job.state, "succeeded", job.error);
+    return job.result;
+  }
+  const count = async () => (await (await request("/research/policy")).json()).usage.attempts;
+  await setLimit(1);
+  assert.deepEqual((await run()).retrieval, {method: "lexical"});
+  assert.equal(await count(), 1);
+  assert.deepEqual(requests, [{path: "/chat", token: "Bearer chat-key"}]);
+
+  await setLimit(3);
+  const answer = await run();
+  assert.deepEqual(answer.retrieval, {method: "hybrid", embeddingModel: "fixture"});
+  assert.deepEqual(answer.findings[0].evidence[0], {...input.sources[0], page: 19, start: 0, end: quote.length, quote, method: "pdf-text"});
+  assert.deepEqual(requests.slice(1), [{path: "/embeddings", token: "Bearer embedding-key"}, {path: "/chat", token: "Bearer chat-key"}]);
+  assert.equal(await count(), 3);
+
+  malformed = true;
+  await setLimit(5);
+  assert.deepEqual((await run()).retrieval, {method: "lexical"});
+  assert.equal(await count(), 5);
+
+  provider.embedding.url = new URL("https://outside-library-policy.invalid/embeddings");
+  await setLimit(7);
+  assert.deepEqual((await run()).retrieval, {method: "lexical"});
+  assert.equal(await count(), 6);
 });
 
 test("OCR uses explicitly installed language data", () => {
