@@ -357,6 +357,7 @@ function trackLibrary(active) {
     if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
     if (changes.some(change => change.kind === "research-job")) research.refresh(changes);
+    if (changes.some(change => change.kind === "research-policy")) void refreshResearchCapabilities(active).catch(() => {});
     const imported = changes.some(change => change.kind === "bibliography-import" &&
       change.items.some(item => item.status === "imported"));
     if (imported || changes.some(change => !change.kind)) duplicates.refresh();
@@ -368,6 +369,25 @@ function trackLibrary(active) {
       el("status").textContent = "The reference changed Trash state. Reopen it to see the current state.";
     }
   }});
+}
+
+function applyResearchCapabilities(caps, role) {
+  const canWrite = role === "owner" || role === "editor";
+  el("discover").hidden = !caps.externalDiscovery;
+  el("findSources").hidden = !caps.externalDiscovery;
+  el("askSources").hidden = !canWrite || !caps.modes.includes("discover");
+  const allowed = caps.modes.filter(mode => mode !== "discover");
+  research.configure(canWrite, allowed);
+  researchEnabled = allowed.length > 0;
+  const mode = el("researchMode");
+  for (const option of mode.options) option.disabled = option.hidden = !allowed.includes(option.value);
+  if (!allowed.includes(mode.value)) mode.value = allowed[0] ?? "";
+  researchModeChanged();
+}
+
+async function refreshResearchCapabilities(active) {
+  const capabilities = await json("/research/capabilities");
+  if (session === active) applyResearchCapabilities(capabilities, active.actor.role);
 }
 
 async function connectLibrary(library, {token, sessionId, member}) {
@@ -403,14 +423,7 @@ async function connectLibrary(library, {token, sessionId, member}) {
     bibliography.setWritable(["owner", "editor"].includes(actor.role));
     duplicates.setWritable(["owner", "editor"].includes(actor.role));
     el("team").hidden = actor.role !== "owner";
-    el("askSources").hidden = actor.role === "reader" || !caps.modes.includes("discover");
-    const allowed = caps.enabled ? caps.modes : caps.modes.filter(mode => mode === "extract");
-    research.configure(["owner", "editor"].includes(actor.role), allowed.filter(mode => mode !== "discover"));
-    researchEnabled = allowed.length > 0;
-    const mode = el("researchMode");
-    for (const option of mode.options) option.disabled = option.hidden = !allowed.includes(option.value);
-    if (!allowed.includes(mode.value)) mode.value = allowed[0] ?? "";
-    researchModeChanged();
+    applyResearchCapabilities(caps, actor.role);
     el("token").value = "";
     el("connection").hidden = true;
     el("workspace").hidden = false;
@@ -966,6 +979,41 @@ el("closeTeam").onclick = () => el("teamDialog").close();
 el("teamDialog").onclose = () => {
   el("issuedToken").value = "";
   el("issuedCredential").hidden = true;
+  el("researchPolicy").open = false;
+};
+async function loadResearchPolicy() {
+  const {policy, usage} = await json("/research/policy");
+  el("inferenceAccess").value = policy.inference;
+  el("externalDiscovery").checked = policy.externalDiscovery;
+  el("dailyRequests").value = policy.dailyRequests ?? "";
+  const attempts = usage.limit === null ? String(usage.attempts) : usage.attempts + " of " + usage.limit;
+  el("inferenceUsage").textContent = attempts + " inference requests admitted today. Resets at "
+    + new Date(usage.resetsAt).toLocaleString();
+  el("researchPolicyForm").hidden = false;
+}
+el("researchPolicy").ontoggle = async event => {
+  if (!event.currentTarget.open) return;
+  el("researchPolicyForm").hidden = true;
+  el("researchPolicyStatus").textContent = "";
+  try { await loadResearchPolicy(); }
+  catch (error) { el("researchPolicyStatus").textContent = error.message; }
+};
+let policyAttempt;
+el("researchPolicyForm").onsubmit = async event => {
+  event.preventDefault();
+  const submit = event.currentTarget.querySelector("button"), status = el("researchPolicyStatus");
+  const active = session, limit = el("dailyRequests");
+  const body = JSON.stringify({inference: el("inferenceAccess").value, externalDiscovery: el("externalDiscovery").checked,
+    dailyRequests: limit.value === "" ? null : limit.valueAsNumber});
+  if (policyAttempt?.body !== body) policyAttempt = {body, key: crypto.randomUUID()};
+  submit.disabled = true;
+  try {
+    await json("/research/policy", {method: "PUT", body, headers: {"idempotency-key": policyAttempt.key}});
+    policyAttempt = null;
+    status.textContent = "Research policy saved.";
+    await Promise.allSettled([loadResearchPolicy(), refreshResearchCapabilities(active)]);
+  } catch (error) { status.textContent = error.message; }
+  finally { submit.disabled = false; }
 };
 el("addMember").onsubmit = teamAction(async () => {
   const form = el("addMember");

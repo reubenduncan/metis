@@ -216,7 +216,7 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
       writable = canWrite;
       form.hidden = !canWrite || !modes.length;
       for (const option of mode.options) option.disabled = option.hidden = !modes.includes(option.value);
-      mode.value = modes.includes("analyse") ? "analyse" : modes[0] ?? "";
+      if (!modes.includes(mode.value)) mode.value = modes.includes("analyse") ? "analyse" : modes[0] ?? "";
       updateMode();
       renderSources();
     },

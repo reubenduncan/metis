@@ -33,7 +33,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   await assert.rejects(backup(from, scope, sourceFiles, archive), /Referenced attachment/);
   await fileBlobs(sourceFiles, scope).put(digest, Readable.from([bytes]));
   const submission = await source.jobs.submit(randomUUID(), {mode: "summarise", sources: [{itemId: id, sha256: digest}]});
-  await source.jobs.claim();
+  const claim = await source.jobs.claim();
   const extraction = await source.jobs.submit(randomUUID(), {mode: "extract", sources: [{itemId: id, sha256: digest}]});
   const reader = await source.members.issue({name: "Researcher", role: "reader"});
   const retired = await source.members.issue({name: "Former collaborator", role: "editor"});
@@ -48,8 +48,12 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const mark = randomUUID();
   await source.annotations.write(id, mark, randomUUID(), {baseRevision: 0, attachment: digest,
     page: 1, kind: "page-note", comment: "Keep after restore"});
+  const researchPolicy = {inference: "local", externalDiscovery: false, dailyRequests: 5};
+  await source.jobs.controls.set(randomUUID(), researchPolicy);
+  await source.jobs.controls.reserve(claim, {provider: {url: new URL("http://127.0.0.1/")}});
   const manifest = await backup(from, scope, sourceFiles, archive);
-  assert.deepEqual(manifest.counts, {items: 1, annotations: 1, collections: 2, collection_items: 1, changes: 8, notes: 1, jobs: 2, members: 3, blobs: 1});
+  assert.deepEqual(manifest.counts, {items: 1, annotations: 1, collections: 2, collection_items: 1, changes: 9, notes: 1, jobs: 2,
+    research_controls: 1, members: 3, blobs: 1});
   await assert.rejects(backup(from, scope, sourceFiles, archive), {code: "EEXIST"});
   const file = join(archive, "blobs", scope, digest);
   await writeFile(file, "corrupt");
@@ -70,6 +74,8 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const nextSession = await target.members.openInstitution(issuer, subject, Date.now() + 60000);
   assert.equal((await target.members.authenticateSession(tokenDigest(nextSession.token), issuer)).id, institutional.id);
   assert.equal((await target.jobs.job(submission.id)).state, "queued");
+  assert.deepEqual(await target.jobs.controls.read(), await source.jobs.controls.read());
+  assert.equal((await target.jobs.controls.read()).usage.attempts, 1);
   assert.deepEqual(await target.changes("0"), await source.changes("0"));
   assert.deepEqual((await target.jobs.list()).jobs.map(job => job.id).sort(), [submission.id, extraction.id].sort());
   assert.equal((await target.jobs.claim({localOnly: true})).id, extraction.id);
@@ -78,7 +84,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   assert.deepEqual(await target.note(noteId), await source.note(noteId));
   assert.deepEqual(await readFile(join(restoredFiles, scope, digest)), bytes);
   const edit = await target.put(id, randomUUID(), 1, {...data, title: "Updated"});
-  assert.equal(edit.cursor, "10");
+  assert.equal(edit.cursor, "11");
   assert.deepEqual(await target.annotations.list(id, {attachment: digest, page: 1}),
     await source.annotations.list(id, {attachment: digest, page: 1}));
   assert.deepEqual(await target.collections.list(), await source.collections.list());
@@ -101,6 +107,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const legacyRows = [];
   for (const line of original.trimEnd().split("\n")) {
     const [name, row] = JSON.parse(line);
+    if (name === "research_controls" || (name === "changes" && JSON.parse(row.result).kind === "research-policy")) continue;
     if (name === "items") {
       delete row.trashed;
       delete row.duplicate_of;
@@ -118,12 +125,14 @@ test("cross-engine restore preserves source identities, note state, retry receip
   }
   const legacyRecords = legacyRows.join("");
   await writeFile(join(legacyArchive, "records.ndjson"), legacyRecords);
-  await writeFile(join(legacyArchive, "manifest.json"), JSON.stringify({...manifest, scope: legacyScope, version: 5,
-    counts: {...manifest.counts, jobs: 1, members: 2}, sha256: createHash("sha256").update(legacyRecords).digest("hex")}));
+  const {research_controls: _controls, ...legacyCounts} = manifest.counts;
+  await writeFile(join(legacyArchive, "manifest.json"), JSON.stringify({...manifest, scope: legacyScope, version: 5, cursor: "8",
+    counts: {...legacyCounts, changes: 8, jobs: 1, members: 2}, sha256: createHash("sha256").update(legacyRecords).digest("hex")}));
   await restore(to, legacyScope, restoredFiles, legacyArchive);
   const legacy = await openLibrary(to, legacyScope);
   t.after(() => legacy.close());
   assert.equal((await legacy.members.authenticate(reader.token)).id, reader.id);
+  assert.equal((await legacy.jobs.controls.read()).usage.attempts, 0);
   assert.equal(await legacy.jobs.claim({localOnly: true}), null);
   assert.equal((await legacy.jobs.claim()).id, submission.id);
 });

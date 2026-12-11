@@ -4,9 +4,10 @@ import {pathToFileURL} from "node:url";
 import {openLibrary} from "./library.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {researchProvider, runDiscovery, runResearch} from "./research.mjs";
+import {configuredDailyRequests} from "./research-controls.mjs";
 import {crossrefCatalog} from "./discovery.mjs";
 import {ocrSettings} from "./extract.mjs";
-import {uuid} from "./errors.mjs";
+import {ApiError, uuid} from "./errors.mjs";
 
 export function startWorker(jobs, blobs, provider, ocr, discover) {
   return pollWorker(() => ({jobs, blobs}), provider, ocr, discover);
@@ -21,7 +22,8 @@ export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = cr
   }, provider, ocr, discover);
 }
 
-export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrSettings(), discover = crossrefCatalog()} = {}) {
+export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrSettings(), discover = crossrefCatalog(),
+  dailyRequests = configuredDailyRequests()} = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
     throw new Error("METIS_WORKER_CONCURRENCY must be an integer from 1 to 16");
   }
@@ -45,11 +47,12 @@ export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrS
     }
     return null;
   }
-  const workers = Array.from({length: concurrency}, () => pollClaims(claimNext, provider, ocr, discover));
+  const workers = Array.from({length: concurrency}, () => pollClaims(claimNext, provider, ocr, discover, dailyRequests));
   return {async close() { await Promise.all(workers.map(worker => worker.close())); }};
 }
 
-function pollClaims(claimNext, provider, ocr, discover) {
+function pollClaims(claimNext, provider, ocr, discover, dailyRequests = configuredDailyRequests()) {
+  const runtime = {provider, discover, dailyRequests};
   const capabilities = {localOnly: !provider, canDiscover: Boolean(discover)};
   let timer, active, controller, stopped = false;
   async function work() {
@@ -65,9 +68,18 @@ function pollClaims(claimNext, provider, ocr, discover) {
     }, 5000);
     try {
       attempt.signal.throwIfAborted();
+      const gate = operation => async () => {
+        try { await jobs.controls[operation](claim, runtime); }
+        catch (error) {
+          if (error instanceof ApiError) throw error;
+          throw new Error("Research controls are temporarily unavailable");
+        }
+      };
+      const beforeInference = gate("reserve");
       const output = claim.input.mode === "discover"
-        ? await runDiscovery(claim.input.question, discover, provider, attempt.signal)
-        : await runResearch(claim.input, blobs, provider, attempt.signal, ocr);
+        ? await runDiscovery(claim.input.question, discover, provider, attempt.signal,
+          {beforeInference, beforeCatalog: gate("checkCatalog")})
+        : await runResearch(claim.input, blobs, provider, attempt.signal, ocr, beforeInference);
       if (!attempt.signal.aborted) await jobs.finish(claim, output);
     } catch (error) {
       if (!attempt.signal.aborted) await jobs.finish(claim, null, String(error.message).slice(0, 255));

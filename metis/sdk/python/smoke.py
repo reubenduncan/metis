@@ -14,6 +14,8 @@ pdf = Path(os.environ["METIS_SMOKE_PDF"]).read_bytes()
 
 with connect() as api:
     assert api.current_session().role == "editor"
+    policy = api.get_research_policy()
+    assert policy.policy.inference == "local" and policy.usage.remaining == 0
     record = api.get_item(item)
     assert record.data.title == "SDK contract reference"
     source = CaptureMetadata.from_dict({"title": record.data.title, "type": "book", "DOI": "10.5100/sdk"})

@@ -188,6 +188,22 @@
           <label>API origin <input id="agentOrigin" readonly></label>
           <label>Library UUID <input id="agentLibrary" readonly></label>
         </details>
+        <details id="researchPolicy">
+          <summary>Research policy</summary>
+          <form id="researchPolicyForm" hidden>
+            <label for="inferenceAccess">Inference provider</label>
+            <select id="inferenceAccess">
+              <option value="configured">Installation provider</option>
+              <option value="local">Loopback provider only</option>
+              <option value="disabled">Disable inference</option>
+            </select>
+            <label><input id="externalDiscovery" type="checkbox"> Allow Crossref discovery</label>
+            <label>Daily inference request limit <input id="dailyRequests" type="number" min="0" max="1000000" step="1" placeholder="Installation limit"></label>
+            <p id="inferenceUsage"></p>
+            <button>Save research policy</button>
+          </form>
+          <p id="researchPolicyStatus" role="status"></p>
+        </details>
         <form id="addMember">
           <label>Credential label <input id="memberName" required maxlength="120"></label>
           <label for="memberRole">Role</label><select id="memberRole"><option value="reader">Reader</option><option value="editor">Editor</option><option value="capture">Browser capture</option></select>

@@ -5,6 +5,7 @@ import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {indexExtractedPages} from "./pdf-search.mjs";
 import {appendReceipt} from "./changes.mjs";
 import {metadataProposals} from "./metadata-proposals.mjs";
+import {researchControls} from "./research-controls.mjs";
 
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
@@ -69,6 +70,7 @@ function publicJob(row) {
 
 export function researchJobs(db, library) {
   const rows = () => db("metis_jobs").where({library});
+  const controls = researchControls(db, library);
   async function recordState(tx, clock, id, state, actor) {
     const change = {kind: "research-job", id, state};
     const receipt = await appendReceipt(tx, library, clock, randomUUID(), inputDigest(change), actor, change);
@@ -102,25 +104,26 @@ export function researchJobs(db, library) {
     if (!row) throw new ApiError(404, "Research job not found");
     return publicJob(row);
   }
-  async function transition(id, actor, from, changes) {
+  async function transition(id, actor, from, changes, runtime) {
     uuid(id);
     return db.transaction(async tx => {
       const clock = await lockWritableLibrary(tx, library);
       await assertEditor(tx, library, actor);
       const query = tx("metis_jobs").where({library, id});
-      const updated = await query.clone().whereIn("state", from).update({...changes, lease: null, lease_until: 0});
-      const row = await query.first();
+      const row = await query.clone().first();
       if (!row) throw new ApiError(404, "Research job not found");
-      if (updated) {
-        const records = [["jobs", id]];
-        if (!row.index_sha) records.push(await recordState(tx, clock, id, changes.state, actor));
-        await recordMoveChanges(tx, library, clock, ...records);
-      }
-      return publicJob(row);
+      if (!from.includes(row.state)) return publicJob(row);
+      if (runtime) await controls.check(tx, row.mode ?? JSON.parse(row.input).mode, runtime);
+      const update = {...changes, lease: null, lease_until: 0};
+      await query.update(update);
+      const records = [["jobs", id]];
+      if (!row.index_sha) records.push(await recordState(tx, clock, id, changes.state, actor));
+      await recordMoveChanges(tx, library, clock, ...records);
+      return publicJob({...row, ...update});
     });
   }
   return {
-    job,
+    job, controls,
     async list(after) {
       const query = rows().whereNull("index_sha").orderBy([{column: "created_ms", order: "desc"}, {column: "id", order: "desc"}])
         .limit(historyPageSize + 1);
@@ -136,7 +139,7 @@ export function researchJobs(db, library) {
       const page = result.slice(0, historyPageSize), last = page.at(-1);
       return {jobs: page.map(jobSummary), next: result.length > historyPageSize ? last.created_ms + ":" + last.id : null};
     },
-    async submit(id, body, actor) {
+    async submit(id, body, actor, runtime) {
       uuid(id);
       if (!researchModes.includes(body.mode) || typeof (body.question ?? "") !== "string" || (body.question?.length ?? 0) > 2000) {
         throw new ApiError(400, "Expected a research mode, up to eight sources and an optional question");
@@ -168,6 +171,7 @@ export function researchJobs(db, library) {
           if (prior.digest !== digest) throw new ApiError(409, "Idempotency key reused with different research input");
           return publicJob(prior);
         }
+        await controls.check(tx, input.mode, runtime);
         for (const source of sources) {
           const item = await tx("metis_items").where({library, id: source.itemId}).first();
           if (!item) throw new ApiError(404, "Source item not found");
@@ -187,8 +191,8 @@ export function researchJobs(db, library) {
     async cancel(id, actor) {
       return transition(id, actor, ["queued", "running"], {state: "cancelled"});
     },
-    async retry(id, actor) {
-      return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null});
+    async retry(id, actor, runtime) {
+      return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null}, runtime);
     },
     async claim(capabilities, {skipBusy = false} = {}) {
       return db.transaction(async tx => {

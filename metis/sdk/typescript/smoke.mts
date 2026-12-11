@@ -8,6 +8,8 @@ const client = createMetisClient({origin, library, token});
 
 const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
+const {data: policy} = await client.GET("/research/policy");
+if (policy?.policy.inference !== "local" || policy.usage.remaining !== 0) throw new Error("The typed client did not see the CLI research policy");
 const styles = (await client.GET("/citations/styles")).data;
 if (!styles?.styleVersion || !styles.localeVersion) throw new Error("The API did not report citation bundle versions");
 const {data: transfer} = await client.POST("/citations/export", {body: {

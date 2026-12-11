@@ -376,6 +376,30 @@ components:
         - {$ref: '#/components/schemas/BibliographyImportReceipt'}
         - {$ref: '#/components/schemas/ResearchJobReceipt'}
         - {$ref: '#/components/schemas/PdfIndexReceipt'}
+        - {$ref: '#/components/schemas/ResearchPolicyReceipt'}
+    ResearchPolicy:
+      type: object
+      required: [inference, externalDiscovery, dailyRequests]
+      properties:
+        inference: {type: string, enum: [configured, local, disabled], description: Use the installation provider, a loopback provider only, or disable inference.}
+        externalDiscovery: {type: boolean, description: Allow Crossref lookup when the installation has enabled it.}
+        dailyRequests: {type: [integer, 'null'], minimum: 0, maximum: 1000000, description: Library request limit per UTC day. Null uses the installation limit.}
+    ResearchUsage:
+      type: object
+      required: [attempts, limit, remaining, resetsAt]
+      properties:
+        attempts: {type: integer, minimum: 0, description: Number of admitted provider attempts on the current UTC day.}
+        limit: {type: [integer, 'null'], minimum: 0, description: Effective request limit. Null means unlimited.}
+        remaining: {type: [integer, 'null'], minimum: 0}
+        resetsAt: {type: integer, description: Epoch milliseconds of the next UTC midnight.}
+    ResearchPolicyReceipt:
+      type: object
+      required: [kind, policy, cursor]
+      properties:
+        kind: {const: research-policy}
+        policy: {$ref: '#/components/schemas/ResearchPolicy'}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null']}
     ResearchJobReceipt:
       type: object
       required: [kind, id, state, cursor]
@@ -476,6 +500,26 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ResearchJob'}
+    ResearchLimit:
+      description: The library's daily inference request limit is exhausted.
+      headers:
+        Retry-After:
+          description: Seconds until the next UTC day.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, details]
+            properties:
+              error: {type: string}
+              details:
+                allOf:
+                  - {$ref: '#/components/schemas/ResearchUsage'}
+                  - type: object
+                    required: [retryAfter]
+                    properties:
+                      retryAfter: {type: integer, minimum: 1}
     Error:
       description: Request rejected.
       content:
@@ -1094,6 +1138,8 @@ paths:
                 properties:
                   enabled: {type: boolean, description: Whether a chat model is configured.}
                   model: {type: [string, 'null']}
+                  externalDiscovery: {type: boolean}
+                  usage: {$ref: '#/components/schemas/ResearchUsage'}
                   modes: {type: array, items: {type: string}}
                   ocr:
                     type: object
@@ -1104,6 +1150,38 @@ paths:
                       maxOcrPages: {type: integer}
                       maxPageCharacters: {type: integer}
                       maxCharacters: {type: integer}
+        default: {$ref: '#/components/responses/Error'}
+  /research/policy:
+    get:
+      operationId: getResearchPolicy
+      responses:
+        '200':
+          description: Library policy and its current usage under installation limits.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy, usage]
+                properties:
+                  policy: {$ref: '#/components/schemas/ResearchPolicy'}
+                  usage: {$ref: '#/components/schemas/ResearchUsage'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setResearchPolicy
+      description: Replace the policy as installation owner. The stricter of the installation and library limits applies.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResearchPolicy'}
+      responses:
+        '200':
+          description: Saved policy and library change cursor.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResearchPolicyReceipt'}
         default: {$ref: '#/components/responses/Error'}
   /jobs:
     get:
@@ -1135,6 +1213,7 @@ paths:
             schema: {$ref: '#/components/schemas/ResearchInput'}
       responses:
         '202': {$ref: '#/components/responses/ResearchJob'}
+        '429': {$ref: '#/components/responses/ResearchLimit'}
         default: {$ref: '#/components/responses/Error'}
   /jobs/{id}:
     parameters: [{$ref: '#/components/parameters/item'}]
@@ -1154,6 +1233,7 @@ paths:
       operationId: retryResearchJob
       responses:
         '200': {$ref: '#/components/responses/ResearchJob'}
+        '429': {$ref: '#/components/responses/ResearchLimit'}
         default: {$ref: '#/components/responses/Error'}
 
   /session:

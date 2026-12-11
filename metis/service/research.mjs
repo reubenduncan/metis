@@ -27,7 +27,10 @@ export function researchProvider(env = process.env) {
   return {url, model: env.METIS_AI_MODEL, key: env.METIS_AI_KEY};
 }
 
-async function researchCompletion(provider, system, input, signal) {
+async function researchCompletion(provider, system, input, signal, beforeInference) {
+  signal.throwIfAborted();
+  await beforeInference?.();
+  signal.throwIfAborted();
   const response = await fetch(provider.url, {method: "POST", redirect: "error",
     headers: {"content-type": "application/json", ...(provider.key ? {authorization: "Bearer " + provider.key} : {})},
     body: JSON.stringify({model: provider.model, temperature: 0, max_tokens: 1800, response_format: {type: "json_object"},
@@ -42,11 +45,11 @@ async function researchCompletion(provider, system, input, signal) {
   } catch { throw new Error("Provider returned invalid research JSON"); }
 }
 
-export async function runDiscovery(question, catalog, provider, signal) {
+export async function runDiscovery(question, catalog, provider, signal, {beforeInference, beforeCatalog} = {}) {
   const system = "Write one to three distinct, short bibliographic search queries for Crossref to find scholarly works " +
     'related to the research question. Use key concepts and synonyms. Return only JSON shaped as {"queries":["search terms"]}. ' +
     "Keep each query under 150 characters. Return search terms only.";
-  const {output, model} = await researchCompletion(provider, system, {question}, signal);
+  const {output, model} = await researchCompletion(provider, system, {question}, signal, beforeInference);
   const planned = output?.queries;
   if (!Array.isArray(planned) || !planned.length || planned.length > 3) {
     throw new Error("Provider returned invalid discovery queries");
@@ -62,6 +65,7 @@ export async function runDiscovery(question, catalog, provider, signal) {
   const candidates = new Map(), searches = [];
   for (const query of queries.values()) {
     signal.throwIfAborted();
+    await beforeCatalog?.();
     let found;
     try { found = (await catalog(new URLSearchParams({q: query}), {signal, scholarlyOnly: true})).results; }
     catch (error) {
@@ -113,7 +117,7 @@ function literalEvidence(finding, field, passages) {
   }
 }
 
-export async function runResearch(input, blobs, provider, signal, ocr = ocrSettings()) {
+export async function runResearch(input, blobs, provider, signal, ocr = ocrSettings(), beforeInference) {
   const extractOnly = input.mode === "extract";
   if (!extractOnly && !provider) throw new Error("Research provider is unavailable");
   const passages = [], coverage = [], sources = [], extracted = new Map();
@@ -142,7 +146,7 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
     'and copy a verbatim substring from that passage into "quote". ' +
     "Every finding requires evidence. Return an empty findings array if evidence is insufficient.";
   const context = passages.map(({id, text}) => ({id, text}));
-  const {output, model} = await researchCompletion(provider, system, {question: input.question, passages: context}, signal);
+  const {output, model} = await researchCompletion(provider, system, {question: input.question, passages: context}, signal, beforeInference);
   const findings = output?.findings;
   if (!Array.isArray(findings) || findings.length > 64) throw new Error("Provider returned invalid findings");
   const singleReferenceParse = input.mode === "parse" && new Set(input.sources.map(source => source.itemId)).size === 1;

@@ -304,7 +304,9 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
   const publication = Promise.withResolvers();
   const question = "What do the two sources contribute?";
   const comparison = "Both sources contributed evidence.";
+  let requests = 0;
   const model = createServer(async (req, res) => {
+    requests++;
     const prompt = JSON.parse(Buffer.concat(await req.toArray()));
     const {passages} = JSON.parse(prompt.messages.at(-1).content);
     const supporting = [0, 1].map(index => passages.find(passage => passage.id.startsWith("s" + index)));
@@ -356,6 +358,14 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     const researcher = await browser.newPage(), reviewer = await browser.newPage();
     await open(researcher, owner);
     await open(reviewer, reader.token);
+    await researcher.getByRole("button", {name: "Team access"}).click();
+    const access = researcher.getByRole("dialog", {name: "Team access"});
+    await access.getByText("Research policy", {exact: true}).click();
+    await access.getByLabel("Inference provider").selectOption("local");
+    await access.getByLabel("Daily inference request limit").fill("1");
+    await access.getByRole("button", {name: "Save research policy"}).click();
+    await access.getByText(/0 of 1 inference requests admitted today/).waitFor();
+    await access.getByRole("button", {name: "Close", exact: true}).click();
     const workspace = page => page.getByRole("dialog", {name: "Research workspace"});
     await reviewer.getByRole("button", {name: "Research workspace", exact: true}).click();
     await workspace(reviewer).getByText("No research jobs yet.").waitFor();
@@ -377,6 +387,9 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     const history = await db.jobs.list();
     assert.deepEqual(history.jobs.map(job => job.input.mode), ["analyse"]);
     assert.deepEqual(history.jobs[0].input.sources.map(source => source.sha256), records.map(record => record.sha256));
+    await workspace(researcher).getByRole("button", {name: "Run research"}).click();
+    await workspace(researcher).getByText(/daily inference request limit has been reached/).waitFor();
+    assert.equal(requests, 1);
     await open(reviewer, reader.token);
     await reviewer.getByRole("button", {name: "Research workspace", exact: true}).click();
     await opened.click();

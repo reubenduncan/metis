@@ -24,7 +24,7 @@ const requiresShards = {
   timeout: 30000
 };
 
-async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null} = {}) {
+async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null, dailyRequests} = {}) {
   const dir = await mkdtemp(join(tmpdir(), "metis-hosted-"));
   const leftUrl = process.env.DATABASE_URL, rightUrl = process.env.RESTORE_DATABASE_URL;
   const env = {DIRECTORY_URL: leftUrl, WEST_URL: leftUrl, EAST_URL: rightUrl};
@@ -50,7 +50,7 @@ async function hostedFixture(t, {west = "west", east = "east", provider = null, 
   await hosted.migrate();
   async function gateway() {
     const frontend = await openHosted(file, env);
-    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover});
+    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests});
     runners.push({hosted: frontend, server});
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -70,6 +70,117 @@ function distinctWorkerShards() {
   const suffix = randomUUID().slice(0, 8);
   return {west: "workers-west-" + suffix, east: "workers-east-" + suffix};
 }
+
+test("research attempts share a tenant budget across workers and keep it through a live shard move", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const requested = [], lookups = [];
+  const requestInFlight = Promise.withResolvers(), releaseReply = Promise.withResolvers();
+  const inference = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const {question} = JSON.parse(JSON.parse(Buffer.concat(chunks)).messages[1].content);
+    requested.push(question);
+    if (question === "Restrict external discovery") {
+      requestInFlight.resolve();
+      await releaseReply.promise;
+    }
+    // A provider failure may still be billable.
+    if (requested.length === 1) { res.writeHead(503).end(); return; }
+    res.end(JSON.stringify({choices: [{message: {content: '{"queries":["survey methods"]}'}}]}));
+  });
+  inference.listen(0, "127.0.0.1");
+  await once(inference, "listening");
+  const provider = {model: "usage-fixture", url: new URL("http://127.0.0.1:" + inference.address().port)};
+  const discover = async params => {
+    lookups.push(params.get("q"));
+    return {results: []};
+  };
+  const dailyRequests = 2;
+  const {hosted, gateway, rightUrl} = await hostedFixture(t, {west, east, provider, discover, dailyRequests});
+  const second = await gateway(), first = await gateway();
+  const [scope, neighbor] = Array.from({length: 2}, randomUUID);
+  const token = randomBytes(32).toString("hex"), other = randomBytes(32).toString("hex");
+  await hosted.provision(scope, west, token);
+  await hosted.provision(neighbor, west, other);
+  const {library} = await hosted.resolveLibrary(scope);
+  const editor = await library.members.issue({name: "Editor", role: "editor"});
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  const send = (path, options, origin = first) => request(origin, scope, path, {token, ...options});
+  const workers = [];
+  t.after(async () => {
+    releaseReply.resolve();
+    await Promise.all(workers.map(worker => worker.close()));
+    await new Promise(resolve => inference.close(resolve));
+  });
+
+  // Start a snapshot before any quota or policy changes exist on the source.
+  await hosted.prepareMove(scope, east);
+  const settings = {method: "PUT", key: randomUUID(), body: {inference: "local", externalDiscovery: true, dailyRequests: 7}};
+  assert.equal((await send("/research/policy", {...settings, token: editor.token})).status, 403);
+  const policy = await (await send("/research/policy", settings)).json();
+  assert.equal(policy.kind, "research-policy");
+  assert.deepEqual(await (await send("/research/policy", settings, second)).json(), policy);
+  assert.equal((await send("/research/policy", {...settings, body: {...settings.body, dailyRequests: -1}})).status, 400);
+  const initial = await (await send("/research/policy", {token: reader.token}, second)).json();
+  assert.equal(initial.usage.limit, dailyRequests);
+  const jobs = await Promise.all([1, 2, 3].map(async n => {
+    const options = {method: "POST", key: randomUUID(), token: editor.token, body: {mode: "discover", question: "Survey " + n}};
+    assert.equal((await send("/jobs", options, n % 2 ? first : second)).status, 202);
+    return options;
+  }));
+  for (const shard of [west, west]) workers.push(startHostedWorker(hosted.researchQueues([shard]), {concurrency: 1, provider, discover, dailyRequests}));
+  async function settle(key) {
+    for (let trial = 0; trial < 160; trial++) {
+      const job = await (await send("/jobs/" + key)).json();
+      if (["succeeded", "failed"].includes(job.state)) return job;
+      await delay(50);
+    }
+    assert.fail("Research did not complete");
+  }
+  const completed = await Promise.all(jobs.map(options => settle(options.key)));
+  assert.equal(requested.length, 2);
+  assert.ok(completed.some(job => job.error?.includes("HTTP 503")));
+  const blocked = completed.find(job => job.error?.includes("daily inference request limit"));
+  assert.ok(blocked);
+  const limited = await send("/jobs/" + blocked.id + "/retry", {method: "POST"}, second);
+  assert.equal(limited.status, 429);
+  const {details} = await limited.json();
+  assert.equal(details.attempts, dailyRequests);
+  assert.equal(Number(limited.headers.get("retry-after")), details.retryAfter);
+  assert.equal((await send("/jobs", jobs[0])).status, 202);
+  assert.equal((await send("/jobs", {...jobs[0], key: randomUUID()})).status, 429);
+  const unrelated = await (await request(first, neighbor, "/research/policy", {token: other})).json();
+  assert.equal(unrelated.usage.attempts, 0);
+
+  await hosted.move(scope, east);
+  const moved = await (await send("/research/policy", {}, second)).json();
+  assert.deepEqual(moved.policy, settings.body);
+  assert.equal(moved.usage.attempts, dailyRequests);
+  assert.equal((await send("/jobs/" + blocked.id + "/retry", {method: "POST"})).status, 429);
+  const eastDb = database(rightUrl);
+  try { await eastDb("metis_research_controls").where({library: scope}).decrement("epoch_day", 1); }
+  finally { await eastDb.destroy(); }
+  workers.push(startHostedWorker(hosted.researchQueues([east]), {provider, discover, dailyRequests}));
+  assert.equal((await send("/jobs/" + blocked.id + "/retry", {method: "POST"})).status, 200);
+  assert.equal((await settle(blocked.id)).state, "succeeded");
+  assert.equal((await (await send("/research/policy")).json()).usage.attempts, 1);
+
+  const inFlight = {method: "POST", key: randomUUID(), body: {mode: "discover", question: "Restrict external discovery"}};
+  assert.equal((await send("/jobs", inFlight)).status, 202);
+  await requestInFlight.promise;
+  const priorLookups = lookups.length;
+  assert.equal((await send("/research/policy", {...settings, key: randomUUID(), body: {...settings.body, externalDiscovery: false}})).status, 200);
+  releaseReply.resolve();
+  assert.match((await settle(inFlight.key)).error, /External discovery is disabled/);
+  assert.equal(lookups.length, priorLookups);
+
+  assert.equal((await send("/research/policy", {...settings, key: randomUUID(),
+    body: {inference: "disabled", dailyRequests: 0, externalDiscovery: false}})).status, 200);
+  assert.equal((await send("/discovery?q=surveys")).status, 403);
+  assert.deepEqual((await (await send("/research/capabilities")).json()).modes, ["extract"]);
+  assert.equal((await send("/jobs", {...jobs[0], key: randomUUID()})).status, 403);
+  assert.equal(requested.length, 4);
+});
 
 test("shard queues skip locked libraries, rotate between tenants and follow a fenced move", requiresShards, async t => {
   const {west, east} = distinctWorkerShards();

@@ -24,6 +24,7 @@ import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
 import {bibliographyBatchBytes} from "../citations/bibliography.mjs";
 import {exportBibliography, parseBibliography} from "./bibliography-interchange.mjs";
 import {institutionalAccess, oidcSettings} from "./oidc.mjs";
+import {allowedResearchProvider, configuredDailyRequests, requireExternalDiscovery} from "./research-controls.mjs";
 
 async function readBytes(req, maxBytes) {
   if (Number(req.headers["content-length"]) > maxBytes) throw new ApiError(413, "Request exceeds size limit");
@@ -63,16 +64,11 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 
 export function apiServer(resolveLibrary, {
   ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
-  region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings()
+  region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests()
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
-  function requireProvider(mode) {
-    if (!provider && researchModes.includes(mode) && mode !== "extract") {
-      throw new ApiError(503, "Configure a research provider for this library");
-    }
-    if (mode === "discover" && !discover) throw new ApiError(503, "External discovery is disabled for this installation");
-  }
+  const runtime = {provider, discover, dailyRequests};
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -144,6 +140,7 @@ export function apiServer(resolveLibrary, {
         res.statusCode = output.attached ? 201 : 200;
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
+        requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
         output = await discover(url.searchParams);
       } else if (appendNote && method === "POST") {
         const {text} = await readBody(req, 400_000);
@@ -167,15 +164,22 @@ export function apiServer(resolveLibrary, {
         } else if (id && method === "DELETE") output = await library.members.revoke(id);
         else throw new ApiError(404, "Unknown route");
       } else if (resource === "research" && id === "capabilities" && req.method === "GET") {
-        output = {enabled: Boolean(provider), model: provider?.model ?? null,
-          modes: provider ? researchModes.filter(mode => mode !== "discover" || discover) : ["extract"],
+        const {policy, usage} = await library.jobs.controls.read(dailyRequests);
+        const enabled = allowedResearchProvider(provider, policy);
+        const externalDiscovery = Boolean(discover && policy.externalDiscovery);
+        output = {enabled, model: enabled ? provider.model : null, externalDiscovery, usage,
+          modes: enabled ? researchModes.filter(mode => mode !== "discover" || externalDiscovery) : ["extract"],
           ocr: {languages: ocr.languages, ...pdfLimits}};
+      } else if (resource === "research" && id === "policy" && method === "GET") {
+        output = await library.jobs.controls.read(dailyRequests);
+      } else if (resource === "research" && id === "policy" && method === "PUT") {
+        if (actor.role !== "owner") throw new ApiError(403, "Research policy management requires the installation owner");
+        output = await library.jobs.controls.set(req.headers["idempotency-key"], await readBody(req), actor);
       } else if (resource === "jobs" && !id && method === "GET") {
         output = await library.jobs.list(url.searchParams.get("after"));
       } else if (resource === "jobs" && !id && req.method === "POST") {
         const input = await readBody(req);
-        requireProvider(input.mode);
-        output = await library.jobs.submit(req.headers["idempotency-key"], input, actor);
+        output = await library.jobs.submit(req.headers["idempotency-key"], input, actor, runtime);
         worker?.wake();
         res.statusCode = 202;
       } else if (resource === "jobs" && id && !rest.length && req.method === "GET") {
@@ -183,8 +187,7 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
         output = await library.jobs.cancel(id, actor);
       } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
-        if (!provider || !discover) requireProvider((await library.jobs.job(id)).input.mode);
-        output = await library.jobs.retry(id, actor);
+        output = await library.jobs.retry(id, actor, runtime);
         worker?.wake();
       } else if (resource === "search" && !id && method === "GET") {
         output = await library.searchPdfs(url.searchParams.get("q") ?? "", {after: url.searchParams.get("after"),
@@ -303,6 +306,7 @@ export function apiServer(resolveLibrary, {
       const message = error instanceof ApiError ? error.message
         : storageOutage ? "Library database is temporarily unavailable" : "Internal service error";
       const details = error instanceof ApiError ? error.details : undefined;
+      if (res.statusCode === 429 && details?.retryAfter) res.setHeader("retry-after", String(details.retryAfter));
       res.end(JSON.stringify({error: message, details}));
     }
   });

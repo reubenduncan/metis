@@ -81,6 +81,11 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     assert.equal(await window.getByLabel("Title", {exact: true}).inputValue(), "Desktop persistence");
     await window.waitForFunction(() => document.getElementById("note").value === "A note saved through the private library");
     await window.getByRole("button", {name: "Team access"}).click();
+    await window.getByText("Research policy", {exact: true}).click();
+    await window.getByLabel("Inference provider").selectOption("disabled");
+    await window.getByLabel("Daily inference request limit").fill("0");
+    await window.getByRole("button", {name: "Save research policy"}).click();
+    await window.getByText(/0 of 0 inference requests admitted today/).waitFor();
     await window.getByLabel("Credential label").fill("Desktop CLI editor");
     await window.getByLabel("Role", {exact: true}).selectOption("editor");
     await window.getByRole("button", {name: "Create credential"}).click();
@@ -92,6 +97,9 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     const cli = process.env.METIS_PACKAGED_APP ? join(await app.evaluate(() => process.resourcesPath), "app", "metis", "agents", "cli.mjs")
       : fileURLToPath(new URL("../agents/cli.mjs", import.meta.url));
     async function runCli(operation, ...args) { return JSON.parse((await exec(process.execPath, [cli, operation, ...args], {env})).stdout); }
+    const researchPolicy = await runCli("getResearchPolicy");
+    assert.equal(researchPolicy.policy.inference, "disabled");
+    assert.equal(researchPolicy.usage.remaining, 0);
     async function jsonRequest(name, payload) {
       const path = join(profile, name + ".json");
       await writeFile(path, JSON.stringify(payload));

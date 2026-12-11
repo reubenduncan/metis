@@ -46,6 +46,7 @@ async function readDelta(source, library, moveId, after, frozen) {
       if (name !== "collection_items" && rows.length !== keys.length) throw new Error("A tracked library record is missing");
       for (const row of rows) {
         if (name === "items") row.trashed = Boolean(row.trashed);
+        if (name === "research_controls") row.external_discovery = Boolean(row.external_discovery);
         for (const digest of referencedBlobs(name, row)) files.add(digest);
       }
       tables.push({name, key, columns, keys, rows});

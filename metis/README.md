@@ -311,6 +311,18 @@ Agents can attach PDF bytes with PUT /capture/{receiptId}/pdf/{sha256}. Use the 
 
 Configure a chat-completions-compatible model with METIS_AI_URL (the full completions endpoint) and METIS_AI_MODEL. A loopback provider keeps PDF text on the machine. A remote endpoint requires HTTPS and METIS_AI_ALLOW_REMOTE=true. METIS_AI_KEY supplies the provider credential when required. The application makes inference requests only after a library user submits a job.
 
+### Research policy and usage
+
+Library owners can open **Team access → Research policy** to use the installation's inference provider, allow only a loopback provider, or disable inference. The same settings can turn off Crossref lookup and AI-assisted discovery for the library. Local PDF text extraction and OCR continue to work under these restrictions.
+
+Set `METIS_AI_DAILY_REQUESTS` on every gateway and worker to impose a per-library request cap across the installation. The library owner can set a lower cap. A blank setting inherits the installation limit, and zero blocks new inference requests. Upgrade all gateways and workers before enabling the setting. Requests are counted when admitted to the provider, including attempts that return an error or are later cancelled. An already admitted request may finish after a policy change. Workers check the policy before sending each new inference request or an AI-generated Crossref query.
+
+The counter resets at midnight UTC. When the daily cap is reached, new submissions and retries receive HTTP 429 with `Retry-After`. A queued job can also fail with the same limit message if another worker uses the remaining capacity first. The limit measures inference requests. Provider billing is tracked separately by the provider. Archive version 11 and shard moves preserve the policy and that day's count.
+
+Use `GET /research/policy` to read the policy and effective usage or `PUT /research/policy` with the owner credential and an `Idempotency-Key` UUID to replace the settings. `GET /research/capabilities` shows the currently permitted operations. The live feed emits `research-policy` changes after saves. [OpenAPI contract](openapi.yaml)
+
+### Work with PDFs
+
 Select a managed PDF in the inspector to summarise it, extract proposed fields or answer a question. To work across sources, choose **Add PDF to research workspace** for up to eight PDFs, then open **Research workspace** to submit them together. The workspace opens evidence at the cited page of the pinned attachment version.
 
 **Shared history** shows manually submitted jobs and their current status to library readers, editors and owners. Results remain available after reload. Editors and owners can cancel or retry jobs from the workspace. Agents can page through summaries with GET /jobs and fetch results with GET /jobs/{id}. The live feed emits `research-job` changes when a visible job changes state.
