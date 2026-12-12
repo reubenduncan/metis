@@ -1,4 +1,4 @@
-import {queuePdfIndex, refreshPdfIndexOnUpload, researchJobs} from "./jobs.mjs";
+import {configuredResearchConcurrency, queuePdfIndex, refreshPdfIndexOnUpload, researchJobs} from "./jobs.mjs";
 import {researchWebhooks} from "./webhooks.mjs";
 import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
@@ -38,6 +38,7 @@ function bibliographyId(id, data) {
 
 export async function openLibrary(connection, libraryId) {
   uuid(libraryId);
+  const researchConcurrency = configuredResearchConcurrency();
   const db = database(connection);
   try {
     await db.migrate.latest();
@@ -47,14 +48,14 @@ export async function openLibrary(connection, libraryId) {
     throw error;
   }
   const signals = postgresNotifications(connection);
-  const store = libraryStore(db, libraryId, {signals, async close() {
+  const store = libraryStore(db, libraryId, {signals, researchConcurrency, async close() {
     await signals?.close();
     await db.destroy();
   }});
   return {...store, poolStats: () => [databasePoolStats(db, "library")]};
 }
 
-export function libraryStore(db, library, {close = async () => {}, signals} = {}) {
+export function libraryStore(db, library, {close = async () => {}, signals, researchConcurrency} = {}) {
   uuid(library);
   async function readNotes(ids) {
     const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid))
@@ -287,7 +288,7 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
       });
     },
     members: memberships(db, library),
-    jobs: researchJobs(db, library),
+    jobs: researchJobs(db, library, researchConcurrency),
     webhooks: researchWebhooks(db, library),
     close,
     observe: signals ? receive => signals.subscribe(library, receive) : undefined,

@@ -19,6 +19,12 @@ export function databasePoolStats(db, pool) {
     capacity: connections.max};
 }
 
+export function databaseEpochMs(db) {
+  return db.raw(db.client.config.client === "pg"
+    ? "floor(extract(epoch from statement_timestamp()) * 1000)::bigint"
+    : "timestampdiff(microsecond, '1970-01-01 00:00:00', utc_timestamp(3)) div 1000");
+}
+
 export function database(connection, {
   directory = "./migrations/", tableName = "metis_migrations", maxConnections = 10, acquireConnectionTimeout
 } = {}) {

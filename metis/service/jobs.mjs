@@ -1,4 +1,5 @@
 import {randomUUID, createHash} from "node:crypto";
+import {databaseEpochMs} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
 import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
@@ -12,19 +13,38 @@ const leaseMs = 60_000;
 const historyPageSize = 25;
 const inputDigest = input => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
-function claimable(query, {localOnly = false, canDiscover = false} = {}) {
-  if (localOnly) query.where({mode: "extract"});
-  else if (!canDiscover) query.where(q => q.whereNull("mode").orWhereNot("mode", "discover"));
-  return query.where(q => q.where("state", "queued")
-    .orWhere(s => s.where("state", "running").where("lease_until", "<", Date.now())));
+export function configuredResearchConcurrency(env = process.env, hosted = false) {
+  const input = env.METIS_LIBRARY_RESEARCH_CONCURRENCY;
+  if (input === undefined || input === "") return hosted ? 1 : null;
+  const limit = Number(input);
+  if (!/^\d+$/.test(input) || !Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error("METIS_LIBRARY_RESEARCH_CONCURRENCY must be a positive integer");
+  }
+  return limit;
 }
 
-export function readyLibraries(db, capabilities, after) {
-  const query = claimable(db("metis_jobs"), capabilities)
+function activeLeases(db) {
+  return db("metis_jobs").whereIn("state", ["running", "cancelled", "queued"]).whereNotNull("lease")
+    .where("lease_until", ">", databaseEpochMs(db));
+}
+
+function claimable(db, query, {localOnly = false, canDiscover = false} = {}) {
+  if (localOnly) query.where({mode: "extract"});
+  else if (!canDiscover) query.where(q => q.whereNull("mode").orWhereNot("mode", "discover"));
+  return query.whereIn("state", ["queued", "running"]).where("lease_until", "<=", databaseEpochMs(db));
+}
+
+export function readyLibraries(db, capabilities, after, maxActive) {
+  const query = claimable(db, db("metis_jobs"), capabilities)
     .whereExists(db("metis_libraries").select("id")
       .whereColumn("metis_libraries.id", "metis_jobs.library").whereNull("write_fence"))
     .distinct().orderBy("library").limit(16);
   if (after) query.where("library", ">", after);
+  if (maxActive != null) {
+    // Count active leases once per library instead of looking them up for every queued job.
+    const full = activeLeases(db).select("library").groupBy("library").havingRaw("count(*) >= ?", [maxActive]);
+    query.whereNotIn("library", full);
+  }
   return query.pluck("library");
 }
 
@@ -50,7 +70,7 @@ export async function queuePdfIndex(tx, library, sources) {
 export async function refreshPdfIndexOnUpload(tx, library, digest) {
   const row = await tx("metis_jobs").where({library, index_sha: digest}).whereIn("state", ["failed", "running"]).first("id");
   if (!row) return null;
-  await tx("metis_jobs").where({library, id: row.id}).update({state: "queued", lease: null, lease_until: 0, error: null});
+  await tx("metis_jobs").where({library, id: row.id}).update({state: "queued", error: null});
   return row.id;
 }
 
@@ -68,7 +88,7 @@ function publicJob(row) {
   return {...summary, result};
 }
 
-export function researchJobs(db, library) {
+export function researchJobs(db, library, maxActive) {
   const rows = () => db("metis_jobs").where({library});
   const controls = researchControls(db, library);
   async function recordState(tx, clock, id, state, actor) {
@@ -79,8 +99,18 @@ export function researchJobs(db, library) {
   function updateClaim({id, lease}, changes) {
     return db.transaction(async tx => {
       const clock = await lockWritableLibrary(tx, library);
-      const updated = await tx("metis_jobs").where({library, id, lease, state: "running"}).update(changes);
-      if (!updated) return false;
+      const owned = tx("metis_jobs").where({library, id, lease});
+      const attempt = owned.clone().where({state: "running"});
+      if (changes.state !== "queued") attempt.where("lease_until", ">", databaseEpochMs(tx));
+      const updated = await attempt.update(changes);
+      if (!updated) {
+        // A worker finishing or releasing a revoked attempt has stopped using its slot.
+        // Renewal only detects the revocation. The worker still needs to stop and clean up.
+        if (changes.state && await owned.whereIn("state", ["queued", "cancelled"]).update({lease: null, lease_until: 0})) {
+          await recordMoveChanges(tx, library, clock, ["jobs", id]);
+        }
+        return false;
+      }
       const records = [["jobs", id]];
       if (changes.state) {
         const row = await tx("metis_jobs").where({library, id}).first("id", "mode", "created_ms", "index_sha");
@@ -114,12 +144,12 @@ export function researchJobs(db, library) {
       if (!row) throw new ApiError(404, "Research job not found");
       if (!from.includes(row.state)) return publicJob(row);
       if (runtime) await controls.check(tx, row.mode ?? JSON.parse(row.input).mode, runtime);
-      const update = {...changes, lease: null, lease_until: 0};
-      await query.update(update);
+      // Keep any active lease while the worker stops, including when an editor retries the job.
+      await query.update(changes);
       const records = [["jobs", id]];
       if (!row.index_sha) records.push(await recordState(tx, clock, id, changes.state, actor));
       await recordMoveChanges(tx, library, clock, ...records);
-      return publicJob({...row, ...update});
+      return publicJob({...row, ...changes});
     });
   }
   return {
@@ -198,13 +228,18 @@ export function researchJobs(db, library) {
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library, {skipBusy});
         if (!clock) return null;
-        const row = await claimable(tx("metis_jobs").where({library}), capabilities)
+        const query = claimable(tx, tx("metis_jobs").where({library}), capabilities);
+        if (maxActive != null) {
+          const full = activeLeases(tx).where({library}).select("id").limit(1).offset(maxActive - 1);
+          query.whereNotExists(full);
+        }
+        const row = await query
           .orderByRaw("CASE WHEN index_sha IS NULL THEN 0 ELSE 1 END")
           .orderBy("created_ms").orderBy("id").forUpdate().skipLocked().first();
         if (!row) return null;
         const lease = randomUUID();
         await tx("metis_jobs").where({library, id: row.id}).update({
-          lease, state: "running", lease_until: Date.now() + leaseMs, attempts: row.attempts + 1
+          lease, state: "running", lease_until: tx.raw("? + ?", [databaseEpochMs(tx), leaseMs]), attempts: row.attempts + 1
         });
         const records = [["jobs", row.id]];
         if (!row.index_sha) records.push(await recordState(tx, clock, row.id, "running"));
@@ -213,7 +248,7 @@ export function researchJobs(db, library) {
       });
     },
     renew(claim) {
-      return updateClaim(claim, {lease_until: Date.now() + leaseMs});
+      return updateClaim(claim, {lease_until: db.raw("? + ?", [databaseEpochMs(db), leaseMs])});
     },
     release(claim) {
       return updateClaim(claim, {state: "queued", lease: null, lease_until: 0});

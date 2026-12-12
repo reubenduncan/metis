@@ -48,7 +48,8 @@ export function referencedBlobs(name, row) {
 }
 
 export function resetJobLease(row) {
-  if (row.state === "running") Object.assign(row, {state: "queued", lease: null, lease_until: 0});
+  if (row.state === "running") row.state = "queued";
+  Object.assign(row, {lease: null, lease_until: 0});
 }
 
 export async function indexRestoredItem(tx, scope, row, {replace = false} = {}) {

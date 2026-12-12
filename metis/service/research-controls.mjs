@@ -1,4 +1,5 @@
 import {libraryChange} from "./changes.mjs";
+import {databaseEpochMs} from "./database.mjs";
 import {ApiError} from "./errors.mjs";
 import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 
@@ -52,9 +53,8 @@ export function researchControls(db, library) {
   const rows = tx => tx(table).where({library, id: recordId});
 
   async function state(tx, dailyRequests) {
-    const clock = tx.client.config.client === "pg" ? "extract(epoch from clock_timestamp()) * 1000" : "unix_timestamp(current_timestamp(3)) * 1000";
     const row = await tx("metis_libraries as libraries").leftJoin(table + " as controls", "controls.library", "libraries.id")
-      .where("libraries.id", library).first("controls.*", tx.raw(clock + " as now_ms"));
+      .where("libraries.id", library).first("controls.*", tx.raw("? as now_ms", [databaseEpochMs(tx)]));
     if (!row) throw new ApiError(503, "Library research controls are temporarily unavailable");
     const now = Math.floor(Number(row.now_ms));
     const day = Math.max(Math.floor(now / dayMs), row.epoch_day ?? 0);

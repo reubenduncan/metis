@@ -10,7 +10,7 @@ import {tokenDigest} from "./members.mjs";
 import {moveLibrary, placements} from "./moves.mjs";
 import {objectStorage, objectStorageConfig} from "./object-storage.mjs";
 import {backup, restore} from "./backup.mjs";
-import {readyLibraries, researchJobs} from "./jobs.mjs";
+import {configuredResearchConcurrency, readyLibraries, researchJobs} from "./jobs.mjs";
 import {libraryBlobs} from "./blobs.mjs";
 import {postgresNotifications} from "./notifications.mjs";
 import {readyWebhookLibraries, researchWebhooks, webhookQueue} from "./webhooks.mjs";
@@ -51,6 +51,7 @@ function validate({directoryEnv, shards}, env) {
 
 export async function openHosted(topologyFile, env = process.env) {
   const {directory, shards: config} = validate(JSON.parse(await readFile(topologyFile, "utf8")), env);
+  const researchConcurrency = configuredResearchConcurrency(env, true);
   const control = database(directory, {directory: "./directory-migrations/", tableName: "metis_placement_migrations",
     acquireConnectionTimeout: 5000});
   const shards = new Map();
@@ -81,7 +82,7 @@ export async function openHosted(topologyFile, env = process.env) {
     if (!["active", "copying"].includes(placement.state)) throw new ApiError(503, "Library placement is temporarily unavailable");
     const shard = shards.get(placement.shard);
     if (!shard) throw new ApiError(503, "Library placement is unavailable");
-    const library = libraryStore(shard.db, id, {signals: shard.signals});
+    const library = libraryStore(shard.db, id, {signals: shard.signals, researchConcurrency});
     return {...libraryContext(library, id, placement.owner_digest, shard.storage), shard: shard.id};
   }
 
@@ -213,9 +214,9 @@ export async function openHosted(topologyFile, env = process.env) {
   }
 
   function researchQueues(ids = [...shards.keys()]) {
-    return libraryQueues(ids, (shard, capabilities, after) => readyLibraries(shard.db, capabilities, after),
+    return libraryQueues(ids, (shard, capabilities, after) => readyLibraries(shard.db, capabilities, after, researchConcurrency),
       async (shard, library, capabilities) => {
-        const jobs = researchJobs(shard.db, library);
+        const jobs = researchJobs(shard.db, library, researchConcurrency);
         const claim = await jobs.claim(capabilities, {skipBusy: true});
         return claim && {claim, jobs, blobs: libraryBlobs(shard.storage, library)};
       });

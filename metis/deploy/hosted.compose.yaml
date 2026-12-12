@@ -90,6 +90,7 @@ services:
       <<: *app-settings
       METIS_WORKER_SHARDS: ${METIS_WORKER_SHARDS:-}
       METIS_WORKER_CONCURRENCY: ${METIS_WORKER_CONCURRENCY:-2}
+      METIS_LIBRARY_RESEARCH_CONCURRENCY: ${METIS_LIBRARY_RESEARCH_CONCURRENCY:-}
     volumes: *app-volumes
     depends_on: *app-dependencies
     restart: unless-stopped

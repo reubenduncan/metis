@@ -27,10 +27,12 @@ const requiresShards = {
   timeout: 30000
 };
 
-async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null, dailyRequests, targets} = {}) {
+async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null, dailyRequests, targets,
+  researchConcurrency} = {}) {
   const dir = await mkdtemp(join(tmpdir(), "metis-hosted-"));
   const leftUrl = process.env.DATABASE_URL, rightUrl = process.env.RESTORE_DATABASE_URL;
-  const env = {DIRECTORY_URL: leftUrl, WEST_URL: leftUrl, EAST_URL: rightUrl};
+  const env = {DIRECTORY_URL: leftUrl, WEST_URL: leftUrl, EAST_URL: rightUrl,
+    METIS_LIBRARY_RESEARCH_CONCURRENCY: researchConcurrency === undefined ? undefined : String(researchConcurrency)};
   assert.notEqual(leftUrl, rightUrl);
   const file = join(dir, "topology.json");
   const westFiles = join(dir, "west"), eastFiles = join(dir, "east");
@@ -51,15 +53,20 @@ async function hostedFixture(t, {west = "west", east = "east", provider = null, 
   const hosted = await openHosted(file, env);
   runners.push({hosted});
   await hosted.migrate();
+  async function replica() {
+    const runner = {hosted: await openHosted(file, env)};
+    runners.push(runner);
+    return runner;
+  }
   async function gateway(admission) {
-    const frontend = await openHosted(file, env);
-    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets, admission});
-    runners.push({hosted: frontend, server});
+    const runner = await replica();
+    const {hosted: frontend} = runner;
+    const server = runner.server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets, admission});
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     return "http://127.0.0.1:" + server.address().port;
   }
-  return {hosted, gateway, sockets, leftUrl, rightUrl, westFiles, eastFiles, dir};
+  return {hosted, replica, gateway, sockets, leftUrl, rightUrl, westFiles, eastFiles, dir};
 }
 
 function request(origin, library, endpoint, {method = "GET", body, key = randomUUID(), token} = {}) {
@@ -369,7 +376,7 @@ test("research attempts share a tenant budget across workers and keep it through
     return {results: []};
   };
   const dailyRequests = 2;
-  const {hosted, gateway, rightUrl} = await hostedFixture(t, {west, east, provider, discover, dailyRequests});
+  const {hosted, gateway, rightUrl} = await hostedFixture(t, {west, east, provider, discover, dailyRequests, researchConcurrency: 2});
   const second = await gateway(), first = await gateway();
   const [scope, neighbor] = Array.from({length: 2}, randomUUID);
   const token = randomBytes(32).toString("hex"), other = randomBytes(32).toString("hex");
@@ -455,6 +462,90 @@ test("research attempts share a tenant budget across workers and keep it through
   assert.equal(requested.length, 4);
 });
 
+async function takeResearch(queue, capabilities) {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const job = await queue.claim(capabilities);
+    if (job) return job;
+  }
+  assert.fail("Expected a job on " + queue.id);
+}
+
+test("pooled and dedicated workers share research slots and cannot revive expired leases", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const {hosted, replica, leftUrl, rightUrl} = await hostedFixture(t, {west, east, researchConcurrency: 2});
+  const {hosted: remote} = await replica();
+  const [busy, neighbor] = Array.from({length: 2}, randomUUID);
+  for (const id of [busy, neighbor]) await hosted.provision(id, west, randomBytes(32).toString("hex"));
+  const {library: local} = await hosted.resolveLibrary(busy);
+  const {library: peer} = await remote.resolveLibrary(busy);
+  const {library: other} = await hosted.resolveLibrary(neighbor);
+  const enqueue = (jobs, question) => jobs.submit(randomUUID(), {mode: "discover", question});
+  const submitted = await Promise.all([1, 2, 3, 4].map(number => enqueue(local.jobs, "Queued survey " + number)));
+  const capabilities = {canDiscover: true};
+  const [westQueue] = hosted.researchQueues([west]);
+  const [remoteQueue] = remote.researchQueues([west]);
+  const first = await takeResearch(remoteQueue, capabilities);
+  const contenders = [first, ...await Promise.all([
+    local.jobs.claim(capabilities), peer.jobs.claim(capabilities), westQueue.claim(capabilities)
+  ])];
+  const leases = contenders.filter(Boolean).map(result => result.claim ?? result);
+  assert.equal(leases.length, 2);
+  assert.equal(new Set(leases.map(lease => lease.id)).size, 2);
+  assert.ok(leases.every(lease => submitted.some(job => job.id === lease.id)));
+
+  const neighborJob = await enqueue(other.jobs, "A second library can still use the shard");
+  const unrelated = await takeResearch(remoteQueue, capabilities);
+  assert.equal(unrelated.claim.id, neighborJob.id);
+  assert.equal(await unrelated.jobs.finish(unrelated.claim, {}), true);
+  assert.equal(await westQueue.claim(capabilities), null);
+
+  // A worker with a fast wall clock must still see the other workers' leases as active.
+  const wallClock = Date.now;
+  Date.now = () => wallClock() + 3_600_000;
+  try {
+    assert.equal(await peer.jobs.claim(capabilities), null);
+    assert.equal(await local.jobs.renew(leases[0]), true);
+  } finally { Date.now = wallClock; }
+  const sql = database(leftUrl);
+  t.after(() => sql.destroy());
+  const row = () => sql("metis_jobs").where({library: busy, id: leases[0].id});
+  assert.ok(Number((await row().first("lease_until")).lease_until) <= Date.now() + 120_000);
+  await row().update({lease_until: 0});
+  assert.equal(await local.jobs.renew(leases[0]), false);
+  assert.equal(await local.jobs.finish(leases[0], {answer: "Expired worker"}), false);
+  const replacement = await takeResearch(remoteQueue, capabilities);
+  assert.equal(replacement.claim.id, leases[0].id);
+  assert.notEqual(replacement.claim.lease, leases[0].lease);
+  assert.equal((await local.jobs.job(replacement.claim.id)).attempts, 2);
+  assert.equal(await local.jobs.release(leases[0]), false);
+  assert.equal(await peer.jobs.claim(capabilities), null);
+
+  await local.jobs.cancel(leases[1].id);
+  assert.equal((await local.jobs.job(leases[1].id)).state, "cancelled");
+  assert.equal(await local.jobs.renew(leases[1]), false);
+  assert.equal(await peer.jobs.claim(capabilities), null);
+  assert.equal(await local.jobs.finish(leases[1], {answer: "Cancelled worker"}), false);
+  const next = await peer.jobs.claim(capabilities);
+  assert.ok(next?.id && !leases.some(lease => lease.id === next.id));
+  await local.jobs.cancel(next.id);
+  await local.jobs.retry(next.id);
+  assert.equal(await peer.jobs.claim(capabilities), null);
+  assert.equal(await peer.jobs.release(next), false);
+  const retried = await peer.jobs.claim(capabilities);
+  assert.equal(retried.id, next.id);
+  assert.notEqual(retried.lease, next.lease);
+  assert.equal(await replacement.jobs.finish(replacement.claim, {}), true);
+  await peer.jobs.cancel(retried.id);
+  assert.equal((await sql("metis_jobs").where({library: busy, id: retried.id}).first("lease")).lease, retried.lease);
+  await hosted.move(busy, east);
+  const target = database(rightUrl);
+  t.after(() => target.destroy());
+  const moved = await target("metis_jobs").where({library: busy, id: retried.id}).first("state", "lease", "lease_until");
+  assert.equal(moved.state, "cancelled");
+  assert.equal(moved.lease, null);
+  assert.equal(Number(moved.lease_until), 0);
+});
+
 test("shard queues skip locked libraries, rotate between tenants and follow a fenced move", requiresShards, async t => {
   const {west, east} = distinctWorkerShards();
   const {hosted, leftUrl} = await hostedFixture(t, {west, east});
@@ -471,13 +562,7 @@ test("shard queues skip locked libraries, rotate between tenants and follow a fe
   const [westQueue, eastQueue] = hosted.researchQueues([west, east]);
   const capabilities = {canDiscover: true};
   assert.equal(await westQueue.claim({localOnly: true}), null);
-  const take = async queue => {
-    for (let i = 0; i < 32; i++) {
-      const job = await queue.claim(capabilities);
-      if (job) return job;
-    }
-    assert.fail("Expected a job on " + queue.id);
-  };
+  const take = queue => takeResearch(queue, capabilities);
   const westDB = database(leftUrl);
   t.after(() => westDB.destroy());
   await westDB.transaction(async tx => {
@@ -489,6 +574,7 @@ test("shard queues skip locked libraries, rotate between tenants and follow a fe
   const neighborSecond = await enqueue(neighbor, "Another source");
   const old = await take(westQueue);
   assert.ok(pending.has(old.claim.id));
+  assert.equal(await old.jobs.claim(capabilities), null);
   const other = await take(westQueue);
   assert.equal(other.claim.id, neighborSecond);
   assert.equal(await other.jobs.finish(other.claim, {results: []}), true);
@@ -506,6 +592,7 @@ test("shard queues skip locked libraries, rotate between tenants and follow a fe
   for (let index = 0; index < 2; index++) {
     const recovered = await take(eastQueue);
     assert.ok(pending.delete(recovered.claim.id));
+    assert.equal(await recovered.jobs.claim(capabilities), null);
     assert.equal(await recovered.jobs.finish(recovered.claim, {results: []}), true);
   }
   assert.equal(pending.size, 0);

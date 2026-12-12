@@ -145,6 +145,10 @@ Outside Compose, run `node service/worker.mjs` with `METIS_TOPOLOGY_FILE` and it
 
 The pool rotates between shards and looks for libraries with ready jobs. A busy library or a failed shard check leaves other work eligible. A graceful shutdown returns in-flight jobs to the queue. If a process is killed, a replacement can reclaim work after its lease expires.
 
+Hosted libraries default to one active research lease each, shared across worker replicas and dedicated workers. Both user jobs and automatic PDF indexing count toward the limit. Set `METIS_LIBRARY_RESEARCH_CONCURRENCY` to a positive integer on all workers to change it. Use the same value across the deployment and upgrade all workers to apply the limit consistently. Standalone services can opt in by setting the same variable. Excess jobs remain queued, and workers can claim jobs from other libraries during the wait.
+
+The shard database supplies the clock for claiming, renewing, and expiring research leases. Cancellation changes the job status immediately and holds the slot until the worker stops or the lease expires. A retry waits for the same slot to clear. Expiry closes the lease to further renewals and result writes and makes interrupted work eligible for a fresh claim. Shard moves requeue interrupted attempts on the destination. [PostgreSQL date and time functions](https://www.postgresql.org/docs/17/functions-datetime.html) · [MySQL date and time functions](https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html)
+
 ### Monitor API gateways
 
 Set `METIS_METRICS_PORT` and a separate 64-character hexadecimal `METIS_METRICS_TOKEN` in the API process to enable a Prometheus listener. It listens on `127.0.0.1` by default. Set `METIS_METRICS_BIND` to reach it from a scraper on a private network. For Compose, pass these variables to the `api` service in an override and attach the scraper to that network. Use the same settings for a single-library service.
