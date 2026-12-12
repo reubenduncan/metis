@@ -1,3 +1,4 @@
+import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {isAbsolute} from "node:path";
 import {pathToFileURL} from "node:url";
@@ -17,6 +18,7 @@ import {readyWebhookLibraries, researchWebhooks, webhookQueue} from "./webhooks.
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
 const tokenFormat = /^[0-9a-f]{64}$/;
+const placementColumns = ["id", "shard", "state", "move_target"];
 
 function environment(env, key) {
   if (typeof key !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(key) || !Object.hasOwn(env, key) || !env[key]) {
@@ -97,26 +99,62 @@ export async function openHosted(topologyFile, env = process.env) {
 
   async function provision(id, target, token) {
     uuid(id);
-    if (typeof token !== "string" || !tokenFormat.test(token)) throw new Error("Set a separate 64-character hexadecimal owner token for the library");
+    if (typeof token !== "string" || !tokenFormat.test(token)) {
+      throw new ApiError(400, "Set a separate 64-character hexadecimal owner token for the library");
+    }
     const shard = shards.get(target);
-    if (!shard) throw new Error("Unknown destination shard");
+    if (!shard) throw new ApiError(400, "Unknown destination shard");
     const owner_digest = tokenDigest(token);
     // Commit the insert before reading the reservation. On MySQL, concurrent
     // inserts that hit a duplicate can otherwise deadlock upgrading their locks.
-    await control(placements).insert({id, shard: target, owner_digest, state: "provisioning"})
+    await control(placements).insert({id, shard: target, owner_digest, state: "provisioning", provision_id: randomUUID()})
       .onConflict().ignore();
     const entry = await control(placements).where({id}).first();
     if (!entry || entry.shard !== target || entry.owner_digest !== owner_digest) {
-      throw new Error("Library ID or owner credential is already bound to a different placement");
+      throw new ApiError(409, "Library ID or owner credential is already bound to a different placement");
     }
-    if (!["active", "provisioning"].includes(entry.state)) throw new Error("Library move is in progress");
+    if (!["active", "provisioning"].includes(entry.state)) throw new ApiError(409, "Library move is in progress");
     if (entry.state === "provisioning") {
       // A failed shard write leaves an invisible reservation. Repeating the
       // same command can finish it without creating or changing another tenant.
-      await shard.db("metis_libraries").insert({id}).onConflict("id").ignore();
-      await control(placements).where({id, shard: target, owner_digest, state: "provisioning"}).update({state: "active"});
+      const reservation = {id, shard: target, owner_digest, state: "provisioning", provision_id: entry.provision_id};
+      const library = () => shard.db("metis_libraries");
+      await library().insert({id, provision_id: entry.provision_id}).onConflict("id").ignore();
+      const row = await library().where({id}).first("provision_id", "cursor", "write_fence", "restore_id");
+      // A legacy reservation may have created an empty library before the shard stored reservation IDs.
+      if (!row || row.provision_id !== entry.provision_id ||
+          (!entry.provision_id && (String(row.cursor) !== "0" || row.write_fence || row.restore_id))) {
+        await control(placements).where(reservation).delete();
+        throw new ApiError(409, "The destination already contains a library with this ID");
+      }
+      await control(placements).where(reservation).update({state: "active", provision_id: null});
     }
     return {id, shard: target, region: shard.region};
+  }
+
+  function describePlacement({id, shard, state, move_target}) {
+    return {id, shard, region: shards.get(shard)?.region ?? null, state, moveTarget: move_target};
+  }
+
+  async function getPlacement(id) {
+    const entry = await control(placements).where({id: uuid(id)}).first(placementColumns);
+    return entry ? describePlacement(entry) : null;
+  }
+
+  async function listPlacements({after, shard, limit = 100} = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new ApiError(400, "Use a page size from 1 to 200");
+    const query = control(placements).select(placementColumns).orderBy("id").limit(limit + 1);
+    if (after !== undefined) query.where("id", ">", uuid(after));
+    if (shard !== undefined) {
+      if (typeof shard !== "string" || !locationId.test(shard)) throw new ApiError(400, "Expected a shard name");
+      query.where({shard});
+    }
+    const rows = await query;
+    return {placements: rows.slice(0, limit).map(describePlacement), next: rows.length > limit ? rows[limit - 1].id : null};
+  }
+
+  function listShards() {
+    return [...shards.values()].map(({id, region}) => ({id, region})).sort((a, b) => a.id.localeCompare(b.id));
   }
 
   async function archive(id, directory, operation) {
@@ -190,7 +228,7 @@ export async function openHosted(topologyFile, env = process.env) {
       (shard, library) => webhookQueue(researchWebhooks(shard.db, library), library, targets).claim());
   }
 
-  return {resolveLibrary, researchQueues, webhookQueues, close, migrate, provision, reconcileAttachments,
+  return {resolveLibrary, researchQueues, webhookQueues, close, migrate, provision, getPlacement, listPlacements, listShards, reconcileAttachments,
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),
     move: (id, target) => moveLibrary(control, shards, id, target),

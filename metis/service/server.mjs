@@ -26,32 +26,7 @@ import {exportBibliography, parseBibliography} from "./bibliography-interchange.
 import {institutionalAccess, oidcSettings} from "./oidc.mjs";
 import {allowedResearchProvider, configuredDailyRequests, requireExternalDiscovery} from "./research-controls.mjs";
 import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
-
-async function readBytes(req, maxBytes) {
-  if (Number(req.headers["content-length"]) > maxBytes) throw new ApiError(413, "Request exceeds size limit");
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req.iterator({destroyOnReturn: false})) {
-    size += chunk.length;
-    if (size > maxBytes) throw new ApiError(413, "Request exceeds size limit");
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks, size);
-}
-
-async function readBody(req, maxBytes = 2_200_000) {
-  if (req.headers["content-type"]?.split(";")[0] !== "application/json") {
-    throw new ApiError(415, "Expected application/json");
-  }
-  const bytes = await readBytes(req, maxBytes);
-  try {
-    const value = JSON.parse(bytes.toString("utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    return value;
-  } catch {
-    throw new ApiError(400, "Invalid JSON object");
-  }
-}
+import {readBody, readBytes} from "./http-body.mjs";
 
 export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");

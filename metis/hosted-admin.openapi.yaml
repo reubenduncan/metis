@@ -1,0 +1,145 @@
+openapi: 3.1.0
+info:
+  title: Metis Hosted Operator API
+  version: 0.1.0
+  description: Provision libraries and inspect their placement through the separate operator listener.
+servers:
+  - url: http://127.0.0.1:8093
+security:
+  - OperatorBearer: []
+paths:
+  /ready:
+    get:
+      operationId: operatorReadiness
+      security: []
+      responses:
+        '200': {$ref: '#/components/responses/Readiness'}
+        '503': {$ref: '#/components/responses/Readiness'}
+  /v1/hosted/shards:
+    get:
+      operationId: listHostedShards
+      responses:
+        '200':
+          description: Configured shards and their regions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shards]
+                properties:
+                  shards:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, region]
+                      properties:
+                        id: {type: string}
+                        region: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/hosted/libraries:
+    get:
+      operationId: listHostedLibraryPlacements
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: shard, in: query, schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,79}$'}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 100}}
+      responses:
+        '200':
+          description: One page in ascending library ID order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [placements, next]
+                properties:
+                  placements: {type: array, items: {$ref: '#/components/schemas/Placement'}}
+                  next: {type: [string, 'null'], format: uuid}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/hosted/libraries/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getHostedLibraryPlacement
+      responses:
+        '200':
+          description: The reservation, active placement, or move state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Placement'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: provisionHostedLibrary
+      description: Reserve and activate a library. Reuse the same library ID, shard and token when retrying.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shard, ownerToken]
+              properties:
+                shard: {type: string}
+                ownerToken: {type: string, pattern: '^[0-9a-f]{64}$', writeOnly: true}
+      responses:
+        '200':
+          description: The library was provisioned on the specified shard.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LibraryLocation'}
+        '409':
+          description: The library ID or owner credential is already bound, the library is moving, or a pre-existing shard library owns the ID.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    OperatorBearer: {type: http, scheme: bearer}
+  schemas:
+    LibraryLocation:
+      type: object
+      required: [id, shard, region]
+      properties:
+        id: {type: string, format: uuid}
+        shard: {type: string}
+        region: {type: [string, 'null']}
+    Placement:
+      allOf:
+        - {$ref: '#/components/schemas/LibraryLocation'}
+        - type: object
+          required: [state, moveTarget]
+          properties:
+            state: {enum: [provisioning, active, copying, moving, activating]}
+            moveTarget: {type: [string, 'null']}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+  responses:
+    DatabaseUnavailable:
+      description: The directory or destination shard is unavailable. Retry the same request after recovery.
+      headers:
+        Retry-After:
+          description: Minimum wait in seconds before retrying.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Error:
+      description: Request rejected.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Readiness:
+      description: Whether the placement directory can be reached.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ready]
+            properties:
+              ready: {type: boolean}

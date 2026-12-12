@@ -110,6 +110,20 @@ The sample uses a local Docker network. Use the HA fixture to exercise automatic
 
 When upgrading a shard across migration 016 or 017, pause writes to that shard until the migrations finish and its gateways are running the updated version. These migrations build the ISBN and reference search indexes from existing records. Library restores rebuild both indexes from the archive.
 
+### Automate hosted provisioning
+
+Run the hosted migrations and update the deployment's provisioning commands before starting the operator service. With the Compose configuration above, start it on `127.0.0.1:8093` with the command below. New deployments have a dedicated `METIS_HOSTED_ADMIN_TOKEN` in their private settings. For an existing deployment, supply a separate token generated with `node -p 'crypto.randomBytes(32).toString("hex")'`.
+
+```sh
+hosted --profile operator up -d --build --wait operator
+```
+
+Outside Compose, run `node service/hosted-admin.mjs` with the hosted topology and database environment variables, plus `METIS_HOSTED_ADMIN_TOKEN`. It listens on loopback by default. `METIS_HOSTED_ADMIN_BIND` and `METIS_HOSTED_ADMIN_PORT` configure its listener. For remote orchestration, keep this listener on the operator network behind an HTTPS proxy. The tenant gateway stays on its own listener and uses library credentials.
+
+Use the operator bearer token to list shard IDs and regions at `GET /v1/hosted/shards`. To provision, generate and keep a library UUID and a separate random 32-byte owner token encoded as lowercase hexadecimal. Send the chosen `shard` and `ownerToken` in a JSON `PUT /v1/hosted/libraries/{id}`. The response contains the library ID, shard and region. Retry with the same ID, shard and token after an interruption. A reservation remains invisible to library clients until its shard entry is verified.
+
+Inspect a reservation or a move with `GET /v1/hosted/libraries/{id}`. The inventory at `GET /v1/hosted/libraries` accepts `shard`, `limit`, and an `after` cursor from the previous page. Inventory responses contain placement details and omit credential digests. [Operator OpenAPI contract](hosted-admin.openapi.yaml)
+
 ### Hosted research workers
 
 The Compose deployment starts a research worker that shares two job slots across the configured shards. It can extract and index PDFs without a model. Set the same model and Crossref options on the gateway and workers for model-assisted jobs. To add capacity, use `hosted up -d --scale worker=3` or run more worker processes with the same topology. Leases coordinate claims across processes and replicas.

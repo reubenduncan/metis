@@ -9,6 +9,7 @@ await writeFile(path, [
     "METIS_" + shard + "_LIBRARY=" + randomUUID(),
     "METIS_" + shard + "_OWNER_TOKEN=" + secret()
   ]),
+  "METIS_HOSTED_ADMIN_TOKEN=" + secret(),
   ""
 ].join("\n"), {mode: 0o600, flag: "wx"});
 console.log("Created private hosted deployment settings.");

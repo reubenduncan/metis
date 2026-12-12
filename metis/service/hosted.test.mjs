@@ -14,6 +14,7 @@ import {database} from "./database.mjs";
 import {backup, restore} from "./backup.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {openHosted} from "./hosted.mjs";
+import {hostedAdminServer} from "./hosted-admin.mjs";
 import {apiServer} from "./server.mjs";
 import {owner as ownerActor, tokenDigest} from "./members.mjs";
 import {runResearch} from "./research.mjs";
@@ -71,6 +72,105 @@ function distinctWorkerShards() {
   const suffix = randomUUID().slice(0, 8);
   return {west: "workers-west-" + suffix, east: "workers-east-" + suffix};
 }
+
+async function runOperator(t, hosted, token) {
+  const server = hostedAdminServer(hosted, token);
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+test("a hosted operator can retry provisioning when the shard's DNS record is unavailable", async t => {
+  const token = randomBytes(32).toString("hex");
+  const origin = await runOperator(t, {async provision() {
+    throw Object.assign(new Error("getaddrinfo ENOTFOUND internal-shard"), {code: "ENOTFOUND"});
+  }}, token);
+  const response = await fetch(origin + "/v1/hosted/libraries/" + randomUUID(), {method: "PUT",
+    headers: {authorization: "Bearer " + token, "content-type": "application/json"},
+    body: JSON.stringify({shard: "east", ownerToken: randomBytes(32).toString("hex")})});
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "1");
+  assert.deepEqual(await response.json(), {error: "Hosted database is temporarily unavailable"});
+});
+
+test("hosted operators provision and inspect libraries across gateways without adopting existing shard data", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const {hosted, gateway, leftUrl, rightUrl} = await hostedFixture(t, {west, east});
+  const publicOrigin = await gateway();
+  const secret = () => randomBytes(32).toString("hex");
+  const operatorToken = secret(), ownerToken = secret(), pendingToken = secret(), orphanToken = secret();
+  const [scope, pending, orphan, alternate] = Array.from({length: 4}, randomUUID);
+  const operators = await Promise.all([runOperator(t, hosted, operatorToken), runOperator(t, hosted, operatorToken)]);
+  const operator = (endpoint, {token = operatorToken, body, instance = 0} = {}) =>
+    fetch(operators[instance] + "/v1/hosted" + endpoint, {
+      method: body === undefined ? "GET" : "PUT", body: JSON.stringify(body),
+      headers: {authorization: "Bearer " + token, "content-type": "application/json"}
+    });
+  const library = id => "/libraries/" + id;
+  const location = {id: scope, shard: west, region: "europe"};
+  const placement = {...location, moveTarget: null, state: "active"};
+
+  assert.deepEqual(await (await fetch(operators[0] + "/ready")).json(), {ready: true});
+  assert.throws(() => hostedAdminServer(hosted, "invalid"), /METIS_HOSTED_ADMIN_TOKEN/);
+  assert.equal((await operator("/shards", {token: ownerToken})).status, 401);
+  assert.deepEqual(await (await operator("/shards")).json(), {shards: [{id: east, region: "asia"}, {id: west, region: "europe"}]});
+  assert.equal((await fetch(publicOrigin + "/v1/hosted/shards", {headers: {authorization: "Bearer " + operatorToken}})).status, 401);
+  assert.equal((await operator(library(scope))).status, 404);
+  assert.equal((await operator(library(scope), {body: {shard: west, ownerToken: operatorToken}})).status, 400);
+  assert.equal((await operator(library(scope), {body: {shard: west, ownerToken}, token: ownerToken})).status, 401);
+  assert.equal((await operator(library(scope), {body: {shard: west, ownerToken, padding: "x".repeat(1024)}})).status, 413);
+
+  const created = await Promise.all(Array.from({length: 4}, (_, i) => operator(library(scope), {body: {shard: west, ownerToken}, instance: i % 2})));
+  for (const response of created) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await response.json(), location);
+  }
+  assert.equal((await operator(library(scope), {body: {shard: east, ownerToken}})).status, 409);
+  assert.equal((await operator(library(alternate), {body: {shard: west, ownerToken}})).status, 409);
+  assert.deepEqual(await (await operator(library(scope), {instance: 1})).json(), placement);
+  assert.equal((await request(publicOrigin, scope, "/items", {token: ownerToken})).status, 200);
+  assert.equal((await request(publicOrigin, scope, "/items", {token: operatorToken})).status, 401);
+
+  // Simulate interruption after a reservation created its shard row but before it published the placement.
+  const directory = database(leftUrl), shard = database(rightUrl);
+  try {
+    const reservation = randomUUID();
+    await directory("metis_library_placements").insert({id: pending, shard: east, state: "provisioning",
+      owner_digest: tokenDigest(pendingToken), provision_id: reservation});
+    await shard("metis_libraries").insert({id: pending, provision_id: reservation});
+    await shard("metis_libraries").insert({id: orphan, cursor: 7});
+    assert.deepEqual(await (await operator(library(pending))).json(),
+      {id: pending, shard: east, region: "asia", state: "provisioning", moveTarget: null});
+    assert.equal((await request(publicOrigin, pending, "/items", {token: pendingToken})).status, 401);
+    assert.equal((await operator(library(pending), {body: {shard: east, ownerToken: pendingToken}, instance: 1})).status, 200);
+    assert.equal((await request(publicOrigin, pending, "/items", {token: pendingToken})).status, 200);
+    assert.equal((await shard("metis_libraries").where({id: pending}).first("provision_id")).provision_id, reservation);
+
+    assert.equal((await operator(library(orphan), {body: {shard: east, ownerToken: orphanToken}})).status, 409);
+    assert.equal((await operator(library(orphan))).status, 404);
+    assert.equal((await request(publicOrigin, orphan, "/items", {token: orphanToken})).status, 401);
+    assert.equal(String((await shard("metis_libraries").where({id: orphan}).first("cursor")).cursor), "7");
+    assert.equal((await operator(library(alternate), {body: {shard: east, ownerToken: orphanToken}})).status, 200);
+  } finally { await Promise.all([directory.destroy(), shard.destroy()]); }
+
+  await hosted.prepareMove(scope, east);
+  assert.deepEqual(await (await operator(library(scope))).json(), {...placement, state: "copying", moveTarget: east});
+  assert.equal((await operator(library(scope), {body: {shard: west, ownerToken}})).status, 409);
+  await hosted.move(scope, east);
+  const ids = [scope, pending, alternate].sort();
+  let after = null;
+  for (const [i, id] of ids.entries()) {
+    const query = new URLSearchParams({shard: east, limit: "1", ...(after && {after})});
+    const page = await (await operator("/libraries?" + query)).json();
+    assert.deepEqual(page, {placements: [{id, shard: east, region: "asia", state: "active", moveTarget: null}],
+      next: i + 1 < ids.length ? id : null});
+    after = page.next;
+  }
+  assert.equal((await operator("/libraries?after=invalid")).status, 400);
+  assert.equal((await operator("/libraries?limit=0")).status, 400);
+});
 
 test("a cross-engine shard move keeps webhook checkpoints, leases and delivery IDs", requiresShards, async t => {
   const {west, east} = distinctWorkerShards();
