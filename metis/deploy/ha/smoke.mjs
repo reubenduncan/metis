@@ -3,6 +3,7 @@ import {execFile} from "node:child_process";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once, on} from "node:events";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {request as streamRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
@@ -314,6 +315,23 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
     assert.equal(response.status, 200);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
   }
+  const reservedBytes = 'metis_attachment_upload_staging_reserved_bytes';
+  const libraryBudget = 512 * 1024 ** 2;
+  const held = streamRequest(`${edge}/v1/libraries/${id}/blobs/${randomBytes(32).toString("hex")}`, {method: "PUT",
+    headers: {...auth, "content-length": libraryBudget}});
+  held.on("error", () => {});
+  try {
+    held.write(Buffer.of(1));
+    await eventually("waiting for the upload staging reservation", async () =>
+      sample(await scrape("api-secondary"), reservedBytes) === libraryBudget, 10);
+    const busy = await attach();
+    assert.equal(busy.status, 429);
+    assert.equal(busy.headers.get("retry-after"), "1");
+    assert.equal((await busy.json()).details.capacity, "library");
+    assert.equal((await getRecord()).data.attachments, undefined);
+  } finally { held.destroy(); }
+  await eventually("waiting for the aborted upload reservation to clear", async () =>
+    sample(await scrape("api-secondary"), reservedBytes) === 0, 10);
   assert.equal((await request(blob, "PUT")).status, 200);
   await compose(["kill", "-s", "SIGKILL", "objects"]);
   const started = performance.now();
@@ -343,7 +361,11 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   assert.deepEqual((await getRecord()).data.attachments.map(file => file.sha256), [digest]);
   await verifyRead(pdf);
   await compose(["start", "objects-secondary"]);
-  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, fileWritesResumed: true, pdfAttachmentRetried: true}));
+  const uploads = await scrape("api-secondary");
+  assert.equal(sample(uploads, reservedBytes), 0);
+  assert.equal(sample(uploads, 'metis_attachment_upload_rejections_total{scope="library"}'), 1);
+  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, fileWritesResumed: true,
+    pdfAttachmentRetried: true, stagingCapacityVerified: true}));
 }
 
 try {

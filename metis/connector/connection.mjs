@@ -19,6 +19,7 @@ export async function request(config, path, options = {}, timeout = 8000) {
   if (!response.ok) {
     const error = new Error(body.error ?? "Metis returned HTTP " + response.status);
     error.status = response.status;
+    error.retryAfter = response.headers.get("retry-after");
     throw error;
   }
   return body;

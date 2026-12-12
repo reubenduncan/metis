@@ -18,7 +18,7 @@ export function pdfUploadBody(req, limit = capturePdfLimit) {
     throw new ApiError(415, "Expected an application/pdf request body");
   }
   const captured = limit === capturePdfLimit;
-  const tooLarge = () => new ApiError(413, captured ? "Captured PDF exceeds 32 MiB" : "PDF exceeds 64 MiB");
+  const tooLarge = () => new ApiError(413, captured ? "Captured PDF exceeds 32 MiB" : "PDF exceeds 64 MiB", {maxBytes: limit});
   if (Number(req.headers["content-length"]) > limit) throw tooLarge();
   async function* verified() {
     let size = 0, pending = [], verifiedHeader = false;

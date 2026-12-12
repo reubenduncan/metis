@@ -6,12 +6,14 @@ import {Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {ApiError, uuid} from "./errors.mjs";
 
+export const blobUploadLimit = 512 * 1024 * 1024;
+
 export function attachmentDigest(digest) {
   if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest)) throw new ApiError(400, "Invalid SHA-256 digest");
   return digest;
 }
 
-export async function withCheckedUpload(dir, digest, input, publish) {
+export async function withCheckedUpload(dir, digest, input, publish, maxBytes = blobUploadLimit) {
   await mkdir(dir, {recursive: true, mode: 0o700});
   const temp = join(dir, ".upload-" + randomUUID());
   const hash = createHash("sha256");
@@ -19,7 +21,8 @@ export async function withCheckedUpload(dir, digest, input, publish) {
   const check = new Transform({
     transform(chunk, encoding, next) {
       size += chunk.length;
-      if (size > 512 * 1024 * 1024) return next(new ApiError(413, "Attachment exceeds 512 MiB"));
+      if (size > maxBytes) return next(new ApiError(413,
+        maxBytes === blobUploadLimit ? "Attachment exceeds 512 MiB" : "Attachment exceeds the upload size limit", {maxBytes}));
       hash.update(chunk);
       next(null, chunk);
     }
@@ -70,7 +73,7 @@ export function fileBlobs(root, scope) {
         yield entry.name;
       }
     },
-    async put(digest, input, publish = commit => commit()) {
+    async put(digest, input, publish = commit => commit(), maxBytes) {
       const destination = filename(digest);
       return withCheckedUpload(dir, digest, input, async (temp, size) => {
         await publish(async () => {
@@ -84,7 +87,7 @@ export function fileBlobs(root, scope) {
             return false;
           }
         }, size);
-      });
+      }, maxBytes);
     },
     describe,
     async open(digest) {

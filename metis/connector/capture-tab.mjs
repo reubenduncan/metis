@@ -7,7 +7,9 @@ async function send(config, path, options, timeout) {
   try { return await request(config, path, options, timeout); }
   catch (error) {
     if (!(error instanceof TypeError) && error.name !== "TimeoutError" && ![429, 500, 502, 503, 504].includes(error.status)) throw error;
-    await new Promise(resolve => setTimeout(resolve, 300));
+    const retryMs = /^\d+$/.test(error.retryAfter ?? "") ? Number(error.retryAfter) * 1000 : 300;
+    if (retryMs > timeout) throw error;
+    await new Promise(resolve => setTimeout(resolve, retryMs));
     return request(config, path, options, timeout);
   }
 }

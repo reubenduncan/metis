@@ -23,6 +23,10 @@ test("the CLI imports a DOI and PDF, retries writes, demonstrates credential sco
     data: {type: "book", title: "Waterway survey", DOI: params.get("doi"), author: [{family: "Rivera"}]},
     evidence: {provider: "Crossref", url: "https://example.org/waterways"}
   }]}));
+  const attachmentLengths = [];
+  server.prependListener("request", req => {
+    if (req.method === "PUT" && /\/capture\/[^/]+\/pdf\//.test(req.url)) attachmentLengths.push(req.headers["content-length"]);
+  });
   t.after(async () => {
     await server.shutdown();
     await library.close();
@@ -55,6 +59,7 @@ test("the CLI imports a DOI and PDF, retries writes, demonstrates credential sco
   const attached = await json(editor.token, "attachCapturedPdf", "--path", "receiptId=" + captureKey,
     ...digest, "--header", "Idempotency-Key=" + randomUUID(), "--input", pdf);
   assert.equal(attached.sha256, sha256);
+  assert.deepEqual(attachmentLengths, [String(bytes.length)]);
   const downloaded = join(directory, "verified.pdf");
   await call(reader.token, "downloadBlob", ...digest, "--output", downloaded);
   assert.deepEqual(await readFile(downloaded), bytes);

@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
-import {createServer} from "node:http";
+import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
+import {createServer, request as streamRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Readable} from "node:stream";
@@ -20,6 +20,7 @@ import {owner as ownerActor, tokenDigest} from "./members.mjs";
 import {runResearch} from "./research.mjs";
 import {startHostedWorker} from "./worker.mjs";
 import {startWebhookWorker, webhookTargets} from "./webhooks.mjs";
+import {uploadAdmission} from "./upload-admission.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
@@ -50,9 +51,9 @@ async function hostedFixture(t, {west = "west", east = "east", provider = null, 
   const hosted = await openHosted(file, env);
   runners.push({hosted});
   await hosted.migrate();
-  async function gateway() {
+  async function gateway(admission) {
     const frontend = await openHosted(file, env);
-    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets});
+    const server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets, admission});
     runners.push({hosted: frontend, server});
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -80,6 +81,103 @@ async function runOperator(t, hosted, token) {
   await once(server, "listening");
   return "http://127.0.0.1:" + server.address().port;
 }
+
+test("attachment staging protects isolated libraries and releases upload capacity on completion or abort", requiresShards, async t => {
+  const streams = new Set();
+  t.after(() => { for (const stream of streams) stream.destroy(); });
+  const {hosted, gateway, westFiles} = await hostedFixture(t);
+  const [busy, neighbor, distant] = await Promise.all(["west", "west", "east"].map(async shard => {
+    const id = randomUUID(), token = randomBytes(32).toString("hex");
+    await hosted.provision(id, shard, token);
+    return {id, token};
+  }));
+  const admission = uploadAdmission({library: {count: 2, bytes: 96}, gateway: {count: 3, bytes: 144}});
+  const origin = await gateway(admission);
+  const path = (library, endpoint) => origin + "/v1/libraries/" + library.id + endpoint;
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const blob = bytes => "/blobs/" + digest(bytes);
+  const auth = library => ({authorization: "Bearer " + library.token});
+  const putBlob = (library, bytes, chunked = false) => fetch(path(library, blob(bytes)), {method: "PUT",
+    headers: auth(library), body: chunked ? Readable.from([bytes]) : bytes, ...(chunked && {duplex: "half"})});
+  async function rejected(response, capacity) {
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get("retry-after"), "1");
+    assert.deepEqual((await response.json()).details, {capacity, retryAfter: 1});
+  }
+  async function active(count, bytes) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const state = admission.snapshot();
+      if (state.count === count && state.bytes === bytes) return;
+      await delay(30);
+    }
+    assert.fail("The expected uploads did not reserve or release staging capacity");
+  }
+  function hold(library, data) {
+    const stream = streamRequest(path(library, blob(data)), {method: "PUT",
+      headers: {...auth(library), "content-length": data.length}});
+    streams.add(stream);
+    stream.once("close", () => streams.delete(stream));
+    const result = Promise.race([once(stream, "response").then(([response]) => response), once(stream, "close").then(() => null)])
+      .catch(() => null);
+    stream.write(data.subarray(0, 1));
+    return {abort: () => stream.destroy(), async finish() {
+      stream.end(data.subarray(1));
+      const response = await result;
+      assert.equal(response?.statusCode, 200);
+      for await (const _ of response) { /* Consume the command receipt. */ }
+    }};
+  }
+
+  const pdf = Buffer.from("%PDF-1.7\nAn attachment within both budgets\n%%EOF\n");
+  const {library: busyStore} = await hosted.resolveLibrary(busy.id);
+  const capturer = {...busy, token: (await busyStore.members.issue({name: "Browser", role: "capture"})).token};
+  const capture = randomUUID(), uploadKey = randomUUID();
+  assert.equal((await request(origin, busy.id, "/capture", {method: "POST", key: capture, token: capturer.token,
+    body: {title: "Captured before saturation", type: "webpage", URL: "https://example.com/staging"}})).status, 201);
+  const attach = (library, endpoint, key) => fetch(path(library, endpoint), {method: "PUT", body: pdf,
+    headers: {...auth(library), "idempotency-key": key, "content-type": "application/pdf"}});
+  const capturePath = "/capture/" + capture + "/pdf/" + digest(pdf);
+  const item = randomUUID(), itemPath = "/items/" + item;
+  assert.equal((await request(origin, neighbor.id, itemPath, {method: "PUT", token: neighbor.token,
+    body: {baseRevision: 0, data: {type: "book", title: "Another library on the same shard"}}})).status, 200);
+
+  const first = hold(busy, Buffer.alloc(80, 1));
+  await active(1, 80);
+  await rejected(await putBlob(busy, Buffer.alloc(25, 2)), "library");
+  await rejected(await attach(capturer, capturePath, uploadKey), "library");
+  assert.equal((await fetch(path(neighbor, itemPath), {headers: auth(neighbor)})).status, 200);
+  assert.equal((await attach(neighbor, itemPath + "/pdf/" + digest(pdf), randomUUID())).status, 201);
+  await rejected(await putBlob(distant, Buffer.alloc(1, 3), true), "gateway");
+  first.abort();
+  await active(0, 0);
+  assert.ok((await readdir(join(westFiles, busy.id))).every(name => !name.startsWith(".upload-")));
+
+  const retry = await attach(capturer, capturePath, uploadKey);
+  assert.equal(retry.status, 201);
+  assert.deepEqual(await (await attach(capturer, capturePath, uploadKey)).json(), await retry.json());
+  const oversized = Buffer.alloc(97, 5);
+  for (const chunked of [false, true]) {
+    const response = await putBlob(busy, oversized, chunked);
+    assert.equal(response.status, 413);
+    assert.equal(response.headers.get("connection"), "close");
+    assert.equal((await response.json()).details.maxBytes, 96);
+    assert.equal((await fetch(path(busy, blob(oversized)), {headers: auth(busy)})).status, 404);
+    await active(0, 0);
+  }
+
+  const smallA = hold(busy, Buffer.alloc(8, 6));
+  const smallB = hold(busy, Buffer.alloc(8, 7));
+  const smallC = hold(neighbor, Buffer.alloc(8, 8));
+  await active(3, 24);
+  await rejected(await putBlob(busy, Buffer.alloc(1, 4)), "library");
+  await rejected(await putBlob(distant, Buffer.alloc(1, 4)), "gateway");
+  await smallC.finish();
+  assert.equal((await putBlob(distant, Buffer.alloc(1, 4))).status, 200);
+  smallA.abort();
+  smallB.abort();
+  await active(0, 0);
+  assert.deepEqual(admission.snapshot().rejected, {library: 3, gateway: 2});
+});
 
 test("a hosted operator can retry provisioning when the shard's DNS record is unavailable", async t => {
   const token = randomBytes(32).toString("hex");

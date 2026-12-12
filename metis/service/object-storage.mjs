@@ -258,7 +258,7 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         }
         if (!complete) throw failure;
       }
-      async function write(digest, input, publish, quorum) {
+      async function write(digest, input, publish, quorum, maxBytes) {
         attachmentDigest(digest);
         const work = await mkdtemp(join(tmpdir(), "metis-object-upload-"));
         try {
@@ -276,11 +276,11 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
                 return commits.includes(true);
               }, size);
             } finally { await Promise.all(staged.map(copy => copy.cleanup())); }
-          });
+          }, maxBytes);
         } finally { await rmdir(work); }
       }
       return {list,
-        put: (digest, input, publish = commit => commit()) => write(digest, input, publish, writeQuorum),
+        put: (digest, input, publish = commit => commit(), maxBytes) => write(digest, input, publish, writeQuorum, maxBytes),
         async describe(digest) {
           const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}));
           return {size, stream: async range => (await available(candidate => candidate.get(digest, range, size), copy)).stream};

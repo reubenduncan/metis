@@ -75,7 +75,7 @@ export function gatewayMetrics() {
     };
   }
 
-  function render(pools) {
+  function render(pools, uploads) {
     const lines = [];
     function family(name, type, help, samples) {
       lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`);
@@ -108,6 +108,14 @@ export function gatewayMetrics() {
       family("metis_database_pool_waiting", "gauge", "Requests waiting for a connection from the SQL pool.",
         pools.map(({pool, waiting}) => `{pool="${pool}"} ${waiting}`));
     }
+    if (uploads) {
+      family("metis_attachment_uploads_in_flight", "gauge", "Uploads holding a staging reservation.", [" " + uploads.count]);
+      family("metis_attachment_upload_capacity", "gauge", "Maximum concurrent uploads on the gateway.", [" " + uploads.capacity.count]);
+      family("metis_attachment_upload_staging_reserved_bytes", "gauge", "Bytes reserved for local attachment staging.", [" " + uploads.bytes]);
+      family("metis_attachment_upload_staging_capacity_bytes", "gauge", "Gateway byte limit for local attachment staging.", [" " + uploads.capacity.bytes]);
+      family("metis_attachment_upload_rejections_total", "counter", "Uploads refused because staging is busy.",
+        Object.entries(uploads.rejected).map(([scope, count]) => `{scope="${scope}"} ${count}`));
+    }
     return lines.join("\n") + "\n";
   }
 
@@ -121,7 +129,7 @@ export function metricsSettings(env = process.env) {
   return {port, host: env.METIS_METRICS_BIND || "127.0.0.1", key: metricsKey(env.METIS_METRICS_TOKEN)};
 }
 
-export function metricsServer(metrics, {key}, pools) {
+export function metricsServer(metrics, {key}, pools, admission) {
   return createServer({headersTimeout: 5000, requestTimeout: 10000}, (req, res) => {
     res.setHeader("cache-control", "no-store");
     if (req.method !== "GET" || req.url !== "/metrics") return res.writeHead(404).end();
@@ -130,6 +138,6 @@ export function metricsServer(metrics, {key}, pools) {
       return res.writeHead(401, {"www-authenticate": 'Bearer realm="Metis metrics"'}).end();
     }
     res.writeHead(200, {"content-type": "text/plain; version=0.0.4; charset=utf-8"});
-    res.end(metrics.render(pools()));
+    res.end(metrics.render(pools(), admission?.snapshot()));
   });
 }

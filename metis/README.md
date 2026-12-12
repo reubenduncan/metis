@@ -110,6 +110,19 @@ The sample uses a local Docker network. Use the HA fixture to exercise automatic
 
 When upgrading a shard across migration 016 or 017, pause writes to that shard until the migrations finish and its gateways are running the updated version. These migrations build the ISBN and reference search indexes from existing records. Library restores rebuild both indexes from the archive.
 
+### Attachment upload capacity
+
+Each hosted gateway reserves staging space before it reads an attachment body. The same limits cover raw blob uploads, PDFs attached to references, and browser captures. Reservations remain active until validation, publication, and temporary-file cleanup finish. Uploads with a known `Content-Length` reserve that many bytes. Uploads without a length reserve the smaller of the endpoint size limit and the configured staging budgets.
+
+| Gateway environment variable | Hosted default |
+| --- | ---: |
+| `METIS_UPLOAD_CONCURRENCY` | 16 uploads per gateway |
+| `METIS_LIBRARY_UPLOAD_CONCURRENCY` | 4 uploads per library on each gateway |
+| `METIS_UPLOAD_STAGING_BYTES` | 2 GiB per gateway |
+| `METIS_LIBRARY_UPLOAD_STAGING_BYTES` | 512 MiB per library on each gateway |
+
+These limits apply to uploads in progress. A busy library or gateway returns HTTP 429 with `Retry-After`. Retry after that interval using the same attachment digest and, for PDF attachment commands, the same idempotency key. A body larger than the endpoint limit or a configured staging budget returns HTTP 413. Tune each gateway for its available scratch space, especially when several gateways share a filesystem. In Compose, pass overrides to the `api` service. Setting any of these variables also enables admission limits for a single-library service. [HTTP contract](openapi.yaml)
+
 ### Automate hosted provisioning
 
 Run the hosted migrations and update the deployment's provisioning commands before starting the operator service. With the Compose configuration above, start it on `127.0.0.1:8093` with the command below. New deployments have a dedicated `METIS_HOSTED_ADMIN_TOKEN` in their private settings. For an existing deployment, supply a separate token generated with `node -p 'crypto.randomBytes(32).toString("hex")'`.
@@ -147,7 +160,7 @@ scrape_configs:
       - targets: [gateway-a.internal:9093, gateway-b.internal:9093]
 ```
 
-The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. Labels contain route groups, response outcomes, live channels, close codes, and operator-configured pool names. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
+The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. When upload limits apply, the listener also reports reserved staging bytes, admitted uploads, and capacity rejections by scope. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
 
 ### PostgreSQL writer failover
 

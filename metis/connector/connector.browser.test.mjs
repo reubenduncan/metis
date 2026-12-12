@@ -124,7 +124,8 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       return captureTab(tab, connection);
     }, pageUrl);
     let dropped = false;
-    await settings.route(/\/capture\/[^/]+\/pdf\/[a-f0-9]{64}$/, async route => {
+    const pdfRoute = /\/capture\/[^/]+\/pdf\/[a-f0-9]{64}$/;
+    await settings.route(pdfRoute, async route => {
       if (dropped) return route.continue();
       const response = await route.fetch();
       assert.equal(response.status(), 201);
@@ -143,9 +144,26 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       author: [{literal: "A. First"}, {literal: "B. Second"}], issued: {"date-parts": [[2021, 8, 31]]},
       attachments: [{name: "field-19.pdf", sha256, size: bytes.length, contentType: "application/pdf", source: "browser-capture"}]
     });
+    await settings.unroute(pdfRoute);
+    let refused, retried = false;
+    await settings.route(pdfRoute, async route => {
+      const key = route.request().headers()["idempotency-key"];
+      if (!refused) {
+        refused = {key, at: performance.now()};
+        return route.fulfill({status: 429, headers: {"retry-after": "1"},
+          json: {error: "Attachment upload capacity is busy", details: {capacity: "library", retryAfter: 1}}});
+      }
+      assert.equal(key, refused.key);
+      assert.ok(performance.now() - refused.at >= 900);
+      retried = true;
+      await route.continue();
+    });
     const duplicate = await capturePage();
+    assert.equal(retried, true);
     assert.equal(duplicate.created, false);
     assert.equal(duplicate.id, receipt.id);
+    assert.equal(duplicate.pdf, "existing");
+    await settings.unroute(pdfRoute);
     assert.equal(duplicate.pdf, "existing");
     assert.deepEqual(downloads, Array.from({length: 2}, () => ({cookie: undefined, authorization: undefined, referer: undefined})));
     const stored = await fetch("http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/blobs/" + sha256,

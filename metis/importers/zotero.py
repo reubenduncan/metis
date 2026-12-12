@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import sqlite3
 import sys
+import time
 import unicodedata
 import uuid
 from urllib.error import HTTPError
@@ -309,14 +310,27 @@ def transfer_attachments(data, args, opener, token):
             entry["size"] = source.tell()
             entry["sha256"] = digest.hexdigest()
             if not args.dry_run:
-                source.seek(0)
                 url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{entry['sha256']}"
-                req = Request(url, data=source, method="PUT", headers={
-                    "Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
-                    "Content-Length": str(entry["size"])})
-                with opener.open(req, timeout=120) as response:
-                    if json.load(response)["digest"] != entry["sha256"]:
-                        raise ValueError("Unexpected attachment digest")
+                upload_attachment(opener, url, token, source, entry)
+
+
+def upload_attachment(opener, url, token, source, entry):
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
+               "Content-Length": str(entry["size"])}
+    for attempt in range(3):
+        source.seek(0)
+        request = Request(url, data=source, method="PUT", headers=headers)
+        try:
+            with opener.open(request, timeout=120) as response:
+                if json.load(response)["digest"] != entry["sha256"]:
+                    raise ValueError("Unexpected attachment digest")
+            return
+        except HTTPError as error:
+            after = error.headers.get("Retry-After", "")
+            if error.code != 429 or attempt == 2 or not re.fullmatch(r"[0-9]{1,2}", after) or int(after) > 30:
+                raise
+            error.close()
+            time.sleep(int(after))
 
 
 def api_json(args, opener, token, path, method="GET", data=None, identity=None):

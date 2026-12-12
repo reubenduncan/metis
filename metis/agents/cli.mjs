@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import {createReadStream, createWriteStream} from "node:fs";
-import {readFile} from "node:fs/promises";
+import {readFile, stat} from "node:fs/promises";
 import {stdin} from "node:process";
 import {text} from "node:stream/consumers";
 import {pipeline} from "node:stream/promises";
@@ -94,6 +94,10 @@ async function run() {
     const input = values.json === "-" ? await text(stdin) : await readFile(values.json, "utf8");
     body = JSON.stringify(JSON.parse(input));
   } else if (contentType && contentType !== "application/json" && values.input && !values.json) {
+    if (values.input !== "-" && !headers.has("Content-Length")) {
+      const input = await stat(values.input);
+      if (input.isFile()) headers.set("Content-Length", String(input.size));
+    }
     body = values.input === "-" ? stdin : createReadStream(values.input);
   } else if (request?.required || values.json || values.input) {
     throw new Error(`Check the request body options for ${name} --help.`);

@@ -539,6 +539,25 @@ components:
               type: array
               items: {type: object}
   responses:
+    UploadBusy:
+      description: The library or gateway has no attachment staging capacity available. Retry with the same attachment digest and any idempotency key used for the request.
+      headers:
+        Retry-After:
+          description: Time to wait before retrying, in seconds.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, details]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                required: [capacity, retryAfter]
+                properties:
+                  capacity: {enum: [library, gateway]}
+                  retryAfter: {type: integer, minimum: 1}
     ResearchJob:
       description: Current job state and any completed result.
       content:
@@ -952,6 +971,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
         default: {$ref: '#/components/responses/Error'}
   /items/{id}/duplicate:
     parameters: [{$ref: '#/components/parameters/item'}]
@@ -1059,7 +1079,7 @@ paths:
         required: true
         content:
           application/octet-stream:
-            schema: {type: string, format: binary}
+            schema: {type: string, format: binary, description: Up to 512 MiB. A gateway can configure a smaller staging budget.}
       responses:
         '200':
           description: Verified digest and size.
@@ -1068,6 +1088,7 @@ paths:
               schema:
                 type: object
                 properties: {digest: {type: string}, size: {type: integer}}
+        '429': {$ref: '#/components/responses/UploadBusy'}
         default: {$ref: '#/components/responses/Error'}
     get:
       operationId: downloadBlob
@@ -1605,6 +1626,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
         default: {$ref: '#/components/responses/Error'}
   /discovery:
     get:

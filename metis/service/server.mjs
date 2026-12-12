@@ -8,8 +8,8 @@ import {ocrSettings, pdfLimits} from "./extract.mjs";
 import {researchModes} from "./jobs.mjs";
 import {staticAsset} from "./assets.mjs";
 import {sendBlob} from "./blob-response.mjs";
-import {attachmentDigest} from "./blobs.mjs";
-import {attachmentPdfLimit, pdfUploadBody, pdfUploadName} from "./capture-pdf.mjs";
+import {attachmentDigest, blobUploadLimit} from "./blobs.mjs";
+import {attachmentPdfLimit, capturePdfLimit, pdfUploadBody, pdfUploadName} from "./capture-pdf.mjs";
 import {homedir} from "node:os";
 import {once} from "node:events";
 import {join} from "node:path";
@@ -29,8 +29,9 @@ import {allowedResearchProvider, configuredDailyRequests, requireExternalDiscove
 import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
 import {readBody, readBytes} from "./http-body.mjs";
 import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
+import {uploadAdmission, uploadAdmissionSettings} from "./upload-admission.mjs";
 
-export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace, metrics) {
+export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace, metrics, admission) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
   const ocr = ocrSettings();
@@ -39,18 +40,19 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   const webhookWorker = process.env.METIS_AI_WORKER !== "external"
     ? startWebhookWorker([webhookQueue(library.webhooks, libraryId, targets)], targets) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
-    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace, metrics
+    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace, metrics, admission
   });
 }
 
 export function apiServer(resolveLibrary, {
   ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
-  targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics
+  targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
   const runtime = {provider, discover, dailyRequests};
+  const admitUpload = admission?.admit ?? ((_scope, _length, _limit, upload) => upload());
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -121,9 +123,12 @@ export function apiServer(resolveLibrary, {
         if (capturePdf) await library.checkCapture(id, actor);
         else uuid(id);
         const attach = capturePdf ? library.attachCapturedPdf : library.attachPdf;
-        await blobs.put(sha256, pdfUploadBody(req, itemPdf ? attachmentPdfLimit : undefined), async (publish, size) => {
-          output = await attach(id, requestId, {sha256, name, size}, actor, publish);
-        });
+        const limit = itemPdf ? attachmentPdfLimit : capturePdfLimit;
+        const body = pdfUploadBody(req, limit);
+        await admitUpload(scope, req.headers["content-length"], limit, maxBytes =>
+          blobs.put(sha256, body, async (publish, size) => {
+            output = await attach(id, requestId, {sha256, name, size}, actor, publish);
+          }, maxBytes));
         worker?.wake();
         res.statusCode = output.attached ? 201 : 200;
       } else if (resource === "discovery" && !id && method === "GET") {
@@ -193,7 +198,12 @@ export function apiServer(resolveLibrary, {
         worker?.wake();
         res.statusCode = 202;
       } else if (resource === "blobs" && id && req.method === "PUT") {
-        output = await blobs.put(id, req, publish => library.publishBlob(actor, publish, id));
+        const sha256 = attachmentDigest(id);
+        if (Number(req.headers["content-length"]) > blobUploadLimit) {
+          throw new ApiError(413, "Attachment exceeds 512 MiB", {maxBytes: blobUploadLimit});
+        }
+        output = await admitUpload(scope, req.headers["content-length"], blobUploadLimit, maxBytes =>
+          blobs.put(sha256, req.iterator({destroyOnReturn: false}), publish => library.publishBlob(actor, publish, sha256), maxBytes));
       } else if (resource === "blobs" && id && (method === "GET" || method === "HEAD")) {
         await sendBlob(blobs, id, req, res);
         return;
@@ -302,7 +312,11 @@ export function apiServer(resolveLibrary, {
       const message = error instanceof ApiError ? error.message
         : storageOutage ? "Library database is temporarily unavailable" : "Internal service error";
       const details = error instanceof ApiError ? error.details : undefined;
-      if (res.statusCode === 429 && details?.retryAfter) res.setHeader("retry-after", String(details.retryAfter));
+      if (res.statusCode === 429 && details?.retryAfter) {
+        res.setHeader("retry-after", String(details.retryAfter));
+        if (details.capacity) res.setHeader("connection", "close");
+      }
+      if (res.statusCode === 413 && details?.maxBytes !== undefined) res.setHeader("connection", "close");
       res.end(JSON.stringify({error: message, details}));
     }
   });
@@ -330,20 +344,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const {DATABASE_URL, METIS_LIBRARY_ID, METIS_TOKEN} = process.env;
   const settings = metricsSettings();
   const metrics = settings && gatewayMetrics();
+  const admission = uploadAdmission(uploadAdmissionSettings(process.env, Boolean(process.env.METIS_TOPOLOGY_FILE)));
   let server, close, pools;
   if (process.env.METIS_TOPOLOGY_FILE) {
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(process.env.METIS_TOPOLOGY_FILE);
-    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, metrics});
+    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, metrics, admission});
     close = hosted.close;
     pools = hosted.poolStats;
   } else {
     const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
-    server = api(library, METIS_LIBRARY_ID, METIS_TOKEN, undefined, undefined, undefined, undefined, metrics);
+    server = api(library, METIS_LIBRARY_ID, METIS_TOKEN, undefined, undefined, undefined, undefined, metrics, admission);
     close = () => library.close();
     pools = library.poolStats;
   }
-  const monitor = settings && metricsServer(metrics, settings, pools);
+  const monitor = settings && metricsServer(metrics, settings, pools, admission);
   try {
     server.listen(Number(process.env.PORT ?? 8091), process.env.METIS_BIND ?? "127.0.0.1");
     await once(server, "listening");
