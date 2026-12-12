@@ -76,6 +76,13 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
   await ended;
   assert.equal(workspace.session, undefined);
   await workspace.connect({origin, library, token, remember: true});
+  const reconnect = new WebSocket(address.replace("http", "ws") + "/events");
+  await once(reconnect, "open");
+  reconnect.send(JSON.stringify({type: "auth", token: workspace.session.token}));
+  assert.equal(JSON.parse((await once(reconnect, "message"))[0]).token, token);
+  const disconnected = once(reconnect, "close");
+  await Promise.all([proxy.shutdown(), disconnected]);
+  assert.equal(workspace.session.draftKey, active.draftKey);
   const saved = await readFile(join(home, "shared-library.json"), "utf8");
   assert.ok(!saved.includes(token) && !saved.includes(origin));
   const restarted = hostedWorkspace(home, credentialStore);

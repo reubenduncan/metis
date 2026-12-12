@@ -334,12 +334,17 @@ export function apiServer(resolveLibrary, {
   desktopWorkspace?.attach(server);
   const closeWorkers = () => Promise.all([worker?.close(), webhookWorker?.close()]);
   server.on("close", () => { void closeWorkers(); });
-  server.shutdown = async () => {
+  let shutdown;
+  server.shutdown = () => shutdown ??= (async () => {
+    // A client can still request an upgrade on an established connection while the server drains.
+    server.removeAllListeners("upgrade");
+    server.on("upgrade", (_req, stream) => stream.destroy());
     await closeWorkers();
     notes.disconnect();
     disconnectEvents();
+    desktopWorkspace?.disconnect();
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  };
+  })();
   return server;
 }
 

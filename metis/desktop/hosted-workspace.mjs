@@ -35,9 +35,13 @@ export function hostedWorkspace(home, credentialStore) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   let selected;
 
+  function disconnect() {
+    for (const socket of sockets.clients) socket.terminate();
+  }
+
   function choose(target) {
     selected?.abort.abort();
-    for (const socket of sockets.clients) socket.terminate();
+    disconnect();
     selected = target ? {...target, abort: new AbortController()} : undefined;
   }
 
@@ -167,6 +171,7 @@ export function hostedWorkspace(home, credentialStore) {
     async useLocal() { await replaceProfileFile(file, {ciphertext: null}); choose(); },
     ownsUpgrade(req) { return req.url?.startsWith(prefix + "/"); },
     attach(server) { server.on("upgrade", upgrade); },
+    disconnect,
     intercept(req, res) {
       const url = route(req.url);
       return url && forward(req, res, url, selected);
