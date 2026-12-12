@@ -132,6 +132,23 @@ Outside Compose, run `node service/worker.mjs` with `METIS_TOPOLOGY_FILE` and it
 
 The pool rotates between shards and looks for libraries with ready jobs. A busy library or a failed shard check leaves other work eligible. A graceful shutdown returns in-flight jobs to the queue. If a process is killed, a replacement can reclaim work after its lease expires.
 
+### Monitor API gateways
+
+Set `METIS_METRICS_PORT` and a separate 64-character hexadecimal `METIS_METRICS_TOKEN` in the API process to enable a Prometheus listener. It listens on `127.0.0.1` by default. Set `METIS_METRICS_BIND` to reach it from a scraper on a private network. For Compose, pass these variables to the `api` service in an override and attach the scraper to that network. Use the same settings for a single-library service.
+
+Scrape `GET /metrics` on the monitoring listener with the metrics bearer token. Give each replica its own Prometheus target so aggregation preserves instance health and counter resets. Store the token in the file referenced by `credentials_file`. [Prometheus scrape configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#scrape_config)
+
+```yaml
+scrape_configs:
+  - job_name: metis-gateways
+    authorization:
+      credentials_file: /run/secrets/metis-metrics-token
+    static_configs:
+      - targets: [gateway-a.internal:9093, gateway-b.internal:9093]
+```
+
+The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. Labels contain route groups, response outcomes, live channels, close codes, and operator-configured pool names. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
+
 ### PostgreSQL writer failover
 
 Run `npm run test:ha` from `metis` with Docker Compose and the CSL submodules available. The test creates its own project and removes its temporary volumes when finished. The [Compose fixture](deploy/hosted-ha.compose.yaml) runs separate three-node PostgreSQL clusters for the placement directory and one shard, with three etcd witnesses. A second shard uses an independent database. The replicated shard requires two verified attachment copies across three independent S3-compatible services.

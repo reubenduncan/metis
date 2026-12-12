@@ -1,7 +1,7 @@
 import {queuePdfIndex, refreshPdfIndexOnUpload, researchJobs} from "./jobs.mjs";
 import {researchWebhooks} from "./webhooks.mjs";
 import * as Y from "yjs";
-import {database} from "./database.mjs";
+import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {createHash, randomUUID} from "node:crypto";
 import {annotations} from "./annotations.mjs";
@@ -47,10 +47,11 @@ export async function openLibrary(connection, libraryId) {
     throw error;
   }
   const signals = postgresNotifications(connection);
-  return libraryStore(db, libraryId, {signals, async close() {
+  const store = libraryStore(db, libraryId, {signals, async close() {
     await signals?.close();
     await db.destroy();
   }});
+  return {...store, poolStats: () => [databasePoolStats(db, "library")]};
 }
 
 export function libraryStore(db, library, {close = async () => {}, signals} = {}) {

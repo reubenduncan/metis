@@ -11,6 +11,7 @@ import {sendBlob} from "./blob-response.mjs";
 import {attachmentDigest} from "./blobs.mjs";
 import {attachmentPdfLimit, pdfUploadBody, pdfUploadName} from "./capture-pdf.mjs";
 import {homedir} from "node:os";
+import {once} from "node:events";
 import {join} from "node:path";
 import {assembleOccurrences, documentSources, readDocumentMarkers, relinkOccurrences, splitDocument} from "../citations/document.mjs";
 import {catalog, render} from "../citations/render.mjs";
@@ -27,8 +28,9 @@ import {institutionalAccess, oidcSettings} from "./oidc.mjs";
 import {allowedResearchProvider, configuredDailyRequests, requireExternalDiscovery} from "./research-controls.mjs";
 import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
 import {readBody, readBytes} from "./http-body.mjs";
+import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
 
-export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace) {
+export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace, metrics) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
   const ocr = ocrSettings();
@@ -37,14 +39,14 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   const webhookWorker = process.env.METIS_AI_WORKER !== "external"
     ? startWebhookWorker([webhookQueue(library.webhooks, libraryId, targets)], targets) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
-    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace
+    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace, metrics
   });
 }
 
 export function apiServer(resolveLibrary, {
   ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
-  targets = webhookTargets(), webhookWorker = null, desktopWorkspace
+  targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
@@ -304,8 +306,9 @@ export function apiServer(resolveLibrary, {
       res.end(JSON.stringify({error: message, details}));
     }
   });
-  const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade);
-  const disconnectEvents = serveEvents(server, resolveLibrary, identity);
+  if (metrics) server.prependListener("request", metrics.request);
+  const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade, metrics);
+  const disconnectEvents = serveEvents(server, resolveLibrary, identity, metrics);
   desktopWorkspace?.attach(server);
   const closeWorkers = () => Promise.all([worker?.close(), webhookWorker?.close()]);
   server.on("close", () => { void closeWorkers(); });
@@ -325,17 +328,35 @@ export function apiServer(resolveLibrary, {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const {DATABASE_URL, METIS_LIBRARY_ID, METIS_TOKEN} = process.env;
-  let server, close;
+  const settings = metricsSettings();
+  const metrics = settings && gatewayMetrics();
+  let server, close, pools;
   if (process.env.METIS_TOPOLOGY_FILE) {
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(process.env.METIS_TOPOLOGY_FILE);
-    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready});
+    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, metrics});
     close = hosted.close;
+    pools = hosted.poolStats;
   } else {
     const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
-    server = api(library, METIS_LIBRARY_ID, METIS_TOKEN);
+    server = api(library, METIS_LIBRARY_ID, METIS_TOKEN, undefined, undefined, undefined, undefined, metrics);
     close = () => library.close();
+    pools = library.poolStats;
   }
-  server.listen(Number(process.env.PORT ?? 8091), process.env.METIS_BIND ?? "127.0.0.1");
-  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => server.shutdown().finally(close));
+  const monitor = settings && metricsServer(metrics, settings, pools);
+  try {
+    server.listen(Number(process.env.PORT ?? 8091), process.env.METIS_BIND ?? "127.0.0.1");
+    await once(server, "listening");
+    if (monitor) {
+      monitor.listen(settings.port, settings.host);
+      await once(monitor, "listening");
+    }
+  } catch (error) {
+    await server.shutdown().catch(() => {});
+    await close();
+    throw error;
+  }
+  let stopping;
+  const stop = () => stopping ??= Promise.all([server.shutdown(), monitor && new Promise(resolve => monitor.close(resolve))]).finally(close);
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, stop);
 }

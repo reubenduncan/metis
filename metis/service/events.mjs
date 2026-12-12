@@ -6,7 +6,7 @@ import {presenceFeed} from "./presence-feed.mjs";
 import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
 
-export function serveEvents(server, resolveLibrary, identity) {
+export function serveEvents(server, resolveLibrary, identity, metrics) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
   const groups = new Map();
 
@@ -83,6 +83,7 @@ export function serveEvents(server, resolveLibrary, identity) {
     try { uuid(libraryId); } catch { return stream.destroy(); }
 
     sockets.handleUpgrade(req, stream, head, socket => {
+      const authenticated = metrics?.socket("events", socket);
       let group, key, authenticating = false;
       socket.alive = true;
       const timeout = setTimeout(() => {
@@ -139,6 +140,7 @@ export function serveEvents(server, resolveLibrary, identity) {
             groups.set(key, group);
           }
           group.clients.add(socket);
+          authenticated?.();
           void pump(group);
         } catch (error) {
           if (error instanceof ApiError && error.status === 503) return socket.close(1012, "Reconnect to the library");

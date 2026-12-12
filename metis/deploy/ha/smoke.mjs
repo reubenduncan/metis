@@ -21,6 +21,8 @@ const composeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]
 composeEnv.METIS_HA_PORT = "";
 composeEnv.METIS_HA_SECONDARY_PORT = "";
 composeEnv.METIS_HA_EDGE_PORT = "";
+composeEnv.METIS_HA_METRICS_PORT = "9093";
+composeEnv.METIS_HA_METRICS_TOKEN = randomBytes(32).toString("hex");
 composeEnv.METIS_HA_LINK_DELAY_MS = process.env.METIS_HA_LINK_DELAY_MS || "30";
 const sockets = new Set();
 
@@ -39,6 +41,24 @@ async function eventually(name, check, seconds = 55) {
     await delay(350);
   }
   throw new Error("Timed out " + name);
+}
+
+async function scrape(service) {
+  return compose(["exec", "-T", service, "node", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    const response = await fetch('http://127.0.0.1:' + process.env.METIS_METRICS_PORT + '/metrics', {
+      signal: AbortSignal.timeout(3000), headers: {authorization: 'Bearer ' + process.env.METIS_METRICS_TOKEN}
+    });
+    assert.equal(response.status, 200);
+    process.stdout.write(await response.text());
+  `]);
+}
+
+function sample(metrics, selector) {
+  const line = metrics.split("\n").find(line => line.startsWith(selector + " "));
+  const value = Number(line?.slice(selector.length + 1));
+  assert.ok(Number.isFinite(value), "Missing metric " + selector);
+  return value;
 }
 
 async function patroniStatus(name, path) {
@@ -143,6 +163,11 @@ async function verify({http, west, east}) {
     update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")}));
   sendNote(notes);
   assert.equal((await notes.frame("ack")).revision, 1);
+  const beforeFailure = await scrape("api");
+  assert.equal(sample(beforeFailure, 'metis_websocket_authenticated_connections{channel="events"}'), 1);
+  assert.equal(sample(beforeFailure, 'metis_websocket_authenticated_connections{channel="notes"}'), 1);
+  assert.ok(sample(beforeFailure, 'metis_database_pool_capacity{pool="directory"}') > 0);
+  assert.ok(sample(beforeFailure, 'metis_database_pool_capacity{pool="shard:west"}') > 0);
 
   const oldWest = await primary("west");
   assert.ok(oldWest);
@@ -181,6 +206,15 @@ async function verify({http, west, east}) {
   body.insert(body.length, " and after it");
   sendNote(resumedNote);
   assert.equal((await resumedNote.frame("ack")).revision, 2);
+  const afterPromotion = await scrape("api");
+  assert.ok(sample(afterPromotion, 'metis_http_requests_total{route="references",outcome="5xx"}') > 0);
+  assert.ok(sample(afterPromotion, 'metis_http_request_duration_seconds_bucket{route="references",le="+Inf"}') > 0);
+  assert.equal(sample(afterPromotion, 'metis_websocket_authenticated_connections{channel="events"}'), 1);
+  assert.equal(sample(afterPromotion, 'metis_websocket_authenticated_connections{channel="notes"}'), 1);
+  for (const channel of ["events", "notes"]) {
+    assert.equal([1011, 1012, 1013].reduce((count, code) => count +
+      sample(afterPromotion, `metis_websocket_disconnects_total{channel="${channel}",code="${code}"}`), 0), 1);
+  }
 
   await compose(["start", oldWest, lostWitness]);
   await eventually("waiting for the former primary to rejoin as a replica",
@@ -243,7 +277,9 @@ async function verifyGatewayLoss({http, west}) {
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   const simulatedOneWayLinkMs = Number(composeEnv.METIS_HA_LINK_DELAY_MS);
   assert.ok(result.readP95Ms >= simulatedOneWayLinkMs * 2 - 5, "The surviving gateway bypassed the delayed link");
-  console.log(JSON.stringify({...result, simulatedOneWayLinkMs}));
+  const survivingMetrics = await scrape("api-secondary");
+  assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >= result.readSamples);
+  console.log(JSON.stringify({...result, simulatedOneWayLinkMs, metricsVerified: true}));
   return edge;
 }
 

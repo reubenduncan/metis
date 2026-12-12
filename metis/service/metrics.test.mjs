@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import {randomBytes, randomUUID} from "node:crypto";
+import {once} from "node:events";
+import test from "node:test";
+import {ApiError} from "./errors.mjs";
+import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
+import {apiServer} from "./server.mjs";
+
+async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return "http://127.0.0.1:" + server.address().port;
+}
+
+test("gateway metrics use a separate credential and report bounded HTTP outcomes and latency", async t => {
+  const token = randomBytes(32).toString("hex"), libraryToken = randomBytes(32).toString("hex");
+  const scope = randomUUID(), id = randomUUID(), query = randomUUID();
+  assert.equal(metricsSettings({}), null);
+  assert.throws(() => metricsSettings({METIS_METRICS_PORT: "-1"}), /METIS_METRICS_PORT/);
+  assert.throws(() => metricsSettings({METIS_METRICS_PORT: "9093"}), /METIS_METRICS_TOKEN/);
+  const settings = metricsSettings({METIS_METRICS_PORT: "9093", METIS_METRICS_TOKEN: token, METIS_METRICS_BIND: ""});
+  assert.equal(settings.host, "127.0.0.1");
+
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), aborted = Promise.withResolvers();
+  let blockingProbe = false;
+  const metrics = gatewayMetrics();
+  const gateway = apiServer(() => { throw new ApiError(503, "Library temporarily unavailable"); }, {
+    metrics, identitySettings: null, provider: null, discover: null,
+    async ready() {
+      if (blockingProbe) {
+        started.resolve();
+        await release.promise;
+      }
+      return true;
+    }
+  });
+  gateway.on("request", (_req, res) => {
+    if (blockingProbe) res.once("close", () => aborted.resolve());
+  });
+  const monitor = metricsServer(metrics, settings, () => [{pool: "directory", used: 0, idle: 1, waiting: 2, capacity: 3}]);
+  t.after(async () => {
+    release.resolve();
+    await Promise.all([gateway.shutdown(), new Promise(resolve => monitor.close(resolve))]);
+  });
+  const [api, server] = await Promise.all([listen(gateway), listen(monitor)]);
+  const headers = {authorization: "Bearer " + token};
+  const getMetrics = () => fetch(server + "/metrics", {headers});
+  assert.equal((await fetch(server + "/metrics")).status, 401);
+  assert.equal((await fetch(server + "/metrics", {headers: {authorization: "Bearer " + libraryToken}})).status, 401);
+  assert.equal((await fetch(api + "/metrics", {headers})).status, 401);
+  assert.equal((await fetch(api + "/ready")).status, 200);
+  const base = api + "/v1/libraries/" + scope;
+  assert.equal((await fetch(base + "/items/" + id + "?q=" + query, {headers})).status, 503);
+  assert.equal((await fetch(base + "/items/" + id + "/pdf/" + "a".repeat(64))).status, 401);
+  assert.equal((await fetch(base + "/nonexistent-" + query)).status, 401);
+
+  blockingProbe = true;
+  const controller = new AbortController();
+  const interrupted = fetch(api + "/ready", {signal: controller.signal}).catch(error => error);
+  await started.promise;
+  assert.match(await (await getMetrics()).text(), /^metis_http_requests_in_flight 1$/m);
+  controller.abort();
+  assert.equal((await interrupted).name, "AbortError");
+  await aborted.promise;
+  release.resolve();
+  const snapshot = await getMetrics();
+  assert.match(snapshot.headers.get("content-type"), /^text\/plain; version=0\.0\.4/);
+  assert.equal(snapshot.headers.get("cache-control"), "no-store");
+  const text = await snapshot.text();
+  assert.match(text, /^metis_http_requests_in_flight 0$/m);
+  assert.match(text, /^metis_http_requests_total\{route="ready",outcome="2xx"\} 1$/m);
+  assert.match(text, /^metis_http_requests_total\{route="ready",outcome="aborted"\} 1$/m);
+  assert.match(text, /^metis_http_requests_total\{route="references",outcome="5xx"\} 1$/m);
+  assert.match(text, /^metis_http_requests_total\{route="attachments",outcome="4xx"\} 1$/m);
+  assert.match(text, /^metis_http_requests_total\{route="other",outcome="4xx"\} 2$/m);
+  assert.match(text, /^metis_http_request_duration_seconds_bucket\{route="ready",le="\+Inf"\} 1$/m);
+  assert.match(text, /^metis_http_request_duration_seconds_count\{route="ready"\} 1$/m);
+  assert.match(text, /^metis_database_pool_waiting\{pool="directory"\} 2$/m);
+  assert.match(text, /^metis_database_pool_capacity\{pool="directory"\} 3$/m);
+  for (const value of [token, libraryToken, scope, id, query, "nonexistent-", "a".repeat(64)]) {
+    assert.ok(!text.includes(value));
+  }
+});

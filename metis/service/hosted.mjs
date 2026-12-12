@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {isAbsolute} from "node:path";
 import {pathToFileURL} from "node:url";
-import {database} from "./database.mjs";
+import {database, databasePoolStats} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {libraryStore} from "./library.mjs";
 import {libraryContext} from "./context.mjs";
@@ -229,6 +229,7 @@ export async function openHosted(topologyFile, env = process.env) {
   }
 
   return {resolveLibrary, researchQueues, webhookQueues, close, migrate, provision, getPlacement, listPlacements, listShards, reconcileAttachments,
+    poolStats: () => [databasePoolStats(control, "directory"), ...[...shards.values()].map(shard => databasePoolStats(shard.db, "shard:" + shard.id))],
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),
     move: (id, target) => moveLibrary(control, shards, id, target),

@@ -13,6 +13,12 @@ export function databaseUnavailable(error) {
       "Client has encountered a connection error and is not queryable"].includes(error?.message);
 }
 
+export function databasePoolStats(db, pool) {
+  const connections = db.client.pool;
+  return {pool, used: connections.numUsed(), idle: connections.numFree(), waiting: connections.numPendingAcquires(),
+    capacity: connections.max};
+}
+
 export function database(connection, {
   directory = "./migrations/", tableName = "metis_migrations", maxConnections = 10, acquireConnectionTimeout
 } = {}) {
