@@ -50,6 +50,10 @@
       <div class="heading"><h2 id="queuedUploadsHeading">Pending PDF uploads</h2><button id="syncUploads" hidden>Retry PDF uploads</button></div>
       <ul id="uploadQueue"></ul>
     </section>
+    <section id="queuedCollections" aria-labelledby="queuedCollectionsHeading" hidden>
+      <div class="heading"><h2 id="queuedCollectionsHeading">Pending collection changes</h2><button id="syncCollections" hidden>Retry collection sync</button></div>
+      <ul id="collectionQueue"></ul>
+    </section>
     <section id="workspace" hidden>
       <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openDuplicates">Duplicates</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
       <dialog id="readerDialog" aria-labelledby="readerTitle">

@@ -52,6 +52,14 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
     headers: {authorization: "Bearer " + token, "content-type": "application/octet-stream"}});
   assert.equal(upload.status, 200);
   await library.put(item, randomUUID(), 0, {type: "book", title: "Hosted notes", attachments: [{sha256, name: "Wonderland.pdf"}]});
+  const shelf = randomUUID(), movable = randomUUID(), review = randomUUID(), remoteParent = randomUUID(), keepCollection = randomUUID();
+  const saveCollection = (id, name, parent = null, baseRevision = 0) => library.collections.put(id, randomUUID(), {baseRevision, name, parent});
+  await saveCollection(shelf, "Old shelf");
+  await saveCollection(movable, "Movable shelf", shelf);
+  await saveCollection(review, "Review shelf");
+  await saveCollection(remoteParent, "Remote parent");
+  await saveCollection(keepCollection, "Keep shelf");
+  await library.collections.membership(shelf, item, randomUUID(), true);
   const edited = randomUUID(), removed = randomUUID(), kept = randomUUID();
   const pageNote = (comment, baseRevision = 0) => ({attachment: sha256, page: 1, baseRevision, kind: "page-note", comment});
   const serverRects = [[55, 61, 110, 73]];
@@ -98,8 +106,44 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await readPdf();
   await annotation("Shared comment").waitFor();
   await window.getByRole("button", {name: "Close reader"}).click();
+  await window.getByRole("button", {name: "Remove from Old shelf"}).waitFor();
 
   await gateway.shutdown();
+  const collections = () => window.getByRole("dialog", {name: "Manage collections"});
+  const collectionRecord = () => collections().getByLabel("Collection to edit");
+  const collectionParent = () => collections().getByLabel("Parent collection");
+  const collectionStatus = () => collections().getByRole("status");
+  const collectionDraft = label => window.locator("#collectionQueue li").filter({has: window.getByText(label, {exact: true})});
+  async function editCollection({collection = "New collection", name, parent}) {
+    await collectionRecord().selectOption({label: collection});
+    if (name) await collections().getByLabel("Name", {exact: true}).fill(name);
+    if (parent) await collectionParent().selectOption({label: parent});
+    await collections().getByRole("button", {name: "Save collection"}).click();
+    await collectionStatus().getByText("Collection change saved on this device.", {exact: true}).waitFor();
+  }
+  async function deleteCollection(collection) {
+    await collectionRecord().selectOption({label: collection});
+    window.once("dialog", dialog => dialog.accept());
+    await collections().getByRole("button", {name: "Delete collection"}).click();
+    await collectionStatus().getByText("Collection deletion saved on this device.", {exact: true}).waitFor();
+  }
+  const offlineChild = "Offline project › Sources";
+  async function addToOfflineChild() {
+    await window.getByLabel("Add to collection", {exact: true}).selectOption({label: offlineChild});
+    await window.getByRole("button", {name: "Add reference to collection"}).click();
+    await window.getByRole("button", {name: "Remove from " + offlineChild}).waitFor();
+  }
+  await window.getByRole("button", {name: "Remove from Old shelf"}).click();
+  await collectionDraft("Remove Hosted notes from Old shelf · Waiting to sync").waitFor();
+  await window.getByRole("button", {name: "Manage collections"}).click();
+  await editCollection({name: "Offline project"});
+  await editCollection({name: "Sources", parent: "Offline project"});
+  await editCollection({collection: "Old shelf › Movable shelf", parent: "Offline project"});
+  await editCollection({collection: "Review shelf", name: "Desktop shelf"});
+  await deleteCollection("Old shelf");
+  await deleteCollection("Keep shelf");
+  await collections().getByRole("button", {name: "Close", exact: true}).click();
+  await addToOfflineChild();
   await window.getByLabel("Title", {exact: true}).fill("Desktop title draft");
   await window.getByRole("button", {name: "Save reference"}).click();
   await window.getByText("Desktop title draft · Waiting to sync", {exact: true}).waitFor();
@@ -138,11 +182,15 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
     await window.getByText(`${name} · ${title} · Waiting to upload`, {exact: true}).waitFor();
   }
   await queuePdf("Offline source.pdf", "Desktop title draft");
-  await window.getByRole("button", {name: "Add reference"}).click();
+  await window.getByRole("button", {name: "Add reference", exact: true}).click();
   await window.getByLabel("Title", {exact: true}).fill("Created while offline");
   await window.getByRole("button", {name: "Save reference"}).click();
   await window.getByText("Created while offline · Waiting to sync", {exact: true}).waitFor();
   await queuePdf("Offline creation.pdf", "Created while offline");
+  await addToOfflineChild();
+  await window.getByLabel("Collection", {exact: true}).selectOption({label: offlineChild});
+  await window.getByRole("button", {name: "Created while offline", exact: true}).waitFor();
+  await window.getByRole("button", {name: "Hosted notes", exact: true}).waitFor();
   await app.close();
   app = null;
 
@@ -150,7 +198,11 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByText("Showing saved library data.", {exact: false}).waitFor();
   await window.getByText("Offline source.pdf · Desktop title draft · Waiting to upload", {exact: true}).waitFor();
   await window.getByText("Offline creation.pdf · Created while offline · Waiting to upload", {exact: true}).waitFor();
+  await collectionDraft("Create Offline project · Waiting to sync").waitFor();
+  await collectionDraft("Add Created while offline to " + offlineChild + " · Waiting to sync").waitFor();
   await window.getByRole("button", {name: "Hosted notes", exact: true}).click();
+  await window.getByRole("button", {name: "Remove from " + offlineChild}).waitFor();
+  assert.equal(await window.getByRole("button", {name: "Remove from Old shelf"}).count(), 0);
   await window.waitForFunction(() => document.getElementById("title").value === "Desktop title draft");
   await window.waitForFunction(() => document.getElementById("note").value === "Shared library note with an offline edit");
   await readPdf();
@@ -160,6 +212,8 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Close reader"}).click();
 
   await library.patch(item, randomUUID(), 1, {publisher: "Remote editor"});
+  await saveCollection(review, "Review shelf", remoteParent, 1);
+  await saveCollection(keepCollection, "Renamed remotely", null, 1);
   const remoteUpdate = Y.encodeStateVector(document);
   document.getText("body").insert(0, "Remote prefix. ");
   await library.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(document, remoteUpdate)));
@@ -192,18 +246,53 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
     lostUpload.resolve(response.status());
     await route.abort("failed");
   });
+  const lostCollection = Promise.withResolvers();
+  let collectionKey;
+  await window.route("**/collections/*", async route => {
+    if (route.request().method() !== "PUT" || route.request().postDataJSON()?.name !== "Offline project") return route.continue();
+    const key = route.request().headers()["idempotency-key"];
+    if (collectionKey) {
+      assert.equal(key, collectionKey);
+      return route.continue();
+    }
+    collectionKey = key;
+    const response = await route.fetch();
+    lostCollection.resolve(response.status());
+    await route.abort("failed");
+  });
   await startGateway();
   await window.getByRole("button", {name: "Desktop title draft", exact: true}).waitFor();
   await window.getByRole("button", {name: "Created while offline", exact: true}).waitFor();
   await window.getByRole("heading", {name: "Pending shared notes"}).waitFor({state: "hidden"});
   assert.equal(await lostReply.promise, 200);
   assert.equal(await lostUpload.promise, 201);
+  assert.equal(await lostCollection.promise, 200);
   await window.getByRole("heading", {name: "Pending PDF uploads"}).waitFor({state: "hidden"});
   const {data: linked} = await library.get(item);
   assert.deepEqual(linked.attachments.map(file => file.sha256).sort(), [sha256, remoteDigest, offlineDigest].sort());
   assert.equal(linked.attachments.find(file => file.sha256 === offlineDigest).name, "Offline source.pdf");
   const {items: [created]} = await library.list(null, "Created while offline");
   assert.deepEqual((await library.get(created.id)).data.attachments.map(file => [file.sha256, file.name]), [[offlineDigest, "Offline creation.pdf"]]);
+  const collectionSnapshot = () => library.collections.list().then(page => page.collections);
+  const editShelf = collectionDraft("Edit Review shelf · Needs review");
+  await editShelf.getByText("Server collection: Review shelf · Remote parent", {exact: true}).waitFor();
+  assert.equal((await collectionSnapshot()).find(entry => entry.id === review).name, "Review shelf");
+  await editShelf.getByRole("button", {name: "Apply my changes"}).click();
+  const deleteShelf = collectionDraft("Delete Keep shelf · Needs review");
+  await deleteShelf.getByText("Server collection: Renamed remotely · No parent", {exact: true}).waitFor();
+  await deleteShelf.getByRole("button", {name: "Keep server version"}).click();
+  await window.getByRole("heading", {name: "Pending collection changes"}).waitFor({state: "hidden"});
+  const savedCollections = await collectionSnapshot();
+  const parent = savedCollections.find(entry => entry.name === "Offline project");
+  const child = savedCollections.find(entry => entry.name === "Sources");
+  assert.deepEqual(savedCollections.filter(entry => entry.name === "Offline project").map(entry => entry.revision), [1]);
+  assert.equal(child.parent, parent.id);
+  assert.deepEqual(savedCollections.find(entry => entry.id === review), {id: review, parent: remoteParent, name: "Desktop shelf", revision: 3});
+  assert.equal(savedCollections.find(entry => entry.id === movable).parent, parent.id);
+  assert.equal(savedCollections.find(entry => entry.id === keepCollection).name, "Renamed remotely");
+  assert.ok(!savedCollections.some(entry => entry.id === shelf));
+  assert.deepEqual(await library.collections.forItem(item), [child.id]);
+  assert.deepEqual(await library.collections.forItem(created.id), [child.id]);
   await window.getByText(/ · page 1 · Needs review$/).first().waitFor();
   await window.getByRole("button", {name: "Retry annotation sync"}).click();
   const serverAnnotations = () => library.annotations.list(item, {attachment: sha256, page: 1}).then(result => result.annotations);

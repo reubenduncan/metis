@@ -16,7 +16,7 @@ Open **Library connection** and enter the server's HTTPS origin, the library ID,
 
 The desktop saves recent reference and collection views for the selected shared library. Open a reference once while connected to make its details and shared note snapshot available offline. Use **Keep offline** beside a PDF to store its verified bytes for offline reading. Each shared library connection can keep eight PDFs of up to 32 MiB each. Open the same remembered connection after an offline restart to read saved data. [Electron credential storage](https://www.electronjs.org/docs/latest/api/safe-storage)
 
-Editors can stage new references, update saved references, attach PDFs, and edit shared notes and PDF annotations while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields and annotations and CRDT updates for shared notes. Drafts are scoped to the server, library ID, and credential. The shared server remains the source of truth for its library. Collection changes need a connection. [Offline reference edits](#offline-reference-edits)
+Editors can stage new references, update saved references, attach PDFs, edit shared notes and PDF annotations, and organize collections while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields, annotations and collections and CRDT updates for shared notes. Drafts are scoped to the server, library ID, and credential. [Offline reference edits](#offline-reference-edits)
 
 Build a Linux desktop package on the target architecture from the checkout root:
 
@@ -288,9 +288,11 @@ Agents can list page annotations with GET /items/{id}/annotations and the attach
 
 Use **Manage collections** to create a collection, rename it, or move it under another collection. Add or remove the selected reference from its inspector. A reference may appear in several collections. The collection filter uses direct membership. Move or remove child collections and references before deleting a collection.
 
+In the shared desktop app, collection changes and membership changes are saved on the device before syncing. You can create a child under a pending parent or add a pending reference to a collection. The unfiltered collection view includes pending additions, and saved results omit pending removals. Open **Pending collection changes** to resolve a revision conflict, retry a blocked change, or download a draft. Applying a pending edit preserves any name or parent change you left untouched. Each collection and each reference membership can have one pending change at a time.
+
 Enter tags one per line in the inspector. Tag filters ignore case and Unicode composition. You can combine title, tag, and collection filters. Tags are included in pending offline reference edits and use the same field conflict review.
 
-Agents can manage collections through GET /collections and PUT or DELETE /collections/{id}. Send the current baseRevision and an Idempotency-Key UUID for a mutation. PUT and DELETE /collections/{id}/items/{item} add or remove an association. GET /tags lists tag labels. Use collection and tag query parameters on GET /items to filter results. The change feed includes collection and collection-membership receipts with their kind.
+Agents can manage collections through GET /collections and PUT or DELETE /collections/{id}. Send the current baseRevision and an Idempotency-Key UUID for a mutation. A revision conflict returns the current collection in details.current, or null if the collection is unavailable. PUT and DELETE /collections/{id}/items/{item} add or remove an association. GET /tags lists tag labels. Use collection and tag query parameters on GET /items to filter results. The change feed includes collection and collection-membership receipts with their kind.
 
 ## Browser capture and source discovery
 

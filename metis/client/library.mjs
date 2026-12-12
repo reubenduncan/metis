@@ -3,6 +3,7 @@ import {collectionControls} from "./collections.mjs";
 import {editQueue} from "./edit-queue.mjs";
 import {annotationDrafts} from "./annotation-drafts.mjs";
 import {pdfUploads} from "./pdf-uploads.mjs";
+import {temporaryDraftError} from "./draft-replay.mjs";
 import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
@@ -27,7 +28,8 @@ const results = resultWindow({viewport: el("itemsViewport"), list: el("items"), 
       if (file) await readPdf(record, file, entry.page);
     }
   })()});
-const organization = collectionControls({json, browse, session: () => session, reference: () => selected});
+const organization = collectionControls({json, browse, session: () => session, reference: () => selected,
+  pendingReference: id => selectedEdit?.id === id && selectedEdit, download: downloadLocal});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
 const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
 const duplicates = duplicateDialog({json, openReference: id => action(() => openReference(id))(), refresh: () => browse(false, true)});
@@ -119,7 +121,18 @@ async function browse(append = false, quiet = false) {
   const more = el("more");
   more.setAttribute("aria-disabled", "true");
   try {
-    const payload = await json(route + params, {signal: request.signal});
+    const collection = params.get("collection");
+    const project = !pdf && !viewingTrash && collection && session.collections;
+    const plain = !params.get("q") && !params.get("tag");
+    let payload;
+    try { payload = await json(route + params, {signal: request.signal}); }
+    catch (error) {
+      if (request.signal.aborted || !project || append || !temporaryDraftError(error)) throw error;
+      payload = organization.browseChanges(collection, plain);
+      if (!payload) throw error;
+      el("hostedOffline").hidden = false;
+    }
+    if (project) payload = organization.browseChanges(collection, plain, payload, append);
     if (request.signal.aborted) return;
     const rows = pdf ? payload.hits.map(hit => ({id: hit.itemId, key: [hit.itemId, hit.sha256, hit.page].join("/"),
       page: hit.page, sha256: hit.sha256, title: hit.title + " · page " + hit.page,
@@ -133,8 +146,10 @@ async function browse(append = false, quiet = false) {
     nextPage = payload.next;
     more.hidden = !nextPage;
     const status = el("status");
-    if (!quiet || ["No matching references.", "No matching PDF text."].includes(status.textContent)) {
-      status.textContent = results.count ? "" : pdf ? "No matching PDF text." : "No matching references.";
+    const partial = "Showing pending changes. Saved results for this collection are unavailable.";
+    if (!quiet || payload.localOnly || [partial, "No matching references.", "No matching PDF text."].includes(status.textContent)) {
+      status.textContent = payload.localOnly ? partial
+        : results.count ? "" : pdf ? "No matching PDF text." : "No matching references.";
     }
   } catch (error) {
     if (!request.signal.aborted) throw error;
@@ -412,6 +427,7 @@ function trackLibrary(active) {
     if (active.notes) void renderNotes(active, "You can download the notes saved on this device.").catch(() => {});
     if (active.annotations) void renderAnnotationDrafts(active).catch(() => {});
     if (active.uploads) void renderPdfUploads(active).catch(() => {});
+    if (active.collections) void organization.project(active).catch(() => {});
   }, presence(frame) {
     if (session !== active) return;
     const status = el("referencePresence");
@@ -430,6 +446,7 @@ function trackLibrary(active) {
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
     void replayPdfUploads(active).catch(() => {});
+    void organization.sync(active)?.catch(() => {});
   }, receive(changes) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
@@ -492,6 +509,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   el("queuedNotes").hidden = true;
   el("queuedAnnotations").hidden = true;
   el("queuedUploads").hidden = true;
+  organization.reset();
   try {
     const [queue, notes, annotations] = await Promise.all([
       editQueue(active.base, draftIdentity), noteOutbox(active.base, draftIdentity).catch(() => null),
@@ -512,6 +530,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     edits = queue;
     active.notes = notes;
     active.annotations = annotations;
+    if (origin) await organization.prepare(active, draftIdentity, queue);
     if (origin) active.uploads = await pdfUploads(active.base, draftIdentity, {signal: active.notesController.signal,
       async send(entry) {
         if ((await queue.get(entry.item))?.method === "PUT") return false;
@@ -547,6 +566,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
     void replayPdfUploads(active).catch(() => {});
+    void organization.sync(active)?.catch(() => {});
     await replayEdits();
   } catch (error) {
     if (session !== active) return;
@@ -555,6 +575,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
     if (active.annotations) await renderAnnotationDrafts(active).catch(() => {});
     if (active.uploads) await renderPdfUploads(active).catch(() => {});
+    if (active.collections) await organization.project(active).catch(() => {});
   }
 }
 el("connect").onsubmit = event => {
@@ -870,7 +891,10 @@ async function renderQueue(message) {
         selectedEdit = null;
       }
       await renderQueue();
-      if (removed && entry.method === "PUT") void replayPdfUploads(active).catch(() => {});
+      if (removed && entry.method === "PUT") {
+        void replayPdfUploads(active).catch(() => {});
+        void organization.sync(active)?.catch(() => {});
+      }
     });
     list.append(row);
   }
@@ -933,6 +957,7 @@ function replayEdits(retryBlocked = false) {
       try { await browse(); } catch {}
       el("status").textContent = "Reference saved.";
       void replayPdfUploads(active).catch(() => {});
+      void organization.sync(active)?.catch(() => {});
     }
     await renderQueue(notice);
   })().finally(() => { syncTask = null; });
@@ -964,7 +989,10 @@ async function saveReference() {
       await renderQueue("This reference has a draft in another tab. Open that draft to continue.");
       return;
     }
-    if (selected === record) showEdit(entry);
+    if (selected === record) {
+      showEdit(entry);
+      void organization.memberships(record).catch(() => {});
+    }
     await replayEdits();
     // A sync already running may have taken its queue snapshot before this edit was staged.
     if (selectedEdit?.key === entry.key && !selectedEdit.error) await renderQueue();
@@ -991,6 +1019,7 @@ window.addEventListener("online", action(() => replayEdits()));
 window.addEventListener("online", action(() => replayNotes()));
 window.addEventListener("online", action(() => replayAnnotationDrafts()));
 window.addEventListener("online", action(() => replayPdfUploads()));
+window.addEventListener("online", action(() => organization.sync()));
 setInterval(() => {
   if (!navigator.onLine) return;
   void replayEdits().catch(() => {});

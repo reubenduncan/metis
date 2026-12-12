@@ -35,7 +35,11 @@ export function collections(db, library) {
     return libraryChange(db, library, requestId, ["collection", deletion, id, baseRevision, name, parent], actor, async tx => {
       const rows = collectionRows(tx, library);
       const existing = await rows.clone().where({id}).first();
-      if (existing?.deleted || (existing?.revision ?? 0) !== baseRevision) throw new ApiError(409, "Collection revision conflict");
+      if (existing?.deleted || (existing?.revision ?? 0) !== baseRevision) {
+        const current = existing && !existing.deleted
+          ? {id, name: existing.name, parent: existing.parent, revision: existing.revision} : null;
+        throw new ApiError(409, "Collection revision conflict", {current});
+      }
       const revision = baseRevision + 1;
       const receipt = {kind: "collection", id, revision};
       if (deletion) {

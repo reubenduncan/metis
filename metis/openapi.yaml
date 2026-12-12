@@ -564,6 +564,22 @@ components:
                     required: [retryAfter]
                     properties:
                       retryAfter: {type: integer, minimum: 1}
+    CollectionConflict:
+      description: Collection revision or hierarchy conflict. For a revision conflict, details.current contains the current collection or null if it is unavailable.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                properties:
+                  current:
+                    anyOf:
+                      - {$ref: '#/components/schemas/Collection'}
+                      - {type: 'null'}
     Error:
       description: Request rejected.
       content:
@@ -1647,6 +1663,7 @@ paths:
                 allOf:
                   - {$ref: '#/components/schemas/Collection'}
                   - {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/CollectionConflict'}
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: deleteEmptyCollection
@@ -1667,6 +1684,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/CollectionConflict'}
         default: {$ref: '#/components/responses/Error'}
   /collections/{id}/items/{item}:
     parameters:
