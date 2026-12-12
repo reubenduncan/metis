@@ -912,6 +912,31 @@ paths:
                             proposed: {}
                             remove: {type: boolean, description: The proposed change removes the field.}
         default: {$ref: '#/components/responses/Error'}
+  /items/{id}/pdf/{sha256}:
+    parameters: [{$ref: '#/components/parameters/item'}, {$ref: '#/components/parameters/digest'}]
+    put:
+      operationId: attachPdf
+      description: Verify and attach a PDF to the current reference without replacing its existing attachments.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Metis-Filename, in: header, schema: {type: string}, description: Optional URI-encoded PDF filename.}
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: {type: string, format: binary, description: Up to 64 MiB. The SHA-256 of the bytes must match the path.}
+      responses:
+        '200':
+          description: The identical PDF was already attached.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '201':
+          description: The PDF was attached to the reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        default: {$ref: '#/components/responses/Error'}
   /items/{id}/duplicate:
     parameters: [{$ref: '#/components/parameters/item'}]
     put:

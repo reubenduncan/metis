@@ -52,6 +52,7 @@ export async function editQueue(base, token) {
   }
 
   return {
+    get,
     list() {
       return new Promise((resolve, reject) => {
         const tx = db.transaction("edits", "readonly");

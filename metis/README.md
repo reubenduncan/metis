@@ -16,7 +16,7 @@ Open **Library connection** and enter the server's HTTPS origin, the library ID,
 
 The desktop saves recent reference and collection views for the selected shared library. Open a reference once while connected to make its details and shared note snapshot available offline. Use **Keep offline** beside a PDF to store its verified bytes for offline reading. Each shared library connection can keep eight PDFs of up to 32 MiB each. Open the same remembered connection after an offline restart to read saved data. [Electron credential storage](https://www.electronjs.org/docs/latest/api/safe-storage)
 
-Editors can stage new references, update saved references, and edit shared notes and PDF annotations while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields and annotations and CRDT updates for shared notes. Drafts are scoped to the server, library ID, and credential. The shared server remains the source of truth for its library. File uploads and collection changes need a connection. [Offline reference edits](#offline-reference-edits)
+Editors can stage new references, update saved references, attach PDFs, and edit shared notes and PDF annotations while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields and annotations and CRDT updates for shared notes. Drafts are scoped to the server, library ID, and credential. The shared server remains the source of truth for its library. Collection changes need a connection. [Offline reference edits](#offline-reference-edits)
 
 Build a Linux desktop package on the target architecture from the checkout root:
 
@@ -273,6 +273,10 @@ Linked sources use the receiving record's bibliographic fields and ID. Missing o
 ## Read and annotate PDFs
 
 Attach a PDF from a reference’s inspector or open one imported from Zotero with **Read**. The reader loads PDF.js and its worker from Metis on demand. Use the page controls and zoom, select text to highlight it, or add a page note. The desktop application serves its own files and annotation database, so reading and annotating a local PDF work without internet access. On a shared server, readers can view annotations and editors can create, edit and delete them. An open reader checks for updates to the displayed page.
+
+On desktop, **Attach PDF** queues files up to 64 MiB for a shared library. Save a new offline reference before adding its PDF. The file survives app restarts and uploads after the reference has synced. Use **Pending PDF uploads** to download a queued file or retry an upload. The server adds each distinct PDF to the current attachment list, keeping files that other editors added in the meantime. Update hosted gateways to a version that supports the PDF attachment endpoint before syncing queued files.
+
+Agents and clients can use `PUT /items/{id}/pdf/{sha256}` with `Content-Type: application/pdf`, the PDF bytes, and an `Idempotency-Key` UUID. An optional `X-Metis-Filename` header supplies the URI-encoded filename. Use the same key and bytes when retrying a failed response. The server verifies the digest and returns the attachment receipt. [OpenAPI contract](openapi.yaml)
 
 An annotation records the reference, immutable attachment digest, and one-based page number. Highlights also carry selected text and PDF-space coordinates. Replacing a file does not move the annotations to the replacement. Backups include the annotation records and their attachment bytes. A Zotero annotation with a stored page index can open the corresponding page from the inspector. Research evidence for a PDF opens the cited page when that attachment version is still on the reference.
 

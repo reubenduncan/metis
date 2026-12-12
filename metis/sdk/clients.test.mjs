@@ -66,8 +66,13 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   assert.deepEqual(JSON.parse(saved.stdout).policy, policy);
   const webhooks = await exec(process.execPath, [cliEntry, "listResearchWebhooks"], {env: {...env, METIS_TOKEN: owner}});
   assert.deepEqual(JSON.parse(webhooks.stdout), {webhooks: []});
+  const attached = await cli("attachPdf", "--path", "id=" + env.METIS_SMOKE_ITEM,
+    "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--header", "Idempotency-Key=" + randomUUID(),
+    "--header", "X-Metis-Filename=Agent%20copy.pdf", "--input", pdf);
+  assert.equal(JSON.parse(attached.stdout).attached, true);
   await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
   await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);
   assert.equal(updated.publisher, "Verified publisher");
+  assert.deepEqual(updated.attachments.map(file => file.name), ["Agent copy.pdf"]);
 });

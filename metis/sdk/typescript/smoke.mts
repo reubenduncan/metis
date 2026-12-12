@@ -41,6 +41,9 @@ if (hex !== sha256) throw new Error("The binary response digest did not match th
 const uploaded = await client.PUT("/blobs/{sha256}", {params: {path: {sha256}}, body: blob,
   headers: {"Content-Type": "application/octet-stream"}});
 if (uploaded.data?.digest !== sha256) throw new Error("The typed client did not upload the attachment");
+const attached = await client.PUT("/items/{id}/pdf/{sha256}", {params: {path: {id, sha256},
+  header: {"Idempotency-Key": crypto.randomUUID()}}, body: blob, headers: {"Content-Type": "application/pdf"}});
+if (attached.data?.sha256 !== sha256 || attached.data.attached !== false) throw new Error("The typed client duplicated the attachment");
 let refused = false;
 try { await client.GET("/session", {baseUrl: origin + "/v1/libraries/00000000-0000-0000-0000-000000000000"}); }
 catch (error) { refused = error instanceof Error && error.message.includes("configured Metis library"); }

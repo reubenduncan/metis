@@ -10,6 +10,8 @@ import {once} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
 import {openLibrary} from "./library.mjs";
 import {api, apiServer} from "./server.mjs";
+import {libraryContext} from "./context.mjs";
+import {tokenDigest} from "./members.mjs";
 import {crossrefCatalog} from "./discovery.mjs";
 import {researchProvider, runDiscovery} from "./research.mjs";
 
@@ -17,6 +19,54 @@ const doi = "10.5555/metis.fixture";
 const work = {DOI: doi, title: ["A research article"], type: "journal-article",
   author: [{given: "Ada", family: "Lovelace"}], "container-title": ["Example Journal"],
   issued: {"date-parts": [[2020, 2, 29]]}};
+
+test("direct PDF uploads append safely, preserve write receipts, and require an editor", async t => {
+  const [scope, token, item] = Array.from({length: 3}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-attach-pdf-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), root);
+  const server = apiServer(id => id === scope ? context : null, {ready: library.ready, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+  await library.put(item, randomUUID(), 0, {type: "book", title: "Shared source", attachments: [{name: "Imported sidecar"}]});
+  const editor = await library.members.issue({name: "Editor", role: "editor"});
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  const capturer = await library.members.issue({name: "Capture", role: "capture"});
+  const pdf = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const second = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  const send = (bytes, {credential = editor.token, id = item, sha256 = digest(bytes), key = randomUUID(), name = "Résumé.pdf"} = {}) =>
+    fetch(`${base}/items/${id}/pdf/${sha256}`, {method: "PUT", body: bytes, headers: {
+      authorization: "Bearer " + credential, "content-type": "application/pdf", "idempotency-key": key,
+      "x-metis-filename": encodeURIComponent(name)
+    }});
+  assert.equal((await send(pdf, {credential: reader.token})).status, 403);
+  assert.equal((await send(pdf, {credential: capturer.token})).status, 403);
+  assert.equal((await send(pdf, {id: randomUUID()})).status, 404);
+  assert.equal((await send(pdf, {sha256: digest(second)})).status, 422);
+  assert.equal((await send(Buffer.from("not a PDF"))).status, 422);
+  const key = randomUUID();
+  const written = await Promise.all([send(pdf, {key}), send(second, {name: "Related.pdf"}),
+    library.patch(item, randomUUID(), 1, {publisher: "Concurrent publisher"})]);
+  assert.ok(written.slice(0, 2).every(response => response.status === 201));
+  const first = await written[0].json();
+  assert.deepEqual(await (await send(pdf, {key})).json(), first);
+  assert.equal((await send(pdf, {key, name: "Changed.pdf"})).status, 409);
+  const duplicate = await send(pdf, {name: "Another name.pdf"});
+  assert.equal(duplicate.status, 200);
+  assert.equal((await duplicate.json()).attached, false);
+  const {revision, data} = await library.get(item);
+  assert.equal(revision, 4);
+  assert.equal(data.publisher, "Concurrent publisher");
+  assert.deepEqual(data.attachments.sort((left, right) => left.name.localeCompare(right.name)), [
+    {name: "Imported sidecar"}, {sha256: digest(second), name: "Related.pdf", contentType: "application/pdf", size: second.length},
+    {sha256: digest(pdf), name: "Résumé.pdf", contentType: "application/pdf", size: pdf.length}
+  ]);
+  await library.setTrash(item, randomUUID(), {baseRevision: revision, trashed: true});
+  assert.equal((await send(pdf)).status, 409);
+});
 
 test("Crossref discovery and capture preserve existing references, retries and permissions", async t => {
   const scope = randomUUID(), owner = randomUUID();

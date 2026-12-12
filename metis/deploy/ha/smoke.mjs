@@ -251,6 +251,23 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   const blob = Buffer.from("Verified on independent object stores before loss");
   const during = Buffer.from("Acknowledged with two object stores still online");
   const later = Buffer.from("Uploaded after object store recovery");
+  const pdf = await readFile(new URL("../../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const digest = createHash("sha256").update(pdf).digest("hex");
+  const resource = `${edge}/v1/libraries/${id}/items/${randomUUID()}`;
+  const auth = {authorization: "Bearer " + token};
+  const created = await fetch(resource, {method: "PUT", signal: AbortSignal.timeout(8000),
+    headers: {...auth, "content-type": "application/json", "idempotency-key": randomUUID()},
+    body: JSON.stringify({baseRevision: 0, data: {type: "book", title: "PDF attachment quorum"}})});
+  assert.equal(created.status, 200);
+  await created.body?.cancel();
+  const pdfKey = randomUUID();
+  const attach = () => fetch(resource + "/pdf/" + digest, {method: "PUT", signal: AbortSignal.timeout(8000), body: pdf,
+    headers: {...auth, "content-type": "application/pdf", "idempotency-key": pdfKey}});
+  const getRecord = async () => {
+    const response = await fetch(resource, {headers: auth, signal: AbortSignal.timeout(8000)});
+    assert.equal(response.status, 200);
+    return response.json();
+  };
   function request(bytes, method) {
     const digest = createHash("sha256").update(bytes).digest("hex");
     return fetch(`${edge}/v1/libraries/${id}/blobs/${digest}`, {method, signal: AbortSignal.timeout(8000),
@@ -272,6 +289,10 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   await compose(["kill", "-s", "SIGKILL", "objects-secondary"]);
   await verifyRead(during);
   assert.equal((await request(later, "PUT")).status, 503);
+  const rejected = await attach();
+  assert.equal(rejected.status, 503);
+  await rejected.body?.cancel();
+  assert.equal((await getRecord()).data.attachments, undefined);
   await compose(["start", "objects"]);
   await eventually("waiting for the object store write quorum to recover", async () => {
     const response = await request(later, "PUT");
@@ -280,8 +301,13 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
     return response.ok;
   });
   await verifyRead(later);
+  const published = await attach();
+  assert.equal(published.status, 201);
+  assert.deepEqual(await (await attach()).json(), await published.json());
+  assert.deepEqual((await getRecord()).data.attachments.map(file => file.sha256), [digest]);
+  await verifyRead(pdf);
   await compose(["start", "objects-secondary"]);
-  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, fileWritesResumed: true}));
+  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, fileWritesResumed: true, pdfAttachmentRetried: true}));
 }
 
 try {

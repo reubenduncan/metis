@@ -2,6 +2,7 @@ import {watchLibrary} from "./events.mjs";
 import {collectionControls} from "./collections.mjs";
 import {editQueue} from "./edit-queue.mjs";
 import {annotationDrafts} from "./annotation-drafts.mjs";
+import {pdfUploads} from "./pdf-uploads.mjs";
 import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
@@ -31,7 +32,7 @@ const metadata = referenceEditor(el("edit"), el("creatorRow"));
 const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
 const duplicates = duplicateDialog({json, openReference: id => action(() => openReference(id))(), refresh: () => browse(false, true)});
 const reviewMetadata = metadataReview({json, label: metadata.label, describe: metadata.describe,
-  openEvidence: readResearchEvidence, saved: receipt => { void reflectMetadataApproval(receipt); }});
+  openEvidence: readResearchEvidence, saved: receipt => { void refreshInspectedReference(receipt.id); }});
 const research = researchWorkspace({json, openPage: readResearchEvidence, reviewMetadata, openDiscovery(result) {
   el("discoveryDialog").showModal();
   return showDiscovery(() => result);
@@ -215,10 +216,18 @@ async function downloadAttachment(file) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+function sendPdf({item, sha256, name, bytes, key}, signal) {
+  return json(`/items/${item}/pdf/${sha256}`, {method: "PUT", body: bytes, signal, headers: {
+    "content-type": "application/pdf", "idempotency-key": key, "x-metis-filename": encodeURIComponent(name.toWellFormed())
+  }});
+}
+
 el("attachPdf").onsubmit = action(async event => {
+  const active = session;
   const record = selected;
   const file = el("pdfFile").files[0];
-  if (!record?.revision || !file) return;
+  const newDraft = record?.revision === 0 && active.uploads && selectedEdit?.method === "PUT";
+  if ((!record?.revision && !newDraft) || !file) return;
   if (file.size > 64 * 1024 * 1024) throw new Error("Attach files larger than 64 MiB with the file upload API.");
   const submit = event.currentTarget.querySelector("button");
   submit.disabled = true;
@@ -226,17 +235,27 @@ el("attachPdf").onsubmit = action(async event => {
     const bytes = await file.arrayBuffer();
     if (!new TextDecoder().decode(bytes.slice(0, 1024)).includes("%PDF-")) throw new Error("This file does not have a PDF header.");
     const digest = await crypto.subtle.digest("SHA-256", bytes);
-    if (selected !== record) return;
+    if (selected !== record || session !== active) return;
     const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
     if (objectList(record.data.attachments).some(existing => existing.sha256 === sha256)) {
       el("status").textContent = "This PDF is already attached.";
       return;
     }
-    await api("/blobs/" + sha256, {method: "PUT", body: bytes, headers: {"content-type": "application/octet-stream"}});
-    await json("/items/" + record.id, {method: "PATCH", headers: {"idempotency-key": crypto.randomUUID()},
-      body: JSON.stringify({baseRevision: record.revision, fields: {attachments: [
-        ...objectList(record.data.attachments), {sha256, name: file.name, size: file.size, contentType: "application/pdf"}
-      ]}})});
+    const upload = {item: record.id, sha256, name: file.name, bytes: new Blob([bytes], {type: "application/pdf"})};
+    if (active.uploads) {
+      let saved;
+      try { saved = await active.uploads.stage({...upload, title: selectedEdit?.title ?? record.data.title}); }
+      catch (error) {
+        if (error.name === "QuotaExceededError") throw new Error("There is not enough device storage to queue this PDF.");
+        throw error;
+      }
+      if (session === active && selected === record) {
+        el("attachPdf").reset();
+        el("status").textContent = saved ? "PDF saved on this device. Waiting to upload." : "This PDF is already queued.";
+      }
+      return;
+    }
+    await sendPdf({...upload, key: crypto.randomUUID()});
     if (selected === record) {
       const current = await json("/items/" + record.id);
       if (selected === record) inspect(current);
@@ -285,13 +304,11 @@ function inspect(record, pending = null, focus = true) {
   el("detail").textContent = record.data.title || "New reference";
   el("openRetainedReference").hidden = !record.duplicateOf;
   metadata.load(record.data);
-  el("source").hidden = !record.revision;
   el("citation").textContent = "";
   el("portableCitation").hidden = true;
   el("portableCitation").open = false;
   el("citationMarker").value = "";
   el("files").replaceChildren();
-  el("attachPdf").hidden = readonly || !record.revision;
   el("attachPdf").reset();
   for (const file of objectList(record.data.attachments)) {
     if (!file.sha256) {
@@ -341,7 +358,7 @@ function inspect(record, pending = null, focus = true) {
   if (focus) el("title").focus();
 }
 
-async function reflectMetadataApproval({id}) {
+async function refreshInspectedReference(id) {
   void browse(false, true).catch(() => {});
   const record = selected;
   if (record?.id !== id) return;
@@ -354,9 +371,7 @@ async function reflectMetadataApproval({id}) {
     if (!unchanged()) return;
     const updated = await json("/items/" + id);
     if (unchanged()) inspect(updated, null, false);
-  } catch {
-    // The saved result remains available in the review dialog.
-  }
+  } catch {}
 }
 
 function trackLibrary(active) {
@@ -396,6 +411,7 @@ function trackLibrary(active) {
     void renderQueue("You can download the drafts saved on this device.").catch(() => {});
     if (active.notes) void renderNotes(active, "You can download the notes saved on this device.").catch(() => {});
     if (active.annotations) void renderAnnotationDrafts(active).catch(() => {});
+    if (active.uploads) void renderPdfUploads(active).catch(() => {});
   }, presence(frame) {
     if (session !== active) return;
     const status = el("referencePresence");
@@ -413,6 +429,7 @@ function trackLibrary(active) {
     void replayEdits().catch(() => {});
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
+    void replayPdfUploads(active).catch(() => {});
   }, receive(changes) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
@@ -474,6 +491,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   el("queuedEdits").hidden = true;
   el("queuedNotes").hidden = true;
   el("queuedAnnotations").hidden = true;
+  el("queuedUploads").hidden = true;
   try {
     const [queue, notes, annotations] = await Promise.all([
       editQueue(active.base, draftIdentity), noteOutbox(active.base, draftIdentity).catch(() => null),
@@ -494,6 +512,22 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     edits = queue;
     active.notes = notes;
     active.annotations = annotations;
+    if (origin) active.uploads = await pdfUploads(active.base, draftIdentity, {signal: active.notesController.signal,
+      async send(entry) {
+        if ((await queue.get(entry.item))?.method === "PUT") return false;
+        active.notesController.signal.throwIfAborted();
+        return sendPdf(entry, AbortSignal.any([active.notesController.signal, AbortSignal.timeout(120000)]));
+      },
+      changed(entry, uploaded) {
+        if (active !== session) return;
+        void renderPdfUploads(active).catch(() => {});
+        if (uploaded) {
+          if (selected?.id === entry.item) el("status").textContent = "PDF attached.";
+          void refreshInspectedReference(entry.item).catch(() => {});
+        }
+      }
+    }).catch(() => null);
+    if (session !== active) return;
     const [, caps, actor] = await Promise.all([browse(), json("/research/capabilities"), json("/session")]);
     if (session !== active) return;
     active.actor = actor;
@@ -512,6 +546,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     libraryEvents = trackLibrary(active);
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
+    void replayPdfUploads(active).catch(() => {});
     await replayEdits();
   } catch (error) {
     if (session !== active) return;
@@ -519,6 +554,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
     if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
     if (active.annotations) await renderAnnotationDrafts(active).catch(() => {});
+    if (active.uploads) await renderPdfUploads(active).catch(() => {});
   }
 }
 el("connect").onsubmit = event => {
@@ -619,6 +655,10 @@ function showEdit(entry) {
   selectedEdit = entry;
   const conflict = entry?.conflict;
   const readonly = session.actor.role === "reader" || Boolean(selected?.trashed);
+  const canAttach = !readonly && (selected?.revision || (session.uploads && entry?.method === "PUT"));
+  el("source").hidden = !selected?.revision && !canAttach;
+  el("attachPdf").hidden = !canAttach;
+  el("cite").hidden = !selected?.revision;
   const body = entry ? JSON.parse(entry.body) : {};
   const values = body.fields ?? body.data ?? {};
   const removed = body.removeFields ?? [];
@@ -688,6 +728,37 @@ async function replayAnnotationDrafts(active = session) {
   if (active.actor && active.actor.role !== "reader" && navigator.onLine) await active.annotations.replay();
 }
 el("syncAnnotations").onclick = action(() => replayAnnotationDrafts());
+
+async function renderPdfUploads(active) {
+  const entries = await active.uploads.list();
+  if (session !== active) return;
+  const writable = active.actor && active.actor.role !== "reader" && !active.notesController.signal.aborted;
+  el("queuedUploads").hidden = !entries.length;
+  el("syncUploads").hidden = !writable || entries.every(entry => entry.error);
+  el("uploadQueue").replaceChildren(...entries.map(entry => {
+    const row = document.createElement("li");
+    const title = document.createElement("span");
+    title.textContent = `${entry.name} · ${entry.title} · ${entry.error ? "Upload blocked: " + entry.error : "Waiting to upload"}`;
+    row.append(title);
+    function control(label, run) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      button.onclick = action(run);
+      row.append(button);
+    }
+    control("Download queued PDF", () => downloadLocal(entry.bytes, "application/pdf", entry.name));
+    if (writable && entry.error) control("Retry this PDF", () => active.uploads.retry(entry));
+    control("Discard upload", () => { if (confirm("Discard this queued PDF upload?")) return active.uploads.discard(entry); });
+    return row;
+  }));
+}
+
+async function replayPdfUploads(active = session) {
+  if (!active?.uploads || active !== session) return;
+  await renderPdfUploads(active);
+  if (active.actor && active.actor.role !== "reader" && navigator.onLine) await active.uploads.replay();
+}
+el("syncUploads").onclick = action(() => replayPdfUploads());
 
 async function renderNotes(active, notice) {
   const drafts = await active.notes.pending();
@@ -791,13 +862,15 @@ async function renderQueue(message) {
     addButton("Download draft", () => downloadEdit(entry));
     addButton("Discard", async () => {
       if (!confirm("Discard the pending edit for " + entry.title + "?")) return;
-      if (await queue.remove(entry) && selectedEdit?.key === entry.key) {
+      const removed = await queue.remove(entry);
+      if (removed && selectedEdit?.key === entry.key) {
         el("inspector").hidden = true;
         noteSession?.abort();
         selected = null;
         selectedEdit = null;
       }
       await renderQueue();
+      if (removed && entry.method === "PUT") void replayPdfUploads(active).catch(() => {});
     });
     list.append(row);
   }
@@ -859,6 +932,7 @@ function replayEdits(retryBlocked = false) {
     if (changed) {
       try { await browse(); } catch {}
       el("status").textContent = "Reference saved.";
+      void replayPdfUploads(active).catch(() => {});
     }
     await renderQueue(notice);
   })().finally(() => { syncTask = null; });
@@ -916,6 +990,7 @@ el("syncNotes").onclick = action(() => replayNotes());
 window.addEventListener("online", action(() => replayEdits()));
 window.addEventListener("online", action(() => replayNotes()));
 window.addEventListener("online", action(() => replayAnnotationDrafts()));
+window.addEventListener("online", action(() => replayPdfUploads()));
 setInterval(() => {
   if (!navigator.onLine) return;
   void replayEdits().catch(() => {});

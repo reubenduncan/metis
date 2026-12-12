@@ -9,7 +9,7 @@ import {researchModes} from "./jobs.mjs";
 import {staticAsset} from "./assets.mjs";
 import {sendBlob} from "./blob-response.mjs";
 import {attachmentDigest} from "./blobs.mjs";
-import {capturedPdfBody, capturedPdfName} from "./capture-pdf.mjs";
+import {attachmentPdfLimit, pdfUploadBody, pdfUploadName} from "./capture-pdf.mjs";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {assembleOccurrences, documentSources, readDocumentMarkers, relinkOccurrences, splitDocument} from "../citations/document.mjs";
@@ -113,9 +113,10 @@ export function apiServer(resolveLibrary, {
       const retryWebhook = resource === "webhooks" && id && rest.length === 1 && rest[0] === "retry";
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
+      const itemPdf = resource === "items" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !bibliographyFormat) {
+          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -136,13 +137,15 @@ export function apiServer(resolveLibrary, {
       } else if (translateCapture) {
         if (!translate) throw new ApiError(503, "Zotero translation is disabled for this installation");
         output = await translate((await readBody(req)).url);
-      } else if (capturePdf) {
+      } else if (capturePdf || itemPdf) {
         const requestId = uuid(req.headers["idempotency-key"]);
         const sha256 = attachmentDigest(rest[1]);
-        const name = capturedPdfName(req.headers["x-metis-filename"]);
-        await library.checkCapture(id, actor);
-        await blobs.put(sha256, capturedPdfBody(req), async (publish, size) => {
-          output = await library.attachCapturedPdf(id, requestId, {sha256, name, size}, actor, publish);
+        const name = pdfUploadName(req.headers["x-metis-filename"], itemPdf ? "Attachment" : undefined);
+        if (capturePdf) await library.checkCapture(id, actor);
+        else uuid(id);
+        const attach = capturePdf ? library.attachCapturedPdf : library.attachPdf;
+        await blobs.put(sha256, pdfUploadBody(req, itemPdf ? attachmentPdfLimit : undefined), async (publish, size) => {
+          output = await attach(id, requestId, {sha256, name, size}, actor, publish);
         });
         worker?.wake();
         res.statusCode = output.attached ? 201 : 200;

@@ -4,6 +4,7 @@ import {once} from "node:events";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Readable} from "node:stream";
 import test from "node:test";
 import {_electron} from "playwright";
 import * as Y from "yjs";
@@ -31,7 +32,7 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   });
   await hosted.migrate();
   await hosted.provision(scope, shard, owner);
-  const {library} = await hosted.resolveLibrary(scope);
+  const {library, blobs} = await hosted.resolveLibrary(scope);
   const {token} = await library.members.issue({name: "Desktop editor", role: "editor"});
   async function startGateway() {
     gateway = apiServer(hosted.resolveLibrary, {ready: hosted.ready, provider: null, discover: null});
@@ -43,6 +44,10 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   const origin = await startGateway();
   const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const sha256 = createHash("sha256").update(pdf).digest("hex");
+  const offlinePdf = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const offlineDigest = createHash("sha256").update(offlinePdf).digest("hex");
+  const remotePdf = Buffer.concat([pdf, Buffer.from("\n% independently attached version\n")]);
+  const remoteDigest = createHash("sha256").update(remotePdf).digest("hex");
   const upload = await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha256, {method: "PUT", body: pdf,
     headers: {authorization: "Bearer " + token, "content-type": "application/octet-stream"}});
   assert.equal(upload.status, 200);
@@ -127,15 +132,24 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Save annotation"}).click();
   await annotation("Offline highlight").getByText("Annotation pending sync.", {exact: true}).waitFor();
   await window.getByRole("button", {name: "Close reader"}).click();
+  async function queuePdf(name, title) {
+    await window.getByLabel("PDF file").setInputFiles({name, mimeType: "application/pdf", buffer: offlinePdf});
+    await window.getByRole("button", {name: "Attach PDF", exact: true}).click();
+    await window.getByText(`${name} · ${title} · Waiting to upload`, {exact: true}).waitFor();
+  }
+  await queuePdf("Offline source.pdf", "Desktop title draft");
   await window.getByRole("button", {name: "Add reference"}).click();
   await window.getByLabel("Title", {exact: true}).fill("Created while offline");
   await window.getByRole("button", {name: "Save reference"}).click();
   await window.getByText("Created while offline · Waiting to sync", {exact: true}).waitFor();
+  await queuePdf("Offline creation.pdf", "Created while offline");
   await app.close();
   app = null;
 
   window = await launch();
   await window.getByText("Showing saved library data.", {exact: false}).waitFor();
+  await window.getByText("Offline source.pdf · Desktop title draft · Waiting to upload", {exact: true}).waitFor();
+  await window.getByText("Offline creation.pdf · Created while offline · Waiting to upload", {exact: true}).waitFor();
   await window.getByRole("button", {name: "Hosted notes", exact: true}).click();
   await window.waitForFunction(() => document.getElementById("title").value === "Desktop title draft");
   await window.waitForFunction(() => document.getElementById("note").value === "Shared library note with an offline edit");
@@ -152,6 +166,8 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await library.annotations.write(item, edited, randomUUID(), {...sharedHighlight, comment: "Remote comment",
     quote: "Updated quotation", rects: serverRects, baseRevision: 1});
   await library.annotations.write(item, kept, randomUUID(), pageNote("Keep server note", 1));
+  await blobs.put(remoteDigest, Readable.from([remotePdf]), (publish, size) =>
+    library.attachPdf(item, randomUUID(), {sha256: remoteDigest, size, name: "Another editor.pdf"}, undefined, publish));
   const lostReply = Promise.withResolvers();
   let drop = true;
   await window.route("**/annotations/*", async route => {
@@ -163,11 +179,31 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
     }
     return route.continue();
   });
+  const lostUpload = Promise.withResolvers();
+  let uploadKey;
+  await window.route(`**/items/${item}/pdf/${offlineDigest}`, async route => {
+    const key = route.request().headers()["idempotency-key"];
+    if (uploadKey) {
+      assert.equal(key, uploadKey);
+      return route.continue();
+    }
+    uploadKey = key;
+    const response = await route.fetch();
+    lostUpload.resolve(response.status());
+    await route.abort("failed");
+  });
   await startGateway();
   await window.getByRole("button", {name: "Desktop title draft", exact: true}).waitFor();
   await window.getByRole("button", {name: "Created while offline", exact: true}).waitFor();
   await window.getByRole("heading", {name: "Pending shared notes"}).waitFor({state: "hidden"});
   assert.equal(await lostReply.promise, 200);
+  assert.equal(await lostUpload.promise, 201);
+  await window.getByRole("heading", {name: "Pending PDF uploads"}).waitFor({state: "hidden"});
+  const {data: linked} = await library.get(item);
+  assert.deepEqual(linked.attachments.map(file => file.sha256).sort(), [sha256, remoteDigest, offlineDigest].sort());
+  assert.equal(linked.attachments.find(file => file.sha256 === offlineDigest).name, "Offline source.pdf");
+  const {items: [created]} = await library.list(null, "Created while offline");
+  assert.deepEqual((await library.get(created.id)).data.attachments.map(file => [file.sha256, file.name]), [[offlineDigest, "Offline creation.pdf"]]);
   await window.getByText(/ · page 1 · Needs review$/).first().waitFor();
   await window.getByRole("button", {name: "Retry annotation sync"}).click();
   const serverAnnotations = () => library.annotations.list(item, {attachment: sha256, page: 1}).then(result => result.annotations);

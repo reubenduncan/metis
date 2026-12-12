@@ -2,30 +2,33 @@ import {Readable} from "node:stream";
 import {ApiError} from "./errors.mjs";
 
 export const capturePdfLimit = 32 * 1024 * 1024;
+export const attachmentPdfLimit = 64 * 1024 * 1024;
 
-export function capturedPdfName(header) {
-  if (header === undefined) return "Captured document.pdf";
+export function pdfUploadName(header, defaultName = "Captured document") {
+  if (header === undefined) return defaultName + ".pdf";
   try {
     const decoded = decodeURIComponent(header).normalize("NFC");
     const clean = decoded.replace(/[\p{Cc}\p{Cf}/\\]/gu, " ").trim().replace(/\.pdf$/i, "").trim();
-    return (Array.from(clean).slice(0, 175).join("") || "Captured document") + ".pdf";
+    return (Array.from(clean).slice(0, 175).join("") || defaultName) + ".pdf";
   } catch { throw new ApiError(400, "Invalid PDF filename"); }
 }
 
-export function capturedPdfBody(req) {
+export function pdfUploadBody(req, limit = capturePdfLimit) {
   if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/pdf") {
     throw new ApiError(415, "Expected an application/pdf request body");
   }
-  if (Number(req.headers["content-length"]) > capturePdfLimit) throw new ApiError(413, "Captured PDF exceeds 32 MiB");
+  const captured = limit === capturePdfLimit;
+  const tooLarge = () => new ApiError(413, captured ? "Captured PDF exceeds 32 MiB" : "PDF exceeds 64 MiB");
+  if (Number(req.headers["content-length"]) > limit) throw tooLarge();
   async function* verified() {
     let size = 0, pending = [], verifiedHeader = false;
     function checkHeader() {
       const prefix = Buffer.concat(pending, Math.min(size, 1024));
-      if (!prefix.includes("%PDF-")) throw new ApiError(422, "Captured file does not have a PDF header");
+      if (!prefix.includes("%PDF-")) throw new ApiError(422, captured ? "Captured file does not have a PDF header" : "The file does not have a PDF header");
     }
     for await (const chunk of req.iterator({destroyOnReturn: false})) {
       size += chunk.length;
-      if (size > capturePdfLimit) throw new ApiError(413, "Captured PDF exceeds 32 MiB");
+      if (size > limit) throw tooLarge();
       if (verifiedHeader) yield chunk;
       else {
         pending.push(chunk);

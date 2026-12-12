@@ -133,6 +133,25 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     if (typeof receipt?.created !== "boolean") throw new ApiError(404, "Capture receipt not found");
     return receipt.id;
   }
+  async function appendPdf(tx, id, file, publish, recordChanged, source) {
+    const existing = await tx("metis_items").where({library, id}).first();
+    if (!existing) throw new ApiError(404, "Reference not found");
+    if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
+    const previous = JSON.parse(existing.payload);
+    const files = Array.isArray(previous.attachments) ? previous.attachments : [];
+    const added = await publish();
+    recordChanged("blobs", file.sha256);
+    if (added === true) {
+      const requeued = await refreshPdfIndexOnUpload(tx, library, file.sha256);
+      if (requeued) recordChanged("jobs", requeued);
+    }
+    if (files.some(entry => entry?.sha256 === file.sha256)) {
+      return {id, revision: existing.revision, sha256: file.sha256, attached: false};
+    }
+    const next = {...previous, attachments: [...files, {...file, contentType: "application/pdf", ...(source && {source})}]};
+    const revision = await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
+    return {id, revision, sha256: file.sha256, attached: true};
+  }
   async function write(id, requestId, baseRevision, data, actor, mode = "put", removeFields = [], approval) {
     const patch = mode === "patch", capture = mode === "capture";
     uuid(id);
@@ -233,26 +252,16 @@ export function libraryStore(db, library, {close = async () => {}, signals} = {}
     tags: after => listTags(db, library, after),
     searchPdfs: (query, options) => searchPdfs(db, library, query, options),
     checkCapture: (receiptId, actor) => capturedReference(db, receiptId, actor),
+    attachPdf(id, requestId, file, actor, publish) {
+      uuid(id);
+      return libraryChange(db, library, requestId, ["attach-pdf", id, file.sha256, file.name], actor,
+        (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged));
+    },
     attachCapturedPdf(receiptId, requestId, file, actor, publish) {
       return libraryChange(db, library, requestId,
         ["capture-pdf", receiptId, file.sha256, file.name], actor, async (tx, recordChanged) => {
           const id = await capturedReference(tx, receiptId, actor);
-          const existing = await tx("metis_items").where({library, id}).first();
-          if (!existing) throw new ApiError(404, "Reference not found");
-          if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
-          const previous = JSON.parse(existing.payload);
-          const files = Array.isArray(previous.attachments) ? previous.attachments : [];
-          const present = files.some(entry => entry?.sha256 === file.sha256);
-          const added = await publish();
-          recordChanged("blobs", file.sha256);
-          if (added === true) {
-            const requeued = await refreshPdfIndexOnUpload(tx, library, file.sha256);
-            if (requeued) recordChanged("jobs", requeued);
-          }
-          if (present) return {id, revision: existing.revision, sha256: file.sha256, attached: false};
-          const next = {...previous, attachments: [...files, {...file, contentType: "application/pdf", source: "browser-capture"}]};
-          const revision = await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
-          return {id, revision, sha256: file.sha256, attached: true};
+          return appendPdf(tx, id, file, publish, recordChanged, "browser-capture");
         }, {capture: true});
     },
     async queuePdfBackfill(after, actor) {
