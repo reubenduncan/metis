@@ -66,6 +66,7 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.ok(readerTools.some(tool => tool.name === "render_citations"));
   const captureTools = (await capturer.listTools()).tools.map(tool => tool.name);
   assert.ok(captureTools.includes("capture_reference"));
+  assert.ok(captureTools.includes("attach_pdf"));
   assert.ok(!captureTools.includes("search_references") && !captureTools.includes("get_reference"));
 
   async function call(client, name, args = {}) {
@@ -83,11 +84,21 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
 
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const asset = await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha256, {method: "PUT", body: bytes,
-    headers: {authorization: "Bearer " + token, "content-type": "application/octet-stream"}});
-  assert.equal(asset.status, 200);
-  const record = {id, data: {type: "book", title: "Reading copy", publisher: "Field Society",
-    attachments: [{sha256, name: "Wonderland.pdf", contentType: "application/pdf"}]}, idempotencyKey: randomUUID()};
+  const attachment = {captureReceiptId: key, idempotencyKey: randomUUID(), base64: bytes.toString("base64"),
+    filename: "Überblick.pdf"};
+  const stored = await call(capturer, "attach_pdf", attachment);
+  assert.deepEqual({id: stored.id, sha256: stored.sha256, attached: stored.attached}, {id: received.id, sha256, attached: true});
+  assert.deepEqual(await call(capturer, "attach_pdf", attachment), stored);
+  assert.deepEqual((await call(reviewer, "get_reference", {id: received.id})).data.attachments.map(({name, size}) => ({name, size})),
+    [{name: attachment.filename, size: bytes.length}]);
+  const wrongOwner = await writer.callTool({name: "attach_pdf", arguments: {...attachment, idempotencyKey: randomUUID()}});
+  assert.equal(JSON.parse(wrongOwner.content[0].text).status, 404);
+  for (const [base64, status] of [["JVBERi0=\n", 400], [Buffer.from("Plain text").toString("base64"), 422]]) {
+    const invalid = await capturer.callTool({name: "attach_pdf", arguments: {...attachment, base64, idempotencyKey: randomUUID()}});
+    assert.equal(invalid.isError, true);
+    assert.equal(JSON.parse(invalid.content[0].text).status, status);
+  }
+  const record = {id, data: {type: "book", title: "Reading copy", publisher: "Field Society"}, idempotencyKey: randomUUID()};
   assert.equal((await call(writer, "create_reference", record)).revision, 1);
   const edit = {id, baseRevision: 1, fields: {title: "Reviewed reading copy"}, idempotencyKey: randomUUID()};
   const saved = await call(writer, "edit_reference", edit);
@@ -141,7 +152,7 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.equal(links.sources[0].itemId, id);
 
   const jobId = randomUUID();
-  const job = await call(writer, "start_research", {mode: "extract", sources: [{itemId: id, sha256,
+  const job = await call(writer, "start_research", {mode: "extract", sources: [{itemId: stored.id, sha256: stored.sha256,
     pageRange: {from: 1, to: 2}}], idempotencyKey: jobId});
   assert.equal(job.id, jobId);
   const deadline = Date.now() + 15000;
@@ -159,11 +170,11 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.equal(page.pages[0].page, 2);
   assert.equal(page.next, null);
   const matches = await call(reviewer, "search_pdf_text", {q: "Alice"});
-  assert.ok(matches.hits.some(match => match.itemId === id && match.sha256 === sha256));
+  assert.ok(matches.hits.some(match => match.itemId === stored.id && match.sha256 === sha256));
   const annotation = randomUUID();
-  await library.annotations.write(id, annotation, randomUUID(), {attachment: sha256, page: 1, kind: "page-note",
+  await library.annotations.write(stored.id, annotation, randomUUID(), {attachment: sha256, page: 1, kind: "page-note",
     comment: "Read this page first", baseRevision: 0});
-  const annotated = await call(reviewer, "list_page_annotations", {id, attachment: sha256, page: 1});
+  const annotated = await call(reviewer, "list_page_annotations", {id: stored.id, attachment: sha256, page: 1});
   assert.equal(annotated.annotations[0].id, annotation);
   assert.ok((await call(reviewer, "list_research_jobs")).jobs.some(job => job.id === jobId));
   await library.members.revoke(reader.id);

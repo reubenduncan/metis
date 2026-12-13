@@ -11,7 +11,7 @@ export class MetisRequestError extends Error {
 
 export function metisApi(env = process.env) {
   const {base, authorization} = libraryConnection({origin: env.METIS_API_ORIGIN, library: env.METIS_LIBRARY_ID, token: env.METIS_TOKEN});
-  return async function request(path, {method = "GET", query, body, key, signal} = {}) {
+  return async function request(path, {method = "GET", query, body, pdf, key, signal} = {}) {
     const url = new URL(base + path);
     for (const [name, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(name, value);
     const deadline = AbortSignal.timeout(15000);
@@ -19,8 +19,10 @@ export function metisApi(env = process.env) {
     try {
       response = await fetch(url, {method, redirect: "error", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         headers: {authorization, accept: "application/json",
+          ...(pdf && {"content-type": "application/pdf",
+            ...(pdf.filename && {"x-metis-filename": encodeURIComponent(pdf.filename.toWellFormed())})}),
           ...(body !== undefined && {"content-type": "application/json"}), ...(key && {"idempotency-key": key})},
-        body: body === undefined ? undefined : JSON.stringify(body)});
+        body: pdf ? pdf.bytes : body === undefined ? undefined : JSON.stringify(body)});
       if (response.headers.get("content-type")?.split(";", 1)[0] === "application/json") output = await response.json();
       else await response.body?.cancel();
     } catch {

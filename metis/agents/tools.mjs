@@ -1,3 +1,4 @@
+import {createHash} from "node:crypto";
 import {McpServer} from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import * as Y from "yjs";
@@ -25,6 +26,14 @@ const cluster = z.strictObject({
 const pageRange = z.strictObject({from: z.number().int().min(1).max(1_000_000), to: z.number().int().min(1).max(1_000_000)})
   .refine(range => range.to >= range.from, "The end page must follow or equal the start page.");
 const pdfSource = z.strictObject({itemId: uuid, sha256: digest, pageRange: pageRange.optional()});
+const captureReceiptId = uuid.describe("The idempotency key originally sent to capture_reference with this credential.");
+// Leave room for the JSON-RPC envelope inside the Streamable HTTP request limit.
+const pdfInputs = {
+  base64: z.string().min(4).max(2_097_152, "For PDFs larger than 1.5 MiB, use the binary REST upload.")
+    .describe("The PDF bytes as standard, padded base64 without whitespace. Up to 1.5 MiB before encoding."),
+  filename: z.string().min(1).max(350).optional().describe("The original filename, such as Article.pdf."),
+  idempotencyKey
+};
 const requestFilters = {after: cursor.optional(), collection: uuid.optional(), tag: z.string().max(150).optional()};
 
 function toolResult(value, isError = false) {
@@ -64,6 +73,17 @@ export function libraryTools(request, actor) {
     tool("capture_reference", "Save CSL metadata from an external source or reuse the unique DOI or URL match. Returns the reference ID.",
       z.strictObject({data: metadata, idempotencyKey}),
       ({data, idempotencyKey: key}, call) => call("/capture", {method: "POST", body: data, key}), {write: true});
+    const attachment = actor.role === "capture" ? z.strictObject({...pdfInputs, captureReceiptId}) :
+      z.strictObject({...pdfInputs, itemId: uuid.optional(), captureReceiptId: captureReceiptId.optional()})
+        .refine(input => Boolean(input.itemId) !== Boolean(input.captureReceiptId), "Supply one itemId or captureReceiptId.");
+    tool("attach_pdf", "Save a PDF of up to 1.5 MiB from bytes you already have. Returns the reference ID and SHA-256 for start_research. For larger files, use the binary REST upload.",
+      attachment, ({itemId, captureReceiptId, base64, filename, idempotencyKey: key}, call) => {
+        const bytes = Buffer.from(base64, "base64");
+        if (bytes.toString("base64") !== base64) throw new MetisRequestError("Expected standard base64 PDF bytes.", {status: 400});
+        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const target = itemId ? "/items/" + itemId : "/capture/" + captureReceiptId;
+        return call(target + "/pdf/" + sha256, {method: "PUT", pdf: {bytes, filename}, key});
+      }, {write: true});
     if (actor.zoteroTranslation) {
       tool("preview_web_reference", "Ask the configured Zotero translation service to identify one reference from a public HTTPS page.",
         z.strictObject({url: z.url({protocol: /^https$/}).max(4000)}),

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {randomBytes, randomUUID} from "node:crypto";
+import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, rm, writeFile} from "node:fs/promises";
 import {createServer, request} from "node:http";
@@ -97,10 +97,26 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const readTools = (await viewer.listTools()).tools;
   assert.ok(readTools.some(tool => tool.name === "read_shared_note"));
   assert.ok(readTools.every(tool => tool.annotations.readOnlyHint));
-  assert.deepEqual((await capturer.listTools()).tools.map(tool => tool.name), ["capture_reference"]);
+  assert.deepEqual((await capturer.listTools()).tools.map(tool => tool.name), ["capture_reference", "attach_pdf"]);
   const item = {id: randomUUID(), idempotencyKey: randomUUID(), data: {type: "book", title: "Research through HTTP MCP"}};
   const receipt = await call(writer, "create_reference", item);
   assert.deepEqual(await call(writer, "create_reference", item), receipt);
+  const bytes = Buffer.alloc(1536 * 1024);
+  bytes.write("%PDF-1.7\n");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const upload = {itemId: item.id, base64: bytes.toString("base64"), idempotencyKey: randomUUID()};
+  const attached = await call(writer, "attach_pdf", upload);
+  assert.equal(attached.sha256, sha256);
+  assert.equal(attached.attached, true);
+  assert.deepEqual(await call(writer, "attach_pdf", upload), attached);
+  assert.equal((await call(viewer, "get_reference", {id: item.id})).data.attachments[0].size, bytes.length);
+  const tooLarge = await writer.callTool({name: "attach_pdf", arguments: {...upload, idempotencyKey: randomUUID(),
+    base64: Buffer.concat([bytes, Buffer.from("x")]).toString("base64")}});
+  assert.equal(tooLarge.isError, true);
+  assert.match(tooLarge.content[0].text, /1\.5 MiB/);
+  const itemUpload = {name: "attach_pdf", arguments: {...upload, idempotencyKey: randomUUID(), base64: "JVBERi0="}};
+  assert.equal((await capturer.callTool(itemUpload)).isError, true);
+  await assert.rejects(viewer.callTool(itemUpload), /Tool attach_pdf not found/);
   await call(writer, "append_shared_note", {id: item.id, text: "A finding from the HTTP agent.", idempotencyKey: randomUUID()});
   assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
   assert.deepEqual((await call(isolated, "search_references")).items, []);

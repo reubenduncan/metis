@@ -515,6 +515,10 @@ Set these environment variables for the launched process.
 
 Agents can search references and PDFs, read shared notes and page annotations, render or relink citations, and inspect research history. Editor tools also capture or edit references, add them to collections, append to shared notes, start research and apply reviewed metadata proposals. Tool calls return structured results. Writers reuse the same idempotency key if the same request needs a retry. Use `library_info` to discover which research modes the installation supports.
 
+With either MCP transport, use `attach_pdf` to add a PDF you already have. Pass the PDF bytes as padded base64, a new upload idempotency key, and optionally the original filename. Editors and owners can select an existing reference by `itemId`. A capture credential uses `captureReceiptId`, the idempotency key it sent to `capture_reference`. Pass the returned `id` as `itemId` and reuse its `sha256` when calling `start_research`.
+
+The MCP tool accepts PDFs up to 1.5 MiB before encoding. For larger files, send the binary REST request `PUT /items/{id}/pdf/{sha256}` as an editor or owner, or `PUT /capture/{receiptId}/pdf/{sha256}` with the credential that captured the reference. [HTTP contract](openapi.yaml)
+
 ## Use the CLI and SDKs
 
 The CLI uses the same connection settings as MCP. From `metis`, inspect the operations defined in the HTTP contract and run them with your library credential.
