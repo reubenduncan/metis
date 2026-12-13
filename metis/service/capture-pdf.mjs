@@ -17,16 +17,20 @@ export function pdfUploadBody(req, limit = capturePdfLimit) {
   if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/pdf") {
     throw new ApiError(415, "Expected an application/pdf request body");
   }
-  const captured = limit === capturePdfLimit;
-  const tooLarge = () => new ApiError(413, captured ? "Captured PDF exceeds 32 MiB" : "PDF exceeds 64 MiB", {maxBytes: limit});
-  if (Number(req.headers["content-length"]) > limit) throw tooLarge();
+  return checkedPdfBody(req.iterator({destroyOnReturn: false}), limit, Number(req.headers["content-length"]), limit === capturePdfLimit);
+}
+
+export function checkedPdfBody(input, limit, length, captured = false) {
+  const label = captured ? "Captured PDF exceeds 32 MiB" : limit === attachmentPdfLimit ? "PDF exceeds 64 MiB" : "PDF exceeds the upload size limit";
+  const tooLarge = () => new ApiError(413, label, {maxBytes: limit});
+  if (length > limit) throw tooLarge();
   async function* verified() {
     let size = 0, pending = [], verifiedHeader = false;
     function checkHeader() {
       const prefix = Buffer.concat(pending, Math.min(size, 1024));
       if (!prefix.includes("%PDF-")) throw new ApiError(422, captured ? "Captured file does not have a PDF header" : "The file does not have a PDF header");
     }
-    for await (const chunk of req.iterator({destroyOnReturn: false})) {
+    for await (const chunk of input) {
       size += chunk.length;
       if (size > limit) throw tooLarge();
       if (verifiedHeader) yield chunk;

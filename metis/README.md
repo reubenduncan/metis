@@ -400,6 +400,10 @@ Agents can submit `{"mode":"discover","question":"…"}` to POST /jobs with an I
 
 Agents can attach PDF bytes with PUT /capture/{receiptId}/pdf/{sha256}. Use the metadata request's idempotency key as `receiptId`, and send a separate idempotency key for the upload. A repeat upload of identical bytes keeps a single attachment.
 
+Set `METIS_PMC_EMAIL` to the installation maintainer's email address to enable PubMed Central PDF lookup. Open a reference with a saved DOI and choose **Find PDFs in PubMed Central** under **Attachments**. Metis sends the DOI and the installation contact to the PMC ID Converter. It shows versions with a PDF and an explicit reuse license that permits commercial redistribution of the original article. Choose a version to save its original PDF. The managed attachment records its version, license and source, and is available to the reader, PDF search and research workspace. The library's external discovery policy applies to both lookup and import. [PMC ID Converter](https://pmc.ncbi.nlm.nih.gov/tools/id-converter-api/) · [PMC Article Datasets](https://pmc.ncbi.nlm.nih.gov/tools/pmcaws/)
+
+Agents can call `GET /items/{id}/pmc-pdfs` or MCP `find_pmc_pdfs`. To import a selected result, use `POST /items/{id}/pmc-pdfs` with the lookup's `doi`, `versionedId` and `checksum` and a new idempotency key. The MCP equivalent is `import_pmc_pdf`. The returned SHA-256 identifies the attached PDF in research jobs. Repeat the same request and key if the response was lost. If the provider changes the file, look up the versions again. [HTTP contract](openapi.yaml)
+
 ## Research jobs
 
 In the desktop app, open **Research workspace → Local model settings** to connect the private library to a model running on your machine. Enter its full chat completions endpoint, such as `http://127.0.0.1:11434/v1/chat/completions`, and the model name. If the model server requires an API key, Metis encrypts it with the system credential store. Save to enable the research tasks allowed by the library's policy. Settings persist in the desktop profile. An already running job can finish with its current model. For a shared library, the server administrator configures its provider.
@@ -408,7 +412,7 @@ Configure a chat-completions-compatible model with METIS_AI_URL (the full comple
 
 ### Research policy and usage
 
-Library owners can open **Team access → Research policy** to use the installation's inference provider, allow only a loopback provider, or disable inference. The same settings can turn off Crossref lookup and AI-assisted discovery for the library. Local PDF text extraction and OCR continue to work under these restrictions.
+Library owners can open **Team access → Research policy** to use the installation's inference provider, allow only a loopback provider, or disable inference. The same settings can turn off external discovery, including Crossref lookup, AI-assisted discovery and PubMed Central PDF import. Local PDF text extraction and OCR continue to work under these restrictions.
 
 Set `METIS_AI_DAILY_REQUESTS` on every gateway and worker to impose a per-library request cap across the installation. The library owner can set a lower cap. A blank setting inherits the installation limit, and zero blocks new inference requests. Upgrade all gateways and workers before enabling the setting. Requests are counted when admitted to the provider, including attempts that return an error or are later cancelled. An already admitted request may finish after a policy change. Workers check the policy before sending each new inference request or an AI-generated Crossref query.
 

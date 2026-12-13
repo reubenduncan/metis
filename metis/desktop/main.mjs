@@ -1,4 +1,4 @@
-import {app, BrowserWindow, dialog, ipcMain, Menu, safeStorage} from "electron";
+import {app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell} from "electron";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {findMysql} from "./mysql-distribution.mjs";
@@ -61,7 +61,12 @@ async function openWindow() {
   window = new BrowserWindow({width: 1200, height: 820, minWidth: 600, show: false,
     webPreferences: {preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
       sandbox: true, contextIsolation: true, nodeIntegration: false}});
-  window.webContents.setWindowOpenHandler(() => ({action: "deny"}));
+  window.webContents.setWindowOpenHandler(({url}) => {
+    if (/^https:\/\/pmc\.ncbi\.nlm\.nih\.gov\/articles\/PMC[1-9]\d{0,11}\.[1-9]\d{0,5}\/$/.test(url)) {
+      void shell.openExternal(url).catch(() => {});
+    }
+    return {action: "deny"};
+  });
   window.webContents.on("will-navigate", (event, url) => {
     if (url !== runtime.url + "/") event.preventDefault();
   });

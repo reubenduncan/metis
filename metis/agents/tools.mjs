@@ -112,6 +112,17 @@ export function libraryTools(request, actor) {
     z.strictObject({doi: z.string().trim().min(1).max(500).optional(), q: z.string().trim().min(1).max(300).optional()})
       .refine(input => Boolean(input.doi) !== Boolean(input.q), "Supply a DOI or a search query."),
     (query, call) => call("/discovery", {query}), {external: true});
+  if (actor.pmcPdfs) {
+    tool("find_pmc_pdfs", "Find reusable PDF versions in PubMed Central for the DOI saved on this reference.",
+      z.strictObject({itemId: uuid}), ({itemId}, call) => call("/items/" + itemId + "/pmc-pdfs"), {external: true});
+    if (actor.role !== "reader") {
+      tool("import_pmc_pdf", "Download and attach a version selected from find_pmc_pdfs. Returns the reference ID and SHA-256 for start_research.",
+        z.strictObject({itemId: uuid, doi: z.string().max(500), versionedId: z.string().regex(/^PMC[1-9]\d{0,11}\.[1-9]\d{0,5}$/),
+          checksum: z.string().regex(/^[a-f0-9]{32}$/), idempotencyKey}),
+        ({itemId, idempotencyKey: key, ...body}, call) => call("/items/" + itemId + "/pmc-pdfs", {method: "POST", body, key, timeoutMs: 75000}),
+        {write: true, external: true});
+    }
+  }
   tool("read_shared_note", "Read a page of plain text from a reference's collaborative note.",
     z.strictObject({id: uuid, after: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0)}),
     async ({id, after}, call) => {

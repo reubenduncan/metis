@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {fileURLToPath} from "node:url";
+import {Readable} from "node:stream";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -16,6 +17,53 @@ import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
 import {oidcSettings} from "../service/oidc.mjs";
 import {testIssuer} from "../fixtures/oidc-provider.mjs";
+
+test("a saved DOI can import a PubMed Central PDF and open it from the reference inspector", {timeout: 30000}, async t => {
+  const [scope, owner, id] = Array.from({length: 3}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-pmc-browser-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(owner), root);
+  const doi = "10.5555/pmc-browser", versionedId = "PMC123456.2";
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const name = versionedId + ".pdf";
+  const source = {versionedId, checksum: createHash("md5").update(pdf).digest("hex"), license: "CC BY-SA",
+    manuscript: true, retracted: false, articleUrl: "https://pmc.ncbi.nlm.nih.gov/articles/" + versionedId + "/"};
+  await library.put(id, randomUUID(), 0, {title: "Repository paper", type: "article-journal", DOI: doi});
+  const pmc = {
+    async lookup(value) { assert.equal(value, doi); return {doi, results: [source]}; },
+    async download(selection) {
+      assert.deepEqual(selection, {doi, versionedId, checksum: source.checksum});
+      return {source, name, body: Readable.from([pdf])};
+    }
+  };
+  const server = apiServer(scopeId => scopeId === scope ? context : null, {ready: library.ready, pmc, provider: null, discover: null});
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await server.shutdown();
+    await library.close();
+    await rm(root, {recursive: true, force: true});
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(owner);
+  await page.getByRole("button", {name: "Open library"}).click();
+  await page.getByRole("button", {name: "Repository paper", exact: true}).click();
+  await page.getByRole("button", {name: "Find PDFs in PubMed Central"}).click();
+  await page.getByText("CC BY-SA · Author manuscript", {exact: true}).waitFor();
+  await page.getByRole("button", {name: "Attach " + versionedId}).click();
+  const provenance = page.getByRole("link", {name: "PubMed Central · CC BY-SA"});
+  await provenance.waitFor();
+  assert.equal(await provenance.getAttribute("href"), source.articleUrl);
+  assert.equal(await page.locator("#researchFile").inputValue(), createHash("sha256").update(pdf).digest("hex"));
+  await page.getByRole("button", {name: "Read " + name, exact: true}).click();
+  await page.getByRole("button", {name: "Next page", exact: true}).click();
+  assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "2");
+});
 
 test("institutional sign-in gives collaborators access to the reader and their recoverable note drafts", {timeout: 40000}, async t => {
   const issuer = await testIssuer(t);

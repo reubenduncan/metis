@@ -11,10 +11,10 @@ export class MetisRequestError extends Error {
 
 export function metisApi(env = process.env) {
   const {base, authorization} = libraryConnection({origin: env.METIS_API_ORIGIN, library: env.METIS_LIBRARY_ID, token: env.METIS_TOKEN});
-  return async function request(path, {method = "GET", query, body, pdf, key, signal} = {}) {
+  return async function request(path, {method = "GET", query, body, pdf, key, signal, timeoutMs = 15000} = {}) {
     const url = new URL(base + path);
     for (const [name, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(name, value);
-    const deadline = AbortSignal.timeout(15000);
+    const deadline = AbortSignal.timeout(timeoutMs);
     let response, output;
     try {
       response = await fetch(url, {method, redirect: "error", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,

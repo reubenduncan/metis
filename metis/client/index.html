@@ -274,7 +274,7 @@
               <option value="local">Loopback provider only</option>
               <option value="disabled">Disable inference</option>
             </select>
-            <label><input id="externalDiscovery" type="checkbox"> Allow Crossref discovery</label>
+            <label><input id="externalDiscovery" type="checkbox"> Allow external source discovery</label>
             <label>Daily inference request limit <input id="dailyRequests" type="number" min="0" max="1000000" step="1" placeholder="Installation limit"></label>
             <p id="inferenceUsage"></p>
             <button>Save research policy</button>
@@ -405,6 +405,11 @@
               <label>PDF file <input id="pdfFile" type="file" accept=".pdf,application/pdf" required></label>
               <button>Attach PDF</button>
             </form>
+            <div id="pmcPdfs" hidden>
+              <button id="lookupPmcPdfs" type="button">Find PDFs in PubMed Central</button>
+              <p id="pmcPdfStatus" role="status" hidden></p>
+              <ul id="pmcPdfVersions"></ul>
+            </div>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
             <details id="portableCitation" hidden>
               <summary>Portable citation marker</summary>

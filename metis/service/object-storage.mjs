@@ -260,22 +260,22 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         if (!complete) throw failure;
       }
       async function write(digest, input, publish, targets, quorum, maxBytes, signal) {
-        attachmentDigest(digest);
+        if (digest !== undefined) attachmentDigest(digest);
         const work = await mkdtemp(join(tmpdir(), "metis-object-upload-"));
         try {
-          return await withCheckedUpload(work, digest, input, async (file, size) => {
+          return await withCheckedUpload(work, digest, input, async (file, size, actual) => {
             // Stage in parallel before entering the SQL write fence. Wait for
             // each operation to settle before deleting its staging object.
             const staged = [];
             try {
               await quorumWrites(targets, quorum, async (copy, signal) => {
-                const entry = await copy.stage(digest, file, size, signal);
+                const entry = await copy.stage(actual, file, size, signal);
                 staged.push(entry);
               }, signal);
               await publish(async () => {
                 const commits = await quorumWrites(staged, quorum, (copy, signal) => copy.commit(signal), signal);
                 return {added: commits.includes(true), degraded: commits.length < targets.length};
-              }, size);
+              }, size, actual);
             } finally { await Promise.all(staged.map(copy => copy.cleanup())); }
           }, maxBytes);
         } finally { await rmdir(work); }

@@ -282,7 +282,11 @@ test("object storage stages checked bytes before publication and cleans staging 
   }), /Publication fenced/);
   assert.deepEqual(await list(), []);
 
-  assert.deepEqual(await blobs.put(digest, stream(bytes)), {size: bytes.length, digest});
+  assert.deepEqual(await blobs.put(undefined, stream(bytes), async (publish, size, actual) => {
+    assert.equal(actual, digest);
+    assert.equal(size, bytes.length);
+    await publish();
+  }), {size: bytes.length, digest});
   assert.deepEqual(await blobs.put(digest, stream(bytes)), {size: bytes.length, digest});
   const final = "west/libraries/" + scope + "/" + digest;
   assert.deepEqual(await list(), [final]);

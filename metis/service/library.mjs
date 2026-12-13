@@ -6,12 +6,12 @@ import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {createHash, randomUUID} from "node:crypto";
 import {annotations} from "./annotations.mjs";
-import {libraryChange, parseCursor} from "./changes.mjs";
+import {libraryChange, parseCursor, priorLibraryChange} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {citationLinks} from "./citation-links.mjs";
-import {identifiers, indexItem} from "./identifiers.mjs";
+import {identifiers, indexItem, normalizedDoi} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
@@ -26,6 +26,8 @@ export {ApiError, uuid} from "./errors.mjs";
 
 const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 const bibliographyPageSize = 50;
+
+function pmcPdfCommand(id, {doi, versionedId, checksum}) { return ["pmc-pdf", uuid(id), doi, versionedId, checksum]; }
 
 function bibliographyId(id, data) {
   const supplied = typeof id === "string" ? id.toLowerCase() : id;
@@ -141,6 +143,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (!existing) throw new ApiError(404, "Reference not found");
     if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
     const previous = JSON.parse(existing.payload);
+    if (file.pmc && normalizedDoi(previous.DOI) !== file.pmc.doi) throw new ApiError(409, "The reference DOI changed. Look up PubMed Central versions again.");
     const files = Array.isArray(previous.attachments) ? previous.attachments : [];
     const added = await commitAttachment(tx, library, file.sha256, publish);
     recordChanged("blobs", file.sha256);
@@ -259,6 +262,13 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       uuid(id);
       return libraryChange(db, library, requestId, ["attach-pdf", id, file.sha256, file.name], actor,
         (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged));
+    },
+    priorPmcPdf(id, requestId, selection) {
+      return priorLibraryChange(db, library, requestId, pmcPdfCommand(id, selection));
+    },
+    attachPmcPdf(id, requestId, selection, file, actor, publish) {
+      return libraryChange(db, library, requestId, pmcPdfCommand(id, selection), actor,
+        (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged, "pubmed-central"));
     },
     attachCapturedPdf(receiptId, requestId, file, actor, publish) {
       return libraryChange(db, library, requestId,

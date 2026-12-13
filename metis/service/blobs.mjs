@@ -29,9 +29,10 @@ export async function withCheckedUpload(dir, digest, input, publish, maxBytes = 
   });
   try {
     await pipeline(input, check, createWriteStream(temp, {flags: "wx", mode: 0o600, flush: true}));
-    if (hash.digest("hex") !== digest) throw new ApiError(422, "Attachment checksum mismatch");
-    await publish(temp, size);
-    return {digest, size};
+    const actual = hash.digest("hex");
+    if (digest !== undefined && actual !== digest) throw new ApiError(422, "Attachment checksum mismatch");
+    await publish(temp, size, actual);
+    return {digest: actual, size};
   } finally {
     await unlink(temp).catch(error => { if (error.code !== "ENOENT") throw error; });
   }
@@ -74,8 +75,9 @@ export function fileBlobs(root, scope) {
       }
     },
     async put(digest, input, publish = commit => commit(), maxBytes) {
-      const destination = filename(digest);
-      return withCheckedUpload(dir, digest, input, async (temp, size) => {
+      if (digest !== undefined) attachmentDigest(digest);
+      return withCheckedUpload(dir, digest, input, async (temp, size, actual) => {
+        const destination = filename(actual);
         await publish(async () => {
           try {
             await link(temp, destination);
@@ -83,10 +85,10 @@ export function fileBlobs(root, scope) {
           }
           catch (error) {
             if (error.code !== "EEXIST") throw error;
-            await verifyAttachment(createReadStream(destination), digest);
+            await verifyAttachment(createReadStream(destination), actual);
             return false;
           }
-        }, size);
+        }, size, actual);
       }, maxBytes);
     },
     describe,

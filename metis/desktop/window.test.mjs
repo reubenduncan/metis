@@ -113,6 +113,41 @@ async function launchDesktop(profile, executablePath = process.env.METIS_PACKAGE
   return _electron.launch({args, executablePath, env});
 }
 
+test("the desktop opens versioned PubMed Central article links in the system browser", {timeout: 60000}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "metis-window-pmc-"));
+  let app;
+  try {
+    app = await launchDesktop(profile);
+    const page = await app.firstWindow();
+    await page.getByRole("button", {name: "Add reference"}).waitFor();
+    const origin = page.url();
+    const expected = "https://pmc.ncbi.nlm.nih.gov/articles/PMC10009416.1/";
+    await app.evaluate(({shell}) => {
+      globalThis.metisTestExternalUrls = [];
+      shell.openExternal = async url => { globalThis.metisTestExternalUrls.push(url); };
+    });
+    const links = [["Lookalike host", expected.replace(".gov", ".gov.example.test")],
+      ["Unexpected query", expected + "?url=other"], ["PMC article", expected]];
+    await page.evaluate(entries => {
+      for (const [name, url] of entries) {
+        const link = document.createElement("a");
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = name;
+        document.body.append(link);
+      }
+    }, links);
+    for (const [name] of links) await page.getByRole("link", {name, exact: true}).click();
+    assert.deepEqual(await app.evaluate(() => globalThis.metisTestExternalUrls), [expected]);
+    assert.equal(page.url(), origin);
+    assert.equal(app.windows().length, 1);
+  } finally {
+    await app?.close();
+    await rm(profile, {recursive: true, force: true});
+  }
+});
+
 test("a fresh desktop profile reads, annotates and extracts PDF text locally", {timeout: 180000}, async () => {
   const profile = await mkdtemp(join(tmpdir(), "metis-window-test-"));
   const previousApp = process.env.METIS_TEST_PREVIOUS_APP;

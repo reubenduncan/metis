@@ -1,4 +1,6 @@
 import {crossrefCatalog} from "./discovery.mjs";
+import {pmcProvider, pmcSelection} from "./pmc.mjs";
+import {normalizedDoi} from "./identifiers.mjs";
 import {zoteroTranslator} from "./zotero-translation.mjs";
 import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
@@ -50,7 +52,7 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 }
 
 export function apiServer(resolveLibrary, {
-  ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
+  ready, provider = researchProvider(), discover = crossrefCatalog(), pmc = pmcProvider(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
   targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission, live,
   agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN)
@@ -62,7 +64,7 @@ export function apiServer(resolveLibrary, {
   const mcp = mcpGateway(agentOrigin, () => server.address(), async (scope, token) => {
     const context = await resolveLibrary(scope);
     const actor = await context?.authenticate(token);
-    return actor && {...actor, zoteroTranslation: Boolean(translate)};
+    return actor && {...actor, zoteroTranslation: Boolean(translate), pmcPdfs: Boolean(pmc)};
   });
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
@@ -108,9 +110,10 @@ export function apiServer(resolveLibrary, {
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const itemPdf = resource === "items" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
+      const pmcPdfs = resource === "items" && id && rest.length === 1 && rest[0] === "pmc-pdfs" && ["GET", "POST"].includes(req.method);
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf && !bibliographyFormat) {
+          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf && !pmcPdfs && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -125,7 +128,7 @@ export function apiServer(resolveLibrary, {
       let output;
       if (resource === "session" && !id && method === "GET") {
         output = {id: actor.id, name: actor.name, role: actor.role, ...(translate && {zoteroTranslation: true}),
-          ...(mcp && {mcpEndpoint: mcp.endpoint(scope)})};
+          ...(pmc && {pmcPdfs: true}), ...(mcp && {mcpEndpoint: mcp.endpoint(scope)})};
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
@@ -147,6 +150,39 @@ export function apiServer(resolveLibrary, {
           }, maxBytes));
         worker?.wake();
         res.statusCode = output.attached ? 201 : 200;
+      } else if (pmcPdfs) {
+        if (!pmc) throw new ApiError(503, "PubMed Central PDF import is disabled for this installation");
+        const requestId = method === "POST" ? uuid(req.headers["idempotency-key"]) : null;
+        const selection = requestId && pmcSelection(await readBody(req, 4000));
+        output = requestId && await library.priorPmcPdf(id, requestId, selection);
+        if (!output) {
+          requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
+          const record = await library.get(id);
+          if (record.trashed) throw new ApiError(409, "Restore this reference from Trash before looking up PDFs");
+          const doi = normalizedDoi(record.data.DOI);
+          if (!doi) throw new ApiError(422, "Save a valid DOI on this reference before looking up PDFs");
+          if (selection && selection.doi !== doi) throw new ApiError(409, "The reference DOI changed. Look up PubMed Central versions again.");
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          res.once("close", cancel);
+          try {
+            if (method === "GET") output = await pmc.lookup(doi, controller.signal);
+            else {
+              await admitUpload(scope, undefined, attachmentPdfLimit, async maxBytes => {
+                const {source, name, body} = await pmc.download(selection, controller.signal, maxBytes);
+                await blobs.put(undefined, body, async (publish, size, sha256) => {
+                  output = await library.attachPmcPdf(id, requestId, selection,
+                    {sha256, name, size, pmc: {...source, doi}}, actor, publish);
+                }, maxBytes);
+              });
+              worker?.wake();
+            }
+          } finally {
+            res.off("close", cancel);
+            cancel();
+          }
+        }
+        if (output.attached) res.statusCode = 201;
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
         requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
@@ -178,6 +214,7 @@ export function apiServer(resolveLibrary, {
         const enabled = allowedResearchProvider(provider, policy);
         const externalDiscovery = Boolean(discover && policy.externalDiscovery);
         output = {enabled, model: enabled ? provider.model : null, externalDiscovery, usage,
+          ...(pmc && {pmcPdfs: policy.externalDiscovery}),
           modes: enabled ? researchModes.filter(mode => mode !== "discover" || externalDiscovery) : ["extract"],
           ocr: {languages: ocr.languages, ...pdfLimits}};
       } else if (resource === "research" && id === "policy" && method === "GET") {

@@ -172,7 +172,7 @@ ul {padding:0;list-style:none}
 #importedEvidence details {padding:.35rem 0;overflow-wrap:anywhere}
 #importedEvidence p {white-space:pre-wrap;margin:.35rem 0}
 
-#files li {display:flex;gap:.4rem;flex-wrap:wrap;margin:.35rem 0}
+#files li, #pmcPdfVersions li {display:flex;gap:.4rem;flex-wrap:wrap;margin:.35rem 0}
 #attachPdf {margin:.5rem 0 .8rem}
 #pdfFile {padding-inline:.4rem;overflow:hidden;text-overflow:ellipsis}
 #readerDialog {width:min(94vw,90rem);max-width:none;height:min(94vh,67rem);max-height:none;padding:0;border:1px solid #bac8bd;border-radius:.6rem;background:#f7f8f4;color:#19362b}

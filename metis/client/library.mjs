@@ -17,6 +17,7 @@ import {desktopResearchControl} from "./desktop-research.mjs";
 import {zoteroImportDialog} from "./zotero-import.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
+let pmcPdfsEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
 let selectedEdit, edits, syncTask, saving = false;
 let libraryEvents, listRefresh;
@@ -239,6 +240,58 @@ function sendPdf({item, sha256, name, bytes, key}, signal) {
   }});
 }
 
+function showPmcPdfs() {
+  el("pmcPdfs").hidden = !pmcPdfsEnabled || session?.actor?.role === "reader" || !selected?.revision ||
+    Boolean(selected.trashed) || !selected.data.DOI || Boolean(selectedEdit);
+}
+
+el("lookupPmcPdfs").onclick = async () => {
+  const active = session;
+  const record = selected;
+  const signal = noteSession.signal;
+  const lookup = el("lookupPmcPdfs"), status = el("pmcPdfStatus"), versions = el("pmcPdfVersions");
+  const path = "/items/" + record.id + "/pmc-pdfs";
+  const showStatus = message => { status.textContent = message; status.hidden = !message; };
+  lookup.disabled = true;
+  versions.replaceChildren();
+  showStatus("Looking up PDF versions…");
+  try {
+    const {doi, results} = await json(path, {signal});
+    if (signal.aborted) return;
+    showStatus(results.length ? "" : "No reusable PDF was found for this DOI.");
+    for (const {versionedId, checksum, license, manuscript, retracted} of results) {
+      const key = crypto.randomUUID();
+      const row = document.createElement("li");
+      const add = document.createElement("button");
+      const description = document.createElement("span");
+      add.textContent = "Attach " + versionedId;
+      description.textContent = [license, manuscript && "Author manuscript", retracted && "Retracted"].filter(Boolean).join(" · ");
+      row.append(add, description);
+      versions.append(row);
+      add.onclick = async () => {
+        add.disabled = true;
+        showStatus("Importing " + versionedId + "…");
+        try {
+          const receipt = await json(path, {method: "POST", signal, headers: {"idempotency-key": key},
+            body: JSON.stringify({doi, versionedId, checksum})});
+          if (signal.aborted) return;
+          add.textContent = "Attached " + versionedId;
+          await refreshInspectedReference(receipt.id);
+          if (session === active && selected?.id === record.id) {
+            const files = el("researchFile");
+            if ([...files.options].some(option => option.value === receipt.sha256)) files.value = receipt.sha256;
+            showStatus(receipt.attached ? "PDF attached." : "This PDF is already attached.");
+          }
+        } catch (error) {
+          if (!signal.aborted) { showStatus(error.message); add.disabled = false; }
+        }
+      };
+    }
+  } catch (error) {
+    if (!signal.aborted) showStatus(error.message);
+  } finally { if (!signal.aborted) lookup.disabled = false; }
+};
+
 el("attachPdf").onsubmit = action(async event => {
   const active = session;
   const record = selected;
@@ -327,6 +380,9 @@ function inspect(record, pending = null, focus = true) {
   el("citationMarker").value = "";
   el("files").replaceChildren();
   el("attachPdf").reset();
+  el("pmcPdfVersions").replaceChildren();
+  el("pmcPdfStatus").hidden = true;
+  el("lookupPmcPdfs").disabled = false;
   for (const file of objectList(record.data.attachments)) {
     if (!file.sha256) {
       if (typeof file.key === "string" && typeof file.status === "string") {
@@ -338,6 +394,14 @@ function inspect(record, pending = null, focus = true) {
     }
     const name = file.name ?? "attachment";
     const row = button("Download " + name, () => downloadAttachment(file));
+    if (/^PMC[1-9]\d{0,11}\.[1-9]\d{0,5}$/.test(file.pmc?.versionedId)) {
+      const source = document.createElement("a");
+      source.href = "https://pmc.ncbi.nlm.nih.gov/articles/" + file.pmc.versionedId + "/";
+      source.target = "_blank";
+      source.rel = "noopener noreferrer";
+      source.textContent = ["PubMed Central", file.pmc.license].filter(Boolean).join(" · ");
+      row.append(source);
+    }
     if (pdfAttachment(file)) {
       const open = document.createElement("button");
       open.textContent = "Read " + name;
@@ -475,6 +539,8 @@ function applyResearchCapabilities(caps, role) {
   el("discover").hidden = !caps.externalDiscovery;
   el("findSources").hidden = !caps.externalDiscovery;
   el("askSources").hidden = !canWrite || !caps.modes.includes("discover");
+  pmcPdfsEnabled = Boolean(caps.pmcPdfs);
+  showPmcPdfs();
   const allowed = caps.modes.filter(mode => mode !== "discover");
   research.configure(canWrite, allowed);
   researchEnabled = allowed.length > 0;
@@ -681,6 +747,7 @@ function showEdit(entry) {
   const canAttach = !readonly && (selected?.revision || (session.uploads && entry?.method === "PUT"));
   el("source").hidden = !selected?.revision && !canAttach;
   el("attachPdf").hidden = !canAttach;
+  showPmcPdfs();
   el("cite").hidden = !selected?.revision;
   const body = entry ? JSON.parse(entry.body) : {};
   const values = body.fields ?? body.data ?? {};
