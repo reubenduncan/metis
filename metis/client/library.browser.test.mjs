@@ -644,10 +644,12 @@ test("researcher can create, search, edit and cite through the web client", {tim
   const provider = {url: new URL("http://127.0.0.1:" + inference.address().port), model: "browser-fixture"};
   const server = api(db, scope, token, undefined, provider, async params => {
     queries.push(params.toString());
-    return {source: "crossref", results: [{
+    const exact = params.has("doi");
+    return {source: exact ? "datacite" : "crossref", results: [{
       data: {title: "Discovered publication", type: "article-journal", DOI: "10.5555/browser.fixture",
         URL: "https://doi.org/10.5555/browser.fixture"},
-      evidence: {provider: "Crossref", url: "https://api.crossref.org/works/10.5555%2Fbrowser.fixture"}
+      evidence: exact ? {provider: "DataCite", url: "https://api.datacite.org/dois/10.5555%2Fbrowser.fixture"} :
+        {provider: "Crossref", url: "https://api.crossref.org/works/10.5555%2Fbrowser.fixture"}
     }]};
   });
   server.listen(0, "127.0.0.1");
@@ -790,8 +792,10 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByLabel("Filter by tag").fill("");
     await page.getByRole("button", {name: "Discover sources", exact: true}).click();
     await page.getByLabel("DOI or bibliographic query").fill("10.5555/browser.fixture");
-    await page.getByRole("button", {name: "Search Crossref"}).click();
+    await page.getByRole("button", {name: "Search catalogues"}).click();
     await page.getByRole("link", {name: "Discovered publication"}).waitFor();
+    assert.equal(await page.getByRole("link", {name: "DataCite", exact: true}).getAttribute("href"),
+      "https://api.datacite.org/dois/10.5555%2Fbrowser.fixture");
     await page.getByRole("button", {name: "Save to library"}).click();
     await page.getByRole("button", {name: "Saved", exact: true}).waitFor();
     await page.getByRole("dialog", {name: "Discover sources"}).getByLabel("Research question").fill(question);
@@ -804,7 +808,9 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("button", {name: "Save to library"}).click();
     await page.getByRole("button", {name: "Already in library", exact: true}).waitFor();
     assert.deepEqual(queries, ["doi=10.5555%2Fbrowser.fixture", "q=coastal+field+studies"]);
-    await page.getByRole("button", {name: "Close", exact: true}).click();
+    await page.getByRole("button", {name: "Open reference", exact: true}).click();
+    await page.getByRole("dialog", {name: "Discover sources"}).waitFor({state: "hidden"});
+    await page.waitForFunction(() => document.querySelector("#title").value === "Discovered publication");
     await page.getByLabel("Search titles").fill("Discovered publication");
     const publication = page.getByRole("button", {name: "Discovered publication", exact: true});
     await publication.waitFor();

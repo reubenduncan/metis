@@ -89,11 +89,12 @@ components:
       properties:
         title: {type: string, minLength: 1}
         type:
-          enum: [article, article-journal, article-magazine, article-newspaper, book, chapter, dataset, paper-conference, post-weblog, report, thesis, webpage, manuscript]
+          enum: [article, article-journal, article-magazine, article-newspaper, book, chapter, dataset, paper-conference, post-weblog, report, software, thesis, webpage, manuscript]
         DOI: {type: string}
         URL: {type: string, format: uri}
         number: {type: string}
         genre: {type: string}
+        version: {type: string}
         author: {type: array, items: {type: object}}
         editor: {type: array, items: {type: object}}
         translator: {type: array, items: {type: object}}
@@ -141,7 +142,7 @@ components:
           type: object
           required: [provider, url]
           properties:
-            provider: {const: Crossref}
+            provider: {enum: [Crossref, DataCite]}
             url: {type: string, format: uri}
     ResearchJob:
       type: object
@@ -167,7 +168,7 @@ components:
               properties:
                 method: {type: string, enum: [lexical, hybrid]}
                 embeddingModel: {type: string, description: Configured embedding model when semantic reranking was applied.}
-            source: {const: crossref, description: Catalog used by a source discovery job.}
+            source: {enum: [crossref, datacite, combined], description: Catalogues configured for the source discovery job.}
             searches:
               type: array
               maxItems: 3
@@ -178,6 +179,7 @@ components:
                   query: {type: string, maxLength: 150}
                   state: {enum: [succeeded, unavailable]}
                   returned: {type: integer, minimum: 0, description: Metadata records returned by a successful search.}
+                  unavailable: {type: array, items: {enum: [crossref, datacite]}, description: Providers that failed during a partially successful search.}
             results:
               type: array
               maxItems: 12
@@ -392,7 +394,7 @@ components:
       required: [inference, externalDiscovery, dailyRequests]
       properties:
         inference: {type: string, enum: [configured, local, disabled], description: Use the installation provider, a loopback provider only, or disable inference.}
-        externalDiscovery: {type: boolean, description: Allow configured external discovery including Crossref and PubMed Central.}
+        externalDiscovery: {type: boolean, description: Allow configured external discovery including Crossref, DataCite and PubMed Central.}
         dailyRequests: {type: [integer, 'null'], minimum: 0, maximum: 1000000, description: Library request limit per UTC day. Null uses the installation limit.}
     ResearchUsage:
       type: object
@@ -1420,7 +1422,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     post:
       operationId: submitResearch
-      description: Use discover with a research question to search Crossref. Other modes work with attached PDFs.
+      description: Use discover with a research question to search configured catalogues. Other modes work with attached PDFs.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -1691,7 +1693,7 @@ paths:
   /discovery:
     get:
       operationId: discoverReferences
-      description: Submit exactly one of q and doi. Crossref must be enabled for the deployment.
+      description: Submit exactly one of q and doi. At least one external catalogue must be enabled for the deployment and allowed by library policy.
       parameters:
         - {name: q, in: query, schema: {type: string, maxLength: 300}}
         - {name: doi, in: query, schema: {type: string}}
@@ -1703,7 +1705,8 @@ paths:
               schema:
                 type: object
                 properties:
-                  source: {const: crossref}
+                  source: {enum: [crossref, datacite, combined]}
+                  unavailable: {type: array, items: {enum: [crossref, datacite]}, description: Providers that failed during a partially successful search.}
                   results:
                     type: array
                     items: {$ref: '#/components/schemas/DiscoveryCandidate'}

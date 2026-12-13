@@ -108,7 +108,7 @@ export function libraryTools(request, actor) {
     z.strictObject({after: uuid.optional()}), (query, call) => call("/collections", {query}));
   tool("list_library_changes", "Read shared library change receipts. Continue with the last returned receipt's cursor.",
     z.strictObject({after: z.string().regex(/^\d{1,19}$/).default("0")}), (query, call) => call("/changes", {query}));
-  tool("find_sources", "Look up an exact DOI or search for new scholarly references in Crossref when enabled.",
+  tool("find_sources", "Look up a DOI or search scholarly publications, preprints and datasets in the configured catalogues.",
     z.strictObject({doi: z.string().trim().min(1).max(500).optional(), q: z.string().trim().min(1).max(300).optional()})
       .refine(input => Boolean(input.doi) !== Boolean(input.q), "Supply a DOI or a search query."),
     (query, call) => call("/discovery", {query}), {external: true});

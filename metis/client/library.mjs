@@ -1375,7 +1375,7 @@ async function showDiscovery(run) {
   results.replaceChildren();
   terms.replaceChildren();
   searches.hidden = true;
-  el("searchCrossref").disabled = el("searchQuestion").disabled = true;
+  el("searchCatalogues").disabled = el("searchQuestion").disabled = true;
   try {
     const response = await run(status);
     if (!response || session !== active) return;
@@ -1413,7 +1413,15 @@ async function showDiscovery(run) {
           try {
             const result = await json("/capture", {method: "POST", headers: {"idempotency-key": id}, body: JSON.stringify(data)});
             save.textContent = result.created ? "Saved" : "Already in library";
-            await browse();
+            const open = document.createElement("button");
+            open.textContent = "Open reference";
+            open.onclick = action(() => {
+              if (session !== active) return;
+              el("discoveryDialog").close();
+              return openReference(result.id);
+            });
+            row.append(open);
+            void browse(false, true).catch(() => {});
           } catch (error) { status.textContent = error.message; save.disabled = false; }
         };
         row.append(save);
@@ -1421,8 +1429,10 @@ async function showDiscovery(run) {
       results.append(row);
     }
     status.textContent = response.results.length ? "" : "No matching sources.";
-    if (response.searches?.some(search => search.state === "unavailable")) {
-      const partial = "Some searches could not reach Crossref.";
+    const unavailable = new Set([...(response.unavailable ?? []), ...(response.searches?.flatMap(search => search.unavailable ?? []) ?? [])]);
+    if (unavailable.size || response.searches?.some(search => search.state === "unavailable")) {
+      const names = [...unavailable].map(source => ({crossref: "Crossref", datacite: "DataCite"})[source]).filter(Boolean);
+      const partial = names.length ? "Some searches could not reach " + names.join(" or ") + "." : "Some catalogue searches were unavailable.";
       status.textContent = [status.textContent, partial].filter(Boolean).join(" ");
     }
   } catch (error) { status.textContent = error.message; }
@@ -1430,7 +1440,7 @@ async function showDiscovery(run) {
     discoveryBusy = false;
     discoveryJob = undefined;
     el("cancelDiscovery").hidden = true;
-    el("searchCrossref").disabled = el("searchQuestion").disabled = false;
+    el("searchCatalogues").disabled = el("searchQuestion").disabled = false;
   }
 }
 
@@ -1439,7 +1449,7 @@ el("findSources").onsubmit = event => {
   const input = el("sourceQuery").value.trim();
   const key = /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i.test(input) ? "doi" : "q";
   return showDiscovery(status => {
-    status.textContent = "Searching Crossref…";
+    status.textContent = "Searching catalogues…";
     return json("/discovery?" + new URLSearchParams({[key]: input}));
   });
 };

@@ -6,7 +6,7 @@ import {embeddingSimilarity} from "./research-embeddings.mjs";
 
 const promptVersion = "research-evidence-v3";
 const metadataPromptVersion = "research-metadata-v2";
-const discoveryPromptVersion = "discovery-queries-v1";
+const discoveryPromptVersion = "discovery-queries-v2";
 const literalFields = new Set(["title", "container-title", "collection-title", "publisher", "DOI", "ISBN", "ISSN", "URL"]);
 const instructions = {
   summarise: "Summarise the source material in concise factual claims.",
@@ -59,7 +59,7 @@ async function researchCompletion(provider, system, input, signal, beforeInferen
 }
 
 export async function runDiscovery(question, catalog, provider, signal, {beforeInference, beforeCatalog} = {}) {
-  const system = "Write one to three distinct, short bibliographic search queries for Crossref to find scholarly works " +
+  const system = "Write one to three distinct, short bibliographic search queries to find scholarly works " +
     'related to the research question. Use key concepts and synonyms. Return only JSON shaped as {"queries":["search terms"]}. ' +
     "Keep each query under 150 characters. Return search terms only.";
   const {output, model} = await researchCompletion(provider, system, {question}, signal, beforeInference);
@@ -76,19 +76,21 @@ export async function runDiscovery(question, catalog, provider, signal, {beforeI
   }
 
   const candidates = new Map(), searches = [];
+  let source;
   for (const query of queries.values()) {
     signal.throwIfAborted();
     await beforeCatalog?.();
     let found;
-    try { found = (await catalog(new URLSearchParams({q: query}), {signal, scholarlyOnly: true})).results; }
+    try { found = await catalog(new URLSearchParams({q: query}), {signal, scholarlyOnly: true}); }
     catch (error) {
       signal.throwIfAborted();
       if (error.status !== 502) throw error;
       searches.push({query, state: "unavailable"});
       continue;
     }
-    searches.push({query, state: "succeeded", returned: found.length});
-    for (const [rank, candidate] of found.entries()) {
+    source ??= found.source;
+    searches.push({query, state: "succeeded", returned: found.results.length, ...(found.unavailable?.length && {unavailable: found.unavailable})});
+    for (const [rank, candidate] of found.results.entries()) {
       const {DOI: doi} = candidate.data;
       if (!candidates.has(doi)) candidates.set(doi, {candidate, queries: new Set(), score: 0});
       const entry = candidates.get(doi);
@@ -97,10 +99,10 @@ export async function runDiscovery(question, catalog, provider, signal, {beforeI
       entry.score += 1 / (rank + 1);
     }
   }
-  if (!searches.some(search => search.state === "succeeded")) throw new Error("Crossref discovery is temporarily unavailable");
+  if (!searches.some(search => search.state === "succeeded")) throw new Error("Source discovery is temporarily unavailable");
   const results = [...candidates.values()].sort((a, b) => b.score - a.score).slice(0, 12)
     .map(({candidate, queries}) => ({...candidate, queries: [...queries]}));
-  return {source: "crossref", searches, results, provider: provider.url.origin, model,
+  return {source, searches, results, provider: provider.url.origin, model,
     promptVersion: discoveryPromptVersion, inputHash: createHash("sha256").update(question).digest("hex")};
 }
 

@@ -1,9 +1,9 @@
 import {ApiError} from "./errors.mjs";
 import {normalizedDoi, normalizedUrl} from "./identifiers.mjs";
 
-const textFields = ["container-title", "publisher", "volume", "issue", "page", "ISBN", "ISSN", "language", "number", "genre"];
+const textFields = ["container-title", "publisher", "volume", "issue", "page", "ISBN", "ISSN", "language", "number", "genre", "version"];
 const types = new Set(["article", "article-journal", "article-magazine", "article-newspaper", "book", "chapter", "dataset",
-  "paper-conference", "post-weblog", "report", "thesis", "webpage", "manuscript"]);
+  "paper-conference", "post-weblog", "report", "software", "thesis", "webpage", "manuscript"]);
 function clean(value, size = 4000) {
   return typeof value === "string" ? value.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, size) : "";
 }

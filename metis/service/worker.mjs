@@ -5,7 +5,7 @@ import {openLibrary} from "./library.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {researchProvider, runDiscovery, runResearch} from "./research.mjs";
 import {configuredDailyRequests} from "./research-controls.mjs";
-import {crossrefCatalog} from "./discovery.mjs";
+import {discoveryCatalog} from "./discovery.mjs";
 import {ocrSettings} from "./extract.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
@@ -15,7 +15,7 @@ export function startWorker(jobs, blobs, provider, ocr, discover) {
   return pollWorker(() => ({jobs, blobs}), provider, ocr, discover);
 }
 
-export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = crossrefCatalog()) {
+export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = discoveryCatalog()) {
   return pollClaims(async capabilities => {
     const context = await resolve();
     if (!context) return null;
@@ -24,7 +24,7 @@ export function pollWorker(resolve, provider, ocr = ocrSettings(), discover = cr
   }, provider, ocr, discover);
 }
 
-export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrSettings(), discover = crossrefCatalog(),
+export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrSettings(), discover = discoveryCatalog(),
   dailyRequests = configuredDailyRequests()} = {}) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 16) {
     throw new Error("METIS_WORKER_CONCURRENCY must be an integer from 1 to 16");

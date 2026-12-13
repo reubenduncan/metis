@@ -1,4 +1,4 @@
-import {crossrefCatalog} from "./discovery.mjs";
+import {discoveryCatalog} from "./discovery.mjs";
 import {pmcProvider, pmcSelection} from "./pmc.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
 import {zoteroTranslator} from "./zotero-translation.mjs";
@@ -36,7 +36,7 @@ import {liveAdmission, liveAdmissionSettings} from "./live-admission.mjs";
 import {mcpGateway, mcpOrigin} from "../agents/http.mjs";
 
 export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"),
-  provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace, metrics, admission,
+  provider = researchProvider(), discover = discoveryCatalog(), desktopWorkspace, metrics, admission,
   live = liveAdmission(liveAdmissionSettings())) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN);
@@ -52,7 +52,7 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 }
 
 export function apiServer(resolveLibrary, {
-  ready, provider = researchProvider(), discover = crossrefCatalog(), pmc = pmcProvider(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
+  ready, provider = researchProvider(), discover = discoveryCatalog(), pmc = pmcProvider(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
   targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission, live,
   agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN)
@@ -186,7 +186,9 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
         requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
-        output = await discover(url.searchParams);
+        const controller = new AbortController();
+        res.once("close", () => controller.abort());
+        output = await discover(url.searchParams, {signal: controller.signal});
       } else if (appendNote && method === "POST") {
         const {text} = await readBody(req, 400_000);
         output = await library.appendNote(id, req.headers["idempotency-key"], text, actor);
