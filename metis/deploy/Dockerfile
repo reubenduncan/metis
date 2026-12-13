@@ -10,6 +10,7 @@ FROM node:22-slim
 WORKDIR /opt/metis/metis
 COPY --from=build /opt/metis/metis/node_modules ./node_modules
 COPY --from=build /opt/metis/metis/client ./client
+COPY metis/agents ./agents
 COPY metis/service ./service
 COPY metis/citations ./citations
 COPY metis/package.json metis/openapi.yaml metis/events.schema.json ./

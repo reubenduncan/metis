@@ -31,11 +31,13 @@ import {readBody, readBytes} from "./http-body.mjs";
 import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
 import {uploadAdmission, uploadAdmissionSettings} from "./upload-admission.mjs";
 import {liveAdmission, liveAdmissionSettings} from "./live-admission.mjs";
+import {mcpGateway, mcpOrigin} from "../agents/http.mjs";
 
 export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"),
   provider = researchProvider(), discover = crossrefCatalog(), desktopWorkspace, metrics, admission,
   live = liveAdmission(liveAdmissionSettings())) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
+  const agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN);
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
   const ocr = ocrSettings();
   const targets = webhookTargets();
@@ -43,19 +45,25 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   const webhookWorker = process.env.METIS_AI_WORKER !== "external"
     ? startWebhookWorker([webhookQueue(library.webhooks, libraryId, targets)], targets) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
-    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace, metrics, admission, live
+    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace, metrics, admission, live, agentOrigin
   });
 }
 
 export function apiServer(resolveLibrary, {
   ready, provider = researchProvider(), discover = crossrefCatalog(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
-  targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission, live
+  targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission, live,
+  agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN)
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
   const readProvider = typeof provider === "function" ? provider : () => provider;
   const admitUpload = admission?.admit ?? ((_scope, _length, _limit, upload) => upload());
+  const mcp = mcpGateway(agentOrigin, () => server.address(), async (scope, token) => {
+    const context = await resolveLibrary(scope);
+    const actor = await context?.authenticate(token);
+    return actor && {...actor, zoteroTranslation: Boolean(translate)};
+  });
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -76,10 +84,14 @@ export function apiServer(resolveLibrary, {
         if (req.method === "GET" && url.pathname === "/auth/session") return res.end(JSON.stringify({enabled: false}));
         throw new ApiError(404, "Unknown sign-in route");
       }
+      const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
+      if (version === "v1" && libraries === "libraries" && resource === "mcp" && id === undefined) {
+        if (!mcp) throw new ApiError(404, "The MCP endpoint is disabled.");
+        return await mcp.request(req, res, uuid(scope));
+      }
       const credential = req.headers.authorization?.match(/^Bearer (.+)$/i)?.[1];
       const sessionId = req.headers["x-metis-session"];
       if (!credential && !(identity && sessionId && !req.headers.authorization)) throw new ApiError(401, "Unauthorized");
-      const [, version, libraries, scope, resource, id, ...rest] = url.pathname.split("/");
       const context = version === "v1" && libraries === "libraries" ? await resolveLibrary(scope) : null;
       const actor = credential ? await context?.authenticate(credential) : await identity.authenticate(req, context, sessionId);
       if (!actor) throw new ApiError(401, "Unauthorized");
@@ -112,7 +124,8 @@ export function apiServer(resolveLibrary, {
       if (writes && actor.role === "reader") throw new ApiError(403, "This credential is read-only");
       let output;
       if (resource === "session" && !id && method === "GET") {
-        output = {id: actor.id, name: actor.name, role: actor.role, ...(translate && {zoteroTranslation: true})};
+        output = {id: actor.id, name: actor.name, role: actor.role, ...(translate && {zoteroTranslation: true}),
+          ...(mcp && {mcpEndpoint: mcp.endpoint(scope)})};
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
@@ -335,7 +348,7 @@ export function apiServer(resolveLibrary, {
     // A client can still request an upgrade on an established connection while the server drains.
     server.removeAllListeners("upgrade");
     server.on("upgrade", (_req, stream) => stream.destroy());
-    await closeWorkers();
+    await Promise.all([closeWorkers(), mcp?.close()]);
     notes.disconnect();
     disconnectEvents();
     desktopWorkspace?.disconnect();

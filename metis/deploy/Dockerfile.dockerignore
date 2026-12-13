@@ -5,6 +5,8 @@
 !metis/events.schema.json
 !metis/client/
 !metis/client/**
+!metis/agents/
+!metis/agents/**
 !metis/service/
 !metis/service/**
 !metis/citations/

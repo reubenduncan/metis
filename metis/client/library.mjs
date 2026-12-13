@@ -1225,6 +1225,8 @@ function teamAction(run) {
 el("team").onclick = teamAction(async () => {
   el("agentOrigin").value = session.origin ?? location.origin;
   el("agentLibrary").value = session.base.split("/").at(-1);
+  el("agentMcpEndpoint").value = session.actor.mcpEndpoint ?? "";
+  el("agentMcpLabel").hidden = !session.actor.mcpEndpoint;
   el("teamDialog").showModal();
   await listMembers();
 });

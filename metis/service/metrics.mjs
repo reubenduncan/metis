@@ -5,7 +5,7 @@ const resources = new Map(Object.entries({
   items: "references", duplicates: "references", collections: "organization", tags: "organization",
   blobs: "attachments", capture: "capture", search: "search", discovery: "discovery",
   jobs: "research", research: "research", webhooks: "webhooks", bibliography: "citations", citations: "citations",
-  changes: "changes", notes: "notes", members: "access", audit: "access", session: "access"
+  changes: "changes", notes: "notes", members: "access", audit: "access", session: "access", mcp: "agents"
 }));
 const routes = ["ready", "client", "access", "other", ...new Set([...resources.values()].filter(route => route !== "access"))];
 const outcomes = ["1xx", "2xx", "3xx", "4xx", "5xx", "aborted"];

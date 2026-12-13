@@ -20,7 +20,16 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   const consumer = await mkdtemp(join(tmpdir(), "metis-sdk-consumer-"));
   const [scope, owner] = Array.from({length: 2}, randomUUID);
   const library = await openLibrary(process.env.DATABASE_URL, scope);
-  const server = api(library, scope, owner, join(consumer, "blobs"), null, null);
+  const publicOrigin = "https://library.example.test";
+  const previousOrigin = process.env.METIS_MCP_ORIGIN;
+  let server;
+  try {
+    process.env.METIS_MCP_ORIGIN = publicOrigin;
+    server = api(library, scope, owner, join(consumer, "blobs"), null, null);
+  } finally {
+    if (previousOrigin === undefined) delete process.env.METIS_MCP_ORIGIN;
+    else process.env.METIS_MCP_ORIGIN = previousOrigin;
+  }
   t.after(async () => {
     await server.shutdown();
     await library.close();
@@ -35,7 +44,7 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   const env = {...process.env, METIS_API_ORIGIN: "http://127.0.0.1:" + server.address().port,
     METIS_LIBRARY_ID: scope, METIS_TOKEN: editor.token, METIS_SMOKE_OWNER: owner, METIS_SMOKE_PDF: pdf,
     METIS_SMOKE_DIGEST: createHash("sha256").update(await readFile(pdf)).digest("hex"),
-    METIS_SMOKE_OPERATIONS: String(operations.length)};
+    METIS_SMOKE_OPERATIONS: String(operations.length), METIS_SMOKE_MCP: publicOrigin + "/v1/libraries/" + scope + "/mcp"};
 
   const npmFile = process.env.npm_execpath;
   const tarball = local("../build/sdks/metis-reference-client-" + version + ".tgz");

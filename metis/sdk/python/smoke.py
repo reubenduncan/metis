@@ -13,7 +13,9 @@ digest = os.environ["METIS_SMOKE_DIGEST"]
 pdf = Path(os.environ["METIS_SMOKE_PDF"]).read_bytes()
 
 with connect() as api:
-    assert api.current_session().role == "editor"
+    session = api.current_session()
+    assert session.role == "editor"
+    assert str(session.mcp_endpoint) == os.environ["METIS_SMOKE_MCP"]
     policy = api.get_research_policy()
     assert policy.policy.inference == "local" and policy.usage.remaining == 0
     record = api.get_item(item)

@@ -58,6 +58,7 @@ components:
         name: {type: string}
         role: {enum: [owner, reader, editor, capture]}
         zoteroTranslation: {type: boolean, description: The installation has configured a Zotero Translation Server.}
+        mcpEndpoint: {type: string, format: uri, description: The optional Streamable HTTP endpoint for this library.}
     Member:
       type: object
       required: [id, name, role, createdAt, expiresAt, revokedAt]

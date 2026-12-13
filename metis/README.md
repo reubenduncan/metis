@@ -487,6 +487,14 @@ Browser sessions last up to eight hours. **Disconnect** ends that Metis browser 
 
 In **Team access**, open **Agent connection** to find the API origin and library ID. Issue a reader credential for a research assistant that only needs to look things up, or an editor credential for a workflow that will save references or run research jobs.
 
+### Streamable HTTP
+
+Set `METIS_MCP_ORIGIN` on each gateway to its public HTTPS origin. An HTTP loopback origin works for local testing. Use a listener reachable over loopback and preserve the original `Host` through the HTTPS reverse proxy. If a request supplies `Origin`, it must match the configured origin. The Compose configurations pass this setting to the API process.
+
+In **Agent connection**, copy the MCP endpoint, or read `mcpEndpoint` from `GET /session`. Use that address in a Streamable HTTP client that can send `Authorization: Bearer …` on every request. The endpoint is scoped to the library at `/v1/libraries/{library}/mcp`. Either protocol generation can use any gateway for the next request. Use the library changes tool with the last applied cursor when polling for updates. [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [MCP protocol versions](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions)
+
+### Stdio
+
 Have the MCP host launch `node` with the absolute path to `metis/agents/stdio.mjs`. For a source checkout, run `npm ci` in the `metis` directory first. The installed desktop bundle includes the entry point and dependencies under its `app/metis` resource directory. In desktop mode, keep Metis open while the agent connects to its loopback API. [MCP stdio transport](https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/stdio.md)
 
 Set these environment variables for the launched process.

@@ -6,6 +6,8 @@ const {METIS_API_ORIGIN: origin, METIS_LIBRARY_ID: library, METIS_TOKEN: token, 
   METIS_SMOKE_DIGEST: sha256, METIS_SMOKE_OWNER: owner} = process.env;
 const client = createMetisClient({origin, library, token});
 
+const {data: session} = await client.GET("/session");
+if (session?.mcpEndpoint !== process.env.METIS_SMOKE_MCP) throw new Error("The typed client did not get the library MCP endpoint");
 const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
 const {data: policy} = await client.GET("/research/policy");

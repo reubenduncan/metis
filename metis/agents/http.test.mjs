@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import {randomBytes, randomUUID} from "node:crypto";
+import {once} from "node:events";
+import {mkdtemp, rm, writeFile} from "node:fs/promises";
+import {createServer, request} from "node:http";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test from "node:test";
+import {Client, StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
+import {openHosted} from "../service/hosted.mjs";
+import {apiServer} from "../service/server.mjs";
+import {mcpOrigin} from "./http.mjs";
+
+test("hosted MCP authenticates each request and works across gateway replicas in both protocol versions", {timeout: 30000}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "metis-mcp-http-"));
+  const topology = join(root, "topology.json");
+  const database = process.env.DATABASE_URL;
+  const env = {DIRECTORY: database, WEST: database, EAST: process.env.RESTORE_DATABASE_URL ?? database};
+  const shardNames = ["west", "east"].map(name => "mcp-" + name + "-" + randomUUID().slice(0, 8));
+  await writeFile(topology, JSON.stringify({directoryEnv: "DIRECTORY", shards: shardNames.map((id, i) => ({
+    id, region: i === 0 ? "west" : "east", databaseEnv: i === 0 ? "WEST" : "EAST", blobRoot: join(root, id)
+  }))}));
+  const state = await openHosted(topology, env);
+  const replicas = [], clients = [];
+  let nextReplica = 0;
+  const edge = createServer((req, res) => {
+    const {server} = replicas[nextReplica++ % replicas.length];
+    const upstream = request({hostname: "127.0.0.1", port: server.address().port, path: req.url,
+      method: req.method, headers: req.headers}, reply => {
+      res.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on("error", () => res.destroy());
+    res.on("close", () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  t.after(async () => {
+    await Promise.allSettled(clients.map(client => client.close()));
+    await new Promise(resolve => edge.close(resolve));
+    await Promise.all(replicas.map(async ({server, hosted}) => { await server.shutdown(); await hosted.close(); }));
+    await state.close();
+    await rm(root, {recursive: true, force: true});
+  });
+  await state.migrate();
+  const scopes = await Promise.all(shardNames.map(async shard => {
+    const id = randomUUID(), token = randomBytes(32).toString("hex");
+    await state.provision(id, shard, token);
+    return {id, token};
+  }));
+  const [main, other] = scopes;
+  const {library} = await state.resolveLibrary(main.id);
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  const editor = await library.members.issue({name: "Editor", role: "editor"});
+  const capture = await library.members.issue({name: "Capture only", role: "capture"});
+  assert.equal(mcpOrigin(), null);
+  assert.throws(() => mcpOrigin("http://research.example.test"), /HTTPS origin/);
+  edge.listen(0, "127.0.0.1");
+  await once(edge, "listening");
+  const publicOrigin = mcpOrigin("http://127.0.0.1:" + edge.address().port);
+  for (const region of ["atlantic", "pacific"]) {
+    const hosted = await openHosted(topology, env);
+    const server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, provider: null, discover: null, translate: null,
+      agentOrigin: publicOrigin, region});
+    replicas.push({hosted, server});
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+  }
+  const endpoint = scope => new URL("/v1/libraries/" + scope + "/mcp", publicOrigin);
+  const receipts = [];
+  async function throughEdge(input, init) {
+    const response = await fetch(input, {...init, signal: init?.signal
+      ? AbortSignal.any([init.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000)});
+    assert.equal(response.headers.get("mcp-session-id"), null);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    receipts.push(response.headers.get("x-metis-gateway-region"));
+    return response;
+  }
+  async function connect(scope, token, mode) {
+    const client = new Client({name: "metis-http-test", version: "1.0.0"}, {versionNegotiation: {mode}});
+    clients.push(client);
+    await client.connect(new StreamableHTTPClientTransport(endpoint(scope), {fetch: throughEdge,
+      requestInit: {headers: {authorization: "Bearer " + token}}}));
+    assert.equal(client.getServerVersion().name, "metis");
+    assert.equal(Boolean(client.getDiscoverResult()), mode === "modern");
+    return client;
+  }
+  async function call(client, name, args = {}) {
+    const result = await client.callTool({name, arguments: args});
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent;
+  }
+  const [writer, viewer, capturer, isolated] = await Promise.all([
+    connect(main.id, editor.token, "modern"), connect(main.id, reader.token, "legacy"),
+    connect(main.id, capture.token, "modern"), connect(other.id, other.token, "modern")
+  ]);
+  assert.equal((await call(viewer, "library_info")).session.mcpEndpoint, endpoint(main.id).href);
+  const readTools = (await viewer.listTools()).tools;
+  assert.ok(readTools.some(tool => tool.name === "read_shared_note"));
+  assert.ok(readTools.every(tool => tool.annotations.readOnlyHint));
+  assert.deepEqual((await capturer.listTools()).tools.map(tool => tool.name), ["capture_reference"]);
+  const item = {id: randomUUID(), idempotencyKey: randomUUID(), data: {type: "book", title: "Research through HTTP MCP"}};
+  const receipt = await call(writer, "create_reference", item);
+  assert.deepEqual(await call(writer, "create_reference", item), receipt);
+  await call(writer, "append_shared_note", {id: item.id, text: "A finding from the HTTP agent.", idempotencyKey: randomUUID()});
+  assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
+  assert.deepEqual((await call(isolated, "search_references")).items, []);
+  assert.equal((await isolated.callTool({name: "get_reference", arguments: {id: item.id}})).isError, true);
+  assert.deepEqual(new Set(receipts), new Set(["atlantic", "pacific"]));
+
+  const url = endpoint(main.id);
+  const auth = {authorization: "Bearer " + editor.token};
+  const unauthenticated = await throughEdge(url);
+  assert.equal(unauthenticated.status, 401);
+  assert.match(unauthenticated.headers.get("www-authenticate"), /^Bearer/);
+  await unauthenticated.body.cancel();
+  for (const [headers, status] of [
+    [{...auth, origin: "https://foreign.example"}, 403],
+    [{authorization: "Bearer " + other.token}, 401]
+  ]) {
+    const rejected = await throughEdge(url, {headers});
+    assert.equal(rejected.status, status);
+    await rejected.body.cancel();
+  }
+  const hostStatus = await new Promise((resolve, reject) => {
+    const req = request(url, {headers: {...auth, host: "untrusted.example"}}, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(hostStatus, 403);
+  const oversized = await throughEdge(url, {method: "POST", headers: {...auth, origin: publicOrigin.origin,
+    "content-type": "application/json", accept: "application/json, text/event-stream"}, body: " ".repeat(2_200_001)});
+  assert.equal(oversized.status, 413);
+  await oversized.body.cancel();
+  await library.members.revoke(reader.id);
+  await assert.rejects(viewer.listTools(), /401|Unauthorized|credential/);
+});
