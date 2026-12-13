@@ -21,6 +21,8 @@ function installMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === "darwin" ? [{role: "appMenu"}] : []),
     {label: "File", submenu: [
+      {id: "import-zotero", label: "Import Zotero Library…", enabled: local,
+        click: () => window.webContents.send("metis:open-zotero-import")},
       {id: "backup-library", label: "Back Up Library…", enabled: local, click: () => runArchiveOperation(async () => {
         const {filePaths: [parent]} = await dialog.showOpenDialog(window, {title: "Select a folder for the library backup",
           properties: ["openDirectory", "createDirectory"]});
@@ -51,8 +53,10 @@ async function openWindow() {
   const base = process.env.METIS_MYSQL_HOME || (app.isPackaged ? join(process.resourcesPath, "mysql") : undefined);
   const distribution = base ? await findMysql(base) : {};
   const binary = process.env.METIS_MYSQLD || distribution.binary || executable;
+  const zoteroExecutable = app.isPackaged ? join(process.resourcesPath, "metis-zotero",
+    process.platform === "win32" ? "metis-zotero.exe" : "metis-zotero") : undefined;
   runtime = await startDesktop({profile: app.getPath("userData"), binary, basedir: base,
-    messages: process.env.METIS_MYSQL_MESSAGES || distribution.messages, credentialStore: systemCredentials(safeStorage)});
+    messages: process.env.METIS_MYSQL_MESSAGES || distribution.messages, credentialStore: systemCredentials(safeStorage), zoteroExecutable});
   if (exiting) return;
   window = new BrowserWindow({width: 1200, height: 820, minWidth: 600, show: false,
     webPreferences: {preload: fileURLToPath(new URL("./preload.cjs", import.meta.url)),
@@ -91,6 +95,32 @@ async function openWindow() {
     verifyFrame(event);
     if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
     return runtime.saveResearchSettings(input);
+  });
+  function verifyZoteroFrame(event) {
+    verifyFrame(event);
+    if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
+    if (runtime.session().origin) throw new Error("Open the local library to import a Zotero profile.");
+  }
+  ipcMain.handle("metis:select-zotero-source", async event => {
+    verifyZoteroFrame(event);
+    const {filePaths: [path]} = await dialog.showOpenDialog(window, {title: "Choose a Zotero database copy",
+      properties: ["openFile"], filters: [{name: "Zotero database", extensions: ["sqlite"]}]});
+    if (path && !exiting) return runtime.selectZotero(path);
+  });
+  ipcMain.handle("metis:select-zotero-folder", async event => {
+    verifyZoteroFrame(event);
+    const {filePaths: [path]} = await dialog.showOpenDialog(window, {title: "Choose an attachment folder", properties: ["openDirectory"]});
+    if (path && !exiting) return runtime.zoteroFolder(path);
+  });
+  ipcMain.handle("metis:import-zotero", (event, input) => {
+    verifyZoteroFrame(event);
+    return runtime.importZotero(input, scanned => {
+      if (!exiting && !window.isDestroyed()) event.sender.send("metis:zotero-progress", scanned);
+    });
+  });
+  ipcMain.handle("metis:cancel-zotero", event => {
+    verifyFrame(event);
+    runtime.cancelZotero();
   });
   await window.loadURL(runtime.url);
   installMenu();

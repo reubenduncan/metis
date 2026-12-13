@@ -24,7 +24,8 @@ try {
   await mkdir(moduleDir, {recursive: true});
   for (const path of ["package.json", "package-lock.json", "openapi.yaml", "events.schema.json", "agents", "client", "citations", "service", "desktop"]) {
     await cp(join(source, path), join(moduleDir, path), {recursive: true,
-      filter: file => !file.endsWith(".test.mjs") && !["build", "package.mjs", "fetch-mysql.mjs", "installer.mjs", "windows.iss"].includes(basename(file))});
+      filter: file => !file.endsWith(".test.mjs") && !["build", "package.mjs", "fetch-mysql.mjs", "installer.mjs",
+        "windows.iss", "freeze-zotero.py"].includes(basename(file))});
   }
   // Keep the same relative paths that the source build uses to load CSL data.
   for (const path of ["styles", "chrome/content/zotero/locale/csl", "COPYING"]) {
@@ -37,10 +38,12 @@ try {
   execFileSync(process.execPath, [process.env.npm_execpath, "ci", "--omit=dev", "--ignore-scripts"], {cwd: moduleDir, stdio: "inherit"});
   const mysql = join(stage, "mysql");
   await cp(runtime, mysql, {recursive: true, verbatimSymlinks: true});
+  execFileSync("uv", ["run", "--no-project", "--managed-python", "--python", "3.13", "--with", "pyinstaller==6.22.3", "--",
+    "python", join(source, "desktop", "freeze-zotero.py"), join(source, "importers", "zotero.py"), stage], {stdio: "inherit"});
   await writeFile(join(app, "package.json"), JSON.stringify({name: "metis", productName: "Metis",
     version: metadata.version, main: "metis/desktop/main.mjs"}));
   const paths = await packager({dir: app, out: output, name: "Metis", appBundleId: "org.metis.reference-manager",
-    electronVersion: metadata.devDependencies.electron, extraResource: [mysql], asar: false,
+    electronVersion: metadata.devDependencies.electron, extraResource: [mysql, join(stage, "metis-zotero")], asar: false,
     prune: false, platform: process.platform, arch: process.arch, quiet: true,
     ...(process.platform === "darwin" && {osxSign: signIdentity ? {identity: signIdentity, continueOnError: false}
       : {identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false,

@@ -453,7 +453,9 @@ def run(args):
                 counts["failed"] += 1
                 if isinstance(error, HTTPError) and error.code in (401, 403):
                     break
-        for key, data, reason, memberships in records(db, args.library, args.origin):
+        for scanned, (key, data, reason, memberships) in enumerate(records(db, args.library, args.origin), 1):
+            if args.progress and scanned % 25 == 0:
+                print(json.dumps({"progress": scanned}), flush=True)
             if reason:
                 print(json.dumps({"key": key, "skipped": reason}))
                 counts["skipped"] += 1
@@ -496,15 +498,26 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", type=Path, help="Path to the copied zotero.sqlite database")
-    parser.add_argument("--origin", required=True, type=uuid.UUID, help="Persistent UUID assigned to this source profile")
-    parser.add_argument("--library", required=True, type=int, help="Numeric source library ID")
-    parser.add_argument("--destination", required=True, type=uuid.UUID, help="Destination Metis library UUID")
+    parser.add_argument("--origin", type=uuid.UUID, help="Persistent UUID assigned to this source profile")
+    parser.add_argument("--library", type=int, help="Numeric source library ID")
+    parser.add_argument("--destination", type=uuid.UUID, help="Destination Metis library UUID")
     parser.add_argument("--api", default="http://127.0.0.1:8091")
     parser.add_argument("--linked-root", type=Path, help="Local copy of the Zotero linked attachment base directory")
     parser.add_argument("--map-linked-root", nargs=2, action="append", default=[], metavar=("RECORDED", "LOCAL"),
                         help="Map a recorded absolute attachment directory to its current local copy")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--list-libraries", action="store_true", help="List the source libraries in the selected database")
+    parser.add_argument("--progress", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.list_libraries:
+        with sqlite3.connect(args.profile.resolve().as_uri() + "?mode=ro", uri=True) as db:
+            groups = dict(db.execute("SELECT libraryID,name FROM groups")) if db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='groups'").fetchone() else {}
+            print(json.dumps({"libraries": [{"id": library, "type": kind, "name": groups.get(library)}
+                                            for library, kind in db.execute("SELECT libraryID,type FROM libraries ORDER BY libraryID")]}))
+        sys.exit(0)
+    if any(getattr(args, name) is None for name in ("origin", "library", "destination")):
+        parser.error("--origin, --library and --destination are required for import")
     try:
         args.linked_directories = linked_roots(args.linked_root, args.map_linked_root)
     except ValueError as error:

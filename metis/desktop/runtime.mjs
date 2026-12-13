@@ -13,6 +13,7 @@ import {openLibrary} from "../service/library.mjs";
 import {loadProfile} from "./profile.mjs";
 import {hostedWorkspace} from "./hosted-workspace.mjs";
 import {desktopResearchSettings} from "./research-settings.mjs";
+import {zoteroImport} from "./zotero-import.mjs";
 import {pendingLibraryRestore, recoverLibraryRestore, restoreDesktopLibrary} from "./library-transfer.mjs";
 
 async function socketFor(home) {
@@ -50,11 +51,12 @@ async function initialize(binary, common, home, settings, childOptions) {
   } finally { await rm(stage, {recursive: true, force: true}); }
 }
 
-export async function startDesktop({profile, binary, basedir, messages, port, credentialStore}) {
+export async function startDesktop({profile, binary, basedir, messages, port, credentialStore, zoteroExecutable}) {
   await mkdir(profile, {recursive: true, mode: 0o700});
   const home = await realpath(profile);
   const unlock = await lockfile.lock(home, {stale: 15000, update: 3000});
   const workspace = hostedWorkspace(home, credentialStore);
+  const importer = zoteroImport(home, zoteroExecutable);
   let workspaceWarning;
   let db, server, daemon, daemonExit, adminOptions, owned = false, closed, transfer, restarting;
   function transferLibrary(work) {
@@ -154,8 +156,15 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
     }
     const localPort = await listen(port ?? settings.port ?? 0);
     await settings.savePort(localPort);
+    const url = "http://127.0.0.1:" + localPort;
+    function forLocal(work) {
+      return transferLibrary(() => {
+        if (workspace.session) throw new Error("Open the local library to import a Zotero profile.");
+        return work();
+      });
+    }
     return {
-      library, token: settings.token, url: "http://127.0.0.1:" + localPort,
+      library, token: settings.token, url,
       session: () => ({...(workspace.session ?? {library, token: settings.token}), warning: workspaceWarning}),
       connectWorkspace: input => transferLibrary(async () => {
         const remembered = await workspace.connect(input);
@@ -171,6 +180,10 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
         if (workspace.session) throw new Error("Open the local library to change its research provider.");
         return research.save(input);
       }),
+      selectZotero: path => forLocal(() => importer.select(path)),
+      zoteroFolder: path => forLocal(() => importer.folder(path)),
+      importZotero: (input, progress) => forLocal(() => importer.run(input, library, settings.token, url, progress)),
+      cancelZotero: () => importer.cancel(),
       backup: directory => transferLibrary(() => backup(connection.href, library, blobs, directory)),
       restore: directory => transferLibrary(async () => {
         const manifest = await readArchiveManifest(directory);
@@ -186,7 +199,7 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
         }
         restarting = true;
       }),
-      close: () => closed ??= Promise.resolve(transfer).catch(() => {}).then(stop)
+      close: () => closed ??= Promise.resolve().then(() => { importer.cancel(); return transfer; }).catch(() => {}).then(stop)
     };
   } catch (error) {
     if (!owned && daemon?.pid && daemon.exitCode === null) {

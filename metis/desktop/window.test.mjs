@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {execFile, execFileSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from "node:fs/promises";
 import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -12,6 +12,96 @@ import {promisify} from "node:util";
 import {_electron} from "playwright";
 
 const exec = promisify(execFile);
+
+test("desktop imports a Zotero copy and repairs moved files using the same reference ID", {timeout: 120000}, async () => {
+  const root = await mkdtemp(join(tmpdir(), "metis-window-zotero-"));
+  const profile = join(root, "desktop"), original = join(root, "Zotero copy"), moved = join(root, "Moved copy");
+  const source = join(original, "zotero.sqlite"), relocated = join(moved, "zotero.sqlite");
+  const linked = join(root, "Copied papers");
+  const fixture = fileURLToPath(new URL("../importers/test_profile.py", import.meta.url));
+  let app;
+  try {
+    await Promise.all([mkdir(original), mkdir(linked)]);
+    await exec("uv", ["run", "--no-project", "--managed-python", "--python", "3.13", "--", "python", fixture, source, "--linked"]);
+    const originalBytes = await readFile(source);
+    const managed = await readFile(join(original, "storage", "FILE0001", "example.pdf"));
+    const shifted = Buffer.concat([managed, Buffer.from("\n% Relocated Zotero PDF\n")]);
+    await writeFile(join(linked, "Windows.pdf"), shifted);
+    await cp(original, moved, {recursive: true});
+    app = await launchDesktop(profile);
+    const page = await app.firstWindow();
+    await page.getByRole("button", {name: "Add reference"}).waitFor();
+    const {library, token} = await page.evaluate(() => window.metisDesktop.session());
+    const libraryAPI = new URL(page.url()).origin + "/v1/libraries/" + library;
+    const request = async (path, options = {}) => {
+      const response = await fetch(libraryAPI + path, {...options, headers: {authorization: "Bearer " + token, ...options.headers}});
+      assert.ok(response.ok, "Library API returned " + response.status);
+      return response;
+    };
+    await app.evaluate(({Menu}) => Menu.getApplicationMenu().getMenuItemById("import-zotero").click());
+    const dialog = page.getByRole("dialog", {name: "Import Zotero library"});
+    const nextPath = path => app.evaluate(({dialog}, selected) => {
+      dialog.showOpenDialog = async () => ({canceled: false, filePaths: [selected]});
+    }, path);
+    async function chooseSource(path) {
+      await nextPath(path);
+      await dialog.getByRole("button", {name: "Choose Zotero database"}).click();
+      await dialog.getByText(await realpath(path), {exact: true}).waitFor();
+    }
+    await chooseSource(source);
+    await dialog.getByText("Profile identity and linked files", {exact: true}).click();
+    const sourceId = await dialog.getByLabel("Source profile UUID").inputValue();
+    assert.match(sourceId, /^[a-f0-9-]{36}$/);
+    await dialog.getByRole("button", {name: "Preview import"}).click();
+    await dialog.getByRole("status").getByText(/1 reference ready/).waitFor();
+    assert.deepEqual((await (await request("/items")).json()).items, []);
+    await dialog.getByRole("button", {name: "Import library", exact: true}).click();
+    await dialog.getByRole("status").getByText(/1 reference processed.*0 failed/).waitFor();
+    const {items: [first]} = await (await request("/items")).json();
+    const recordPath = "/items/" + first.id;
+    const {data: metadata} = await (await request(recordPath)).json();
+    assert.equal(metadata.zotero.origin, sourceId);
+    assert.equal(metadata.zotero.notes[0].text, "First & second\nConclusion");
+    assert.equal(metadata.attachments.find(file => file.key === "FILE0001").annotations[0].comment, "Field remark");
+    assert.equal(metadata.attachments.find(file => file.key === "ABS00001").status, "requires relink");
+    await request(recordPath, {method: "PATCH", headers: {"content-type": "application/json", "idempotency-key": randomUUID()},
+      body: JSON.stringify({baseRevision: first.revision, fields: {title: "Curated local title"}})});
+
+    await chooseSource(relocated);
+    await dialog.getByLabel("Source profile UUID").fill(sourceId);
+    await dialog.getByRole("button", {name: "Add folder mapping"}).click();
+    await dialog.getByLabel("Recorded absolute folder").fill("D:\\Lab\\Papers");
+    await nextPath(linked);
+    await dialog.getByRole("button", {name: "Choose current folder"}).click();
+    await dialog.getByText(linked, {exact: true}).waitFor();
+    await dialog.getByRole("button", {name: "Import library", exact: true}).click();
+    await dialog.getByRole("status").getByText(/1 reference processed.*0 failed/).waitFor();
+    const {items} = await (await request("/items")).json();
+    assert.deepEqual(items.map(({id, title}) => ({id, title})), [{id: first.id, title: "Curated local title"}]);
+    const {data: repaired} = await (await request(recordPath)).json();
+    const linkedFile = repaired.attachments.find(file => file.key === "ABS00001");
+    assert.equal(linkedFile.name, "Windows.pdf");
+    assert.equal(linkedFile.annotations[0].comment, "Keep this highlight");
+    assert.deepEqual(Buffer.from(await (await request("/blobs/" + linkedFile.sha256)).arrayBuffer()), shifted);
+    assert.deepEqual(await readFile(source), originalBytes);
+
+    await app.close();
+    app = null;
+    app = await launchDesktop(profile);
+    const reopened = await app.firstWindow();
+    await reopened.getByRole("button", {name: "Curated local title", exact: true}).waitFor();
+    await app.evaluate(({Menu}) => Menu.getApplicationMenu().getMenuItemById("import-zotero").click());
+    await nextPath(relocated);
+    const settings = reopened.getByRole("dialog", {name: "Import Zotero library"});
+    await settings.getByRole("button", {name: "Choose Zotero database"}).click();
+    await settings.getByText(await realpath(relocated), {exact: true}).waitFor();
+    await settings.getByText("Profile identity and linked files", {exact: true}).click();
+    assert.equal(await settings.getByLabel("Source profile UUID").inputValue(), sourceId);
+  } finally {
+    await app?.close();
+    await rm(root, {recursive: true, force: true});
+  }
+});
 
 async function launchDesktop(profile, executablePath = process.env.METIS_PACKAGED_APP) {
   const args = executablePath ? [] : [fileURLToPath(new URL("./main.mjs", import.meta.url))];

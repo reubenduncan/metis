@@ -14,6 +14,7 @@ import {duplicateDialog} from "./duplicates.mjs";
 import {resultWindow} from "./results.mjs";
 import {cacheableLibraryRead, hostedCache} from "./hosted-cache.mjs";
 import {desktopResearchControl} from "./desktop-research.mjs";
+import {zoteroImportDialog} from "./zotero-import.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
@@ -1124,6 +1125,9 @@ if (window.metisDesktop) {
     await connectLibrary(credentials.library, credentials);
     if (!credentials.origin && session?.actor && desktop.researchSettings) {
       desktopResearchControl(desktop, () => refreshResearchCapabilities(session));
+    }
+    if (!credentials.origin && desktop.onZoteroMenu) {
+      zoteroImportDialog(desktop, () => Promise.all([browse(false, true), organization.load()]));
     }
     if (credentials.warning) el("status").textContent = credentials.warning;
   } catch { el("status").textContent = "Unable to open the desktop library."; }

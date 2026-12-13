@@ -31,6 +31,41 @@
       </form>
       <p id="desktopWorkspaceStatus" role="status"></p>
     </dialog></template>
+    <template id="zoteroImportTemplate"><dialog id="zoteroImport" aria-labelledby="zoteroImportHeading">
+      <div class="heading"><h2 id="zoteroImportHeading">Import Zotero library</h2><button id="closeZoteroImport">Close</button></div>
+      <p>Choose a copy of zotero.sqlite from a backup made with Zotero closed. Keep its storage folder beside the database.</p>
+      <button id="chooseZoteroSource">Choose Zotero database</button>
+      <p id="zoteroSourcePath" hidden></p>
+      <form id="zoteroImportForm" hidden>
+        <fieldset id="zoteroImportOptions">
+          <label>Source library <select id="zoteroSourceLibrary"></select></label>
+          <details>
+            <summary>Profile identity and linked files</summary>
+            <label>Source profile UUID <input id="zoteroOrigin" required maxlength="36" spellcheck="false" autocomplete="off"
+              aria-describedby="zoteroOriginHint"></label>
+            <p id="zoteroOriginHint">Reuse this UUID when importing another copy of the same Zotero profile.</p>
+            <div class="zotero-folder">
+              <button id="chooseZoteroLinkedRoot" type="button">Choose linked files folder</button>
+              <button id="clearZoteroLinkedRoot" type="button" hidden>Clear folder</button>
+              <span id="zoteroLinkedRootPath"></span>
+            </div>
+            <div id="zoteroMappings"></div>
+            <button id="addZoteroMapping" type="button">Add folder mapping</button>
+          </details>
+          <div class="zotero-import-actions"><button id="previewZoteroImport">Preview import</button><button id="runZoteroImport">Import library</button></div>
+        </fieldset>
+      </form>
+      <button id="cancelZoteroImport" type="button" hidden>Cancel import</button>
+      <p id="zoteroImportStatus" role="status"></p>
+      <ul id="zoteroImportIssues"></ul>
+      <template id="zoteroMappingRow">
+        <fieldset class="zotero-mapping"><legend>Relocated linked files</legend>
+          <label>Recorded absolute folder <input data-recorded required maxlength="2048" spellcheck="false" autocomplete="off"></label>
+          <div class="zotero-folder"><button data-choose type="button">Choose current folder</button><button data-remove type="button">Remove mapping</button>
+            <span data-folder></span></div>
+        </fieldset>
+      </template>
+    </dialog></template>
     <template id="desktopResearchTemplate"><dialog id="desktopResearch" aria-labelledby="desktopResearchHeading">
       <div class="heading"><h2 id="desktopResearchHeading">Local model settings</h2><button id="closeDesktopResearch">Close</button></div>
       <form id="desktopResearchForm" hidden>

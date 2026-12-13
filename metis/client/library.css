@@ -110,6 +110,19 @@ ul {padding:0;list-style:none}
 :is(#desktopWorkspace,#desktopResearch)::backdrop {background:rgb(34 48 40 / .48)}
 :is(#desktopWorkspace,#desktopResearch) input[type=checkbox] {display:inline;width:auto}
 #desktopModelKeyHint {margin-block-start:-.7rem}
+#zoteroImport {width:min(40rem,calc(100% - 2rem));padding:1.5rem;border:1px solid #9fafa2;border-radius:.6rem;color:inherit;background:#f6f7f3;overflow-wrap:anywhere}
+#zoteroImport::backdrop {background:rgb(34 48 40 / .48)}
+#zoteroImportOptions {display:grid;gap:.75rem;width:100%;padding:0;border:0;margin:0}
+#zoteroImportOptions select {max-width:100%;font:inherit}
+#zoteroImportOptions details {padding:.65rem;border:1px solid #ced8cf;border-radius:.35rem}
+#zoteroImportOptions summary {margin-bottom:.5rem;cursor:pointer}
+#zoteroOriginHint {margin:.25rem 0 .65rem}
+.zotero-folder,.zotero-import-actions {display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.zotero-folder span {flex-basis:100%;font-size:.9rem}
+.zotero-mapping {margin:.7rem 0;padding:.6rem;min-width:0;border:1px solid #ced8cf;border-radius:.35rem}
+.zotero-mapping .zotero-folder {margin-top:.45rem}
+#zoteroImportIssues {max-height:14rem;overflow:auto}
+#zoteroImportIssues li {padding:.25rem 0;border-bottom:1px solid #d2dcd3}
 #researchPolicy button[aria-disabled=true] {opacity:.6;cursor:wait}
 #inferenceUsage {margin:0;font-size:.9rem;color:#46645b}
 #memberList {padding:0;list-style:none}

@@ -154,10 +154,11 @@ jobs:
       - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
       - run: npm ci
         working-directory: metis
+      - uses: astral-sh/setup-uv@v6
       - run: metis/desktop/linux-mysql.sh "$RUNNER_TEMP/mysql"
       - name: Private database lifecycle
         working-directory: metis
-        run: node --test desktop/profile.test.mjs desktop/research-settings.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs desktop/hosted-workspace.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/research-settings.test.mjs desktop/zotero-import.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs desktop/hosted-workspace.test.mjs
         env:
           METIS_MYSQLD: ${{ runner.temp }}/mysql/sbin/mysqld
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
@@ -211,6 +212,7 @@ jobs:
       - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
         working-directory: .
       - run: npm ci
+      - uses: astral-sh/setup-uv@v6
       - name: Download the verified MySQL runtime
         shell: bash
         env:
@@ -219,7 +221,7 @@ jobs:
           node desktop/fetch-mysql.mjs "$METIS_MYSQL_HOME"
           echo "METIS_MYSQL_HOME=$METIS_MYSQL_HOME" >> "$GITHUB_ENV"
       - name: Verify private database lifecycle
-        run: node --test desktop/profile.test.mjs desktop/research-settings.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/research-settings.test.mjs desktop/zotero-import.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs
       - name: Build app and installer
         run: |
           npm run package:desktop

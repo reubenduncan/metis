@@ -18,7 +18,7 @@ The desktop saves recent reference and collection views for the selected shared 
 
 Editors can stage new references, update saved references, attach PDFs, edit shared notes and PDF annotations, and organize collections while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields, annotations and collections and CRDT updates for shared notes. Drafts are scoped to the server, library ID, and credential. [Offline reference edits](#offline-reference-edits)
 
-Build a Linux desktop package on the target architecture from the checkout root:
+Build a Linux desktop package on the target architecture from the checkout root. Install `uv` on the build machine to bundle the Zotero importer. The installed app includes the importer and its Python runtime. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [PyInstaller platform support](https://pyinstaller.org/en/stable/usage.html)
 
 ```sh
 git submodule update --init styles chrome/content/zotero/locale/csl
@@ -31,7 +31,7 @@ desktop/debian.sh "build/desktop/Metis-linux-$(node -p 'process.arch')" build/me
 
 The staging script uses Docker at build time to extract the MySQL Community Server files and licenses. METIS_MYSQL_IMAGE can pin the official image by digest. A clean MySQL distribution with its server binary, shared libraries, message resources and licenses can also be supplied through METIS_MYSQL_HOME. Install the resulting Debian package to register Metis in the application menu and install its Chromium sandbox helper. Development launches can use `METIS_MYSQL_HOME=/path/to/mysql npm run desktop`. METIS_DESKTOP_PROFILE selects a separate profile for testing.
 
-On an Apple Silicon Mac, stage the pinned MySQL distribution, build the `.app` and create a disk image with an Applications shortcut. Run these commands from `metis` after installing its npm dependencies and the CSL submodules above.
+On an Apple Silicon Mac, stage the pinned MySQL distribution, build the `.app` and create a disk image with an Applications shortcut. Run these commands from `metis` after setting up its npm dependencies, `uv` and the CSL submodules above.
 
 ```sh
 node desktop/fetch-mysql.mjs build/mysql
@@ -39,7 +39,7 @@ METIS_MYSQL_HOME="$PWD/build/mysql" npm run package:desktop
 node desktop/installer.mjs
 ```
 
-On Windows x64, install Inno Setup 6.3 or newer and the Microsoft Visual C++ v14 x64 Redistributable. Use PowerShell from `metis` after setting up the same npm dependencies and CSL submodules. Setup installs Metis into the current user's Programs directory and registers a Start menu entry. The user profile lives separately from the installation. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
+On Windows x64, install Inno Setup 6.3 or newer and the Microsoft Visual C++ v14 x64 Redistributable. Use PowerShell from `metis` after setting up the same npm dependencies, `uv` and CSL submodules. Setup installs Metis into the current user's Programs directory and registers a Start menu entry. The user profile lives separately from the installation. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
 
 ```powershell
 node desktop/fetch-mysql.mjs build/mysql
@@ -250,7 +250,13 @@ Restore with `node service/backup.mjs restore /path/to/archive` using a destinat
 
 ## Import a library
 
-Make a consistent profile backup with Zotero closed. Assign the source profile a UUID and reuse it across imports, including after moving the backup to another machine. List source libraries using `SELECT libraryID, type FROM libraries` on the copy.
+In the desktop app's local library, choose **File → Import Zotero Library…** and select a copy of `zotero.sqlite` from a backup made with Zotero closed. Keep the backed-up `storage` folder beside the database. Choose the source library and use **Preview import** to check the records and report missing or unsupported files before importing.
+
+Under **Profile identity and linked files**, you can select the copied linked files folder and map old absolute folders to their new locations. Metis remembers the source profile UUID for each selected database path. Copy this UUID into the import dialog when opening a relocated backup of the same profile. Reusing the UUID keeps reference IDs stable and lets a repeat import repair missing files. If you cancel an import, Metis keeps records already committed and can resume when you run it again with the same UUID.
+
+### Import from the command line
+
+Make a consistent profile backup with Zotero closed. Assign the source profile a UUID and reuse it across imports, including after moving the backup to another machine. List source libraries with `python3 importers/zotero.py /path/to/copy/zotero.sqlite --list-libraries`.
 
 ```sh
 python3 importers/zotero.py /path/to/copy/zotero.sqlite \
