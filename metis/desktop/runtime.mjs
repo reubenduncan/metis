@@ -166,8 +166,8 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
     return {
       library, token: settings.token, url,
       session: () => ({...(workspace.session ?? {library, token: settings.token}), warning: workspaceWarning}),
-      connectWorkspace: input => transferLibrary(async () => {
-        const remembered = await workspace.connect(input);
+      connectWorkspace: (input, signal) => transferLibrary(async () => {
+        const remembered = await workspace.connect(input, signal);
         workspaceWarning = input.remember && !remembered ? "The connection will expire when you quit Metis. Unlock your system credential store to remember it." : undefined;
         return {remembered};
       }),

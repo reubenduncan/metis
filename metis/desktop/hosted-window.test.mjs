@@ -1,15 +1,121 @@
 import assert from "node:assert/strict";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
+import {createServer} from "node:http";
 import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Readable} from "node:stream";
 import test from "node:test";
-import {_electron} from "playwright";
+import {_electron, chromium} from "playwright";
 import * as Y from "yjs";
 import {openHosted} from "../service/hosted.mjs";
+import {libraryContext} from "../service/context.mjs";
+import {openLibrary} from "../service/library.mjs";
+import {tokenDigest} from "../service/members.mjs";
+import {oidcSettings} from "../service/oidc.mjs";
 import {apiServer} from "../service/server.mjs";
+import {testIssuer} from "../fixtures/oidc-provider.mjs";
+
+test("packaged desktop signs in through an external browser and recovers offline notes after institutional reauthorization", {
+  timeout: 90000,
+  skip: !(process.env.DATABASE_URL && process.env.METIS_PACKAGED_APP) && "Requires a test database and packaged Metis"
+}, async t => {
+  const issuer = await testIssuer(t);
+  const root = await mkdtemp(join(tmpdir(), "metis-desktop-institution-"));
+  const [scope, item, owner] = Array.from({length: 3}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(owner), root);
+  const edge = createServer();
+  edge.listen(0, "127.0.0.1");
+  await once(edge, "listening");
+  const origin = "http://127.0.0.1:" + edge.address().port;
+  const settings = oidcSettings(issuer.settings(origin));
+  let app, browser, gateway;
+  async function startGateway() {
+    gateway = apiServer(id => id === scope ? context : null,
+      {ready: library.ready, provider: null, discover: null, identitySettings: settings});
+    gateway.listen(0, "127.0.0.1");
+    await once(gateway, "listening");
+  }
+  await startGateway();
+  edge.on("request", (req, res) => {
+    if (gateway.listening) gateway.emit("request", req, res);
+    else res.writeHead(503, {"content-type": "application/json"}).end(JSON.stringify({error: "Gateway offline"}));
+  });
+  edge.on("upgrade", (req, socket, head) => {
+    if (gateway.listening) gateway.emit("upgrade", req, socket, head);
+    else socket.destroy();
+  });
+  t.after(async () => {
+    await Promise.all([app?.close(), browser?.close()]);
+    if (gateway.listening) await gateway.shutdown();
+    await new Promise(resolve => edge.close(resolve));
+    await library.close();
+    await rm(root, {recursive: true, force: true});
+  });
+  const enrollment = {name: "Institutional desktop editor", role: "editor", subject: issuer.state.subject};
+  const member = await library.members.issue(enrollment, settings.issuer);
+  await library.put(item, randomUUID(), 0, {type: "book", title: "Institutional library source"});
+  const original = "Shared field notes";
+  const initial = new Y.Doc();
+  initial.getText("body").insert(0, original);
+  await library.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(initial)));
+  initial.destroy();
+  const profile = join(root, "desktop");
+  app = await _electron.launch({executablePath: process.env.METIS_PACKAGED_APP,
+    args: process.env.METIS_TEST_NO_SANDBOX === "1" ? ["--no-sandbox"] : [], env: {...process.env, METIS_DESKTOP_PROFILE: profile}});
+  browser = await chromium.launch();
+  const outside = await browser.newPage();
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(15000);
+  const dialog = page.getByRole("dialog", {name: "Connect to a shared library"});
+  const reference = page.getByRole("button", {name: "Institutional library source", exact: true});
+  const note = page.getByLabel("Shared note", {exact: true});
+  const desktopSession = () => page.evaluate(() => window.metisDesktop.session());
+  async function signIn() {
+    await app.evaluate(({shell}) => {
+      globalThis.metisDesktopAuthTest = new Promise(resolve => { shell.openExternal = async url => { resolve(url); }; });
+    });
+    await page.getByRole("button", {name: "Library connection"}).click();
+    await dialog.getByLabel("Server address").fill(origin);
+    await dialog.getByLabel("Shared library ID").fill(scope);
+    await dialog.getByRole("button", {name: "Sign in with your institution"}).click();
+    const launch = await app.evaluate(() => globalThis.metisDesktopAuthTest);
+    assert.equal(new URL(launch).origin, origin);
+    await outside.goto(launch);
+    await outside.getByText("Signed in. You can close this tab and return to Metis.", {exact: true}).waitFor();
+    await dialog.waitFor({state: "hidden"});
+    await reference.click();
+    await page.waitForFunction(() => !document.getElementById("note").disabled);
+  }
+  await page.getByRole("heading", {name: "Library", exact: true}).waitFor();
+  const local = new URL(page.url()).origin;
+  await signIn();
+  const first = await desktopSession();
+  assert.equal(new URL(page.url()).origin, local);
+  assert.equal(first.institutional, true);
+  assert.match(first.token, /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(await readFile(join(profile, "shared-library.json"), "utf8"), /msd_|Institutional desktop editor/);
+  await page.waitForFunction(text => document.getElementById("note").value === text, original);
+  await gateway.shutdown();
+  const draft = original + " with an offline edit";
+  await note.fill(draft);
+  await page.getByRole("heading", {name: "Pending shared notes"}).waitFor();
+  await library.members.revoke(member.id);
+  assert.equal((await library.members.issue(enrollment, settings.issuer)).id, member.id);
+  await startGateway();
+  await signIn();
+  const renewed = await desktopSession();
+  assert.equal(renewed.draftKey, first.draftKey);
+  assert.notEqual(renewed.token, first.token);
+  await page.waitForFunction(text => document.getElementById("note").value === text, draft);
+  await page.getByRole("heading", {name: "Pending shared notes"}).waitFor({state: "hidden"});
+  const state = new Y.Doc();
+  Y.applyUpdate(state, Buffer.from((await library.note(item)).snapshot, "base64"));
+  assert.equal(state.getText("body").toString(), draft);
+  state.destroy();
+});
 
 test("packaged desktop reopens a shared library offline and syncs drafts after reconnecting", {
   timeout: 150000,

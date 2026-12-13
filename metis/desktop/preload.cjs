@@ -2,6 +2,8 @@ const {contextBridge, ipcRenderer} = require("electron");
 contextBridge.exposeInMainWorld("metisDesktop", {
   session: () => ipcRenderer.invoke("metis:session"),
   connectWorkspace: input => ipcRenderer.invoke("metis:connect-workspace", input),
+  connectInstitution: input => ipcRenderer.invoke("metis:institutional-workspace", input),
+  cancelInstitution: () => ipcRenderer.invoke("metis:cancel-institutional-workspace"),
   useLocalWorkspace: () => ipcRenderer.invoke("metis:local-workspace"),
   researchSettings: () => ipcRenderer.invoke("metis:research-settings"),
   saveResearchSettings: input => ipcRenderer.invoke("metis:save-research-settings", input),

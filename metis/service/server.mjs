@@ -2,7 +2,7 @@ import {discoveryCatalog} from "./discovery.mjs";
 import {pmcProvider, pmcSelection} from "./pmc.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
 import {zoteroTranslator} from "./zotero-translation.mjs";
-import {libraryContext} from "./context.mjs";
+import {authenticateBearer, libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {startWorker} from "./worker.mjs";
 import {researchProvider} from "./research.mjs";
@@ -95,7 +95,7 @@ export function apiServer(resolveLibrary, {
       const sessionId = req.headers["x-metis-session"];
       if (!credential && !(identity && sessionId && !req.headers.authorization)) throw new ApiError(401, "Unauthorized");
       const context = version === "v1" && libraries === "libraries" ? await resolveLibrary(scope) : null;
-      const actor = credential ? await context?.authenticate(credential) : await identity.authenticate(req, context, sessionId);
+      const actor = credential ? await authenticateBearer(context, identity, credential) : await identity.authenticate(req, context, sessionId);
       if (!actor) throw new ApiError(401, "Unauthorized");
       const {library, blobs} = context;
       const membership = resource === "collections" && id && rest.length === 2 && rest[0] === "items" && rest[1];

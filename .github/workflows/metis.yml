@@ -172,6 +172,9 @@ jobs:
           desktop/debian.sh build/desktop/Metis-linux-x64 build/metis.deb
           sudo apt-get update -qq
           sudo apt-get install -y xvfb gnome-keyring ./build/metis.deb
+      - name: Install Chromium for desktop sign-in tests
+        run: npx playwright install --with-deps chromium
+        working-directory: metis
       - name: Exercise installed desktop
         working-directory: metis
         run: |

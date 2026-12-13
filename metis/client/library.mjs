@@ -488,7 +488,8 @@ function trackLibrary(active) {
     noteSession?.abort();
     el("workspace").hidden = true;
     el("hostedOffline").hidden = true;
-    el("status").textContent = "This shared library credential no longer has access.";
+    el("status").textContent = active.institutional ? "Your institutional session ended. Sign in again from Library connection."
+      : "This shared library credential no longer has access.";
     void renderQueue("You can download the drafts saved on this device.").catch(() => {});
     if (active.notes) void renderNotes(active, "You can download the notes saved on this device.").catch(() => {});
     if (active.annotations) void renderAnnotationDrafts(active).catch(() => {});
@@ -556,8 +557,8 @@ async function refreshResearchCapabilities(active) {
   return capabilities;
 }
 
-async function connectLibrary(library, {token, sessionId, member, base = "/v1/libraries/" + encodeURIComponent(library), origin, draftKey}) {
-  const active = {base, token, sessionId, origin, notesController: new AbortController(),
+async function connectLibrary(library, {token, sessionId, member, base = "/v1/libraries/" + encodeURIComponent(library), origin, draftKey, institutional}) {
+  const active = {base, token, sessionId, origin, institutional, notesController: new AbortController(),
     headers: sessionId ? {"x-metis-session": sessionId} : {authorization: "Bearer " + token}};
   if (origin && draftKey) active.cache = hostedCache(draftKey);
   const draftIdentity = draftKey ?? (sessionId ? "institution:" + member : token);
@@ -638,7 +639,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     await replayEdits();
   } catch (error) {
     if (session !== active) return;
-    el("status").textContent = error.message;
+    el("status").textContent = institutional && error.status === 401 ? "Your institutional session ended. Sign in again from Library connection." : error.message;
     if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
     if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
     if (active.annotations) await renderAnnotationDrafts(active).catch(() => {});
@@ -1163,23 +1164,37 @@ if (window.metisDesktop) {
   const template = el("desktopWorkspaceTemplate");
   template.replaceWith(template.content);
   const dialog = el("desktopWorkspace"), issue = el("desktopWorkspaceStatus");
-  const open = el("connectDesktopWorkspace"), useLocal = el("useDesktopLocal");
+  const open = el("connectDesktopWorkspace"), institution = el("connectDesktopInstitution"), useLocal = el("useDesktopLocal");
+  const form = el("desktopWorkspaceForm");
+  let signingIn = false;
   el("desktopWorkspaceButton").hidden = false;
   el("connection").hidden = true;
   el("desktopWorkspaceButton").onclick = () => dialog.showModal();
   el("closeDesktopWorkspace").onclick = () => dialog.close();
-  dialog.onclose = () => { el("desktopToken").value = ""; issue.textContent = ""; };
+  dialog.onclose = () => {
+    if (signingIn) void desktop.cancelInstitution().catch(() => {});
+    el("desktopToken").value = "";
+    issue.textContent = "";
+  };
   const switchLibrary = work => async event => {
     event.preventDefault();
     if (open.disabled) return;
-    open.disabled = useLocal.disabled = true;
+    open.disabled = institution.disabled = useLocal.disabled = true;
     issue.textContent = "";
     try { await work(); location.reload(); }
-    catch (error) { issue.textContent = error.message; }
-    finally { open.disabled = useLocal.disabled = false; }
+    catch (error) { if (dialog.open) issue.textContent = error.message; }
+    finally { open.disabled = institution.disabled = useLocal.disabled = false; }
   };
-  el("desktopWorkspaceForm").onsubmit = switchLibrary(() => desktop.connectWorkspace({origin: el("desktopOrigin").value.trim(),
-    library: el("desktopLibrary").value.trim().toLowerCase(), token: el("desktopToken").value.trim(), remember: el("desktopRemember").checked}));
+  const workspaceAddress = () => ({origin: el("desktopOrigin").value.trim(), library: el("desktopLibrary").value.trim().toLowerCase(),
+    remember: el("desktopRemember").checked});
+  form.onsubmit = switchLibrary(() => desktop.connectWorkspace({...workspaceAddress(), token: el("desktopToken").value.trim()}));
+  institution.onclick = switchLibrary(async () => {
+    if (!form.reportValidity()) throw new Error("Enter the shared library address and ID.");
+    signingIn = true;
+    issue.textContent = "Complete sign-in in your system browser, then return to Metis.";
+    try { await desktop.connectInstitution(workspaceAddress()); }
+    finally { signingIn = false; }
+  });
   useLocal.onclick = switchLibrary(() => desktop.useLocalWorkspace());
   try {
     const credentials = await desktop.session();

@@ -2,12 +2,13 @@ import {app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, shell} from "ele
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {findMysql} from "./mysql-distribution.mjs";
+import {signInWithInstitution} from "./institutional-sign-in.mjs";
 import {startDesktop} from "./runtime.mjs";
 import {systemCredentials} from "./system-credentials.mjs";
 
 app.setName("Metis");
 if (process.env.METIS_DESKTOP_PROFILE) app.setPath("userData", process.env.METIS_DESKTOP_PROFILE);
-let window, runtime, startup, archiveOperation, exiting = false;
+let window, runtime, startup, archiveOperation, institutionalSignIn, exiting = false;
 
 function runArchiveOperation(work) {
   if (exiting || archiveOperation) return;
@@ -81,14 +82,32 @@ async function openWindow() {
   });
   ipcMain.handle("metis:connect-workspace", async (event, input) => {
     verifyFrame(event);
-    if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
+    if (exiting || archiveOperation || institutionalSignIn) throw new Error("Finish the current library operation first");
     const result = await runtime.connectWorkspace(input);
     installMenu();
     return result;
   });
+  ipcMain.handle("metis:institutional-workspace", async (event, input) => {
+    verifyFrame(event);
+    if (exiting || archiveOperation || institutionalSignIn) throw new Error("Finish the current library operation first");
+    const controller = new AbortController();
+    institutionalSignIn = controller;
+    try {
+      const credentials = await signInWithInstitution(input, url => shell.openExternal(url), controller.signal);
+      controller.signal.throwIfAborted();
+      if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
+      const result = await runtime.connectWorkspace(credentials, controller.signal);
+      installMenu();
+      return result;
+    } finally { institutionalSignIn = null; }
+  });
+  ipcMain.handle("metis:cancel-institutional-workspace", event => {
+    verifyFrame(event);
+    institutionalSignIn?.abort();
+  });
   ipcMain.handle("metis:local-workspace", async event => {
     verifyFrame(event);
-    if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
+    if (exiting || archiveOperation || institutionalSignIn) throw new Error("Finish the current library operation first");
     await runtime.useLocalWorkspace();
     installMenu();
   });
@@ -140,6 +159,7 @@ else {
     if (exiting) return;
     event.preventDefault();
     exiting = true;
+    institutionalSignIn?.abort();
     Promise.resolve(startup).catch(() => {}).then(() => archiveOperation).then(() => runtime?.close()).then(() => app.exit(0),
       error => { console.error(error.message); app.exit(1); });
   });

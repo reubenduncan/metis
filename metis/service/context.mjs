@@ -10,8 +10,12 @@ export function socketCredential(message) {
   return typeof message.token === "string" && message.token.length >= 32 && message.token.length <= 4096;
 }
 
+export async function authenticateBearer(context, identity, token) {
+  return await identity?.authenticateDesktop?.(context, token) ?? await context?.authenticate(token);
+}
+
 export function authenticateSocket(context, identity, req, message) {
-  return message.sessionId ? identity?.authenticate(req, context, message.sessionId, {socket: true}) : context?.authenticate(message.token);
+  return message.sessionId ? identity?.authenticate(req, context, message.sessionId, {socket: true}) : authenticateBearer(context, identity, message.token);
 }
 
 export function libraryContext(library, libraryId, ownerDigest, storage) {

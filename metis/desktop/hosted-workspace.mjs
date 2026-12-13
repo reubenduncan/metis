@@ -5,6 +5,8 @@ import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {WebSocket, WebSocketServer} from "ws";
 import {libraryConnection} from "../agents/connection.mjs";
+import {isUuid} from "../service/errors.mjs";
+import {desktopSessionToken} from "../service/members.mjs";
 import {replaceProfileFile} from "./profile.mjs";
 
 const prefix = "/desktop/shared";
@@ -16,8 +18,11 @@ const safeMedia = /^(?:application\/(?:json|pdf|ris|x-bibtex)|text\/(?:plain|x-r
 function workspace(input) {
   if (!input || typeof input.token !== "string" || input.token.length > 4096) throw new Error("Enter a library access token.");
   const {origin, path, base, authorization} = libraryConnection(input);
-  return {origin, library: input.library, token: input.token, path, base, authorization,
-    draftKey: createHash("sha256").update(base + "\n" + authorization).digest("hex"), capability: randomBytes(32).toString("hex")};
+  const member = input.institutionalMember;
+  if (member !== undefined && (!isUuid(member) || !desktopSessionToken.test(input.token))) throw new Error("Invalid institutional library member.");
+  const identity = member ? "institution:" + member : authorization;
+  return {origin, library: input.library, token: input.token, path, base, authorization, institutionalMember: member,
+    draftKey: createHash("sha256").update(base + "\n" + identity).digest("hex"), capability: randomBytes(32).toString("hex")};
 }
 
 function matches(value, capability) {
@@ -43,6 +48,16 @@ export function hostedWorkspace(home, credentialStore) {
     selected?.abort.abort();
     disconnect();
     selected = target ? {...target, abort: new AbortController()} : undefined;
+  }
+
+  async function endInstitutionalSession(target) {
+    if (!target?.institutionalMember) return;
+    try {
+      const response = await fetch(target.origin + "/auth/desktop/sign-out", {method: "POST", redirect: "error",
+        signal: AbortSignal.timeout(1500), headers: {authorization: target.authorization, "content-type": "application/json"},
+        body: JSON.stringify({library: target.library})});
+      await response.body?.cancel();
+    } catch { /* The session will expire at the server if the device is offline. */ }
   }
 
   function route(raw) {
@@ -143,7 +158,7 @@ export function hostedWorkspace(home, credentialStore) {
   return {
     get session() {
       if (selected) return {library: selected.library, token: selected.capability, base: prefix + selected.path,
-        draftKey: selected.draftKey, origin: selected.origin};
+        draftKey: selected.draftKey, origin: selected.origin, ...(selected.institutionalMember && {institutional: true})};
     },
     async resume() {
       let stored;
@@ -153,22 +168,33 @@ export function hostedWorkspace(home, credentialStore) {
       const {result} = await credentialStore.open(Buffer.from(stored.ciphertext, "base64"));
       choose(workspace(JSON.parse(result)));
     },
-    async connect(input) {
-      const target = workspace(input);
+    async connect(input, signal) {
+      let target = workspace({origin: input?.origin, library: input?.library, token: input?.token});
+      const deadline = AbortSignal.timeout(8000);
       let response;
       try { response = await fetch(target.base + "/session", {headers: {authorization: target.authorization},
-        redirect: "error", signal: AbortSignal.timeout(8000)}); }
+        redirect: "error", signal: signal ? AbortSignal.any([signal, deadline]) : deadline}); }
       catch { throw new Error("Could not connect to the shared library."); }
       let actor;
       try { if (response.ok) actor = await response.json(); }
       finally { await response.body?.cancel().catch(() => {}); }
       if (!["owner", "editor", "reader"].includes(actor?.role)) throw new Error("Use a valid reader, editor or owner credential for this library.");
-      const sealed = input.remember === true && await credentialStore?.seal(JSON.stringify({origin: target.origin, library: target.library, token: target.token}));
+      if (desktopSessionToken.test(target.token)) target = workspace({...target, institutionalMember: actor.id});
+      const sealed = input.remember === true && await credentialStore?.seal(JSON.stringify({origin: target.origin, library: target.library,
+        token: target.token, institutionalMember: target.institutionalMember}));
+      signal?.throwIfAborted();
       await replaceProfileFile(file, {ciphertext: sealed ? sealed.toString("base64") : null});
+      const previous = selected;
       choose(target);
+      if (previous?.token !== target.token) await endInstitutionalSession(previous);
       return Boolean(sealed);
     },
-    async useLocal() { await replaceProfileFile(file, {ciphertext: null}); choose(); },
+    async useLocal() {
+      await replaceProfileFile(file, {ciphertext: null});
+      const previous = selected;
+      choose();
+      await endInstitutionalSession(previous);
+    },
     ownsUpgrade(req) { return req.url?.startsWith(prefix + "/"); },
     attach(server) { server.on("upgrade", upgrade); },
     disconnect,

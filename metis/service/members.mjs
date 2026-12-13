@@ -5,6 +5,7 @@ import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 export const owner = Object.freeze({id: "owner", role: "owner", name: "Installation owner"});
 export const tokenDigest = token => createHash("sha256").update(token).digest("hex");
 export const memberAccessKey = actor => actor.sessionId ?? actor.id;
+export const desktopSessionToken = /^msd_[0-9a-f]{64}$/;
 
 function validSessions(db, library) {
   return db("metis_member_sessions").where({library}).where("expires_ms", ">", Date.now());
@@ -51,14 +52,30 @@ export function memberships(db, library) {
     async sessionMember(sessionId, issuer) {
       return (await validSessions(db, library).where({digest: sessionId, issuer: tokenDigest(issuer)}).first("member"))?.member;
     },
-    async openInstitution(issuer, subject, expiresAt) {
+    async issueDesktopSignIn(issuer, subject, digest, expiresAt) {
       const identity = institutionalIdentity(issuer, subject);
-      const token = randomBytes(32).toString("hex");
       return db.transaction(async tx => {
         await lockWritableLibrary(tx, library);
+        if (expiresAt <= Date.now() || !await activeRows(tx, library).where({identity}).first("id")) return false;
+        await tx("metis_desktop_sign_ins").where({library}).where("expires_ms", "<=", Date.now()).delete();
+        await tx("metis_desktop_sign_ins").insert({library, digest, expires_ms: expiresAt});
+        return true;
+      });
+    },
+    async openInstitution(issuer, subject, expiresAt, handoffDigest) {
+      const identity = institutionalIdentity(issuer, subject);
+      const token = (handoffDigest ? "msd_" : "") + randomBytes(32).toString("hex");
+      return db.transaction(async tx => {
+        await lockWritableLibrary(tx, library);
+        const now = Date.now();
+        if (expiresAt <= now) return null;
+        if (handoffDigest) {
+          const consumed = await tx("metis_desktop_sign_ins").where({library, digest: handoffDigest}).where("expires_ms", ">", now).delete();
+          if (!consumed) return null;
+        }
         const member = await activeRows(tx, library).where({identity}).first("id");
-        if (!member || expiresAt <= Date.now()) return null;
-        await tx("metis_member_sessions").where({library}).where("expires_ms", "<=", Date.now()).delete();
+        if (!member) return null;
+        await tx("metis_member_sessions").where({library}).where("expires_ms", "<=", now).delete();
         await tx("metis_member_sessions").insert({library, member: member.id, digest: tokenDigest(token),
           issuer: tokenDigest(issuer), expires_ms: expiresAt});
         return {token, expiresAt};
