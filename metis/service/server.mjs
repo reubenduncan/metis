@@ -54,7 +54,7 @@ export function apiServer(resolveLibrary, {
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
-  const runtime = {provider, discover, dailyRequests};
+  const readProvider = typeof provider === "function" ? provider : () => provider;
   const admitUpload = admission?.admit ?? ((_scope, _length, _limit, upload) => upload());
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
@@ -161,6 +161,7 @@ export function apiServer(resolveLibrary, {
         else throw new ApiError(404, "Unknown route");
       } else if (resource === "research" && id === "capabilities" && req.method === "GET") {
         const {policy, usage} = await library.jobs.controls.read(dailyRequests);
+        const provider = readProvider();
         const enabled = allowedResearchProvider(provider, policy);
         const externalDiscovery = Boolean(discover && policy.externalDiscovery);
         output = {enabled, model: enabled ? provider.model : null, externalDiscovery, usage,
@@ -183,7 +184,7 @@ export function apiServer(resolveLibrary, {
         output = await library.jobs.list(url.searchParams.get("after"));
       } else if (resource === "jobs" && !id && req.method === "POST") {
         const input = await readBody(req);
-        output = await library.jobs.submit(req.headers["idempotency-key"], input, actor, runtime);
+        output = await library.jobs.submit(req.headers["idempotency-key"], input, actor, {provider: readProvider(), discover, dailyRequests});
         worker?.wake();
         res.statusCode = 202;
       } else if (resource === "jobs" && id && !rest.length && req.method === "GET") {
@@ -191,7 +192,7 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
         output = await library.jobs.cancel(id, actor);
       } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
-        output = await library.jobs.retry(id, actor, runtime);
+        output = await library.jobs.retry(id, actor, {provider: readProvider(), discover, dailyRequests});
         worker?.wake();
       } else if (resource === "search" && !id && method === "GET") {
         output = await library.searchPdfs(url.searchParams.get("q") ?? "", {after: url.searchParams.get("after"),

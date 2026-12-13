@@ -83,6 +83,15 @@ async function openWindow() {
     await runtime.useLocalWorkspace();
     installMenu();
   });
+  ipcMain.handle("metis:research-settings", event => {
+    verifyFrame(event);
+    return runtime.researchSettings();
+  });
+  ipcMain.handle("metis:save-research-settings", (event, input) => {
+    verifyFrame(event);
+    if (exiting || archiveOperation) throw new Error("Finish the current library operation first");
+    return runtime.saveResearchSettings(input);
+  });
   await window.loadURL(runtime.url);
   installMenu();
   window.show();

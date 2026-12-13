@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {execFile, execFileSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
+import {once} from "node:events";
 import {mkdir, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -220,5 +222,84 @@ test("the desktop File menu restores an archive into a new local profile", {time
   } finally {
     if (app) await app.close();
     await rm(root, {recursive: true, force: true});
+  }
+});
+
+test("desktop model settings start evidence-backed research and survive restart", {timeout: 120000}, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "metis-window-model-"));
+  const useKey = process.platform !== "linux" || process.env.METIS_TEST_PROTECTED_CREDENTIALS === "1";
+  const secret = randomUUID(), configuredModel = "metis-local-fixture", calls = [];
+  const quote = "the archive opened in 1974";
+  const provider = createServer(async (req, res) => {
+    const input = JSON.parse(Buffer.concat(await req.toArray()));
+    calls.push({url: req.url, model: input.model, key: req.headers.authorization});
+    const {passages} = JSON.parse(input.messages.at(-1).content);
+    const source = passages.find(passage => passage.text.includes(quote));
+    const content = JSON.stringify({findings: [{claim: "The archive opened in 1974.", evidence: [{passage: source?.id, quote}]}]});
+    res.end(JSON.stringify({model: configuredModel, choices: [{message: {content}}]}));
+  });
+  provider.listen(0, "127.0.0.1");
+  await once(provider, "listening");
+  const endpoint = "http://127.0.0.1:" + provider.address().port + "/v1/chat/completions";
+  let app;
+  async function openSettings(page) {
+    await page.getByRole("button", {name: "Research workspace", exact: true}).click();
+    await page.getByRole("button", {name: "Local model settings", exact: true}).click();
+    const dialog = page.getByRole("dialog", {name: "Local model settings"});
+    await dialog.getByLabel("Completion endpoint").waitFor();
+    return dialog;
+  }
+  try {
+    app = await launchDesktop(profile);
+    const first = await app.firstWindow();
+    const settings = await openSettings(first);
+    await settings.getByLabel("Completion endpoint").fill(endpoint);
+    await settings.getByLabel("Model name").fill(configuredModel);
+    if (useKey) await settings.getByLabel("API key (optional)", {exact: true}).fill(secret);
+    await settings.getByRole("button", {name: "Save model"}).click();
+    await settings.getByText("Model saved.", {exact: true}).waitFor();
+    assert.equal(await settings.getByLabel("API key (optional)", {exact: true}).inputValue(), "");
+    const disk = await readFile(join(profile, "research-provider.json"), "utf8");
+    assert.equal(JSON.parse(disk).key?.version, useKey ? 1 : undefined);
+    assert.ok(!disk.includes(secret));
+    assert.ok(!JSON.stringify(await first.evaluate(() => window.metisDesktop.researchSettings())).includes(secret));
+    await settings.getByRole("button", {name: "Close", exact: true}).click();
+    await first.getByRole("dialog", {name: "Research workspace"}).getByRole("button", {name: "Close", exact: true}).click();
+    await first.getByRole("button", {name: "Add reference"}).click();
+    await first.getByLabel("Title", {exact: true}).fill("Model settings evidence");
+    await first.getByRole("button", {name: "Save reference"}).click();
+    await first.getByRole("button", {name: "Model settings evidence", exact: true}).waitFor();
+    await first.getByLabel("PDF file").setInputFiles(fileURLToPath(new URL("../fixtures/mixed-scan.pdf", import.meta.url)));
+    await first.getByRole("button", {name: "Attach PDF", exact: true}).click();
+    await first.getByText("PDF attached.", {exact: true}).waitFor();
+    await first.getByRole("button", {name: "Read mixed-scan.pdf", exact: true}).waitFor();
+    await first.locator("#researchMode").selectOption("summarise");
+    const starting = first.waitForResponse(response => response.url().endsWith("/jobs") && response.request().method() === "POST");
+    await first.getByRole("button", {name: "Run analysis", exact: true}).click();
+    const submitted = await starting;
+    assert.equal(submitted.status(), 202, await submitted.text());
+    try { await first.locator("#findings li").filter({hasText: "The archive opened in 1974."}).waitFor({timeout: 20000}); }
+    catch (error) { throw new Error(await first.locator("#researchState").textContent(), {cause: error}); }
+    await first.getByRole("button", {name: "Read PDF page 2", exact: true}).waitFor();
+    assert.deepEqual(calls, [{url: "/v1/chat/completions", model: configuredModel, key: useKey ? "Bearer " + secret : undefined}]);
+
+    await app.close();
+    app = null;
+    app = await launchDesktop(profile);
+    const reopened = await app.firstWindow();
+    const after = await openSettings(reopened);
+    assert.equal(await after.getByLabel("Completion endpoint").inputValue(), endpoint);
+    assert.equal(await after.getByLabel("Model name").inputValue(), configuredModel);
+    assert.equal(await after.getByLabel("API key (optional)", {exact: true}).inputValue(), "");
+    assert.equal(await after.getByLabel("Remove saved API key", {exact: true}).isVisible(), useKey);
+    assert.equal((await reopened.evaluate(() => window.metisDesktop.researchSettings())).configured, true);
+    await after.getByRole("button", {name: "Remove model", exact: true}).click();
+    await after.getByText("Model removed.", {exact: true}).waitFor();
+    assert.equal(await after.getByLabel("Completion endpoint").inputValue(), "");
+    await assert.rejects(readFile(join(profile, "research-provider.json")), {code: "ENOENT"});
+  } finally {
+    if (app) await app.close();
+    await new Promise(resolve => provider.close(resolve));
+    await rm(profile, {recursive: true, force: true});
   }
 });

@@ -86,6 +86,8 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Open shared library"}).click();
   await window.getByRole("button", {name: "Hosted notes", exact: true}).click();
   assert.equal(new URL(window.url()).origin, localOrigin);
+  assert.equal(await window.locator("#openDesktopResearch").isVisible(), false);
+  await assert.rejects(window.evaluate(() => window.metisDesktop.saveResearchSettings(null)), /Open the local library/);
   assert.doesNotMatch(await readFile(join(profile, "shared-library.json"), "utf8"), new RegExp(token));
   await window.waitForFunction(() => document.getElementById("note").value === "Shared library note");
   const ranged = await window.evaluate(async digest => {

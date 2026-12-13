@@ -31,6 +31,20 @@
       </form>
       <p id="desktopWorkspaceStatus" role="status"></p>
     </dialog></template>
+    <template id="desktopResearchTemplate"><dialog id="desktopResearch" aria-labelledby="desktopResearchHeading">
+      <div class="heading"><h2 id="desktopResearchHeading">Local model settings</h2><button id="closeDesktopResearch">Close</button></div>
+      <form id="desktopResearchForm" hidden>
+        <label>Completion endpoint <input id="desktopModelEndpoint" type="url" required maxlength="2048" autocomplete="off"
+          spellcheck="false" placeholder="http://127.0.0.1:11434/v1/chat/completions"></label>
+        <label>Model name <input id="desktopModelName" required maxlength="200" autocomplete="off" spellcheck="false"></label>
+        <label>API key (optional) <input id="desktopModelKey" type="password" autocomplete="new-password" maxlength="4096"
+          aria-describedby="desktopModelKeyHint"></label>
+        <small id="desktopModelKeyHint"></small>
+        <label id="desktopClearModelKeyLabel" hidden><input id="desktopClearModelKey" type="checkbox"> Remove saved API key</label>
+        <div class="library-actions"><button id="saveDesktopModel">Save model</button><button id="removeDesktopModel" type="button" hidden>Remove model</button></div>
+      </form>
+      <p id="desktopResearchStatus" role="status"></p>
+    </dialog></template>
     <p id="hostedOffline" role="status" hidden>Showing saved library data. Pending edits will sync when the server reconnects.</p>
     <section id="queuedEdits" aria-labelledby="queuedHeading" hidden>
       <div class="heading"><h2 id="queuedHeading">Pending reference edits</h2><button id="syncEdits" hidden>Retry sync</button></div>
@@ -88,7 +102,9 @@
         </div>
       </dialog>
       <dialog id="researchDialog" aria-labelledby="researchWorkspaceHeading">
-        <div class="heading"><h2 id="researchWorkspaceHeading">Research workspace</h2><button id="closeResearchWorkspace">Close</button></div>
+        <div class="heading"><h2 id="researchWorkspaceHeading">Research workspace</h2>
+          <div class="library-actions"><button id="openDesktopResearch" hidden>Local model settings</button><button id="closeResearchWorkspace">Close</button></div>
+        </div>
         <form id="workspaceResearchForm" hidden>
           <h3>PDFs for the next job</h3>
           <p id="researchSourcesEmpty">Add PDFs from reference details to analyse them together.</p>

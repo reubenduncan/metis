@@ -12,6 +12,7 @@ import {backup, readArchiveManifest} from "../service/backup.mjs";
 import {openLibrary} from "../service/library.mjs";
 import {loadProfile} from "./profile.mjs";
 import {hostedWorkspace} from "./hosted-workspace.mjs";
+import {desktopResearchSettings} from "./research-settings.mjs";
 import {pendingLibraryRestore, recoverLibraryRestore, restoreDesktopLibrary} from "./library-transfer.mjs";
 
 async function socketFor(home) {
@@ -89,6 +90,7 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
   }
   try {
     const settings = await loadProfile(home, credentialStore);
+    const research = await desktopResearchSettings(home, credentialStore);
     try { await workspace.resume(); }
     catch { workspaceWarning = "Metis could not reopen the saved shared library. Connect again to resume syncing."; }
     const socket = await socketFor(home);
@@ -145,7 +147,7 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
     const blobs = join(home, "blobs");
     db = await openLibrary(connection.href, library);
     async function listen(localPort) {
-      server = api(db, library, settings.token, blobs, undefined, undefined, workspace);
+      server = api(db, library, settings.token, blobs, research.provider, undefined, workspace);
       server.listen(localPort, "127.0.0.1");
       await once(server, "listening");
       return server.address().port;
@@ -161,6 +163,14 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
         return {remembered};
       }),
       useLocalWorkspace: () => transferLibrary(async () => { await workspace.useLocal(); workspaceWarning = undefined; }),
+      researchSettings() {
+        if (workspace.session) throw new Error("Open the local library to change its research provider.");
+        return research.view();
+      },
+      saveResearchSettings: input => transferLibrary(() => {
+        if (workspace.session) throw new Error("Open the local library to change its research provider.");
+        return research.save(input);
+      }),
       backup: directory => transferLibrary(() => backup(connection.href, library, blobs, directory)),
       restore: directory => transferLibrary(async () => {
         const manifest = await readArchiveManifest(directory);

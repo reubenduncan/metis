@@ -13,6 +13,7 @@ import {metadataReview} from "./metadata-review.mjs";
 import {duplicateDialog} from "./duplicates.mjs";
 import {resultWindow} from "./results.mjs";
 import {cacheableLibraryRead, hostedCache} from "./hosted-cache.mjs";
+import {desktopResearchControl} from "./desktop-research.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
@@ -1121,6 +1122,9 @@ if (window.metisDesktop) {
       useLocal.hidden = false;
     }
     await connectLibrary(credentials.library, credentials);
+    if (!credentials.origin && session?.actor && desktop.researchSettings) {
+      desktopResearchControl(desktop, () => refreshResearchCapabilities(session));
+    }
     if (credentials.warning) el("status").textContent = credentials.warning;
   } catch { el("status").textContent = "Unable to open the desktop library."; }
 } else {

@@ -57,12 +57,13 @@ export function startHostedWorker(queues, {concurrency = 2, provider, ocr = ocrS
   }};
 }
 
-function pollClaims(claimNext, provider, ocr, discover, dailyRequests = configuredDailyRequests()) {
-  const runtime = {provider, discover, dailyRequests};
-  const capabilities = {localOnly: !provider, canDiscover: Boolean(discover)};
+function pollClaims(claimNext, configuredProvider, ocr, discover, dailyRequests = configuredDailyRequests()) {
+  const readProvider = typeof configuredProvider === "function" ? configuredProvider : () => configuredProvider;
   let timer, active, controller, stopped = false;
   async function work() {
-    const job = await claimNext(capabilities);
+    const provider = readProvider();
+    const runtime = {provider, discover, dailyRequests};
+    const job = await claimNext({localOnly: !provider, canDiscover: Boolean(discover)});
     if (!job) return false;
     const {jobs, blobs, claim} = job;
     const attempt = new AbortController();
