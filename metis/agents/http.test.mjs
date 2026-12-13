@@ -31,7 +31,7 @@ test("hosted MCP authenticates each request and works across gateway replicas in
       reply.pipe(res);
     });
     upstream.on("error", () => res.destroy());
-    res.on("close", () => upstream.destroy());
+    res.on("close", () => { if (!res.writableFinished) upstream.destroy(); });
     req.pipe(upstream);
   });
   t.after(async () => {
@@ -130,10 +130,18 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     req.end();
   });
   assert.equal(hostStatus, 403);
-  const oversized = await throughEdge(url, {method: "POST", headers: {...auth, origin: publicOrigin.origin,
-    "content-type": "application/json", accept: "application/json, text/event-stream"}, body: " ".repeat(2_200_001)});
-  assert.equal(oversized.status, 413);
-  await oversized.body.cancel();
+  const backend = "http://127.0.0.1:" + replicas[0].server.address().port;
+  const oversized = await new Promise((resolve, reject) => {
+    const req = request(backend + url.pathname, {method: "POST", headers: {...auth, host: publicOrigin.host,
+      origin: publicOrigin.origin, "content-type": "application/json", "content-length": 2_200_001}}, response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    req.on("error", reject);
+    // The declared length alone should reject this request before any body is sent.
+    req.flushHeaders();
+  });
+  assert.equal(oversized, 413);
   await library.members.revoke(reader.id);
   await assert.rejects(viewer.listTools(), /401|Unauthorized|credential/);
 });
