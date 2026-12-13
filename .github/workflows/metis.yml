@@ -111,6 +111,11 @@ jobs:
         working-directory: metis
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
+      - name: Exercise browser capture in Firefox
+        run: npm run test:connector:firefox
+        working-directory: metis
+        env:
+          DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
   hosted-failover:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

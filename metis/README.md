@@ -344,9 +344,16 @@ Agents can manage collections through GET /collections and PUT or DELETE /collec
 
 ## Browser capture and source discovery
 
-In **Team access**, create a **Browser capture** credential. In Chromium's extensions page, turn on Developer mode and load the `metis/connector` directory as an unpacked extension. Open its settings, enter the Metis server origin, library ID and issued capture token, then choose **Connect library**. The toolbar button captures the active page. It displays **OK** when a reference is saved and **!** when capture fails. Hover over it for the PDF outcome. The token can verify the connection, submit captures, and attach PDFs through its own capture receipts. Reading library contents requires separate access.
+In **Team access**, create a **Browser capture** credential and install the connector for your browser.
+
+- **Chromium.** Turn on Developer mode on the extensions page and load the `metis/connector` directory as an unpacked extension.
+- **Firefox 128 or later.** Run `npm run build:connector:firefox` from `metis`. Open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on**, and select `metis/build/connector-firefox/manifest.json`. Pin Metis from the Extensions menu for toolbar access. The temporary installation ends when Firefox closes. A persistent installation requires a signed release. [Firefox temporary installation](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/)
+
+Open the connector settings, enter the Metis server origin, library ID and issued capture token, then choose **Connect library**. The toolbar button captures the active page. It displays **OK** when a reference is saved and **!** when capture fails. Hover over it for the PDF outcome. The token can verify the connection, submit captures, and attach PDFs through its own capture receipts. Reading library contents requires separate access.
 
 The connector reads the page’s embedded citation metadata, authors, date and identifiers, with the page title as a fallback. When a page advertises a same-origin PDF through citation or repository metadata, the connector tries to save it with the reference. It omits publisher cookies and credentials and accepts files up to 32 MiB. A blocked download, redirect, or unavailable PDF leaves the reference saved. Metis verifies the SHA-256 and stores the original bytes as a managed attachment, which the reader and text index can use even after the publisher URL changes. Different byte versions remain separate attachments.
+
+For a PDF opened directly in Firefox's built-in viewer, the connector saves the title and URL. It can also attach the bytes when the publisher allows the cross-origin download or the extension has permission for that origin. Saving from the publisher's article page allows the usual same-origin download. [Firefox activeTab permissions](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/activeTab_permission)
 
 On an arXiv abstract page, the connector saves the stable preprint DOI and article URL, then uses the selected revision in the PDF link and filename. It reads the revision from the submission history when the page URL omits it. Repeated captures of different revisions share a reference and retain each distinct PDF. An older URL-only capture of the preprint can receive the PDFs with its existing metadata intact. [arXiv identifier guide](https://info.arxiv.org/help/arxiv_identifier.html)
 
@@ -561,6 +568,8 @@ Include `"deltas":true` in the auth frame to receive smaller incremental updates
 ## Run tests
 
 `npm test` exercises the codec and starts real HTTP servers against the configured test database. Use a dedicated disposable database. CI runs the same contract on MySQL 8.4 and PostgreSQL 17. The standalone codec suite runs with `node --test citations/manifest.test.mjs` and requires no service. Use npm run test:browser with Chromium installed via Playwright to exercise the UI. The codec is an early exchange format. Word and Google Docs round trips require separate host verification.
+
+Run `npm run test:connector:firefox` with `DATABASE_URL` set, OpenSSL on PATH, and Firefox 138 or later with GeckoDriver 0.36 or later. The test uses a disposable Firefox profile and clicks the connector's toolbar button. Set `METIS_GECKODRIVER` and `METIS_FIREFOX` to use specific binaries. If Firefox runs in a sandboxed package, set `METIS_FIREFOX_TEST_ROOT` to a directory accessible to both Firefox and GeckoDriver. [GeckoDriver flags](https://source.firefox.dev/docs/testing/geckodriver/Flags.html)
 
 To exercise the object storage contract, set `METIS_TEST_S3_ENDPOINT` and the SDK credentials for a disposable S3-compatible service. Set `METIS_TEST_S3_REPLICA_ENDPOINT` and `METIS_TEST_S3_TERTIARY_ENDPOINT` to two more independent services to exercise mirrored writes and quorum faults. The tests create and remove their own buckets. Set `DATABASE_URL` and `RESTORE_DATABASE_URL` to test hosted moves between object storage and a filesystem alongside the bucket contract.
 

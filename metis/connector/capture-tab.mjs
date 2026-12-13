@@ -1,5 +1,6 @@
 import {pageReference} from "./extract.mjs";
 import {destination, request} from "./connection.mjs";
+import {extension} from "./browser-api.mjs";
 
 const maxPdfBytes = 32 * 1024 * 1024;
 
@@ -14,7 +15,7 @@ async function send(config, path, options, timeout) {
   }
 }
 
-// Chrome serializes this function when it runs in the tab. That context can
+// The browser serializes this function when it runs in the tab. That context can
 // fetch its own origin. It only returns the bytes and never receives Metis credentials.
 async function publisherPdf(url, limit, inTab) {
   if (inTab && new URL(url).origin !== location.origin) throw new Error("Publisher origin changed");
@@ -51,7 +52,7 @@ async function publisherPdf(url, limit, inTab) {
 
 async function downloadPdf(tab, url, direct) {
   const args = [url.href, maxPdfBytes, !direct];
-  const payload = direct ? await publisherPdf(...args) : (await chrome.scripting.executeScript({
+  const payload = direct ? await publisherPdf(...args) : (await extension.scripting.executeScript({
     target: {tabId: tab.id}, func: publisherPdf, args
   }))[0]?.result;
   if (!Number.isSafeInteger(payload?.size) || payload.size < 1 || payload.size > maxPdfBytes ||
@@ -83,11 +84,11 @@ export async function captureTab(tab, config) {
   const direct = /\.pdf$/i.test(page.pathname);
   let extracted;
   if (direct) {
-    // The Chromium PDF viewer restricts script injection.
+    // The built-in PDF viewer restricts script injection.
     extracted = {reference: {title: tab.title?.trim() || page.pathname.split("/").at(-1), type: "report",
       URL: page.origin + page.pathname}, origin: page.origin, pdf: page.href};
   } else {
-    const [frame] = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageReference});
+    const [frame] = await extension.scripting.executeScript({target: {tabId: tab.id}, func: pageReference});
     extracted = frame?.result;
   }
   if (!extracted?.reference?.title || extracted.origin !== page.origin) throw new Error("No reference metadata was found on this page.");
