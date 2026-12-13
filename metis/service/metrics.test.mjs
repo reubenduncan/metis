@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import {randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import test from "node:test";
+import {WebSocket} from "ws";
 import {ApiError} from "./errors.mjs";
 import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
 import {apiServer} from "./server.mjs";
+import {liveAdmission, liveAdmissionSettings} from "./live-admission.mjs";
 
 async function listen(server) {
   server.listen(0, "127.0.0.1");
@@ -24,8 +26,11 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   const started = Promise.withResolvers(), release = Promise.withResolvers(), aborted = Promise.withResolvers();
   let blockingProbe = false;
   const metrics = gatewayMetrics();
+  assert.equal(liveAdmissionSettings({}), null);
+  assert.throws(() => liveAdmissionSettings({METIS_LIVE_CONNECTIONS: "0"}), /METIS_LIVE_CONNECTIONS/);
+  const live = liveAdmission(liveAdmissionSettings({METIS_LIVE_PENDING_CONNECTIONS: "1"}, true));
   const gateway = apiServer(() => { throw new ApiError(503, "Library temporarily unavailable"); }, {
-    metrics, identitySettings: null, provider: null, discover: null,
+    metrics, live, identitySettings: null, provider: null, discover: null,
     async ready() {
       if (blockingProbe) {
         started.resolve();
@@ -37,7 +42,7 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   gateway.on("request", (_req, res) => {
     if (blockingProbe) res.once("close", () => aborted.resolve());
   });
-  const monitor = metricsServer(metrics, settings, () => [{pool: "directory", used: 0, idle: 1, waiting: 2, capacity: 3}]);
+  const monitor = metricsServer(metrics, settings, () => [{pool: "directory", used: 0, idle: 1, waiting: 2, capacity: 3}], null, live);
   t.after(async () => {
     release.resolve();
     await Promise.all([gateway.shutdown(), new Promise(resolve => monitor.close(resolve))]);
@@ -50,6 +55,15 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.equal((await fetch(api + "/metrics", {headers})).status, 401);
   assert.equal((await fetch(api + "/ready")).status, 200);
   const base = api + "/v1/libraries/" + scope;
+  const events = base.replace("http:", "ws:") + "/events";
+  const pending = new WebSocket(events, {handshakeTimeout: 3000});
+  await once(pending, "open");
+  const blocked = new WebSocket(events, {handshakeTimeout: 3000});
+  const [, rejection] = await once(blocked, "unexpected-response");
+  rejection.resume();
+  blocked.on("error", () => {});
+  blocked.terminate();
+  assert.equal(rejection.statusCode, 429);
   assert.equal((await fetch(base + "/items/" + id + "?q=" + query, {headers})).status, 503);
   assert.equal((await fetch(base + "/items/" + id + "/pdf/" + "a".repeat(64))).status, 401);
   assert.equal((await fetch(base + "/nonexistent-" + query)).status, 401);
@@ -75,6 +89,9 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.match(text, /^metis_http_requests_total\{route="other",outcome="4xx"\} 2$/m);
   assert.match(text, /^metis_http_request_duration_seconds_bucket\{route="ready",le="\+Inf"\} 1$/m);
   assert.match(text, /^metis_http_request_duration_seconds_count\{route="ready"\} 1$/m);
+  assert.match(text, /^metis_websocket_authentication_slots_used 1$/m);
+  assert.match(text, /^metis_websocket_admission_capacity\{scope="pending"\} 1$/m);
+  assert.match(text, /^metis_websocket_admission_rejections_total\{scope="pending"\} 1$/m);
   assert.match(text, /^metis_database_pool_waiting\{pool="directory"\} 2$/m);
   assert.match(text, /^metis_database_pool_capacity\{pool="directory"\} 3$/m);
   for (const value of [token, libraryToken, scope, id, query, "nonexistent-", "a".repeat(64)]) {

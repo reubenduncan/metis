@@ -75,7 +75,7 @@ export function gatewayMetrics() {
     };
   }
 
-  function render(pools, uploads) {
+  function render(pools, uploads, live) {
     const lines = [];
     function family(name, type, help, samples) {
       lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`);
@@ -100,6 +100,13 @@ export function gatewayMetrics() {
       [...feeds].map(([channel, series]) => `{channel="${channel}"} ${series.authenticated}`));
     family("metis_websocket_disconnects_total", "counter", "WebSocket disconnects by channel and close code.",
       [...feeds].flatMap(([channel, series]) => [...series.closes].map(([code, count]) => `{channel="${channel}",code="${code}"} ${count}`)));
+    if (live) {
+      family("metis_websocket_authentication_slots_used", "gauge", "Slots reserved for WebSocket authentication.", [" " + live.pending]);
+      family("metis_websocket_admission_capacity", "gauge", "WebSocket admission limit by scope.",
+        Object.entries(live.capacity).map(([scope, count]) => `{scope="${scope}"} ${count}`));
+      family("metis_websocket_admission_rejections_total", "counter", "WebSocket connections refused due to capacity.",
+        Object.entries(live.rejected).map(([scope, count]) => `{scope="${scope}"} ${count}`));
+    }
     if (pools.length) {
       family("metis_database_pool_connections", "gauge", "Database connections in the SQL pool by state.",
         pools.flatMap(({pool, used, idle}) => [`{pool="${pool}",state="used"} ${used}`, `{pool="${pool}",state="idle"} ${idle}`]));
@@ -129,7 +136,7 @@ export function metricsSettings(env = process.env) {
   return {port, host: env.METIS_METRICS_BIND || "127.0.0.1", key: metricsKey(env.METIS_METRICS_TOKEN)};
 }
 
-export function metricsServer(metrics, {key}, pools, admission) {
+export function metricsServer(metrics, {key}, pools, admission, live) {
   return createServer({headersTimeout: 5000, requestTimeout: 10000}, (req, res) => {
     res.setHeader("cache-control", "no-store");
     if (req.method !== "GET" || req.url !== "/metrics") return res.writeHead(404).end();
@@ -138,6 +145,6 @@ export function metricsServer(metrics, {key}, pools, admission) {
       return res.writeHead(401, {"www-authenticate": 'Bearer realm="Metis metrics"'}).end();
     }
     res.writeHead(200, {"content-type": "text/plain; version=0.0.4; charset=utf-8"});
-    res.end(metrics.render(pools(), admission?.snapshot()));
+    res.end(metrics.render(pools(), admission?.snapshot(), live?.snapshot()));
   });
 }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
-import {once} from "node:events";
+import {on, once} from "node:events";
 import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
 import {createServer, request as streamRequest} from "node:http";
 import {tmpdir} from "node:os";
@@ -21,6 +21,7 @@ import {runResearch} from "./research.mjs";
 import {startHostedWorker} from "./worker.mjs";
 import {startWebhookWorker, webhookTargets} from "./webhooks.mjs";
 import {uploadAdmission} from "./upload-admission.mjs";
+import {liveAdmission} from "./live-admission.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
@@ -58,10 +59,10 @@ async function hostedFixture(t, {west = "west", east = "east", provider = null, 
     runners.push(runner);
     return runner;
   }
-  async function gateway(admission) {
+  async function gateway(admission, live) {
     const runner = await replica();
     const {hosted: frontend} = runner;
-    const server = runner.server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets, admission});
+    const server = runner.server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets, admission, live});
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     return "http://127.0.0.1:" + server.address().port;
@@ -88,6 +89,104 @@ async function runOperator(t, hosted, token) {
   await once(server, "listening");
   return "http://127.0.0.1:" + server.address().port;
 }
+
+test("hosted live feeds share connection budgets and preserve collaboration in neighboring libraries", requiresShards, async t => {
+  const {hosted, gateway, sockets} = await hostedFixture(t);
+  const [busy, neighbor, distant] = await Promise.all(["west", "west", "east"].map(async shard => {
+    const id = randomUUID(), token = randomBytes(32).toString("hex");
+    await hosted.provision(id, shard, token);
+    return {id, token};
+  }));
+  const live = liveAdmission({gateway: 3, pending: 1, library: 2});
+  const origin = await gateway(undefined, live);
+  const notePath = "/notes/" + randomUUID();
+  function dial(library, path) {
+    const socket = new WebSocket(origin.replace("http:", "ws:") + "/v1/libraries/" + library.id + path,
+      {handshakeTimeout: 4000});
+    sockets.push(socket);
+    return socket;
+  }
+  async function connect(library, path) {
+    const socket = dial(library, path);
+    const closed = once(socket, "close");
+    const frames = on(socket, "message", {close: ["close"], signal: AbortSignal.timeout(10000)});
+    await once(socket, "open");
+    return {
+      socket, closed,
+      auth: (token = library.token) => socket.send(JSON.stringify({type: "auth", token})),
+      async frame() {
+        const {value} = await frames.next();
+        return JSON.parse(value[0].toString());
+      }
+    };
+  }
+  async function blocked(library, path) {
+    const socket = dial(library, path);
+    const [, response] = await once(socket, "unexpected-response");
+    assert.equal(response.statusCode, 429);
+    assert.equal(response.headers["retry-after"], "1");
+    response.resume();
+    socket.on("error", () => {});
+    socket.terminate();
+  }
+  async function active(open, pending) {
+    for (let i = 0; i < 50; i++) {
+      const state = live.snapshot();
+      if (state.open === open && state.pending === pending) return;
+      await delay(20);
+    }
+    assert.fail("Live connection totals did not settle");
+  }
+
+  const events = await connect(busy, "/events");
+  await blocked(neighbor, notePath);
+  events.auth();
+  assert.equal((await events.frame()).type, "ready");
+  const notes = await connect(busy, notePath);
+  notes.auth();
+  assert.equal((await notes.frame()).revision, 0);
+  const unauthorized = await connect(busy, "/events");
+  unauthorized.auth(neighbor.token);
+  assert.equal((await unauthorized.closed)[0], 1008);
+  await active(2, 0);
+  const overflow = await connect(busy, "/events");
+  overflow.auth();
+  assert.equal((await overflow.closed)[0], 1013);
+  await active(2, 0);
+
+  const other = await connect(neighbor, "/events");
+  other.auth();
+  assert.equal((await other.frame()).cursor, "0");
+  await blocked(distant, "/events");
+  async function write(library, title) {
+    const response = await request(origin, library.id, "/items/" + randomUUID(), {method: "PUT", token: library.token,
+      body: {baseRevision: 0, data: {type: "book", title}}});
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  const busyReceipt = await write(busy, "Reference in the busy library");
+  const neighborReceipt = await write(neighbor, "Reference in the neighboring library");
+  assert.deepEqual((await events.frame()).changes, [busyReceipt]);
+  assert.deepEqual((await other.frame()).changes, [neighborReceipt]);
+  const doc = new Y.Doc();
+  doc.getText("body").insert(0, "Shared note remains editable");
+  notes.socket.send(JSON.stringify({type: "update", update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")}));
+  doc.destroy();
+  const updated = [await notes.frame(), await notes.frame()];
+  assert.deepEqual(updated.find(frame => frame.type === "ack"), {type: "ack", revision: 1});
+  assert.equal(updated.find(frame => frame.type === "snapshot").revision, 1);
+
+  events.socket.close();
+  await events.closed;
+  await active(2, 0);
+  const recovered = await connect(distant, "/events");
+  recovered.auth();
+  assert.equal((await recovered.frame()).cursor, "0");
+  for (const stream of [notes, other, recovered]) stream.socket.close();
+  await Promise.all([notes.closed, other.closed, recovered.closed]);
+  await active(0, 0);
+  assert.deepEqual(live.snapshot().rejected, {gateway: 1, pending: 1, library: 1});
+});
 
 test("attachment staging protects isolated libraries and releases upload capacity on completion or abort", requiresShards, async t => {
   const streams = new Set();

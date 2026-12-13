@@ -41,7 +41,7 @@ export function watchLibrary({base, token, sessionId, receive, ready, connected,
       presence?.(null);
       if (stopped) return;
       if (event.code === 1008) { denied?.(); return; }
-      timer = setTimeout(connect, retry);
+      timer = setTimeout(connect, retry + Math.random() * (retry / 4));
       retry = Math.min(retry * 2, 5000);
     };
   }

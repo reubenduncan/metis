@@ -88,6 +88,7 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
     persist();
   }
   if (editable) editor.addEventListener("input", input);
+  let retry = 1200;
   function connect() {
     if (signal.aborted) return;
     let checkpoint, revision, firstSnapshot = true;
@@ -110,6 +111,7 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
       editor.disabled = !editable;
       if (firstSnapshot) {
         firstSnapshot = false;
+        retry = 1200;
         if (!unsaved.length) message("Connected");
       }
       void outbox.saveSnapshot(itemId, checkpoint, revision).catch(() => message("Device storage unavailable. Keep this note open."));
@@ -118,7 +120,8 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
       if (signal.aborted) return;
       if (event.code === 1008) { message("Sync rejected. Local edits are retained."); return; }
       message("Offline · saved edits stay on this device");
-      timer = setTimeout(connect, 1200);
+      timer = setTimeout(connect, retry + Math.random() * (retry / 4));
+      retry = Math.min(retry * 2, 5000);
     };
   }
   message("Connecting…");

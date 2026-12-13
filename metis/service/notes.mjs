@@ -7,7 +7,7 @@ import {memberAccessKey} from "./members.mjs";
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
-export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade, metrics) {
+export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade, metrics, live) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   const groups = new Map();
   function send(socket, message) {
@@ -111,15 +111,19 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
         path[4] !== "notes") return stream.destroy();
     try { uuid(path[3]); uuid(path[5]); } catch { return stream.destroy(); }
     const [, , , libraryId, , noteId] = path;
+    const slot = live?.reserve(stream);
+    if (live && !slot) return;
     sockets.handleUpgrade(req, stream, head, socket => {
       const authenticated = metrics?.socket("notes", socket);
       let room, group, key;
       let writing = false, authenticating = false;
+      socket.alive = true;
       const timeout = setTimeout(() => {
         if (authenticating) socket.close(1013, "Library authentication is temporarily unavailable");
         else socket.close(1008, "Authentication required");
       }, 5000);
       socket.on("error", () => socket.terminate());
+      socket.on("pong", () => { socket.alive = true; });
       socket.on("close", () => {
         clearTimeout(timeout);
         room?.sockets.delete(socket);
@@ -130,6 +134,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
         }
       });
       socket.on("message", async bytes => {
+        let finish;
         try {
           const msg = JSON.parse(bytes.toString());
           if (!room) {
@@ -138,10 +143,13 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
               return socket.close(1008, "Unauthorized");
             }
             authenticating = true;
+            finish = slot?.begin();
             const context = await resolveLibrary(libraryId);
+            if (socket.readyState !== WebSocket.OPEN) return;
             const actor = await authenticateSocket(context, identity, req, msg);
             if (socket.readyState !== WebSocket.OPEN) return;
             if (!actor || actor.role === "capture") return socket.close(1008, "Unauthorized");
+            if (slot && !slot.accept(libraryId)) return socket.close(1013, "Library live connections are busy");
             socket.actor = actor;
             socket.acceptsDeltas = msg.deltas === true;
             clearTimeout(timeout);
@@ -181,7 +189,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
           if (error instanceof ApiError && error.status === 503) socket.close(1012, "Reconnect to the library");
           else if (error instanceof ApiError || error instanceof SyntaxError) socket.close(1008, "Invalid message or rejected update");
           else socket.close(1011, "Storage unavailable");
-        }
+        } finally { finish?.(); }
       });
     });
   });
@@ -192,7 +200,15 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
       if (!group.observer?.connected() || now - group.checkedAt >= liveRecheckMs) refreshAll(group);
     }
   }, 175);
+  const heartbeat = setInterval(() => {
+    for (const socket of sockets.clients) {
+      if (!socket.alive) { socket.terminate(); continue; }
+      socket.alive = false;
+      if (socket.readyState === WebSocket.OPEN) socket.ping();
+    }
+  }, 30_000);
   poll.unref();
-  server.on("close", () => { clearInterval(poll); sockets.close(); });
+  heartbeat.unref();
+  server.on("close", () => { clearInterval(poll); clearInterval(heartbeat); sockets.close(); });
   return {changed, disconnect() { for (const client of sockets.clients) client.terminate(); }};
 }

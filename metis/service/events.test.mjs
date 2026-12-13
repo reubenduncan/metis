@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
+import {setTimeout as delay} from "node:timers/promises";
 import {WebSocket} from "ws";
 import {api, apiServer} from "./server.mjs";
 import {openLibrary} from "./library.mjs";
+import {liveAdmission} from "./live-admission.mjs";
 
 test("live library events resume from a cursor across replicas and disconnect revoked members", {timeout: 20000}, async t => {
   const scope = randomUUID(), token = randomUUID();
@@ -85,7 +87,8 @@ test("a directory stall during WebSocket authentication leaves both feeds reconn
   const scope = randomUUID(), token = randomUUID();
   const pending = Promise.withResolvers();
   const connections = [];
-  const server = apiServer(() => pending.promise, {ready: async () => false, provider: null, discover: null});
+  const live = liveAdmission({gateway: 8, pending: 3, library: 4});
+  const server = apiServer(() => pending.promise, {ready: async () => false, provider: null, discover: null, live});
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
@@ -107,4 +110,31 @@ test("a directory stall during WebSocket authentication leaves both feeds reconn
     closeCode("/notes/" + randomUUID(), true),
     closeCode("/events", false)
   ]), [1013, 1013, 1008]);
+
+  async function expectSlots(open, queued) {
+    for (let i = 0; i < 50; i++) {
+      const state = live.snapshot();
+      if (state.open === open && state.pending === queued) return;
+      await delay(20);
+    }
+    assert.fail("Authentication slots did not settle");
+  }
+  // Timed-out clients are gone, but their two directory requests still hold slots.
+  await expectSlots(0, 2);
+  const held = new WebSocket(origin + "/events");
+  connections.push(held);
+  await once(held, "open");
+  const blocked = new WebSocket(origin + "/notes/" + randomUUID());
+  connections.push(blocked);
+  const [, response] = await once(blocked, "unexpected-response");
+  assert.equal(response.statusCode, 429);
+  response.resume();
+  blocked.on("error", () => {});
+  blocked.terminate();
+  pending.resolve(null);
+  await expectSlots(1, 1);
+  const closed = once(held, "close");
+  held.terminate();
+  await closed;
+  await expectSlots(0, 0);
 });

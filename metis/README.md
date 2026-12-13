@@ -123,6 +123,18 @@ Each hosted gateway reserves staging space before it reads an attachment body. T
 
 These limits apply to uploads in progress. A busy library or gateway returns HTTP 429 with `Retry-After`. Retry after that interval using the same attachment digest and, for PDF attachment commands, the same idempotency key. A body larger than the endpoint limit or a configured staging budget returns HTTP 413. Tune each gateway for its available scratch space, especially when several gateways share a filesystem. In Compose, pass overrides to the `api` service. Setting any of these variables also enables admission limits for a single-library service. [HTTP contract](openapi.yaml)
 
+### Live connection capacity
+
+Each hosted gateway budgets connections across the library event feed and shared note sockets.
+
+| Setting | Default |
+| --- | ---: |
+| `METIS_LIVE_CONNECTIONS` | 4,000 open connections per gateway |
+| `METIS_LIVE_PENDING_CONNECTIONS` | 128 waiting for authentication per gateway |
+| `METIS_LIBRARY_LIVE_CONNECTIONS` | 256 authenticated connections per library per gateway |
+
+When the gateway or authentication pool is full, an upgrade returns HTTP 429 with `Retry-After: 1`. When a library reaches its allowance, the gateway closes a new authenticated connection with WebSocket code 1013. Retry with backoff and resume the events feed from the last applied cursor. Note clients can reconnect for a fresh snapshot and merge pending local updates. A closed connection releases its slot. An authentication attempt whose socket closes holds its pending slot until the outstanding database check finishes. In Compose, set overrides on the gateway. Setting any of the limits enables admission control for a single-library service as well.
+
 ### Automate hosted provisioning
 
 Run the hosted migrations and update the deployment's provisioning commands before starting the operator service. With the Compose configuration above, start it on `127.0.0.1:8093` with the command below. New deployments have a dedicated `METIS_HOSTED_ADMIN_TOKEN` in their private settings. For an existing deployment, supply a separate token generated with `node -p 'crypto.randomBytes(32).toString("hex")'`.
@@ -164,7 +176,7 @@ scrape_configs:
       - targets: [gateway-a.internal:9093, gateway-b.internal:9093]
 ```
 
-The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. When upload limits apply, the listener also reports reserved staging bytes, admitted uploads, and capacity rejections by scope. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
+The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. When capacity limits apply, the listener also reports upload staging reservations, WebSocket authentication slots in use, and admission rejections by scope. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
 
 ### PostgreSQL writer failover
 

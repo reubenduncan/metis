@@ -6,7 +6,7 @@ import {presenceFeed} from "./presence-feed.mjs";
 import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
 
-export function serveEvents(server, resolveLibrary, identity, metrics) {
+export function serveEvents(server, resolveLibrary, identity, metrics, live) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
   const groups = new Map();
 
@@ -81,6 +81,8 @@ export function serveEvents(server, resolveLibrary, identity, metrics) {
     if (path?.length !== 5 || path[1] !== "v1" || path[2] !== "libraries" || path[4] !== "events") return;
     const libraryId = path[3];
     try { uuid(libraryId); } catch { return stream.destroy(); }
+    const slot = live?.reserve(stream);
+    if (live && !slot) return;
 
     sockets.handleUpgrade(req, stream, head, socket => {
       const authenticated = metrics?.socket("events", socket);
@@ -102,6 +104,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics) {
         }
       });
       socket.on("message", async raw => {
+        let finish;
         try {
           const message = JSON.parse(raw.toString());
           if (!message || typeof message !== "object") throw new ApiError(400, "Invalid event message");
@@ -113,12 +116,17 @@ export function serveEvents(server, resolveLibrary, identity, metrics) {
           if (authenticating || !socketCredential(message) ||
               (message.presence !== undefined && typeof message.presence !== "boolean")) throw new ApiError(400, "Expected authentication");
           authenticating = true;
+          finish = slot?.begin();
           const context = await resolveLibrary(libraryId);
+          if (socket.readyState !== WebSocket.OPEN) return;
           const actor = await authenticateSocket(context, identity, req, message);
+          if (socket.readyState !== WebSocket.OPEN) return;
           if (!actor || actor.role === "capture") throw new ApiError(401, "Unauthorized");
           const head = await context.library.changeCursor();
           const after = message.after ?? head;
           if (parseCursor(after) > parseCursor(head)) throw new ApiError(400, "Change cursor is ahead of this library");
+          if (socket.readyState !== WebSocket.OPEN) return;
+          if (slot && !slot.accept(libraryId)) return socket.close(1013, "Library live connections are busy");
           const presence = message.presence === true;
           if (!send(socket, {type: "ready", cursor: after, ...(presence && {presence: true})})) return;
 
@@ -147,7 +155,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics) {
           const code = error instanceof ApiError || error instanceof SyntaxError ? 1008 : 1011;
           socket.close(code,
             error instanceof ApiError ? error.message : "Unable to start change feed");
-        }
+        } finally { finish?.(); }
       });
     });
   });
