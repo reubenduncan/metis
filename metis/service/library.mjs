@@ -28,6 +28,7 @@ const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 const bibliographyPageSize = 50;
 
 function pmcPdfCommand(id, {doi, versionedId, checksum}) { return ["pmc-pdf", uuid(id), doi, versionedId, checksum]; }
+const referencePackageCommand = digest => ["reference-package", digest];
 
 function bibliographyId(id, data) {
   const supplied = typeof id === "string" ? id.toLowerCase() : id;
@@ -157,6 +158,16 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     const next = {...previous, attachments: [...files, {...file, contentType: "application/pdf", ...(source && {source})}]};
     const revision = await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
     return {id, revision, sha256: file.sha256, attached: true};
+  }
+
+  async function packageTarget(connection, id) {
+    let row = await connection("metis_items").where({library, id}).first();
+    if (row?.duplicate_of) {
+      const retained = (await duplicateTargets(connection, library, [[id, row.duplicate_of]])).get(id);
+      if (retained) row = await connection("metis_items").where({library, id: retained}).first() ?? row;
+    }
+    if (row?.trashed) throw new ApiError(409, "Restore the reference from Trash before importing its files");
+    return row;
   }
   async function write(id, requestId, baseRevision, data, actor, mode = "put", removeFields = [], approval) {
     const patch = mode === "patch", capture = mode === "capture";
@@ -468,6 +479,25 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
         return {kind: "bibliography-import", items};
       }, {journal: null});
+    },
+    priorReferencePackage(requestId, digest) {
+      return priorLibraryChange(db, library, requestId, referencePackageCommand(digest));
+    },
+    async referencePackageTarget(id) { await packageTarget(db, id); },
+    importReferencePackage(requestId, digest, reference, files, actor) {
+      return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
+        const existing = await packageTarget(tx, reference.id);
+        const id = existing?.id ?? reference.id;
+        const previous = existing ? JSON.parse(existing.payload) : {};
+        const currentFiles = Array.isArray(previous.attachments) ? previous.attachments : [];
+        const currentDigests = new Set(currentFiles.map(file => file?.sha256));
+        const added = files.filter(file => !currentDigests.has(file.sha256));
+        const next = existing ? {...previous} : {...reference};
+        if (added.length) next.attachments = [...currentFiles, ...added];
+        const revision = existing && !added.length ? existing.revision :
+          await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
+        return {id, revision, status: existing ? "present" : "imported", addedFiles: added.length};
+      });
     },
     async changeCursor() {
       const row = await db("metis_libraries").where({id: library}).first("cursor");

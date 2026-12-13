@@ -18,6 +18,56 @@ import {api, apiServer} from "../service/server.mjs";
 import {oidcSettings} from "../service/oidc.mjs";
 import {testIssuer} from "../fixtures/oidc-provider.mjs";
 
+test("the browser transfers a reference and opens the packaged PDF in an existing library", {timeout: 30000}, async t => {
+  const [sourceId, targetId, id, owner] = Array.from({length: 4}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-package-browser-"));
+  const source = await openLibrary(process.env.DATABASE_URL, sourceId);
+  const target = await openLibrary(process.env.DATABASE_URL, targetId);
+  const contexts = new Map([[sourceId, source], [targetId, target]].map(([scope, library]) =>
+    [scope, libraryContext(library, scope, tokenDigest(owner), root)]));
+  const server = apiServer(scope => contexts.get(scope), {ready: async () => true, provider: null, discover: null});
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await server.shutdown();
+    await Promise.all([source.close(), target.close()]);
+    await rm(root, {recursive: true, force: true});
+  });
+  await source.put(id, randomUUID(), 0, {type: "book", title: "Source to share"});
+  await target.put(id, randomUUID(), 0, {type: "book", title: "Team's saved source"});
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(pdf).digest("hex");
+  await contexts.get(sourceId).blobs.put(sha256, Readable.from([pdf]), (publish, size) =>
+    source.attachPdf(id, randomUUID(), {sha256, size, name: "Shared.pdf"}, undefined, publish));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  async function open(scope) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(owner);
+    await page.getByRole("button", {name: "Open library"}).click();
+    return page;
+  }
+  const [from, to] = await Promise.all([open(sourceId), open(targetId)]);
+  await from.getByRole("button", {name: "Source to share", exact: true}).click();
+  const downloaded = from.waitForEvent("download");
+  await from.getByRole("button", {name: "Export reference package"}).click();
+  const path = join(root, "reference.zip");
+  await (await downloaded).saveAs(path);
+  await to.getByRole("button", {name: "Bibliography", exact: true}).click();
+  await to.getByLabel("Reference package ZIP").setInputFiles(path);
+  await to.getByRole("button", {name: "Import reference package"}).click();
+  await to.getByText("Reference already present · 1 file added", {exact: true}).waitFor();
+  await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
+  await to.getByRole("button", {name: "Team's saved source", exact: true}).click();
+  await to.getByRole("button", {name: "Read Shared.pdf", exact: true}).click();
+  await to.getByRole("button", {name: "Next page", exact: true}).click();
+  assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
+});
+
 test("a saved DOI can import a PubMed Central PDF and open it from the reference inspector", {timeout: 30000}, async t => {
   const [scope, owner, id] = Array.from({length: 3}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-pmc-browser-"));

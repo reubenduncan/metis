@@ -10,6 +10,7 @@ import {ocrSettings, pdfLimits} from "./extract.mjs";
 import {researchModes} from "./jobs.mjs";
 import {staticAsset} from "./assets.mjs";
 import {sendBlob} from "./blob-response.mjs";
+import {exportReferencePackage, importReferencePackage} from "./reference-package.mjs";
 import {attachmentDigest, blobUploadLimit} from "./blobs.mjs";
 import {attachmentPdfLimit, capturePdfLimit, pdfUploadBody, pdfUploadName} from "./capture-pdf.mjs";
 import {homedir} from "node:os";
@@ -111,9 +112,10 @@ export function apiServer(resolveLibrary, {
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const itemPdf = resource === "items" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const pmcPdfs = resource === "items" && id && rest.length === 1 && rest[0] === "pmc-pdfs" && ["GET", "POST"].includes(req.method);
+      const itemPackage = resource === "items" && id && rest.length === 1 && rest[0] === "package" && req.method === "GET";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf && !pmcPdfs && !bibliographyFormat) {
+          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf && !pmcPdfs && !itemPackage && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -132,6 +134,13 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
+      } else if (itemPackage) {
+        await exportReferencePackage(library, blobs, id, res);
+        return;
+      } else if (resource === "reference-packages" && !id && method === "POST") {
+        output = await importReferencePackage({scope, library, blobs, req, actor, key: uuid(req.headers["idempotency-key"]), admitUpload});
+        worker?.wake();
+        res.statusCode = output.status === "imported" ? 201 : 200;
       } else if (translateCapture) {
         if (!translate) throw new ApiError(503, "Zotero translation is disabled for this installation");
         output = await translate((await readBody(req)).url);

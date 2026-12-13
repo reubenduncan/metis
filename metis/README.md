@@ -318,6 +318,12 @@ RIS and BibTeX conversions report skipped records and metadata the format drops 
 
 Metis keeps UUIDs from the file so portable citation markers relink by ID in the receiving library. For other records Metis assigns IDs from the normalized citation metadata. Repeating an import reports existing references and leaves their edits and Trash state intact. A batch commits as a unit. If a later batch fails, the dialog reports how much was processed and the same file can be imported again.
 
+### Transfer a reference with its files
+
+Open a saved reference and choose **Export reference package**. In the receiving library, open **Bibliography → Import reference package** and select the downloaded ZIP. The package carries the reference UUID, CSL metadata, and up to 64 managed attachments in 128 MiB. Metis verifies each file's SHA-256 before importing the reference. Importing a package into a library that already has the UUID keeps the receiving metadata and adds only distinct files. Portable citation markers can still relink by the original UUID. Use a library backup to transfer the complete collection and collaboration history.
+
+Agents can download the ZIP with `GET /items/{id}/package` and upload it to another library with `POST /reference-packages`, `Content-Type: application/zip`, and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
+
 ### Move references to Trash
 
 Choose **Move to Trash** in the reference inspector. The **Trash** view lists recoverable references and offers **Restore reference**. Active library and PDF searches exclude references in Trash. Agents can list them with `GET /items?view=trash`. Moving or restoring a reference creates a change receipt with its current `trashed` state.

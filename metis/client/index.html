@@ -192,6 +192,10 @@
           <label>Bibliography file <input id="bibliographyFile" type="file" accept=".json,.ris,.bib,.bibtex,application/json,text/plain" required></label>
           <button id="importBibliography">Import bibliography</button>
         </form>
+        <form id="referencePackageImport" hidden>
+          <label>Reference package ZIP <input id="referencePackageFile" type="file" accept=".zip,application/zip" required></label>
+          <button id="importReferencePackage">Import reference package</button>
+        </form>
         <p id="bibliographyStatus" role="status"></p>
         <details id="bibliographyReport" hidden>
           <summary id="bibliographyReportSummary">Conversion issues</summary>
@@ -411,6 +415,7 @@
               <p id="pmcPdfStatus" role="status" hidden></p>
               <ul id="pmcPdfVersions"></ul>
             </div>
+            <button id="exportReferencePackage" type="button" hidden>Export reference package</button>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
             <details id="portableCitation" hidden>
               <summary>Portable citation marker</summary>

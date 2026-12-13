@@ -3,7 +3,7 @@ import {createServer} from "node:http";
 
 const resources = new Map(Object.entries({
   items: "references", duplicates: "references", collections: "organization", tags: "organization",
-  blobs: "attachments", capture: "capture", search: "search", discovery: "discovery",
+  blobs: "attachments", "reference-packages": "attachments", capture: "capture", search: "search", discovery: "discovery",
   jobs: "research", research: "research", webhooks: "webhooks", bibliography: "citations", citations: "citations",
   changes: "changes", notes: "notes", members: "access", audit: "access", session: "access", mcp: "agents"
 }));
@@ -29,6 +29,7 @@ function routeGroup(url) {
   const [, version, libraries, , resource, , subresource] = path.split("/", 7);
   if (version !== "v1" || libraries !== "libraries") return "other";
   if ((resource === "items" || resource === "capture") && subresource === "pdf") return "attachments";
+  if (resource === "items" && subresource === "package") return "attachments";
   return resources.get(resource) ?? "other";
 }
 

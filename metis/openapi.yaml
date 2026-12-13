@@ -71,6 +71,14 @@ components:
         createdAt: {type: integer}
         expiresAt: {type: [integer, 'null']}
         revokedAt: {type: [integer, 'null']}
+    ReferencePackageReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/Receipt'}
+        - type: object
+          required: [status, addedFiles]
+          properties:
+            status: {enum: [imported, present]}
+            addedFiles: {type: integer, minimum: 0, maximum: 64}
     CapturedPdfReceipt:
       allOf:
         - {$ref: '#/components/schemas/Receipt'}
@@ -975,6 +983,42 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/package:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: exportReferencePackage
+      description: Export an active reference and its managed files as a Metis reference package ZIP of up to 128 MiB.
+      responses:
+        '200':
+          description: ZIP containing the reference manifest and SHA-256-addressed files.
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+  /reference-packages:
+    post:
+      operationId: importReferencePackage
+      description: Verify a reference package and import it by its stable UUID. The command preserves existing metadata and adds newly transferred files. Requires editor or owner access.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/zip:
+            schema: {type: string, format: binary, description: A Metis reference package ZIP of up to 128 MiB.}
+      responses:
+        '200':
+          description: Existing reference with any newly attached files.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReferencePackageReceipt'}
+        '201':
+          description: Imported reference and attachment count.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReferencePackageReceipt'}
         '429': {$ref: '#/components/responses/UploadBusy'}
         default: {$ref: '#/components/responses/Error'}
   /items/{id}/pmc-pdfs:

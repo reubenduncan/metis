@@ -13,7 +13,7 @@ const prefix = "/desktop/shared";
 const requestHeaders = ["content-type", "content-length", "idempotency-key", "range", "x-metis-filename"];
 const responseHeaders = ["accept-ranges", "content-length", "content-range", "retry-after"];
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
-const safeMedia = /^(?:application\/(?:json|pdf|ris|x-bibtex)|text\/(?:plain|x-research-info-systems|x-bibtex))(?:;|$)/i;
+const safeMedia = /^(?:application\/(?:json|pdf|ris|x-bibtex|zip)|text\/(?:plain|x-research-info-systems|x-bibtex))(?:;|$)/i;
 
 function workspace(input) {
   if (!input || typeof input.token !== "string" || input.token.length > 4096) throw new Error("Enter a library access token.");
@@ -82,7 +82,7 @@ export function hostedWorkspace(home, credentialStore) {
     const closed = new AbortController();
     res.once("close", () => closed.abort());
     const read = req.method === "GET" || req.method === "HEAD";
-    const timeout = read && !path.startsWith(target.path + "/blobs/") ? 8000 : 120000;
+    const timeout = read && !path.startsWith(target.path + "/blobs/") && !url.pathname.endsWith("/package") ? 8000 : 120000;
     try {
       const upstream = await fetch(target.origin + path, {method: req.method, headers, redirect: "manual",
         signal: AbortSignal.any([target.abort.signal, closed.signal, AbortSignal.timeout(timeout)]),

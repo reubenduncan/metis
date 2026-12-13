@@ -353,7 +353,12 @@ test("hosted workers fill replica gaps left by uploads, restores and live shard 
     await operator.prepareMove(b, west);
     assert.equal((await upload(b, other, tail)).status, 200);
     await operator.move(b, west);
-    const files = [[a, raw], [a, pdf], [b, snapshot], [b, tail]];
+    const exported = await send(a, token, item + "/package", undefined, "GET");
+    assert.equal(exported.status, 200);
+    const receipt = await send(b, other, "/reference-packages", Buffer.from(await exported.arrayBuffer()), "POST", "application/zip");
+    assert.equal(receipt.status, 201);
+    assert.equal((await receipt.json()).addedFiles, 1);
+    const files = [[a, raw], [a, pdf], [b, snapshot], [b, tail], [b, pdf]];
     const repairs = () => sql("metis_attachment_repairs").whereIn("library", [a, b]);
     assert.deepEqual(new Set((await repairs().select("digest")).map(row => row.digest)), new Set(files.map(([, bytes]) => hash(bytes))));
 

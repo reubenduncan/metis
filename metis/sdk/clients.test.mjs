@@ -79,6 +79,10 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--header", "Idempotency-Key=" + randomUUID(),
     "--header", "X-Metis-Filename=Agent%20copy.pdf", "--input", pdf);
   assert.equal(JSON.parse(attached.stdout).attached, true);
+  const referencePackage = join(consumer, "reference.zip");
+  await cli("exportReferencePackage", "--path", "id=" + env.METIS_SMOKE_ITEM, "--output", referencePackage);
+  const imported = await cli("importReferencePackage", "--header", "Idempotency-Key=" + randomUUID(), "--input", referencePackage);
+  assert.equal(JSON.parse(imported.stdout).addedFiles, 0);
   await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
   await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);

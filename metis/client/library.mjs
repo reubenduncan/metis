@@ -234,6 +234,16 @@ async function downloadAttachment(file) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+el("exportReferencePackage").onclick = action(async event => {
+  const button = event.currentTarget;
+  const {id} = selected;
+  button.disabled = true;
+  try {
+    const response = await api("/items/" + id + "/package");
+    downloadLocal(await response.blob(), "application/zip", "metis-reference-" + id + ".zip");
+  } finally { button.disabled = false; }
+});
+
 function sendPdf({item, sha256, name, bytes, key}, signal) {
   return json(`/items/${item}/pdf/${sha256}`, {method: "PUT", body: bytes, signal, headers: {
     "content-type": "application/pdf", "idempotency-key": key, "x-metis-filename": encodeURIComponent(name.toWellFormed())
@@ -748,6 +758,7 @@ function showEdit(entry) {
   const canAttach = !readonly && (selected?.revision || (session.uploads && entry?.method === "PUT"));
   el("source").hidden = !selected?.revision && !canAttach;
   el("attachPdf").hidden = !canAttach;
+  el("exportReferencePackage").hidden = !selected?.revision || Boolean(selected.trashed) || Boolean(entry);
   showPmcPdfs();
   el("cite").hidden = !selected?.revision;
   const body = entry ? JSON.parse(entry.body) : {};

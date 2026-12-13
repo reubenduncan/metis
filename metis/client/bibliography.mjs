@@ -51,17 +51,19 @@ export function bibliographyDialog({json, download, refresh}) {
   const dialog = el("bibliographyDialog"), form = el("bibliographyImport");
   const status = el("bibliographyStatus"), field = el("bibliographyFile");
   const importButton = el("importBibliography"), exportButton = el("exportBibliography");
+  const packageForm = el("referencePackageImport"), packageFile = el("referencePackageFile"), packageButton = el("importReferencePackage");
   const formatField = el("bibliographyFormat"), details = el("bibliographyReport");
+  const packageKeys = new WeakMap();
   const summary = counts => "Imported " + counts.imported + " · Already present " + counts.present + " · In Trash " + counts.trashed;
 
   async function transfer(progress, task) {
-    importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = true;
+    importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = packageButton.disabled = packageFile.disabled = true;
     status.textContent = progress;
     details.hidden = true;
     details.open = false;
     try { await task(); }
     catch (error) { status.textContent = error.message; }
-    finally { importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = false; }
+    finally { importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = packageButton.disabled = packageFile.disabled = false; }
   }
 
   function showReport(report) {
@@ -142,5 +144,21 @@ export function bibliographyDialog({json, download, refresh}) {
       }
     });
   };
-  return {setWritable(writable) { form.hidden = !writable; }};
+  packageForm.onsubmit = event => {
+    event.preventDefault();
+    const file = packageFile.files[0];
+    if (!file) return;
+    void transfer("Verifying and importing the reference package…", async () => {
+      if (file.size > 128 * 1024 * 1024) throw new Error("Choose a reference package ZIP up to 128 MiB.");
+      const key = packageKeys.get(file) ?? crypto.randomUUID();
+      packageKeys.set(file, key);
+      const {status: outcome, addedFiles} = await json("/reference-packages", {method: "POST", body: file,
+        headers: {"content-type": "application/zip", "idempotency-key": key}});
+      const title = outcome === "imported" ? "Reference imported" : "Reference already present";
+      status.textContent = title + " · " + addedFiles + (addedFiles === 1 ? " file added" : " files added");
+      packageForm.reset();
+      void refresh().catch(() => {});
+    });
+  };
+  return {setWritable(writable) { form.hidden = packageForm.hidden = !writable; }};
 }
