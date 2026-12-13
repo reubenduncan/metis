@@ -3,6 +3,7 @@ import {libraryBlobs} from "./blobs.mjs";
 import {ApiError} from "./errors.mjs";
 import {libraryRow} from "./fence.mjs";
 import {indexExtractedPages} from "./pdf-search.mjs";
+import {enqueueAttachmentRepair} from "./attachment-repairs.mjs";
 
 const batchSize = 48;
 
@@ -56,7 +57,7 @@ async function readDelta(source, library, moveId, after, frozen) {
   }, {isolationLevel: "repeatable read"});
 }
 
-async function applyDelta(target, library, moveId, after, delta) {
+async function applyDelta(target, library, moveId, after, delta, repairs) {
   await target.transaction(async tx => {
     const current = await libraryRow(tx, library).forUpdate().first("restore_id", "write_fence", "move_replayed", "cursor");
     if (current?.restore_id !== moveId || current.write_fence !== moveId ||
@@ -87,11 +88,19 @@ async function applyDelta(target, library, moveId, after, delta) {
         }
       }
     }
+    for (const digest of repairs) await enqueueAttachmentRepair(tx, library, digest);
     await libraryRow(tx, library).update({move_replayed: String(delta.sequence), cursor: String(cursor)});
   });
 }
 
 async function ensureBlob(source, target, digest) {
+  if (target.replicationStatus) {
+    const state = await target.replicationStatus(digest);
+    if (state.available) return state.degraded;
+    let degraded;
+    await copyBlob(source, target, digest, async commit => { degraded = (await commit()).degraded; });
+    return degraded;
+  }
   try { await target.describe(digest); }
   catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
@@ -105,8 +114,9 @@ export async function replayMove(source, target, library, moveId, checkpoint, {f
   for (;;) {
     const delta = await readDelta(source.db, library, moveId, after, frozen);
     if (delta.sequence !== after) {
-      for (const digest of delta.files) await ensureBlob(from, to, digest);
-      await applyDelta(target.db, library, moveId, after, delta);
+      const repairs = [];
+      for (const digest of delta.files) if (await ensureBlob(from, to, digest)) repairs.push(digest);
+      await applyDelta(target.db, library, moveId, after, delta, repairs);
       after = delta.sequence;
     }
     if (frozen && after === delta.head) {

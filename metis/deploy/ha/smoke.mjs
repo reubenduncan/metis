@@ -361,11 +361,35 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   assert.deepEqual((await getRecord()).data.attachments.map(file => file.sha256), [digest]);
   await verifyRead(pdf);
   await compose(["start", "objects-secondary"]);
+  const worker = await compose(["run", "-d", "--rm", "--no-deps", "api-secondary", "node", "service/worker.mjs"]);
+  assert.ok(worker);
+  async function restoredCopy(endpoint, bytes) {
+    const expected = createHash("sha256").update(bytes).digest("hex");
+    return (await compose(["exec", "-T", "api-secondary", "node", "--input-type=module", "-e", `
+      import {createHash} from "node:crypto";
+      import {GetObjectCommand, S3Client} from "@aws-sdk/client-s3";
+      import {readFile} from "node:fs/promises";
+      const [endpoint, scope, digest] = process.argv.slice(1);
+      const {shards} = JSON.parse(await readFile(process.env.METIS_TOPOLOGY_FILE, "utf8"));
+      const {bucket, prefix, region} = shards.find(shard => shard.id === "west").objectStorage;
+      const s3 = new S3Client({region, endpoint: process.env[endpoint], forcePathStyle: true, maxAttempts: 1});
+      try {
+        const {Body} = await s3.send(new GetObjectCommand({Bucket: bucket, Key: prefix + "/libraries/" + scope + "/" + digest}),
+          {abortSignal: AbortSignal.timeout(3500)});
+        console.log(createHash("sha256").update(await Body.transformToByteArray()).digest("hex"));
+      } catch {} finally { s3.destroy(); }
+    `, endpoint, id, expected])) === expected;
+  }
+  await eventually("waiting for the recovered primary store to regain the quorum upload",
+    () => restoredCopy("METIS_OBJECT_ENDPOINT", during), 20);
+  await eventually("waiting for the recovered secondary store to regain the PDF and later upload",
+    async () => await restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", pdf) &&
+      await restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", later), 20);
   const uploads = await scrape("api-secondary");
   assert.equal(sample(uploads, reservedBytes), 0);
   assert.equal(sample(uploads, 'metis_attachment_upload_rejections_total{scope="library"}'), 1);
   console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, fileWritesResumed: true,
-    pdfAttachmentRetried: true, stagingCapacityVerified: true}));
+    pdfAttachmentRetried: true, stagingCapacityVerified: true, recoveredReplicasVerified: 3}));
 }
 
 try {

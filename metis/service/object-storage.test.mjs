@@ -19,6 +19,8 @@ import {openHosted} from "./hosted.mjs";
 import {objectStorage, objectStorageConfig} from "./object-storage.mjs";
 import {apiServer} from "./server.mjs";
 import {pollWorker} from "./worker.mjs";
+import {startAttachmentRepairWorker} from "./attachment-repairs.mjs";
+import {database} from "./database.mjs";
 
 const region = "us-east-1";
 const endpoint = process.env.METIS_TEST_S3_ENDPOINT;
@@ -290,6 +292,101 @@ test("object storage stages checked bytes before publication and cleans staging 
   await assert.rejects(storage.forLibrary(randomUUID()).open(digest), {status: 404});
   await s3.send(new PutObjectCommand({Bucket: bucket, Key: final, Body: "Value damaged outside the service"}));
   await assert.rejects(blobs.put(digest, stream(bytes)), {status: 409});
+});
+
+test("hosted workers fill replica gaps left by uploads, restores and live shard moves", {
+  skip: (![endpoint, replicaEndpoint, tertiaryEndpoint].every(Boolean) ||
+    new Set([endpoint, replicaEndpoint, tertiaryEndpoint]).size !== 3 || !process.env.RESTORE_DATABASE_URL) &&
+    "Requires three independent S3 endpoints and two SQL databases",
+  timeout: 50000
+}, async t => {
+  const [primary, secondary, tertiary] = await Promise.all([
+    bucketFixture(t), bucketFixture(t, replicaEndpoint), bucketFixture(t, tertiaryEndpoint)
+  ]);
+  const root = await mkdtemp(join(tmpdir(), "metis-storage-repair-worker-"));
+  let secondaryOffline = false, tertiaryOffline = true;
+  const secondaryRelay = await faultRelay(t, replicaEndpoint, () => secondaryOffline && "reject");
+  const tertiaryRelay = await faultRelay(t, tertiaryEndpoint, () => tertiaryOffline && "reject");
+  const topology = join(root, "topology.json");
+  const [west, east] = ["west", "east"].map(name => "repair-" + name + "-" + randomUUID().slice(0, 8));
+  await writeFile(topology, JSON.stringify({directoryEnv: "REPAIR_WEST", shards: [
+    {id: west, region, databaseEnv: "REPAIR_WEST", objectStorage: {bucket: primary.bucket, region, endpointEnv: "METIS_TEST_S3_ENDPOINT",
+      prefix: "west", writeQuorum: 2, replicas: [
+        {bucket: secondary.bucket, region, endpointEnv: "REPAIR_SECONDARY", prefix: "west"},
+        {bucket: tertiary.bucket, region, endpointEnv: "REPAIR_TERTIARY", prefix: "west"}]}},
+    {id: east, region, databaseEnv: "REPAIR_EAST", blobRoot: join(root, "east")}
+  ]}));
+  const env = {...process.env, REPAIR_WEST: process.env.DATABASE_URL, REPAIR_EAST: process.env.RESTORE_DATABASE_URL,
+    REPAIR_SECONDARY: secondaryRelay, REPAIR_TERTIARY: tertiaryRelay};
+  const operator = await openHosted(topology, env);
+  const sql = database(env.REPAIR_WEST);
+  let gateway, worker, workerRuntime, secondWorker, secondRuntime;
+  try {
+    await operator.migrate();
+    const a = randomUUID(), b = randomUUID();
+    const token = randomBytes(32).toString("hex"), other = randomBytes(32).toString("hex");
+    await operator.provision(a, west, token);
+    await operator.provision(b, east, other);
+    gateway = apiServer(operator.resolveLibrary, {ready: operator.ready, provider: null, discover: null});
+    gateway.listen(0, "127.0.0.1");
+    await once(gateway, "listening");
+    const origin = "http://127.0.0.1:" + gateway.address().port;
+    function send(scope, credential, path, body, method = "PUT", contentType = "application/octet-stream") {
+      return fetch(origin + "/v1/libraries/" + scope + path, {method, body, signal: AbortSignal.timeout(8000),
+        headers: {authorization: "Bearer " + credential, "content-type": contentType, "idempotency-key": randomUUID()}});
+    }
+    const upload = (scope, key, bytes) => send(scope, key, "/blobs/" + hash(bytes), bytes);
+    const raw = Buffer.from("Quorum upload while a replica is down");
+    const pdf = Buffer.from("%PDF-1.7\nFile uploaded atomically while a replica is down\n%%EOF");
+    const snapshot = Buffer.from("Copied from the filesystem in the move snapshot");
+    const tail = Buffer.from("Copied from the filesystem in the move journal");
+    assert.equal((await upload(a, token, raw)).status, 200);
+    const item = "/items/" + randomUUID();
+    assert.equal((await send(a, token, item, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Quorum test"}}),
+      "PUT", "application/json")).status, 200);
+    assert.equal((await send(a, token, item + "/pdf/" + hash(pdf), pdf, "PUT", "application/pdf")).status, 201);
+    assert.equal((await upload(b, other, snapshot)).status, 200);
+    await operator.prepareMove(b, west);
+    assert.equal((await upload(b, other, tail)).status, 200);
+    await operator.move(b, west);
+    const files = [[a, raw], [a, pdf], [b, snapshot], [b, tail]];
+    const repairs = () => sql("metis_attachment_repairs").whereIn("library", [a, b]);
+    assert.deepEqual(new Set((await repairs().select("digest")).map(row => row.digest)), new Set(files.map(([, bytes]) => hash(bytes))));
+
+    function read(copy, scope, bytes) {
+      return copy.s3.send(new GetObjectCommand({Bucket: copy.bucket, Key: "west/libraries/" + scope + "/" + hash(bytes)}))
+        .then(async result => Buffer.from(await result.Body.transformToByteArray()));
+    }
+    for (const [scope, bytes] of files) await assert.rejects(read(tertiary, scope, bytes), {name: "NoSuchKey"});
+    await gateway.shutdown();
+    secondaryOffline = true;
+    tertiaryOffline = false;
+    workerRuntime = await openHosted(topology, env);
+    secondRuntime = await openHosted(topology, env);
+    worker = startAttachmentRepairWorker(workerRuntime.attachmentQueues([west]));
+    secondWorker = startAttachmentRepairWorker(secondRuntime.attachmentQueues([west]));
+    async function until(condition, description) {
+      for (let i = 0; i < 240; i++) {
+        if (await condition()) return;
+        await delay(50);
+      }
+      assert.fail(description);
+    }
+    await until(async () => (await Promise.all(files.map(([scope, bytes]) => read(tertiary, scope, bytes)
+      .then(copy => copy.equals(bytes), () => false)))).every(Boolean), "The workers did not refill the recovered replica");
+    assert.equal((await repairs()).length, files.length);
+    secondaryOffline = false;
+    await until(async () => !(await repairs().first("digest")), "The workers did not settle completed repairs");
+    for (const [scope, bytes] of files) {
+      for (const copy of [primary, secondary, tertiary]) assert.deepEqual(await read(copy, scope, bytes), bytes);
+    }
+  } finally {
+    await Promise.all([worker?.close(), secondWorker?.close()]);
+    await Promise.all([workerRuntime?.close(), secondRuntime?.close(), gateway?.listening && gateway.shutdown()]);
+    await operator.close();
+    await sql.destroy();
+    await rm(root, {recursive: true, force: true});
+  }
 });
 
 test("hosted replicas share protected object reads and carry attachments through moves and portable archives", {

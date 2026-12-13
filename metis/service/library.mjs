@@ -1,5 +1,6 @@
 import {configuredResearchConcurrency, queuePdfIndex, refreshPdfIndexOnUpload, researchJobs} from "./jobs.mjs";
 import {researchWebhooks} from "./webhooks.mjs";
+import {commitAttachment} from "./attachment-repairs.mjs";
 import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
@@ -141,7 +142,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
     const previous = JSON.parse(existing.payload);
     const files = Array.isArray(previous.attachments) ? previous.attachments : [];
-    const added = await publish();
+    const added = await commitAttachment(tx, library, file.sha256, publish);
     recordChanged("blobs", file.sha256);
     if (added === true) {
       const requeued = await refreshPdfIndexOnUpload(tx, library, file.sha256);
@@ -298,7 +299,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
         await assertEditor(tx, library, actor);
-        const result = await publish();
+        const result = digest ? await commitAttachment(tx, library, digest, publish) : await publish();
         if (digest) {
           const job = result === true && await refreshPdfIndexOnUpload(tx, library, digest);
           const records = [["blobs", digest]];

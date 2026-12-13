@@ -61,7 +61,7 @@ function validateWriteQuorum(quorum, destinations) {
   }
 }
 
-async function quorumWrites(destinations, quorum, write) {
+async function quorumWrites(destinations, quorum, write, parentSignal) {
   const pending = new Set();
   let successes = 0, grace;
   try {
@@ -69,7 +69,8 @@ async function quorumWrites(destinations, quorum, write) {
       const controller = new AbortController();
       pending.add(controller);
       try {
-        const result = await write(destination, controller.signal);
+        const signal = parentSignal ? AbortSignal.any([controller.signal, parentSignal]) : controller.signal;
+        const result = await write(destination, signal);
         successes++;
         return result;
       } finally {
@@ -128,10 +129,10 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
         return {size: result.ContentLength, stream: signal ? addAbortSignal(signal, result.Body) : result.Body};
       }
 
-      async function verifyExisting(digest, signal) {
+      async function verifyExisting(digest, signal, readHeaders = false) {
         const checksum = Buffer.from(digest, "hex").toString("base64");
         const result = await send(new HeadObjectCommand({Bucket: bucket, Key: key(digest), ChecksumMode: "ENABLED"}),
-          {missing: true, signal});
+          {missing: true, signal, readHeaders});
         if (result.ChecksumSHA256) {
           if (result.ChecksumSHA256 !== checksum) throw new ApiError(409, "Stored attachment checksum mismatch");
         } else {
@@ -258,7 +259,7 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         }
         if (!complete) throw failure;
       }
-      async function write(digest, input, publish, quorum, maxBytes) {
+      async function write(digest, input, publish, targets, quorum, maxBytes, signal) {
         attachmentDigest(digest);
         const work = await mkdtemp(join(tmpdir(), "metis-object-upload-"));
         try {
@@ -267,20 +268,50 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
             // each operation to settle before deleting its staging object.
             const staged = [];
             try {
-              await quorumWrites(copies, quorum, async (copy, signal) => {
+              await quorumWrites(targets, quorum, async (copy, signal) => {
                 const entry = await copy.stage(digest, file, size, signal);
                 staged.push(entry);
-              });
+              }, signal);
               await publish(async () => {
-                const commits = await quorumWrites(staged, quorum, (copy, signal) => copy.commit(signal));
-                return commits.includes(true);
+                const commits = await quorumWrites(staged, quorum, (copy, signal) => copy.commit(signal), signal);
+                return {added: commits.includes(true), degraded: commits.length < targets.length};
               }, size);
             } finally { await Promise.all(staged.map(copy => copy.cleanup())); }
           }, maxBytes);
         } finally { await rmdir(work); }
       }
-      return {list,
-        put: (digest, input, publish = commit => commit(), maxBytes) => write(digest, input, publish, writeQuorum, maxBytes),
+      async function copyStates(check, signal) {
+        return Promise.all(copies.map(async copy => {
+          try { await check(copy); return "present"; }
+          catch (error) {
+            signal?.throwIfAborted();
+            if (error instanceof ApiError && error.status === 404) return "missing";
+            if (error instanceof ApiError && error.status === 503) return "unavailable";
+            throw error;
+          }
+        }));
+      }
+      async function repair(digest, publish = commit => commit(), signal) {
+        const states = await copyStates(copy => copy.verifyExisting(digest, signal, true), signal);
+        if (states.every(state => state === "present")) return false;
+        const targets = copies.filter((_, index) => states[index] === "missing");
+        const source = copies[states.indexOf("present")];
+        if (!source || !targets.length) throw new ApiError(503, "Attachment replicas are temporarily unavailable");
+        const {stream} = await source.get(digest, undefined, undefined, {signal});
+        await write(digest, stream, commit => publish(async () => {
+          await commit();
+          // Keep the intent for stores that have not come back, even after filling reachable copies.
+          if (states.includes("unavailable")) throw new ApiError(503, "Attachment replicas are temporarily unavailable");
+          return {added: true, degraded: false};
+        }), targets, targets.length, undefined, signal);
+        return true;
+      }
+      return {list, repair,
+        ...(copies.length > 1 && {async replicationStatus(digest) {
+          const states = await copyStates(copy => copy.size(digest));
+          return {available: states.includes("present"), degraded: states.some(state => state !== "present")};
+        }}),
+        put: (digest, input, publish = commit => commit(), maxBytes) => write(digest, input, publish, copies, writeQuorum, maxBytes),
         async describe(digest) {
           const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}));
           return {size, stream: async range => (await available(candidate => candidate.get(digest, range, size), copy)).stream};
@@ -290,17 +321,8 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
           if (copies.length < 2) throw new Error("Configure at least one secondary attachment store");
           let checked = 0, repaired = 0;
           for await (const digest of list(true)) {
-            const present = await Promise.all(copies.map(copy => copy.verifyExisting(digest).then(() => true, error => {
-              if (error instanceof ApiError && error.status === 404) return false;
-              throw error;
-            })));
             checked++;
-            if (present.every(Boolean)) continue;
-            const source = copies[present.indexOf(true)];
-            if (!source) throw new ApiError(503, "Listed attachment is unavailable");
-            const {stream} = await source.get(digest, undefined, undefined, {readHeaders: false});
-            await write(digest, stream, commit => publish(digest, commit), copies.length);
-            repaired++;
+            if (await repair(digest, commit => publish(digest, commit))) repaired++;
           }
           return {checked, repaired};
         }

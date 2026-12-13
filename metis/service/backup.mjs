@@ -17,6 +17,7 @@ import {indexExtractedPages, updatePdfLinks} from "./pdf-search.mjs";
 import {indexReference} from "./reference-search.mjs";
 import {validArchivedResearchControls} from "./research-controls.mjs";
 import {archivedWebhook} from "./webhooks.mjs";
+import {commitAttachment} from "./attachment-repairs.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
@@ -34,10 +35,10 @@ export const archiveTables = {
 const emptyCounts = () => Object.fromEntries([...Object.keys(archiveTables), "blobs"].map(name => [name, 0]));
 const sha256 = /^[a-f0-9]{64}$/;
 
-export async function copyBlob(source, destination, digest) {
+export async function copyBlob(source, destination, digest, publish) {
   if (!sha256.test(digest)) throw new Error("Invalid archived attachment digest");
   const {stream} = await source.open(digest);
-  await destination.put(digest, stream);
+  await destination.put(digest, stream, publish);
 }
 
 export function referencedBlobs(name, row) {
@@ -196,7 +197,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
         for await (const line of lines) {
           const [name, value] = JSON.parse(line);
           if (name === "blobs") {
-            await copyBlob(source, destination, value);
+            await copyBlob(source, destination, value, publish => commitAttachment(tx, scope, value, publish));
           } else {
             if (!Object.hasOwn(archiveTables, name)) throw new Error("Unknown archive record");
             if (manifest.version < 3) {

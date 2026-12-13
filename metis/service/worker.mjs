@@ -9,6 +9,7 @@ import {crossrefCatalog} from "./discovery.mjs";
 import {ocrSettings} from "./extract.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
+import {startAttachmentRepairWorker} from "./attachment-repairs.mjs";
 
 export function startWorker(jobs, blobs, provider, ocr, discover) {
   return pollWorker(() => ({jobs, blobs}), provider, ocr, discover);
@@ -116,12 +117,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const {DATABASE_URL, METIS_LIBRARY_ID, METIS_BLOB_ROOT, METIS_TOPOLOGY_FILE,
     METIS_WORKER_SHARDS, METIS_WORKER_CONCURRENCY} = process.env;
   if (METIS_LIBRARY_ID || !METIS_TOPOLOGY_FILE) uuid(METIS_LIBRARY_ID);
-  let worker, webhooks, close;
+  let worker, webhooks, repairs, close;
   if (METIS_TOPOLOGY_FILE) {
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(METIS_TOPOLOGY_FILE);
     close = hosted.close;
     try {
+      const shards = METIS_WORKER_SHARDS?.trim() ? METIS_WORKER_SHARDS.split(",").map(shard => shard.trim()) : undefined;
       if (METIS_LIBRARY_ID) {
         worker = pollWorker(async () => {
           const context = await hosted.resolveLibrary(METIS_LIBRARY_ID);
@@ -132,11 +134,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           return context ? webhookQueue(context.library.webhooks, METIS_LIBRARY_ID, targets).claim() : null;
         }}], targets);
       } else {
-        const shards = METIS_WORKER_SHARDS?.trim() ? METIS_WORKER_SHARDS.split(",").map(shard => shard.trim()) : undefined;
         const concurrency = METIS_WORKER_CONCURRENCY === undefined ? undefined : Number(METIS_WORKER_CONCURRENCY);
         worker = startHostedWorker(hosted.researchQueues(shards), {provider, concurrency});
         webhooks = startWebhookWorker(hosted.webhookQueues(targets, shards), targets);
       }
+      repairs = startAttachmentRepairWorker(hosted.attachmentQueues(shards, METIS_LIBRARY_ID));
     } catch (error) {
       await close();
       throw error;
@@ -150,6 +152,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // Keep the standalone worker alive between jobs when the connection pool is idle.
   const keepAlive = setInterval(() => {}, 60000);
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, async () => {
-    clearInterval(keepAlive); await Promise.all([worker.close(), webhooks?.close()]); await close();
+    clearInterval(keepAlive); await Promise.all([worker.close(), webhooks?.close(), repairs?.close()]); await close();
   });
 }

@@ -14,6 +14,7 @@ import {configuredResearchConcurrency, readyLibraries, researchJobs} from "./job
 import {libraryBlobs} from "./blobs.mjs";
 import {postgresNotifications} from "./notifications.mjs";
 import {readyWebhookLibraries, researchWebhooks, webhookQueue} from "./webhooks.mjs";
+import {attachmentRepairs, readyAttachmentLibraries} from "./attachment-repairs.mjs";
 
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
@@ -229,7 +230,18 @@ export async function openHosted(topologyFile, env = process.env) {
       (shard, library) => webhookQueue(researchWebhooks(shard.db, library), library, targets).claim());
   }
 
-  return {resolveLibrary, researchQueues, webhookQueues, close, migrate, provision, getPlacement, listPlacements, listShards, reconcileAttachments,
+  function attachmentQueues(ids = [...shards.keys()], scope) {
+    const mirrored = ids.filter(id => shards.get(id)?.storageConfig.replicas?.length);
+    if (!mirrored.length) return [];
+    return libraryQueues(mirrored, (shard, _, after) => readyAttachmentLibraries(shard.db, after, scope),
+      async (shard, library) => {
+        const repairs = attachmentRepairs(shard.db, library);
+        const job = await repairs.claim();
+        return job && {job, repairs, blobs: libraryBlobs(shard.storage, library)};
+      });
+  }
+
+  return {resolveLibrary, researchQueues, webhookQueues, attachmentQueues, close, migrate, provision, getPlacement, listPlacements, listShards, reconcileAttachments,
     poolStats: () => [databasePoolStats(control, "directory"), ...[...shards.values()].map(shard => databasePoolStats(shard.db, "shard:" + shard.id))],
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),
