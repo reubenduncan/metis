@@ -3,8 +3,7 @@ import {request} from "./connection.mjs";
 import {extension} from "./browser-api.mjs";
 import {captureDestination, deliverCapture, scheduleCaptureRetry} from "./capture-queue.mjs";
 import {stageCapture} from "./capture-store.mjs";
-
-const maxPdfBytes = 32 * 1024 * 1024;
+import {maxPdfBytes, pdfFilename, preparePdfAttachment} from "./pdf-file.mjs";
 
 // The browser serializes this function when it runs in the tab. That context can
 // fetch its own origin. It only returns the bytes and never receives Metis credentials.
@@ -63,10 +62,7 @@ async function downloadPdf(tab, url, direct) {
 function pdfName(url, title) {
   let tail = url.pathname.split("/").at(-1);
   try { tail = decodeURIComponent(tail); } catch {}
-  const name = tail && /\.pdf$/i.test(tail) ? tail : title + ".pdf";
-  const stem = name.replace(/\.pdf$/i, "").normalize("NFC").replace(/[\p{Cc}\p{Cf}/\\]/gu, " ").trim();
-  // Array.from preserves complete Unicode code points when encoding the header.
-  return Array.from(stem).slice(0, 175).join("") + ".pdf";
+  return tail && /\.pdf$/i.test(tail) ? tail : title + ".pdf";
 }
 
 export async function captureTab(tab, config) {
@@ -108,15 +104,13 @@ async function prepareCapture(tab, target, translate) {
   if (!extracted.pdf) return draft;
   try {
     const pdf = new URL(extracted.pdf);
+    draft.pdfNameHint = pdfFilename(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title));
     if (pdf.origin !== page.origin || pdf.username || pdf.password ||
         !(pdf.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(pdf.hostname))) {
       return draft;
     }
     const bytes = await downloadPdf(tab, pdf, direct);
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-    draft.pdf = {key: crypto.randomUUID(), sha256, name: pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title),
-      data: new Blob([bytes], {type: "application/pdf"})};
+    draft.pdf = await preparePdfAttachment(bytes, draft.pdfNameHint);
     draft.pdfUnavailable = false;
   } catch { /* A blocked publisher download still leaves a usable reference. */ }
   return draft;

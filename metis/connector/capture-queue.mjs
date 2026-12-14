@@ -1,6 +1,7 @@
 import {extension} from "./browser-api.mjs";
 import {destination, request} from "./connection.mjs";
-import {getCapture, pendingCaptures, removeCapture, updateCapture} from "./capture-store.mjs";
+import {getCapture, needsPdf, pendingCaptures, rememberPdfRecovery, removeCapture, storeCapturePdf, updateCapture} from "./capture-store.mjs";
+import {preparePdfAttachment} from "./pdf-file.mjs";
 
 export const captureAlarm = "retry-metis-captures";
 const minRetryMs = 30_000;
@@ -67,10 +68,20 @@ function queued(draft) {
   return {queued: true, blocked: draft.blocked === true, pdf: draft.pdf ? "queued" : draft.pdfUnavailable ? "unavailable" : undefined};
 }
 
+export async function stagePdfForCapture(scope, id, file) {
+  const pdf = await preparePdfAttachment(file);
+  return captureLock(scope, id, async () => {
+    if ((await connectedDestination())?.scope !== scope) throw new Error("Reconnect to the original library to attach this PDF.");
+    await scheduleCaptureRetry(Date.now() + 60_000);
+    await storeCapturePdf(scope, id, pdf);
+  });
+}
+
 export function deliverCapture(scope, id, {force = false} = {}) {
   return captureLock(scope, id, async () => {
     const draft = await getCapture(scope, id);
     if (!draft) return {};
+    if (draft.receipt && needsPdf(draft)) return {...draft.receipt, pdf: "unavailable"};
     if ((draft.serverRetryAt ?? 0) > Date.now() || (!force && (draft.blocked || (draft.retryAt ?? 0) > Date.now()))) return queued(draft);
     await scheduleCaptureRetry(Date.now() + 60_000);
     let target = await connectedDestination();
@@ -83,9 +94,9 @@ export function deliverCapture(scope, id, {force = false} = {}) {
           "content-type": "application/json", "idempotency-key": id
         }, body: JSON.stringify(draft.reference)}, receipt => typeof receipt?.id === "string" && typeof receipt.created === "boolean");
       } catch (error) { failure = error; }
-      if (result && draft.pdf) {
+      if (result) {
         Object.assign(draft, {receipt: result, attempts: 0, retryAt: 0, serverRetryAt: 0, blocked: false, error: undefined});
-        await updateCapture(draft);
+        if (draft.pdf) await updateCapture(draft);
       }
     }
     if (result && draft.pdf) {
@@ -100,8 +111,12 @@ export function deliverCapture(scope, id, {force = false} = {}) {
       } catch (error) { failure = error; }
     }
     if (!failure) {
+      if (needsPdf(draft)) {
+        await rememberPdfRecovery(draft);
+        return {...result, pdf: "unavailable"};
+      }
       await removeCapture(scope, id);
-      return draft.pdfUnavailable ? {...result, pdf: "unavailable"} : result;
+      return result;
     }
     draft.error = failure.status ? failure.message : "Metis could not be reached. Waiting to retry.";
     draft.blocked = !retryable(failure);

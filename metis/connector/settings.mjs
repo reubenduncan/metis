@@ -1,7 +1,7 @@
 import {destination, request} from "./connection.mjs";
 import {extension} from "./browser-api.mjs";
-import {captureDestination} from "./capture-queue.mjs";
-import {captureChanges, pendingCaptures} from "./capture-store.mjs";
+import {captureDestination, stagePdfForCapture} from "./capture-queue.mjs";
+import {captureChanges, listCaptures, needsPdf, pendingCaptures} from "./capture-store.mjs";
 
 const el = id => document.getElementById(id);
 const status = el("status");
@@ -13,48 +13,96 @@ let rendering = 0, retrying = false;
 
 async function renderCaptures() {
   const version = ++rendering;
-  const [{connection: selected}, drafts] = await Promise.all([extension.storage.local.get("connection"), pendingCaptures()]);
+  const [{connection: selected}, {pending, recoveries}] = await Promise.all([extension.storage.local.get("connection"), listCaptures()]);
   const target = selected && await captureDestination(selected);
   if (version !== rendering) return;
   const focused = document.activeElement.dataset?.capture;
-  const list = el("captures");
-  const sortedDrafts = drafts.sort((a, b) => a.createdAt - b.createdAt);
-  list.replaceChildren(...sortedDrafts.map(draft => {
+  function captureRow(draft, recovery = false) {
     const row = document.createElement("li");
     const label = document.createElement("span");
     const detail = document.createElement("small");
     const title = draft.reference.title;
-    const progress = draft.receipt ? "Reference saved, PDF pending" : draft.pdf ? "Reference and PDF queued" : "Reference queued";
-    const parked = draft.scope === target?.scope ? "" : " · Waiting for its original connection (" + draft.scope.split("#")[0] + ")";
-    detail.textContent = progress + parked + (draft.error ? " · " + draft.error : "");
+    const connected = draft.scope === target?.scope;
+    const progress = recovery ? "Reference saved without a PDF"
+      : draft.receipt ? "Reference saved, PDF pending" : draft.pdf ? "Reference and PDF queued" : "Reference queued";
+    const parked = connected ? "" : " · Waiting for its original connection (" + draft.scope.split("#")[0] + ")";
+    const filename = needsPdf(draft) && draft.pdfNameHint ? " · " + draft.pdfNameHint : "";
+    detail.textContent = progress + filename + parked + (draft.error ? " · " + draft.error : "");
     label.append(title, detail);
+    const actions = document.createElement("div");
+    actions.className = "capture-actions";
+    if (needsPdf(draft)) actions.append(pdfPicker(draft, connected));
     const discard = document.createElement("button");
     discard.type = "button";
-    discard.textContent = "Discard";
+    discard.textContent = recovery ? "Dismiss" : "Discard";
     discard.dataset.capture = draft.id;
-    discard.setAttribute("aria-label", "Discard " + title);
+    discard.setAttribute("aria-label", (recovery ? "Dismiss the PDF request for " : "Discard ") + title);
     discard.onclick = async () => {
-      if (!window.confirm("Discard the pending capture of “" + title + "” from this browser?")) return;
+      if (!window.confirm(recovery ? "Dismiss the PDF request for “" + title + "”?" :
+        "Discard the pending capture of “" + title + "” from this browser?")) return;
       discard.disabled = true;
       try {
         await captureCommand({type: "discard-capture", scope: draft.scope, id: draft.id});
-        captureStatus.textContent = "Pending capture discarded.";
+        captureStatus.textContent = recovery ? "PDF request dismissed." : "Pending capture discarded.";
         await renderCaptures();
       } catch (error) {
         captureStatus.textContent = error.message;
       } finally { discard.disabled = false; }
     };
-    row.append(label, discard);
+    actions.append(discard);
+    row.append(label, actions);
     return row;
-  }));
-  el("pending").hidden = drafts.length === 0;
-  retry.disabled = retrying || !drafts.some(draft => draft.scope === target?.scope);
-  if (focused) Array.from(list.querySelectorAll("button")).find(button => button.dataset.capture === focused)?.focus();
+  }
+  el("captures").replaceChildren(...pending.sort((a, b) => a.createdAt - b.createdAt).map(draft => captureRow(draft)));
+  el("pdf-recoveries").replaceChildren(...recoveries.sort((a, b) => b.createdAt - a.createdAt).map(draft => captureRow(draft, true)));
+  el("pending").hidden = pending.length === 0;
+  el("recoverable-pdfs").hidden = recoveries.length === 0;
+  retry.disabled = retrying || !pending.some(draft => draft.scope === target?.scope);
+  if (focused) Array.from(document.querySelectorAll("button[data-capture]")).find(button => button.dataset.capture === focused)?.focus();
+}
+
+function pdfPicker(draft, connected) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".pdf,application/pdf";
+  input.hidden = true;
+  input.setAttribute("aria-label", "Saved PDF for " + draft.reference.title);
+  const choose = document.createElement("button");
+  choose.type = "button";
+  choose.textContent = "Choose PDF";
+  choose.setAttribute("aria-label", "Choose PDF for " + draft.reference.title);
+  choose.dataset.capture = draft.id + "-pdf";
+  choose.disabled = !connected;
+  choose.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files[0];
+    input.value = "";
+    if (!file) return;
+    choose.disabled = true;
+    let staged = false;
+    try {
+      await stagePdfForCapture(draft.scope, draft.id, file);
+      staged = true;
+      captureStatus.textContent = "PDF queued for Metis.";
+      const result = await captureCommand({type: "deliver-capture", scope: draft.scope, id: draft.id});
+      if (result?.pdf === "attached" || result?.pdf === "existing") captureStatus.textContent = "PDF attached in Metis.";
+      else if (result?.blocked) captureStatus.textContent = "PDF queued. Review the capture to resolve the upload error.";
+    } catch (error) {
+      captureStatus.textContent = staged ? "PDF queued. " + error.message : error.message;
+    } finally {
+      choose.disabled = !connected;
+      refreshCaptures();
+    }
+  };
+  const picker = document.createElement("div");
+  picker.append(choose, input);
+  return picker;
 }
 
 async function captureCommand(message) {
   const result = await extension.runtime.sendMessage(message);
   if (!result?.ok) throw new Error(result?.error ?? "Could not contact the connector.");
+  return result.result;
 }
 
 function refreshCaptures() {

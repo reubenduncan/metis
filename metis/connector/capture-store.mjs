@@ -32,12 +32,33 @@ function notify() {
   changes.close();
 }
 
-export function pendingCaptures() {
-  return transaction("readonly", store => store.getAll());
+export function needsPdf(draft) {
+  return draft.pdfUnavailable && !draft.pdf;
+}
+
+function recoverable(draft) {
+  return draft.receipt && needsPdf(draft);
+}
+
+export async function listCaptures() {
+  const drafts = await transaction("readonly", store => store.getAll());
+  return {pending: drafts.filter(draft => !recoverable(draft)), recoveries: drafts.filter(recoverable)};
+}
+
+export async function pendingCaptures() {
+  return (await listCaptures()).pending;
 }
 
 export function getCapture(scope, id) {
   return transaction("readonly", store => store.get([scope, id]));
+}
+
+const fullQueue = "The capture queue is full. Open connector settings to retry or discard pending captures.";
+
+function fitsQueue(captures, draft) {
+  const others = captures.filter(other => !recoverable(other) && (other.scope !== draft.scope || other.id !== draft.id));
+  const pdfBytes = others.reduce((size, other) => size + (other.pdf?.data.size ?? 0), 0);
+  return others.length < maxCaptures && pdfBytes + (draft.pdf?.data.size ?? 0) <= maxStoredPdfBytes;
 }
 
 export async function stageCapture(draft) {
@@ -45,13 +66,53 @@ export async function stageCapture(draft) {
   await transaction("readwrite", store => {
     const captures = store.getAll();
     captures.onsuccess = () => {
-      const pdfBytes = captures.result.reduce((size, draft) => size + (draft.pdf?.data.size ?? 0), 0);
-      full = captures.result.length >= maxCaptures || pdfBytes + (draft.pdf?.data.size ?? 0) > maxStoredPdfBytes;
+      full = !fitsQueue(captures.result, draft);
       if (!full) store.add(draft);
     };
     return captures;
   });
-  if (full) throw new Error("The capture queue is full. Open connector settings to retry or discard pending captures.");
+  if (full) throw new Error(fullQueue);
+  notify();
+}
+
+export async function rememberPdfRecovery(draft) {
+  await transaction("readwrite", store => {
+    const captures = store.getAll();
+    captures.onsuccess = () => {
+      const saved = captures.result.filter(recoverable);
+      const retained = [];
+      for (const recovery of saved) {
+        if (recovery.scope === draft.scope && recovery.receipt.id === draft.receipt.id &&
+            recovery.pdfNameHint === draft.pdfNameHint && recovery.id !== draft.id) {
+          store.delete([recovery.scope, recovery.id]);
+        } else if (recovery.id !== draft.id || recovery.scope !== draft.scope) retained.push(recovery);
+      }
+      retained.push(draft);
+      retained.sort((a, b) => a.createdAt - b.createdAt);
+      store.put(draft);
+      for (const expired of retained.slice(0, -maxCaptures)) store.delete([expired.scope, expired.id]);
+    };
+    return captures;
+  });
+  notify();
+}
+
+export async function storeCapturePdf(scope, id, pdf) {
+  let error;
+  await transaction("readwrite", store => {
+    const captures = store.getAll();
+    captures.onsuccess = () => {
+      const draft = captures.result.find(candidate => candidate.scope === scope && candidate.id === id);
+      if (!draft || !needsPdf(draft)) error = "This capture no longer needs a PDF.";
+      else {
+        const ready = {...draft, pdf, pdfUnavailable: false};
+        if (!fitsQueue(captures.result, ready)) error = fullQueue;
+        else store.put(ready);
+      }
+    };
+    return captures;
+  });
+  if (error) throw new Error(error);
   notify();
 }
 

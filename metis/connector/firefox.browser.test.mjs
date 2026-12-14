@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {execFile, spawn} from "node:child_process";
 import {createHash, randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {mkdir, mkdtemp, readFile, rename, rm} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rename, rm, writeFile} from "node:fs/promises";
 import https from "node:https";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
@@ -82,6 +82,7 @@ async function firefox(t, root, {id, profile}) {
   const element = async selector => (await command("/element", {using: "css selector", value: selector}))
     ["element-6066-11e4-a52e-4f735466cecf"];
   const click = async selector => command("/element/" + await element(selector) + "/click", {});
+  const chooseFile = async (selector, path) => command("/element/" + await element(selector) + "/value", {text: path});
   const navigate = url => command("/url", {url});
   const button = "#" + id.replace(/[^a-z0-9_-]/g, "_") + "-browser-action";
   async function pin() {
@@ -117,7 +118,7 @@ async function firefox(t, root, {id, profile}) {
     assert.deepEqual({signed, active, temporary}, {signed: true, active: true, temporary: false});
     return version;
   }
-  return {run, click, context, navigate, close, install, pin, installedAddon, signedVersion,
+  return {run, click, chooseFile, context, navigate, close, install, pin, installedAddon, signedVersion,
     button: button + " .unified-extensions-item-action-button"};
 }
 
@@ -126,7 +127,7 @@ async function eventually(read, expected) {
   let value;
   do {
     value = await read();
-    if (value === expected) return;
+    if (value === expected || (Array.isArray(expected) && expected.includes(value))) return;
     await delay(75);
   } while (Date.now() < end);
   assert.equal(value, expected);
@@ -135,7 +136,7 @@ async function eventually(read, expected) {
 const signedCandidate = process.env.METIS_FIREFOX_SIGNED_XPI && resolve(process.env.METIS_FIREFOX_SIGNED_XPI);
 const signedPrevious = process.env.METIS_FIREFOX_PREVIOUS_XPI && resolve(process.env.METIS_FIREFOX_PREVIOUS_XPI);
 const firefoxTest = signedCandidate ? "signed Firefox connector retains access and queued captures after restart"
-  : "Firefox toolbar captures publisher metadata and PDF bytes without publisher credentials";
+  : "Firefox captures publisher PDFs and transfers a recovered file without publisher credentials";
 test(firefoxTest, {timeout: 90000}, async t => {
   const root = await mkdtemp(join(process.env.METIS_FIREFOX_TEST_ROOT ?? tmpdir(), "metis-firefox-"));
   const scope = randomUUID(), owner = randomUUID();
@@ -176,11 +177,11 @@ test(firefoxTest, {timeout: 90000}, async t => {
     db = await openLibrary(process.env.DATABASE_URL, scope);
     const member = await db.members.issue({name: "Firefox", role: "capture"});
     server = api(db, scope, owner, join(root, "blobs"), null, null);
-    let offline = false;
+    let offline = false, pdfOffline = false;
     const [serve] = server.listeners("request");
     server.removeListener("request", serve);
     server.on("request", (req, res) => {
-      if (offline && req.url.endsWith("/capture")) {
+      if ((offline && req.url.endsWith("/capture")) || (pdfOffline && req.method === "PUT" && req.url.includes("/pdf/"))) {
         req.resume();
         res.writeHead(503, {"content-type": "application/json"});
         res.end(JSON.stringify({error: "Metis is temporarily offline"}));
@@ -257,7 +258,8 @@ test(firefoxTest, {timeout: 90000}, async t => {
     await navigate(publisherOrigin + "/direct.pdf");
     await capture("Reference and PDF saved in Metis");
     await navigate(publisherOrigin + "/restricted.pdf");
-    await capture("Reference is in Metis. The publisher PDF could not be attached.");
+    const recoveryHint = "Reference is in Metis. Attach a saved PDF in Metis Connector settings.";
+    await capture(signedPrevious ? [recoveryHint, "Reference is in Metis. The publisher PDF could not be attached."] : recoveryHint);
     const all = await db.list(null, "");
     assert.equal(all.items.length, 3);
     const refs = await Promise.all(all.items.map(({id}) => db.get(id)));
@@ -309,5 +311,44 @@ test(firefoxTest, {timeout: 90000}, async t => {
       await capture("Reference and PDF are in Metis");
       assert.equal((await db.list(null, "")).items.length, 4);
     }
+    if (signedPrevious) {
+      await browser.navigate(publisherOrigin + "/restricted.pdf");
+      await capture(recoveryHint);
+    }
+    const savedPdf = join(root, "Saved edition.pdf");
+    const savedBytes = Buffer.concat([bytes, Buffer.from("\n% Saved by the reader\n")]);
+    const savedDigest = createHash("sha256").update(savedBytes).digest("hex");
+    await writeFile(savedPdf, savedBytes);
+    await browser.navigate(settings);
+    const fileInput = '#pdf-recoveries input[type="file"]';
+    await eventually(() => browser.run("return Boolean(document.querySelector(arguments[0]))", fileInput), true);
+    pdfOffline = true;
+    await browser.chooseFile(fileInput, savedPdf);
+    await eventually(() => browser.run('return document.querySelector("#captures li")?.textContent.includes("Metis is temporarily offline")'), true);
+    pdfOffline = false;
+    await browser.click("#retry");
+    await eventually(() => browser.run('return document.querySelector("#capture-status").textContent'), "Pending captures synced.");
+    const restricted = refs.find(({data}) => data.URL.endsWith("/restricted.pdf"));
+    assert.deepEqual((await db.get(restricted.data.id)).data.attachments, [{name: "Saved edition.pdf", sha256: savedDigest,
+      size: savedBytes.length, contentType: "application/pdf", source: "browser-capture"}]);
+    assert.equal((await db.list(null, "")).items.length, 4);
+
+    const receivingScope = randomUUID(), receivingOwner = randomUUID();
+    const receiving = await openLibrary(process.env.DATABASE_URL, receivingScope);
+    const receivingApi = api(receiving, receivingScope, receivingOwner, join(root, "receiving-blobs"), null, null);
+    t.after(async () => { await receivingApi.shutdown(); await receiving.close(); });
+    receivingApi.listen(0, "127.0.0.1");
+    await once(receivingApi, "listening");
+    const receivingBase = "http://127.0.0.1:" + receivingApi.address().port + "/v1/libraries/" + receivingScope;
+    const exported = await fetch(origin + "/v1/libraries/" + scope + "/items/" + restricted.data.id + "/package",
+      {headers: {authorization: "Bearer " + owner}});
+    assert.equal(exported.status, 200);
+    const imported = await fetch(receivingBase + "/reference-packages", {method: "POST", body: await exported.arrayBuffer(),
+      headers: {authorization: "Bearer " + receivingOwner, "content-type": "application/zip", "idempotency-key": randomUUID()}});
+    assert.equal(imported.status, 201, await imported.clone().text());
+    assert.equal((await imported.json()).id, restricted.data.id);
+    const transferredPdf = await fetch(receivingBase + "/blobs/" + savedDigest, {headers: {authorization: "Bearer " + receivingOwner}});
+    assert.equal(transferredPdf.status, 200);
+    assert.deepEqual(Buffer.from(await transferredPdf.arrayBuffer()), savedBytes);
   } finally { t.after(cleanup); }
 });

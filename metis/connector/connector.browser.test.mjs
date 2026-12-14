@@ -183,6 +183,21 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       assert.equal((await db.get(partial.id)).data.attachments, undefined);
     }
     assert.equal(untrustedPdfRequests, 0);
+    const privatePage = publisherOrigin + "/art/private";
+    await source.goto(privatePage);
+    const partial = await capturePage(privatePage);
+    const missing = settings.locator("#pdf-recoveries li").filter({hasText: " · private.pdf"});
+    await missing.waitFor();
+    assert.equal(await missing.count(), 1);
+    const file = missing.locator("input[type=file]");
+    await file.setInputFiles({name: "Invalid.pdf", mimeType: "application/pdf", buffer: Buffer.from("<html>Not a PDF</html>")});
+    await settings.getByText("Choose a valid PDF file.", {exact: true}).waitFor();
+    assert.equal((await db.get(partial.id)).data.attachments, undefined);
+    await file.setInputFiles({name: "Publisher copy.pdf", mimeType: "application/pdf", buffer: bytes});
+    await settings.getByText("PDF attached in Metis.", {exact: true}).waitFor();
+    assert.deepEqual((await db.get(partial.id)).data.attachments, [{name: "Publisher copy.pdf", sha256, size: bytes.length,
+      contentType: "application/pdf", source: "browser-capture"}]);
+    await missing.waitFor({state: "hidden"});
 
     const arxiv = "https://arxiv.org", number = "2401.12345", record = arxiv + "/abs/" + number;
     const oldPdf = Buffer.concat([bytes, Buffer.from("\n% Older revision\n")]);
@@ -288,9 +303,15 @@ test("Chromium replays a queued capture across restarts using its original conne
       res.writeHead(200, {"content-type": "application/pdf"});
       return res.end(bytes);
     }
+    if (req.url === "/private-version.pdf") {
+      res.writeHead(403);
+      return res.end();
+    }
+    const manual = req.url === "/manual";
     res.writeHead(200, {"content-type": "text/html"});
-    res.end(`<!doctype html><title>Queued field report</title>
-      <meta name="citation_doi" content="10.5555/queued"><meta name="citation_pdf_url" content="/version.pdf">`);
+    res.end(`<!doctype html><title>${manual ? "Restricted field report" : "Queued field report"}</title>
+      <meta name="citation_doi" content="10.5555/${manual ? "restricted" : "queued"}">
+      <meta name="citation_pdf_url" content="${manual ? "/private-version.pdf" : "/version.pdf"}">`);
   });
   const servers = [apiServer, proxy, publisher];
   await Promise.all(servers.map(server => once(server.listen(0, "127.0.0.1"), "listening")));
@@ -416,5 +437,28 @@ test("Chromium replays a queued capture across restarts using its original conne
     await settings.getByRole("button", {name: "Discard Queued field report"}).click();
     await pending().waitFor({state: "hidden"});
     assert.equal(attempts.length, 8);
+
+    mode = "online";
+    const manualUrl = new URL("/manual", article).href;
+    await rejected.goto(manualUrl);
+    const manual = await capture(manualUrl);
+    assert.equal(manual.pdf, "unavailable");
+    const metadataAttempt = attempts.at(-1);
+    assert.equal(metadataAttempt.method, "POST");
+    await context.close();
+    await openProfile();
+    await connect(other);
+    const choosePdf = () => settings.getByRole("button", {name: "Choose PDF for Restricted field report"});
+    await choosePdf().waitFor();
+    assert.ok(await choosePdf().isDisabled());
+    await connect(original);
+    const savedPdf = settings.locator('#pdf-recoveries input[type="file"]');
+    await savedPdf.setInputFiles({name: "Manual report.pdf", mimeType: "application/pdf", buffer: bytes});
+    await settings.getByText("PDF attached in Metis.", {exact: true}).waitFor();
+    assert.deepEqual(attempts.slice(-2), [metadataAttempt, {method: "PUT",
+      path: metadataAttempt.path + "/" + metadataAttempt.key + "/pdf/" + digest,
+      key: attempts.at(-1).key, bodyHash: digest, original: true}]);
+    assert.equal((await db.get(manual.id)).data.attachments[0].name, "Manual report.pdf");
+    assert.equal((await db.list(null, "")).items.length, 2);
   } finally { await context?.close(); }
 });

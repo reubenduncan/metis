@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 
 const assets = ["background.mjs", "browser-api.mjs", "capture-queue.mjs", "capture-store.mjs", "capture-tab.mjs", "connection.mjs", "extract.mjs",
-  "settings.css", "settings.html", "settings.mjs"];
+  "pdf-file.mjs", "settings.css", "settings.html", "settings.mjs"];
 
 export async function firefoxConnector({release = false} = {}) {
   const manifest = JSON.parse(await readFile(new URL("manifest.json", import.meta.url), "utf8"));

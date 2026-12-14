@@ -1,6 +1,6 @@
 import {captureTab} from "./capture-tab.mjs";
 import {extension} from "./browser-api.mjs";
-import {captureAlarm, discardCapture, retryCaptures} from "./capture-queue.mjs";
+import {captureAlarm, deliverCapture, discardCapture, retryCaptures} from "./capture-queue.mjs";
 
 const trustedStorage = extension.storage.local.setAccessLevel?.({accessLevel: "TRUSTED_CONTEXTS"});
 
@@ -19,9 +19,10 @@ extension.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== extension.runtime.getURL("settings.html")) return;
   let operation;
   if (message.type === "retry-captures") operation = retryCaptures(true);
+  else if (message.type === "deliver-capture") operation = deliverCapture(message.scope, message.id, {force: true});
   else if (message.type === "discard-capture") operation = discardCapture(message.scope, message.id);
   else return;
-  operation.then(() => respond({ok: true}), error => respond({error: error.message}));
+  operation.then(result => respond({ok: true, result}), error => respond({error: error.message}));
   return true;
 });
 
@@ -44,7 +45,7 @@ extension.action.onClicked.addListener(async tab => {
     else if (result.queued) hint = result.pdf === "queued" ? "Reference and PDF queued for Metis" : "Reference queued for Metis";
     else if (result.pdf === "attached") hint = "Reference and PDF saved in Metis";
     else if (result.pdf === "existing") hint = "Reference and PDF are in Metis";
-    else if (result.pdf === "unavailable") hint = "Reference is in Metis. The publisher PDF could not be attached.";
+    else if (result.pdf === "unavailable") hint = "Reference is in Metis. Attach a saved PDF in Metis Connector settings.";
     else hint = result.created ? "Reference saved in Metis" : "Reference is already in Metis";
   } catch (error) {
     badge = "!";
