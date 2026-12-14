@@ -23,6 +23,7 @@ composeEnv.METIS_HA_PORT = "";
 composeEnv.METIS_HA_SECONDARY_PORT = "";
 composeEnv.METIS_HA_EDGE_PORT = "";
 composeEnv.METIS_HA_EAST_EDGE_PORT = "";
+composeEnv.METIS_MCP_ORIGIN = "";
 composeEnv.METIS_HA_METRICS_PORT = "9093";
 composeEnv.METIS_HA_METRICS_TOKEN = randomBytes(32).toString("hex");
 composeEnv.METIS_HA_LINK_DELAY_MS = process.env.METIS_HA_LINK_DELAY_MS || "30";
@@ -130,6 +131,10 @@ async function init() {
   await compose(["up", "-d", "router", "east", "objects", "objects-secondary", "objects-tertiary"]);
   await compose(["run", "--rm", "--no-deps", "db-init"]);
   await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
+  await compose(["up", "-d", "--no-deps", "edge"]);
+  const edge = "http://" + await compose(["port", "edge", "8080"]);
+  const eastEdge = "http://" + await compose(["port", "edge", "8081"]);
+  composeEnv.METIS_MCP_ORIGIN = edge;
   await compose(["up", "-d", "--wait", "api"]);
   await compose(["exec", "-T", "api", "node", "--input-type=module", "-e", `
     import {S3Client, CreateBucketCommand} from "@aws-sdk/client-s3";
@@ -148,7 +153,7 @@ async function init() {
       {METIS_TOKEN: token});
   }
   const address = await compose(["port", "api", "8091"]);
-  return {http: "http://" + address, west, east};
+  return {http: "http://" + address, edge, eastEdge, west, east};
 }
 
 async function verify({http, west, east}) {
@@ -364,10 +369,8 @@ async function verifyGatewayShardPath({http, edge, eastEdge, west, east}) {
     shardWriterPreserved: true, gatewayProcessPreserved: true}));
 }
 
-async function verifyRegionLoss({http, west, east}) {
-  await compose(["up", "-d", "--wait", "api-secondary", "edge"]);
-  const edge = "http://" + await compose(["port", "edge", "8080"]);
-  const eastEdge = "http://" + await compose(["port", "edge", "8081"]);
+async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
+  await compose(["up", "-d", "--wait", "api-secondary"]);
   const secondary = "http://" + await compose(["port", "api-secondary", "8091"]);
   await eventually("waiting for the edge to route to the primary", async () => {
     const response = await fetch(edge + "/ready", {signal: AbortSignal.timeout(2000)}).catch(() => null);
@@ -384,6 +387,7 @@ async function verifyRegionLoss({http, west, east}) {
   }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
+    verifyMcp: true,
     failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]),
     async restorePrimary() {
       const [directoryPromoted, shardPromoted] = await Promise.all([primary("directory", "regional-link"), primary("west", "regional-link")]);
@@ -409,6 +413,9 @@ async function verifyRegionLoss({http, west, east}) {
     routePrimary: () => setPrimaryRouting("ready")});
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
+  assert.equal(result.mcp.replayedReceipts, 1);
+  assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
+  assert.ok(result.mcp.failbackNotificationMs >= 0);
   const baseline = result.preOutageCollaboration;
   assert.deepEqual(baseline.regions.map(({region}) => region), [result.primaryRegion, result.survivingRegion]);
   assert.ok(baseline.regions.every(({editors, readSamples, httpEdits, websocketEdits}) =>
@@ -547,8 +554,9 @@ try {
   await verifyObjectStoreLoss(secondary, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity || error.preOutageCollaboration) {
-    console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration}));
+  if (error.readContinuity || error.preOutageCollaboration || error.mcp) {
+    console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
+      mcp: error.mcp}));
   }
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));

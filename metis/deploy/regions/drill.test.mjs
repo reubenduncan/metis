@@ -13,7 +13,7 @@ import {tokenDigest} from "../../service/members.mjs";
 import {apiServer} from "../../service/server.mjs";
 import {regionalDrill} from "./drill.mjs";
 
-test("the regional drill preserves notes acknowledged through both gateways before failover and failback", {
+test("the regional drill preserves acknowledged notes and resumes MCP subscriptions through failover and failback", {
   skip: !process.env.DATABASE_URL && "Requires a test database", timeout: 40000
 }, async t => {
   const library = randomUUID();
@@ -32,9 +32,22 @@ test("the regional drill preserves notes acknowledged through both gateways befo
   west = await openLibrary(process.env.DATABASE_URL, library);
   east = await openLibrary(process.env.DATABASE_URL, library);
 
+  edge = createServer(client => {
+    clients.add(client);
+    const upstream = createConnection({host: target.hostname, port: Number(target.port)});
+    const close = () => { client.destroy(); upstream.destroy(); };
+    client.on("error", close).once("close", () => { clients.delete(client); close(); });
+    upstream.on("error", close).once("close", close);
+    client.pipe(upstream).pipe(client);
+  });
+  edge.listen(0, "127.0.0.1");
+  await once(edge, "listening");
+  const agentOrigin = new URL("http://127.0.0.1:" + edge.address().port);
   async function start(store, region) {
     const context = libraryContext(store, library, tokenDigest(token), root);
-    const server = apiServer(scope => scope === library ? context : null, {ready: async () => true, region, provider: null, discover: null});
+    const server = apiServer(scope => scope === library ? context : null, {
+      ready: async () => true, region, agentOrigin, provider: null, discover: null
+    });
     gateways.add(server);
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -47,23 +60,14 @@ test("the regional drill preserves notes acknowledged through both gateways befo
   const primary = await start(west, "west"), secondary = await start(east, "east");
   let returning;
   route(primary.origin);
-  edge = createServer(client => {
-    clients.add(client);
-    const upstream = createConnection({host: target.hostname, port: Number(target.port)});
-    const close = () => { client.destroy(); upstream.destroy(); };
-    client.on("error", close).once("close", () => { clients.delete(client); close(); });
-    upstream.on("error", close).once("close", close);
-    client.pipe(upstream).pipe(client);
-  });
-  edge.listen(0, "127.0.0.1");
-  await once(edge, "listening");
-  const options = {edge: "http://127.0.0.1:" + edge.address().port, primary: primary.origin, secondary: secondary.origin,
-    library, token, collaborators: 3, maxRecoveryMs: 12000, restoreWaitMs: 12000};
+  const options = {edge: agentOrigin.origin, primary: primary.origin, secondary: secondary.origin,
+    library, token, collaborators: 3, maxRecoveryMs: 12000, restoreWaitMs: 12000, verifyMcp: true};
   await assert.rejects(regionalDrill({...options, failPrimary() { throw new Error("Outage aborted"); }}), error => {
     assert.equal(error.message, "Outage aborted");
     assert.equal(error.preOutageCollaboration.collaborativeEdits, 18);
     assert.equal(error.preOutageCollaboration.preservedRevision, undefined);
     assert.ok(error.readContinuity.reference.attempts > 0);
+    assert.ok(error.mcp.primaryNotificationMs >= 0);
     return true;
   });
   const result = await regionalDrill({...options,
@@ -86,4 +90,11 @@ test("the regional drill preserves notes acknowledged through both gateways befo
   assert.equal(result.offlineEditsReplayed, 3);
   assert.equal(result.failback.noteRevision, 39);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
+  assert.equal(result.mcp.replayedReceipts, 1);
+  assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
+  assert.ok(result.mcp.primaryNotificationMs >= 0);
+  assert.ok(result.mcp.failbackNotificationMs >= 0);
+  const agentMembers = (await west.members.list()).filter(({name}) => name === "Regional MCP drill reader");
+  assert.equal(agentMembers.length, 2);
+  assert.ok(agentMembers.every(({role, revokedAt}) => role === "reader" && Number.isFinite(revokedAt)));
 });
