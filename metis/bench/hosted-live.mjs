@@ -6,6 +6,7 @@ import {pathToFileURL} from "node:url";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
 import {uuid} from "../service/errors.mjs";
+import {temporaryLiveMembers} from "./hosted-live-credentials.mjs";
 
 const timeout = 15_000;
 const regionHeader = "x-metis-gateway-region";
@@ -342,10 +343,25 @@ export async function hostedLiveCapacity(config, {failGateway} = {}) {
     "Configure distinct benchmark libraries spanning both shards");
   assert.ok(config.libraries.every(entry => /^[a-z][a-z0-9-]{0,79}$/.test(entry.shard ?? "")), "Use configured shard names");
   assert.ok(new Set(config.libraries.map(entry => entry.shard)).size >= 2, "Use libraries from at least two shards");
-  for (const entry of config.libraries) assert.ok(Array.isArray(entry.readerTokens) && entry.readerTokens.length > 0,
-    "Give each dedicated library one or more reader credentials");
-  const libraries = config.libraries.map(entry => ({id: uuid(entry.id), shard: entry.shard, item: randomUUID(), doc: new Y.Doc(),
-    peers: [], editorToken: token(entry.editorToken), readerTokens: entry.readerTokens.map(token), usedReaders: new Set()}));
+  const libraries = config.libraries.map(entry => {
+    const id = uuid(entry.id), shard = entry.shard;
+    if (entry.ownerToken !== undefined) {
+      assert.ok(entry.editorToken === undefined && entry.readerTokens === undefined,
+        "Supply only the owner token when the benchmark creates its member credentials");
+      return {id, shard, ownerToken: token(entry.ownerToken)};
+    }
+    assert.ok(Array.isArray(entry.readerTokens) && entry.readerTokens.length > 0,
+      "Supply an owner token or one editor and at least one reader credential for each dedicated library");
+    return {id, shard, editorToken: token(entry.editorToken), readerTokens: entry.readerTokens.map(token)};
+  });
+  const managed = libraries.filter(library => library.ownerToken);
+  const credentialLifetimeMs = config.credentialLifetimeMs ?? 30 * 60_000;
+  if (managed.length) {
+    assert.ok(Number.isSafeInteger(credentialLifetimeMs) && credentialLifetimeMs > (rounds - 1) * roundIntervalMs,
+      "Benchmark credentials must remain valid for the workload");
+  }
+  const credentials = managed.length ? temporaryLiveMembers(Date.now() + credentialLifetimeMs) : null;
+  let departed, failure, result;
   const sockets = new Set();
   const timings = {authentication: [], events: [], notes: [], writes: []};
   try {
@@ -357,11 +373,28 @@ export async function hostedLiveCapacity(config, {failGateway} = {}) {
       assert.ok(stats.capacity <= stats.perLibrary * libraries.length, "Provide enough libraries to fill each gateway");
       assert.ok(stats.pending > 0, "Enable hosted live admission and metrics");
     }
+    for (const [index, library] of libraries.entries()) {
+      library.seats = initial.map(stats => {
+        if (index === 0) return stats.perLibrary;
+        const available = stats.capacity - stats.perLibrary, neighbors = libraries.length - 1;
+        return Math.floor(available / neighbors) + Number(index - 1 < available % neighbors);
+      });
+      Object.assign(library, {item: randomUUID(), doc: new Y.Doc(), peers: [], usedReaders: new Set()});
+    }
+    if (credentials) {
+      await batches(managed, concurrentLibraries, library => credentials.checkOwner(gateways, library));
+      await batches(managed, concurrentLibraries, async (library, index) => {
+        const readers = library.seats.reduce((total, count) => total + Math.ceil(count / 2), 0);
+        Object.assign(library, await credentials.prepare(gateways[index % 2], gateways[(index + 1) % 2], library, readers));
+      });
+    }
     await batches(libraries, concurrentLibraries, (library, index) => seed(gateways[index % 2], library));
     const busy = libraries[0];
-    async function fill(gateway, stats, library, count, offset) {
+    async function fill(gateway, stats, library, index) {
+      const count = library.seats[index];
+      const offset = index === 0 ? 0 : Math.ceil(library.seats[0] / 2);
       await batches(Array.from({length: count}, (_, i) => i), Math.min(connectConcurrency, stats.pending), async i => {
-        const reader = (Math.floor(i / 2) + offset * Math.ceil(count / 2)) % library.readerTokens.length;
+        const reader = (Math.floor(i / 2) + offset) % library.readerTokens.length;
         const peer = await connect(gateway, library, i % 2 ? "events" : "notes", sockets, {credential: library.readerTokens[reader]});
         library.peers.push(peer);
         timings.authentication.push(peer.authenticationMs);
@@ -369,13 +402,10 @@ export async function hostedLiveCapacity(config, {failGateway} = {}) {
     }
     await batches(gateways, gateways.length, async (gateway, index) => {
       const stats = initial[index];
-      await fill(gateway, stats, busy, stats.perLibrary, index);
+      await fill(gateway, stats, busy, index);
       await assert.rejects(connect(gateway, busy, "events", sockets), {closeCode: 1013});
       const neighbors = libraries.slice(1);
-      const remaining = stats.capacity - stats.perLibrary;
-      for (const [n, library] of neighbors.entries()) {
-        await fill(gateway, stats, library, Math.floor(remaining / neighbors.length) + Number(n < remaining % neighbors.length), index);
-      }
+      for (const library of neighbors) await fill(gateway, stats, library, index);
       await assert.rejects(connect(gateway, neighbors[0], "notes", sockets), {status: 429, retryAfter: "1"});
     });
     const saturated = await Promise.all(gateways.map((gateway, index) => settled(gateway, initial[index].capacity)));
@@ -437,21 +467,42 @@ export async function hostedLiveCapacity(config, {failGateway} = {}) {
         assert.equal(document.getText("body").toString(), library.doc.getText("body").toString());
       } finally { document.destroy(); }
     });
-    const capacityResult = {libraries: libraries.length, shards: new Set(libraries.map(library => library.shard)).size, rounds, activeWindowMs,
+    result = {libraries: libraries.length, shards: new Set(libraries.map(library => library.shard)).size, rounds, activeWindowMs,
       connectionsPerGateway: final.map(stats => stats.open), librariesEdited: verified.size, editPairs: timings.notes.length,
       authenticatedReaderCredentials: libraries.reduce((total, library) => total + library.usedReaders.size, 0),
       refusedAtLibraryLimit: saturated.map((stats, i) => stats.libraryRejected - initial[i].libraryRejected),
       refusedAtGatewayLimit: saturated.map((stats, i) => stats.gatewayRejected - initial[i].gatewayRejected),
       peakSampledSqlPoolWaiting: sqlPoolWaiting,
       replayedEvent: true, restoredNote: true, latencyMs: Object.fromEntries(Object.entries(timings).map(([name, values]) => [name, percentiles(values)]))};
-    if (!failGateway) return capacityResult;
-    const failover = await recoverCapacity({gateways, libraries, sockets, stats: initial[1], recoveryOrigin, failGateway, failoverWaitMs,
-      rounds, concurrentLibraries, connectConcurrency});
-    return {...capacityResult, failover};
+    if (failGateway) {
+      const loseGateway = gateway => {
+        departed = gateway;
+        return failGateway(gateway);
+      };
+      result.failover = await recoverCapacity({gateways, libraries, sockets, stats: initial[1], recoveryOrigin, failGateway: loseGateway, failoverWaitMs,
+        rounds, concurrentLibraries, connectConcurrency});
+    }
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     for (const socket of sockets) socket.terminate();
-    for (const library of libraries) library.doc.destroy();
+    for (const library of libraries) library.doc?.destroy();
+    if (credentials) {
+      const failures = [];
+      await batches(managed, concurrentLibraries, async library => {
+        try { await credentials.revoke(gateways, library, departed); }
+        catch (error) { failures.push(error); }
+      });
+      const {editorsIssued, readersIssued, revoked} = credentials.stats;
+      if (!failure && !failures.length && revoked !== editorsIssued + readersIssued) {
+        failures.push(new Error("Revocation count differs from the number of issued benchmark credentials"));
+      }
+      if (failures.length) throw new AggregateError(failure ? [failure, ...failures] : failures,
+        "Benchmark credential cleanup failed. Remaining credentials expire automatically.");
+    }
   }
+  return credentials ? {...result, credentials: credentials.stats} : result;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

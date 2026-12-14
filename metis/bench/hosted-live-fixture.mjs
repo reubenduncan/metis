@@ -40,8 +40,9 @@ async function fixture() {
   assert.ok(connection, "Set DATABASE_URL to an account that can create and drop temporary benchmark databases");
   const count = Number(process.env.METIS_BENCH_LIBRARIES ?? 64);
   assert.ok(Number.isSafeInteger(count) && count >= 2, "Configure at least two benchmark libraries");
+  const manageCredentials = process.env.METIS_BENCH_MANAGED_CREDENTIALS === "1";
   const readers = Number(process.env.METIS_BENCH_READERS_PER_LIBRARY ?? 32);
-  assert.ok(Number.isSafeInteger(readers) && readers > 0, "Configure at least one reader per benchmark library");
+  if (!manageCredentials) assert.ok(Number.isSafeInteger(readers) && readers > 0, "Configure at least one reader per benchmark library");
   const live = liveAdmissionSettings(process.env, true);
   const url = new URL(connection);
   const engine = url.protocol === "mysql:" ? "MySQL" : "PostgreSQL";
@@ -82,7 +83,12 @@ async function fixture() {
     const libraries = [];
     for (let index = 0; index < count; index++) {
       const id = randomUUID(), shard = shards[index % shards.length];
-      await hosted.provision(id, shard, randomBytes(32).toString("hex"));
+      const ownerToken = randomBytes(32).toString("hex");
+      await hosted.provision(id, shard, ownerToken);
+      if (manageCredentials) {
+        libraries.push({id, shard, ownerToken});
+        continue;
+      }
       const {library} = await hosted.resolveLibrary(id);
       const {token: editorToken} = await library.members.issue({name: "Benchmark editor", role: "editor"});
       const readerTokens = [];
@@ -118,6 +124,19 @@ async function fixture() {
       concurrentLibraries: Number(process.env.METIS_BENCH_ACTIVE_LIBRARIES ?? 8),
       connectConcurrency: Number(process.env.METIS_BENCH_CONNECT_CONCURRENCY ?? 48),
       failoverOrigin, failoverWaitMs: Number(process.env.METIS_BENCH_FAILOVER_WAIT_MS ?? 120_000)}, {failGateway});
+    if (manageCredentials) {
+      let revoked = 0;
+      for (const {id} of libraries) {
+        const {library} = await hosted.resolveLibrary(id);
+        const members = await library.members.list();
+        assert.ok(members.every(member => member.revokedAt && member.expiresAt === result.credentials.expiresAt),
+          "Every temporary benchmark credential must be revoked with the expected expiry");
+        revoked += members.length;
+      }
+      assert.equal(result.credentials.revoked, revoked);
+      assert.equal(result.credentials.readersIssued, result.authenticatedReaderCredentials);
+      assert.equal(result.credentials.editorsIssued, libraries.length);
+    }
     console.log(JSON.stringify({engine, ...result}, null, 2));
   } finally {
     for (const client of edgeClients) client.destroy();
