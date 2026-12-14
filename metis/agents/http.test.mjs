@@ -110,6 +110,8 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.equal(attached.sha256, sha256);
   assert.equal(attached.attached, true);
   assert.deepEqual(await call(writer, "attach_pdf", upload), attached);
+  assert.deepEqual(await call(viewer, "resolve_reference_link", {id: randomUUID(), attachment: sha256}),
+    {id: item.id, matchedBy: "attachment", attachmentAvailable: true});
   assert.equal((await call(viewer, "get_reference", {id: item.id})).data.attachments[0].size, bytes.length);
   const extraction = await library.jobs.claim({localOnly: true});
   assert.equal(extraction.input.sources[0].sha256, sha256);

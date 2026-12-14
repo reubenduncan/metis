@@ -15,6 +15,7 @@ import {resultWindow} from "./results.mjs";
 import {cacheableLibraryRead, hostedCache} from "./hosted-cache.mjs";
 import {desktopResearchControl} from "./desktop-research.mjs";
 import {zoteroImportDialog} from "./zotero-import.mjs";
+import {readReferenceLink, referenceLinkUrl} from "./reference-links.mjs";
 import {arxivIdentifier, arxivOrigin, arxivReference} from "../citations/arxiv-identifier.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
@@ -24,6 +25,16 @@ let selectedEdit, edits, syncTask, saving = false;
 let libraryEvents, listRefresh;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
+const signInReferenceKey = "metis:reference-before-sign-in";
+if (!window.metisDesktop) {
+  try {
+    const pending = sessionStorage.getItem(signInReferenceKey);
+    sessionStorage.removeItem(signInReferenceKey);
+    if (!location.hash && pending && readReferenceLink(pending)) history.replaceState(null, "", location.pathname + location.search + pending);
+  } catch {}
+  const linked = readReferenceLink(location.hash);
+  if (linked) el("scope").value = linked.library;
+}
 const results = resultWindow({viewport: el("itemsViewport"), list: el("items"), measure: el("resultMeasure"),
   activate: entry => action(async () => {
     const record = await openReference(entry.id);
@@ -210,10 +221,11 @@ function pdfAttachment(file) {
     [file.name, file.path].some(value => typeof value === "string" && /\.pdf$/i.test(value));
 }
 
-async function readPdf(record, file, page = 1) {
+async function readPdf(record, file, page = 1, exactPage = false) {
   const active = session;
   const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
-  if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page});
+  if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page, exactPage,
+    copyPageLink: pdfAttachment(file) && ((number, status) => copyReferenceLink(record.id, status, file.sha256, number))});
 }
 
 async function readResearchEvidence(evidence, title) {
@@ -223,8 +235,74 @@ async function readResearchEvidence(evidence, title) {
   ]);
   const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
-  if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment});
+  if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment,
+    copyPageLink: attachment && pdfAttachment(file) && ((number, status) => copyReferenceLink(record.id, status, file.sha256, number))});
 }
+
+function showReferenceLink(value = "", message = "") {
+  const dialog = el("referenceLinkDialog"), field = el("referenceLinkField");
+  field.value = value;
+  el("referenceLinkStatus").textContent = message;
+  if (!dialog.open) dialog.showModal();
+  field.focus();
+  if (field.value) field.select();
+}
+
+async function copyReferenceLink(reference, status, attachment, page) {
+  const url = referenceLinkUrl(session.origin ?? location.origin, {library: session.library, reference, ...(attachment && {attachment, page})});
+  try {
+    await navigator.clipboard.writeText(url);
+    status.textContent = attachment ? "PDF page link copied." : "Reference link copied.";
+  } catch { showReferenceLink(url, "Link selected. Use your device’s copy shortcut."); }
+}
+
+async function openLinkedReference(link) {
+  const active = session, ticket = selection;
+  const query = link.attachment ? "?" + new URLSearchParams({attachment: link.attachment}) : "";
+  const resolved = await json("/items/" + link.reference + "/link" + query);
+  if (session !== active || ticket !== selection) return false;
+  if (el("readerDialog").open) el("closeReader").click();
+  if (el("readerDialog").open) return false;
+  const record = await openReference(resolved.id);
+  if (!record || active !== session) return false;
+  if (link.attachment) {
+    const file = objectList(record.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
+    if (file) await readPdf(record, file, link.page, true);
+    else el("status").textContent = "The linked PDF version is unavailable in this library.";
+  }
+  return true;
+}
+
+async function openAddressReference(active = session) {
+  const link = readReferenceLink(location.hash);
+  if (!link) return;
+  if (!active?.actor) {
+    if (!window.metisDesktop) el("scope").value = link.library;
+    return;
+  }
+  if (link.library === active.library) await action(() => openLinkedReference(link))();
+  else el("status").textContent = "This link names another library. Use Open reference link to look for it here.";
+}
+
+el("openReferenceLink").onclick = () => {
+  const link = readReferenceLink(location.hash);
+  showReferenceLink(link ? referenceLinkUrl(location.origin, link) : "");
+};
+el("closeReferenceLink").onclick = () => el("referenceLinkDialog").close();
+el("copyReferenceLink").onclick = action(() => copyReferenceLink(selected.id, el("status")));
+el("referenceLinkForm").onsubmit = async event => {
+  event.preventDefault();
+  const link = readReferenceLink(el("referenceLinkField").value);
+  const status = el("referenceLinkStatus"), submit = el("resolveReferenceLink");
+  if (!link) { status.textContent = "Enter a Metis reference or PDF page link."; return; }
+  if (submit.disabled) return;
+  submit.disabled = true;
+  try {
+    if (await openLinkedReference(link)) el("referenceLinkDialog").close();
+  } catch (error) { status.textContent = error.message; }
+  finally { submit.disabled = false; }
+};
+window.addEventListener("hashchange", () => void openAddressReference());
 
 function saveResearchEvidence(jobId, selection, key) {
   return json("/jobs/" + jobId + "/annotations", {method: "POST", body: JSON.stringify(selection), headers: {"idempotency-key": key}});
@@ -481,6 +559,7 @@ function inspect(record, pending = null, focus = true) {
   selectedEdit = null;
   el("inspector").hidden = false;
   el("detail").textContent = record.data.title || "New reference";
+  el("copyReferenceLink").hidden = !record.revision;
   el("openRetainedReference").hidden = !record.duplicateOf;
   metadata.load(record.data);
   el("citation").textContent = "";
@@ -677,7 +756,7 @@ async function refreshResearchCapabilities(active) {
 }
 
 async function connectLibrary(library, {token, sessionId, member, base = "/v1/libraries/" + encodeURIComponent(library), origin, draftKey, institutional}) {
-  const active = {base, token, sessionId, origin, institutional, notesController: new AbortController(),
+  const active = {library, base, token, sessionId, origin, institutional, notesController: new AbortController(),
     headers: sessionId ? {"x-metis-session": sessionId} : {authorization: "Bearer " + token}};
   if (origin && draftKey) active.cache = hostedCache(draftKey);
   const draftIdentity = draftKey ?? (sessionId ? "institution:" + member : token);
@@ -756,6 +835,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     void replayPdfUploads(active).catch(() => {});
     void organization.sync(active)?.catch(() => {});
     await replayEdits();
+    if (session === active) await openAddressReference(active);
   } catch (error) {
     if (session !== active) return;
     el("status").textContent = institutional && error.status === 401 ? "Your institutional session ended. Sign in again from Library connection." : error.message;
@@ -786,6 +866,9 @@ el("institutionSignIn").onclick = action(async () => {
       body: JSON.stringify({library: el("scope").value.trim().toLowerCase()})});
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error);
+    try {
+      if (readReferenceLink(location.hash)) sessionStorage.setItem(signInReferenceKey, location.hash);
+    } catch {}
     location.assign(payload.location);
   } finally { control.disabled = false; }
 });
@@ -1343,7 +1426,7 @@ if (window.metisDesktop) {
     el("memberSubjectLabel").hidden = !existing.enabled;
     const returnStatus = new URL(location.href).searchParams.get("signIn");
     if (returnStatus) {
-      history.replaceState(null, "", "/");
+      history.replaceState(null, "", "/" + location.hash);
       el("status").textContent = returnStatus === "denied" ? "This institutional account has no access to the library."
         : "Institutional sign-in could not be completed. Try again.";
     } else if (existing.member && !session) {

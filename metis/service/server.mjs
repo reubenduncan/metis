@@ -110,6 +110,7 @@ export function apiServer(resolveLibrary, {
       const itemTrash = resource === "items" && id && rest.length === 1 && rest[0] === "trash";
       const itemDuplicate = resource === "items" && id && rest.length === 1 && rest[0] === "duplicate";
       const itemMetadata = resource === "items" && id && rest.length === 1 && rest[0] === "metadata-approval";
+      const itemLink = resource === "items" && id && rest.length === 1 && rest[0] === "link";
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
@@ -123,7 +124,7 @@ export function apiServer(resolveLibrary, {
       const itemPackage = resource === "items" && id && rest.length === 1 && rest[0] === "package" && req.method === "GET";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !researchNote && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
+          !itemMetadata && !itemLink && !itemAnnotations && !retryJob && !researchNote && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
           !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
@@ -143,6 +144,8 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
+      } else if (itemLink && method === "GET") {
+        output = await library.resolveReferenceLink(id, url.searchParams.get("attachment"));
       } else if (itemPackage) {
         const annotations = url.searchParams.get("annotations");
         if (annotations !== null && !["true", "false"].includes(annotations)) {

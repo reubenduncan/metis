@@ -192,6 +192,11 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Open shared library"}).click();
   await window.getByRole("button", {name: "Hosted notes", exact: true}).click();
   assert.equal(new URL(window.url()).origin, localOrigin);
+  await window.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
+    value: {writeText: async value => { globalThis.metisCopiedLink = value; }}}));
+  await window.getByRole("button", {name: "Copy reference link", exact: true}).click();
+  const referenceLink = origin + "/#library=" + scope + "&reference=" + item;
+  assert.equal(await window.evaluate(() => globalThis.metisCopiedLink), referenceLink);
   assert.equal(await window.locator("#openDesktopResearch").isVisible(), false);
   await assert.rejects(window.evaluate(() => window.metisDesktop.saveResearchSettings(null)), /Open the local library/);
   assert.doesNotMatch(await readFile(join(profile, "shared-library.json"), "utf8"), new RegExp(token));
@@ -212,6 +217,8 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   };
   const annotation = comment => window.locator("#annotationList li").filter({has: window.getByText(comment, {exact: true})});
   await readPdf();
+  await window.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
+  assert.equal(await window.evaluate(() => globalThis.metisCopiedLink), referenceLink + "&attachment=" + sha256 + "&page=1");
   await annotation("Shared comment").waitFor();
   await window.getByRole("button", {name: "Close reader"}).click();
   await window.getByRole("button", {name: "Remove from Old shelf"}).waitFor();

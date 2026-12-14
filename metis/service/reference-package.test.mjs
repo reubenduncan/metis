@@ -180,4 +180,23 @@ test("portable packages carry verified files and keep citation links and metadat
   const updatedMarker = decodeTransfer(result.occurrences[0].marker);
   assert.equal(updatedMarker.items[0].title, "Team's edited atlas");
   assert.equal(updatedMarker.clusters[0].references[0].locator, "12");
+
+  const link = (scope, item, attachment, credential = token) => request(scope,
+    "/items/" + item + "/link" + (attachment ? "?" + new URLSearchParams({attachment}) : ""), {credential});
+  assert.deepEqual(await (await link(targetId, id, sha(version), restricted.token)).json(),
+    {id, matchedBy: "id", attachmentAvailable: true});
+  assert.equal((await link(targetId, id, sha(version), reader.token)).status, 401);
+  assert.equal((await link(targetId, id, "invalid")).status, 400);
+  assert.equal((await link(targetId, randomUUID())).status, 404);
+  assert.deepEqual(await (await link(targetId, randomUUID(), sha(version))).json(),
+    {id, matchedBy: "attachment", attachmentAvailable: true});
+  const alias = randomUUID();
+  const sameFile = (await other.get(id)).data.attachments.find(file => file.sha256 === sha(pdf));
+  await other.put(alias, randomUUID(), 0, {type: "book", title: "Another record for the PDF", attachments: [sameFile]});
+  assert.equal((await link(otherId, randomUUID(), sha(pdf))).status, 409);
+  await other.markDuplicate(alias, randomUUID(), {baseRevision: 1, target: id, targetRevision: (await other.get(id)).revision});
+  assert.deepEqual(await (await link(otherId, alias)).json(), {id, matchedBy: "duplicate"});
+  assert.deepEqual(await (await link(otherId, alias, sha(pdf))).json(), {id: alias, matchedBy: "id", attachmentAvailable: true});
+  assert.deepEqual(await (await link(otherId, alias, sha(version))).json(), {id, matchedBy: "duplicate", attachmentAvailable: true});
+  assert.deepEqual(await (await link(otherId, alias, "0".repeat(64))).json(), {id, matchedBy: "duplicate", attachmentAvailable: false});
 });

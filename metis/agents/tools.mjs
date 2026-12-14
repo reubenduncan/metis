@@ -113,6 +113,9 @@ export function libraryTools(request, actor) {
     (query, call) => call("/items", {query}));
   tool("get_reference", "Read a reference's CSL metadata, library details, revision and managed attachment digests.",
     z.strictObject({id: uuid}), ({id}, call) => call("/items/" + id));
+  tool("resolve_reference_link", "Resolve a reference ID and optional PDF digest in this library. A PDF can resolve to a unique saved reference with the same bytes after a transfer.",
+    z.strictObject({id: uuid, attachment: digest.optional()}),
+    ({id, attachment}, call) => call("/items/" + id + "/link", {query: {attachment}}));
   tool("search_pdf_text", "Search text or OCR from the library's PDFs. Results give an item ID, attachment digest, page and excerpt.",
     z.strictObject({q: z.string().trim().min(1).max(300), ...requestFilters}), (query, call) => call("/search", {query}));
   tool("list_collections", "List collections and parent IDs. Use a collection ID to scope a search.",

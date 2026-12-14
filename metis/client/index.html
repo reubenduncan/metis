@@ -105,7 +105,15 @@
       <ul id="collectionQueue"></ul>
     </section>
     <section id="workspace" hidden>
-      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openDuplicates">Duplicates</button><button id="openCitationTransfer">Relink citations</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
+      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openDuplicates">Duplicates</button><button id="openCitationTransfer">Relink citations</button><button id="openReferenceLink">Open reference link</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="new">Add reference</button></div></div>
+      <dialog id="referenceLinkDialog" aria-labelledby="referenceLinkHeading">
+        <div class="heading"><h2 id="referenceLinkHeading">Reference link</h2><button id="closeReferenceLink" type="button">Close</button></div>
+        <form id="referenceLinkForm">
+          <label>Link <input id="referenceLinkField" required maxlength="2048" spellcheck="false" autocomplete="off"></label>
+          <button id="resolveReferenceLink">Open in this library</button>
+        </form>
+        <p id="referenceLinkStatus" role="status"></p>
+      </dialog>
       <dialog id="readerDialog" aria-labelledby="readerTitle">
         <header class="reader-header">
           <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
@@ -115,6 +123,7 @@
           <form id="readerPageForm"><label for="readerPage">Page</label><input id="readerPage" type="number" min="1" value="1"><span id="readerPageTotal"></span></form>
           <button id="nextPage" aria-label="Next page">›</button>
           <label for="readerZoom">Zoom</label><select id="readerZoom"><option value="fit">Fit width</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select>
+          <button id="copyPageLink" type="button" hidden>Copy PDF page link</button>
         </div>
         <div class="reader-layout">
           <div id="readerScroll" tabindex="0" aria-label="PDF page">
@@ -320,6 +329,7 @@
         <article id="inspector" aria-label="Reference details" hidden>
           <button id="backToResults" type="button">Back to results</button>
           <h2 id="detail"></h2>
+          <button id="copyReferenceLink" type="button" hidden>Copy reference link</button>
           <p id="referencePresence" role="status" hidden></p>
           <button id="openRetainedReference" type="button" hidden>Open retained reference</button>
           <button id="setTrash" type="button" hidden>Move to Trash</button>

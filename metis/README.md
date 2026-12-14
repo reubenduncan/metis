@@ -383,6 +383,14 @@ Select **Include PDF annotations** to export up to 1,000 active Metis highlights
 
 Agents can download the ZIP with `GET /items/{id}/package` and add `?annotations=true` for version 2. To transfer it to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
 
+### Share a reference or PDF page link
+
+Choose **Copy reference link** from a saved reference or **Copy PDF page link** in the reader. Opening the link resumes at the saved reference or exact PDF page after sign-in. The URL carries library and reference IDs and, for a PDF page, its digest and page number. Recipients use their own library access.
+
+After transferring a reference or file, sign into the receiving library and paste the original link under **Open reference link**. Metis uses saved UUIDs, follows duplicate redirects, and can recover a PDF link by its digest when exactly one active reference has those bytes. If the original copy still holds the PDF, the link opens that copy with its annotations. A missing or ambiguous PDF is reported for review. The paste action resolves the link within the library you are using, including when the URL came from another server.
+
+Agents can resolve these links with `GET /items/{id}/link`, optionally with `?attachment={sha256}`, or with the MCP tool `resolve_reference_link`. The response identifies the item to open and whether the requested PDF is available. [OpenAPI contract](openapi.yaml)
+
 ### Move references to Trash
 
 Choose **Move to Trash** in the reference inspector. The **Trash** view lists recoverable references and offers **Restore reference**. Active library and PDF searches exclude references in Trash. Agents can list them with `GET /items?view=trash`. Moving or restoring a reference creates a change receipt with its current `trashed` state.

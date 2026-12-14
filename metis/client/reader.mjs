@@ -8,7 +8,7 @@ function sortedRect(x1, y1, x2, y2) {
     .map(number => Math.round(number * 1000) / 1000);
 }
 
-export async function openReader({record, file, session, json, startPage = 1, readOnly = false}) {
+export async function openReader({record, file, session, json, startPage = 1, readOnly = false, copyPageLink, exactPage = false}) {
   const dialog = el("readerDialog");
   if (dialog.open) return;
   const data = await session.cache?.file(file.sha256).then(saved => saved?.arrayBuffer()).catch(() => undefined);
@@ -32,6 +32,10 @@ export async function openReader({record, file, session, json, startPage = 1, re
   el("readerPageTotal").textContent = "";
   el("readerZoom").value = "fit";
   el("readerAnnotationActions").hidden = !writable;
+  el("copyPageLink").hidden = !copyPageLink;
+  el("copyPageLink").onclick = copyPageLink ? () => {
+    void copyPageLink(page, status).catch(error => announce(error.message));
+  } : null;
   el("moreAnnotations").hidden = true;
   el("readerPage").value = 1;
   sheet.hidden = true;
@@ -221,6 +225,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
     el("nextPage").disabled = painting || page >= (doc?.numPages ?? 1);
     el("readerPage").disabled = painting || !doc;
     el("readerZoom").disabled = painting || !doc;
+    el("copyPageLink").disabled = painting || !viewport;
     el("addPageNote").disabled = painting || !viewport;
     el("highlightSelection").disabled = painting || !selected;
   }
@@ -360,6 +365,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
     if (signal.aborted) return;
     el("readerPage").max = doc.numPages;
     el("readerPageTotal").textContent = "of " + doc.numPages;
+    if (exactPage && startPage > doc.numPages) throw new Error("This PDF version has no page " + startPage + ".");
     await renderPage(startPage);
     if (signal.aborted) return;
     interval = setInterval(() => {

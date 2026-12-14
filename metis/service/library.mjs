@@ -19,6 +19,7 @@ import {databaseNotifications} from "./notifications.mjs";
 import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
 import {arxivIdentifier, arxivReference, mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
 import {arxivRequestGate} from "./arxiv-requests.mjs";
+import {attachmentDigest} from "./blobs.mjs";
 
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {duplicateReview, duplicateTargets} from "./duplicates.mjs";
@@ -255,6 +256,32 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     }
     if (row?.trashed) throw new ApiError(409, "Restore the reference from Trash before importing its files");
     return row;
+  }
+
+  function resolveReferenceLink(id, attachment = null) {
+    uuid(id);
+    if (attachment !== null) attachmentDigest(attachment);
+    return db.transaction(async tx => {
+      const rows = () => tx("metis_items").where({library});
+      const original = await rows().where({id}).first("id", "duplicate_of", "payload");
+      const hasPdf = row => row && managedPdfDigests(JSON.parse(row.payload)).has(attachment);
+      if (attachment && hasPdf(original)) return {id, matchedBy: "id", attachmentAvailable: true};
+      const canonical = original?.duplicate_of && (await duplicateTargets(tx, library, [[id, original.duplicate_of]])).get(id);
+      const retained = canonical && await rows().where({id: canonical}).first("id", "payload");
+      const direct = retained ?? original;
+      const matchedBy = retained ? "duplicate" : "id";
+      if (direct && !attachment) return {id: direct.id, matchedBy};
+      if (attachment && hasPdf(retained)) return {id: retained.id, matchedBy, attachmentAvailable: true};
+      if (attachment) {
+        const copies = await tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": false})
+          .join("metis_items as items", join => join.on("items.library", "file.library").on("items.id", "file.item"))
+          .select("items.id", "items.payload").limit(2);
+        if (copies.length > 1) throw new ApiError(409, "This PDF version is attached to multiple references in this library");
+        if (hasPdf(copies[0])) return {id: copies[0].id, matchedBy: "attachment", attachmentAvailable: true};
+      }
+      if (direct) return {id: direct.id, matchedBy, attachmentAvailable: false};
+      throw new ApiError(404, "The linked reference is not in this library");
+    }, {isolationLevel: "repeatable read"});
   }
   async function write(id, requestId, baseRevision, data, actor, mode = "put", removeFields = [], approval) {
     const patch = mode === "patch", capture = mode === "capture";
@@ -517,6 +544,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       return {id, revision: row.revision, data: JSON.parse(row.payload), ...(row.trashed && {trashed: true}),
         ...(canonical && {duplicateOf: canonical})};
     },
+    resolveReferenceLink,
     async bibliography(after) {
       const query = db("metis_items").where({library, trashed: false}).orderBy("id").limit(bibliographyPageSize + 1);
       if (after != null) query.where("id", ">", uuid(after));

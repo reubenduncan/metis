@@ -84,6 +84,24 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   // Freeze polling so the next request can only come from the live change feed.
   await viewer.clock.pauseAt(await viewer.evaluate(() => Date.now() + 300));
   await from.getByRole("button", {name: "Source to share", exact: true}).click();
+  await from.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
+    value: {writeText: async value => { window.metisCopiedLink = value; }}}));
+  await from.getByRole("button", {name: "Copy reference link", exact: true}).click();
+  const referenceLink = await from.evaluate(() => window.metisCopiedLink);
+  assert.equal(referenceLink, origin + "/#library=" + sourceId + "&reference=" + id);
+  const linked = await browser.newPage();
+  await linked.goto(referenceLink);
+  assert.equal(await linked.getByLabel("Library ID").inputValue(), sourceId);
+  assert.equal(await linked.getByLabel("Access token").inputValue(), "");
+  await linked.getByLabel("Access token").fill(owner);
+  await linked.getByRole("button", {name: "Open library"}).click();
+  await linked.getByRole("heading", {name: "Source to share", exact: true}).waitFor();
+  await from.getByRole("button", {name: "Read Shared.pdf", exact: true}).click();
+  await from.getByRole("button", {name: "Next page", exact: true}).click();
+  await from.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
+  const pageLink = await from.evaluate(() => window.metisCopiedLink);
+  assert.equal(pageLink, referenceLink + "&attachment=" + sha256 + "&page=2");
+  await from.getByRole("button", {name: "Close reader"}).click();
   const include = from.getByLabel("Include PDF annotations", {exact: true});
   assert.equal(await include.isChecked(), false);
   await include.check();
@@ -100,6 +118,23 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await viewer.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   await to.getByText("Reference already present · 1 file added · 1 PDF annotation added", {exact: true}).waitFor();
   await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  const linkDialog = to.getByRole("dialog", {name: "Reference link", exact: true});
+  await linkDialog.getByLabel("Link").fill(pageLink.replace(origin, "https://user:example@another-library.invalid"));
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await linkDialog.getByText("Enter a Metis reference or PDF page link.", {exact: true}).waitFor();
+  await linkDialog.getByLabel("Link").fill(pageLink.replace(origin, "https://another-library.invalid"));
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await to.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
+  assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
+  assert.equal(new URL(to.url()).origin, origin);
+  await to.getByRole("button", {name: "Close reader"}).click();
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  await linkDialog.getByLabel("Link").fill(pageLink.replace(/page=2$/, "page=99"));
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await to.getByText("This PDF version has no page 99.", {exact: true}).waitFor();
+  assert.equal(await to.locator("#readerSheet").isVisible(), false);
+  await to.getByRole("button", {name: "Close reader"}).click();
   await to.getByRole("button", {name: "Team's saved source", exact: true}).click();
   await to.getByRole("button", {name: "Read Supplement.pdf", exact: true}).click();
   await to.getByRole("button", {name: "Next page", exact: true}).click();
@@ -250,10 +285,13 @@ test("institutional sign-in gives collaborators access to the reader and their r
   async function signIn() {
     await editor.getByLabel("Library ID").fill(scope);
     await editor.getByRole("button", {name: "Sign in with your institution"}).click();
-    await editor.getByRole("button", {name: "Shared institutional reference", exact: true}).click();
+    await editor.getByRole("heading", {name: "Shared institutional reference", exact: true}).waitFor();
   }
-  await editor.goto(origin);
+  const referenceLink = origin + "/#library=" + scope + "&reference=" + item;
+  await editor.goto(referenceLink);
+  assert.equal(await editor.getByLabel("Library ID").inputValue(), scope);
   await signIn();
+  assert.equal(editor.url(), referenceLink);
   await admin.getByRole("button", {name: "Shared institutional reference", exact: true}).click();
   await admin.getByText("Viewing with Field researcher", {exact: true}).waitFor();
   assert.ok((await editor.context().cookies()).some(cookie => cookie.name === "__Host-metis-session" && cookie.httpOnly && cookie.secure));
@@ -272,7 +310,7 @@ test("institutional sign-in gives collaborators access to the reader and their r
   await note.fill("Institutional field notes");
   await admin.waitForFunction(() => document.querySelector("#note").value === "Institutional field notes");
   await editor.reload();
-  await editor.getByRole("button", {name: "Shared institutional reference", exact: true}).click();
+  await editor.getByRole("heading", {name: "Shared institutional reference", exact: true}).waitFor();
   await editor.waitForFunction(() => document.querySelector("#note").value === "Institutional field notes");
   await editor.context().setOffline(true);
   await note.fill("Institutional field notes and an offline addition");
