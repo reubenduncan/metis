@@ -15,7 +15,7 @@ import {identifiers, indexItem, normalizedDoi} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
-import {postgresNotifications} from "./notifications.mjs";
+import {databaseNotifications} from "./notifications.mjs";
 import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
 
 import {ApiError, isUuid, uuid} from "./errors.mjs";
@@ -58,7 +58,7 @@ export async function openLibrary(connection, libraryId) {
     await db.destroy();
     throw error;
   }
-  const signals = postgresNotifications(connection);
+  const signals = databaseNotifications(db, connection);
   const store = libraryStore(db, libraryId, {signals, researchConcurrency, async close() {
     await signals?.close();
     await db.destroy();

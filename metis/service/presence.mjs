@@ -1,4 +1,5 @@
 import {owner} from "./members.mjs";
+import {signalLive} from "./notifications.mjs";
 
 export const presenceRenewMs = 15000;
 export const maxVisibleViewers = 12;
@@ -11,19 +12,18 @@ export function referencePresence(db, library) {
   const expired = tx => tx.raw(postgres
     ? "CURRENT_TIMESTAMP - INTERVAL '5 minutes'" : "CURRENT_TIMESTAMP - INTERVAL 5 MINUTE");
   const rows = tx => tx("metis_presence").where({library});
-  const signal = tx => postgres ? tx.raw("select pg_notify('metis_live_v1', ?)", [library + "/presence"]) : undefined;
 
   return {
     async set(session, item, actor) {
       return db.transaction(async tx => {
         const existing = item && await tx("metis_items").where({library, id: item}).first("id");
         if (!existing) {
-          if (await rows(tx).where({session}).delete()) await signal(tx);
+          if (await rows(tx).where({session}).delete()) await signalLive(tx, library, "presence");
           return null;
         }
         const row = {library, session, item, member: actor.role === "owner" ? null : actor.id, expires_at: expires(tx)};
         await tx("metis_presence").insert(row).onConflict(["library", "session"]).merge(["item", "expires_at"]);
-        await signal(tx);
+        await signalLive(tx, library, "presence");
         return item;
       });
     },

@@ -1,8 +1,19 @@
 import {Client} from "pg";
+import {mysqlNotifications, signalMysqlLive} from "./mysql-notifications.mjs";
 
 const channel = "metis_live_v1";
 const payload = /^([a-f0-9-]{36})\/(changes|access|notes|presence)(?:\/([a-f0-9-]{36}))?$/;
 export const liveRecheckMs = 2000;
+
+export function databaseNotifications(db, connection, env = process.env) {
+  return mysqlNotifications(db, env) ?? postgresNotifications(connection, env);
+}
+
+export function signalLive(tx, library, kind) {
+  return tx.client.config.client === "pg"
+    ? tx.raw("select pg_notify('metis_live_v1', ?)", [library + "/" + kind])
+    : signalMysqlLive(tx, library, kind);
+}
 
 export function postgresNotifications(connection, env = process.env) {
   if (env.METIS_POSTGRES_NOTIFICATIONS === "0" || !["postgres:", "postgresql:"].includes(new URL(connection).protocol)) return null;

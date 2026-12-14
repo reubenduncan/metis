@@ -1,6 +1,7 @@
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {ApiError, uuid} from "./errors.mjs";
 import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
+import {signalLive} from "./notifications.mjs";
 
 export const owner = Object.freeze({id: "owner", role: "owner", name: "Installation owner"});
 export const tokenDigest = token => createHash("sha256").update(token).digest("hex");
@@ -102,7 +103,7 @@ export function memberships(db, library) {
       await db.transaction(async tx => {
         await lockWritableLibrary(tx, library);
         const deleted = await tx("metis_member_sessions").where({library, digest: sessionId}).delete();
-        if (deleted && db.client.config.client === "pg") await tx.raw("select pg_notify('metis_live_v1', ?)", [library + "/access"]);
+        if (deleted) await signalLive(tx, library, "access");
       });
     },
     async active(actors) {

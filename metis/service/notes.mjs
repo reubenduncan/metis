@@ -104,7 +104,9 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
   function changed(libraryId, noteId, shard) {
     const group = groups.get((shard ?? "") + "/" + libraryId);
     const room = group?.rooms.get(noteId);
-    if (room && !group.observer?.connected()) void refresh(group, [room]);
+    if (!room) return;
+    if (group.observer?.connected()) group.observer.wake?.();
+    else void refresh(group, [room]);
   }
   async function flushEdits(context, libraryId, noteId, key, queue) {
     while (queue.length) {
@@ -191,7 +193,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
               const created = {library: context.library, shard: context.shard, hosted: Boolean(context.shard),
                 rooms: new Map(), checkedAt: performance.now()};
               created.observer = context.library.observe?.((kind, id) => {
-                if (kind === "access" || kind === "resync") refreshAll(created);
+                if (kind === "access" || kind === "resync" || (kind === "notes" && !id)) refreshAll(created);
                 else if (kind === "notes") {
                   const changed = created.rooms.get(id);
                   if (changed) void refresh(created, [changed]);

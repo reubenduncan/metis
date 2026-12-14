@@ -1,4 +1,5 @@
 import {ApiError} from "./errors.mjs";
+import {signalMysqlLive} from "./mysql-notifications.mjs";
 
 export const workerPlacements = "metis_worker_placements";
 
@@ -28,6 +29,11 @@ export async function lockWritableLibrary(tx, id, {skipBusy = false} = {}) {
 // Each caller already holds the library lock. The journal and its sequence
 // advance in the transaction that made the affected records visible.
 export async function recordMoveChanges(tx, library, clock, ...records) {
+  if (tx.client.config.client === "mysql2") {
+    const notes = new Set(records.filter(([table]) => table === "notes").map(([, id]) => id));
+    if (notes.size) await signalMysqlLive(tx, library, "notes", notes.size === 1 ? notes.values().next().value : null);
+    if (records.some(([table]) => table === "members")) await signalMysqlLive(tx, library, "access");
+  }
   if (!clock.tracking_move) return;
   let sequence = BigInt(clock.move_sequence);
   const entries = [];

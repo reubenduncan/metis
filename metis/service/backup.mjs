@@ -18,6 +18,7 @@ import {indexReference} from "./reference-search.mjs";
 import {validArchivedResearchControls} from "./research-controls.mjs";
 import {archivedWebhook} from "./webhooks.mjs";
 import {commitAttachment} from "./attachment-repairs.mjs";
+import {signalMysqlLive} from "./mysql-notifications.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
@@ -248,6 +249,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
       }
       await verifyCollectionTree(tx, scope);
       await tx("metis_libraries").where({id: scope}).update({cursor: manifest.cursor, ...(adoption && {restore_id: adoption.id})});
+      if (!moveId && counts.notes && tx.client.config.client === "mysql2") await signalMysqlLive(tx, scope, "notes");
     });
     return manifest;
   } finally { await db.destroy(); }

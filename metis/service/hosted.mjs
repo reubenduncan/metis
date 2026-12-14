@@ -12,7 +12,7 @@ import {objectStorage, objectStorageConfig} from "./object-storage.mjs";
 import {backup, restore} from "./backup.mjs";
 import {configuredResearchConcurrency, readyLibraries, researchJobs} from "./jobs.mjs";
 import {libraryBlobs} from "./blobs.mjs";
-import {postgresNotifications} from "./notifications.mjs";
+import {databaseNotifications} from "./notifications.mjs";
 import {readyWebhookLibraries, researchWebhooks, webhookQueue} from "./webhooks.mjs";
 import {attachmentRepairs, readyAttachmentLibraries} from "./attachment-repairs.mjs";
 import {workerPlacements} from "./fence.mjs";
@@ -72,7 +72,7 @@ export async function openHosted(topologyFile, env = process.env) {
     for (const shard of config) {
       const db = database(shard.url, {maxConnections: shard.maxConnections, acquireConnectionTimeout: 5000});
       const storage = typeof shard.storageConfig === "string" ? shard.storageConfig : objectStorage(shard.storageConfig);
-      shards.set(shard.id, {...shard, db, storage, signals: postgresNotifications(shard.url, env),
+      shards.set(shard.id, {...shard, db, storage, signals: databaseNotifications(db, shard.url, env),
         writerReady: writerReadiness(db, "metis_libraries")});
     }
   } catch (error) {
