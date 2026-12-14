@@ -1,0 +1,143 @@
+import {extension} from "./browser-api.mjs";
+import {destination, request} from "./connection.mjs";
+import {getCapture, pendingCaptures, removeCapture, updateCapture} from "./capture-store.mjs";
+
+export const captureAlarm = "retry-metis-captures";
+const minRetryMs = 30_000;
+const maxRetryMs = 30 * 60_000;
+
+export async function captureDestination(connection) {
+  const target = destination(connection);
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(target.token));
+  const fingerprint = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  return {...target, scope: target.origin + "/" + target.library + "#" + fingerprint};
+}
+
+async function connectedDestination() {
+  const {connection} = await extension.storage.local.get("connection");
+  return connection ? captureDestination(connection) : null;
+}
+
+export async function scheduleCaptureRetry(when) {
+  if (!Number.isFinite(when)) return;
+  await navigator.locks.request(captureAlarm, async () => {
+    const alarm = await extension.alarms.get(captureAlarm);
+    const scheduled = Math.max(when, Date.now() + minRetryMs);
+    if (!alarm || alarm.scheduledTime > scheduled) await extension.alarms.create(captureAlarm, {when: scheduled});
+  });
+}
+
+function retryable(error) {
+  return error instanceof TypeError || error.name === "TimeoutError" ||
+    [408, 425, 429].includes(error.status) || (error.status >= 500 && error.status < 600);
+}
+
+function retryAfter(error) {
+  if (!error.retryAfter) return 0;
+  const delay = /^\d+$/.test(error.retryAfter) ? Number(error.retryAfter) * 1000 : Date.parse(error.retryAfter) - Date.now();
+  return Number.isFinite(delay) ? Math.max(0, delay) : 0;
+}
+
+async function send(target, path, options, isReceipt, timeout) {
+  async function submit() {
+    const receipt = await request(target, path, options, timeout);
+    if (!isReceipt(receipt)) {
+      const error = new Error("Metis did not return a capture receipt.");
+      error.status = 502;
+      throw error;
+    }
+    return receipt;
+  }
+  try { return await submit(); }
+  catch (error) {
+    const delay = error.retryAfter ? retryAfter(error) : 300;
+    if (!retryable(error) || delay > 1000) throw error;
+    await new Promise(resolve => setTimeout(resolve, delay));
+    const connected = await connectedDestination();
+    if (connected?.scope !== target.scope) throw error;
+    return submit();
+  }
+}
+
+function captureLock(scope, id, run) {
+  return navigator.locks.request("metis-capture/" + scope + "/" + id, run);
+}
+
+function queued(draft) {
+  return {queued: true, blocked: draft.blocked === true, pdf: draft.pdf ? "queued" : draft.pdfUnavailable ? "unavailable" : undefined};
+}
+
+export function deliverCapture(scope, id, {force = false} = {}) {
+  return captureLock(scope, id, async () => {
+    const draft = await getCapture(scope, id);
+    if (!draft) return {};
+    if ((draft.serverRetryAt ?? 0) > Date.now() || (!force && (draft.blocked || (draft.retryAt ?? 0) > Date.now()))) return queued(draft);
+    await scheduleCaptureRetry(Date.now() + 60_000);
+    let target = await connectedDestination();
+    if (target?.scope !== scope) return queued(draft);
+    let result = draft.receipt;
+    let failure;
+    if (!result) {
+      try {
+        result = await send(target, "/capture", {method: "POST", headers: {
+          "content-type": "application/json", "idempotency-key": id
+        }, body: JSON.stringify(draft.reference)}, receipt => typeof receipt?.id === "string" && typeof receipt.created === "boolean");
+      } catch (error) { failure = error; }
+      if (result && draft.pdf) {
+        Object.assign(draft, {receipt: result, attempts: 0, retryAt: 0, serverRetryAt: 0, blocked: false, error: undefined});
+        await updateCapture(draft);
+      }
+    }
+    if (result && draft.pdf) {
+      target = await connectedDestination();
+      if (target?.scope !== scope) return queued(draft);
+      const {key, sha256, name, data} = draft.pdf;
+      try {
+        const attached = await send(target, "/capture/" + id + "/pdf/" + sha256, {method: "PUT", headers: {
+          "content-type": "application/pdf", "x-metis-filename": encodeURIComponent(name), "idempotency-key": key
+        }, body: data}, receipt => receipt?.id === result.id && receipt.sha256 === sha256 && typeof receipt.attached === "boolean", 25_000);
+        result = {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing", sha256};
+      } catch (error) { failure = error; }
+    }
+    if (!failure) {
+      await removeCapture(scope, id);
+      return draft.pdfUnavailable ? {...result, pdf: "unavailable"} : result;
+    }
+    draft.error = failure.status ? failure.message : "Metis could not be reached. Waiting to retry.";
+    draft.blocked = !retryable(failure);
+    draft.attempts = (draft.attempts ?? 0) + 1;
+    const now = Date.now();
+    draft.serverRetryAt = now + retryAfter(failure);
+    draft.retryAt = Math.max(draft.serverRetryAt, now + Math.min(maxRetryMs, minRetryMs * 2 ** (draft.attempts - 1)));
+    await updateCapture(draft);
+    if (!draft.blocked) await scheduleCaptureRetry(draft.retryAt);
+    return queued(draft);
+  });
+}
+
+export async function retryCaptures(force = false) {
+  const target = await connectedDestination();
+  if (!target) return;
+  const captures = (await pendingCaptures()).filter(draft => draft.scope === target.scope)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  let next = Infinity;
+  for (const draft of captures) {
+    if (draft.blocked && !force) continue;
+    const now = Date.now();
+    const due = Math.max(draft.serverRetryAt ?? 0, force ? 0 : draft.retryAt ?? 0);
+    if (due > now) next = Math.min(next, due);
+    else {
+      const result = await deliverCapture(draft.scope, draft.id, {force});
+      if (result.queued && !result.blocked) {
+        // Let the service recover before draining other captures for this connection.
+        if (captures.some(other => other.id !== draft.id && !other.blocked)) next = Math.min(next, now + minRetryMs);
+        break;
+      }
+    }
+  }
+  await scheduleCaptureRetry(next);
+}
+
+export function discardCapture(scope, id) {
+  return captureLock(scope, id, () => removeCapture(scope, id));
+}

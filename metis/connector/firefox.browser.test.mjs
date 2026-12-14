@@ -107,6 +107,16 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
     db = await openLibrary(process.env.DATABASE_URL, scope);
     const member = await db.members.issue({name: "Firefox", role: "capture"});
     server = api(db, scope, owner, join(root, "blobs"), null, null);
+    let offline = false;
+    const [serve] = server.listeners("request");
+    server.removeListener("request", serve);
+    server.on("request", (req, res) => {
+      if (offline && req.url.endsWith("/capture")) {
+        req.resume();
+        res.writeHead(503, {"content-type": "application/json"});
+        res.end(JSON.stringify({error: "Metis is temporarily offline"}));
+      } else serve(req, res);
+    });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const origin = "http://127.0.0.1:" + server.address().port;
@@ -117,20 +127,21 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
     const digest = createHash("sha256").update(bytes).digest("hex");
     const downloads = [];
     publisher = https.createServer({key: await readFile(key), cert: await readFile(cert)}, (req, res) => {
-      if (req.url === "/article.pdf" || req.url === "/direct.pdf" || req.url === "/restricted.pdf") {
+      if (["/article.pdf", "/direct.pdf", "/restricted.pdf", "/offline.pdf"].includes(req.url)) {
         res.setHeader("content-type", "application/pdf");
         if (req.url === "/article.pdf") downloads.push({cookie: req.headers.cookie, authorization: req.headers.authorization});
         if (req.url === "/direct.pdf") res.setHeader("access-control-allow-origin", "*");
         return res.end(bytes);
       }
+      const queued = req.url === "/offline";
       res.writeHead(200, {"content-type": "text/html", "set-cookie": "publisher_session=example; Path=/; SameSite=Lax"});
       res.end(`<!doctype html><title>Publisher</title>
-        <link rel="canonical" href="/article">
-        <meta name="citation_title" content="Firefox field measurements">
+        <link rel="canonical" href="${queued ? "/offline" : "/article"}">
+        <meta name="citation_title" content="${queued ? "Firefox queued measurements" : "Firefox field measurements"}">
         <meta name="citation_journal_title" content="Example Journal">
         <meta name="citation_author" content="A. First">
-        <meta name="citation_doi" content="10.5555/FF001">
-        <meta name="citation_pdf_url" content="/article.pdf">`);
+        <meta name="citation_doi" content="10.5555/${queued ? "FF002" : "FF001"}">
+        <meta name="citation_pdf_url" content="${queued ? "/offline.pdf" : "/article.pdf"}">`);
     });
     publisher.listen(0, "127.0.0.1");
     await once(publisher, "listening");
@@ -146,14 +157,14 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
     assert.equal(await run('return document.querySelector("#token").value'), "");
     await navigate(publisherOrigin + "/article?campaign=1");
     assert.match(await run("return document.cookie"), /publisher_session=example/);
-    const capture = async hint => {
+    const capture = async (hint, badge = "OK") => {
       await context("chrome");
       try {
         await click(button);
         await eventually(() => run(`
           return document.l10n.getAttributes(document.querySelector(arguments[0])).args.extensionTitle;
         `, button), hint);
-        assert.equal(await run('return document.querySelector(arguments[0]).getAttribute("badge")', button), "OK");
+        assert.equal(await run('return document.querySelector(arguments[0]).getAttribute("badge")', button), badge);
       } finally { await context("content"); }
     };
     await capture("Reference and PDF saved in Metis");
@@ -180,5 +191,20 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
     const refs = await Promise.all(all.items.map(({id}) => db.get(id)));
     assert.equal(refs.find(({data}) => data.URL.endsWith("/direct.pdf")).data.attachments[0].sha256, digest);
     assert.equal(refs.find(({data}) => data.URL.endsWith("/restricted.pdf")).data.attachments, undefined);
+
+    offline = true;
+    await navigate(publisherOrigin + "/offline");
+    await capture("Reference and PDF queued for Metis", "...");
+    assert.equal((await db.list(null, "")).items.length, 3);
+    await navigate(settings);
+    await eventually(() => run('return document.querySelector("#captures li")?.textContent.includes("Reference and PDF queued")'), true);
+    offline = false;
+    await click("#retry");
+    await eventually(() => run('return document.querySelector("#capture-status").textContent'), "Pending captures synced.");
+    const updated = await db.list(null, "");
+    assert.equal(updated.items.length, 4);
+    const records = await Promise.all(updated.items.map(({id}) => db.get(id)));
+    assert.deepEqual(records.find(({data}) => data.DOI === "10.5555/ff002").data.attachments,
+      [{name: "offline.pdf", sha256: digest, size: bytes.length, contentType: "application/pdf", source: "browser-capture"}]);
   } finally { t.after(cleanup); }
 });

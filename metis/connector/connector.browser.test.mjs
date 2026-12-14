@@ -7,6 +7,7 @@ import {createHash, randomUUID} from "node:crypto";
 import {cp, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {setTimeout as delay} from "node:timers/promises";
 import {chromium} from "playwright";
 import {openLibrary} from "../service/library.mjs";
 import {api} from "../service/server.mjs";
@@ -235,4 +236,185 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     await settings.getByRole("button", {name: "Disconnect"}).click();
     assert.equal(await settings.evaluate(() => chrome.storage.local.get("connection").then(value => Object.hasOwn(value, "connection"))), false);
   } finally { await context.close(); }
+});
+
+test("Chromium replays a queued capture across restarts using its original connection and receipts", {timeout: 100000}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "metis-capture-recovery-"));
+  const scope = randomUUID();
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const original = await db.members.issue({name: "Original connector", role: "capture"});
+  const other = await db.members.issue({name: "Second connector", role: "capture"});
+  const owner = randomUUID();
+  const apiServer = api(db, scope, owner, join(root, "blobs"), null, null);
+  const bytes = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  let mode = "offline", publisherAvailable = true, downloads = 0;
+  const attempts = [];
+  const proxy = http.createServer(async (req, res) => {
+    try {
+      const upload = req.method === "PUT";
+      const capture = req.method === "POST" || upload;
+      const body = capture ? Buffer.concat(await Array.fromAsync(req)) : undefined;
+      if (capture) attempts.push({method: req.method, path: req.url, key: req.headers["idempotency-key"],
+        bodyHash: createHash("sha256").update(body).digest("hex"), original: req.headers.authorization === "Bearer " + original.token});
+      if (capture && (mode === "offline" || mode === "blocked")) {
+        const blocked = mode === "blocked";
+        res.writeHead(blocked ? 422 : 503, {"content-type": "application/json", ...(!blocked && {"retry-after": "2"})});
+        return res.end(JSON.stringify({error: blocked ? "Test capture rejection" : "Metis is temporarily offline"}));
+      }
+      const response = await fetch("http://127.0.0.1:" + apiServer.address().port + req.url,
+        {method: req.method, body, headers: Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
+          ["authorization", "content-type", "idempotency-key", "x-metis-filename"].includes(key)))});
+      const reply = Buffer.from(await response.arrayBuffer());
+      if (capture && response.ok && (upload ? mode === "lose-pdf" : mode === "lose-reference")) {
+        res.writeHead(response.status, {"content-type": "application/json", "content-length": reply.length});
+        res.write(reply.subarray(0, 1));
+        await delay(30);
+        return res.destroy();
+      }
+      res.writeHead(response.status, {"content-type": "application/json"});
+      res.end(reply);
+    } catch (error) {
+      res.destroy(error);
+    }
+  });
+  const publisher = http.createServer((req, res) => {
+    if (!publisherAvailable) {
+      res.writeHead(410);
+      return res.end();
+    }
+    if (req.url === "/version.pdf") {
+      downloads++;
+      res.writeHead(200, {"content-type": "application/pdf"});
+      return res.end(bytes);
+    }
+    res.writeHead(200, {"content-type": "text/html"});
+    res.end(`<!doctype html><title>Queued field report</title>
+      <meta name="citation_doi" content="10.5555/queued"><meta name="citation_pdf_url" content="/version.pdf">`);
+  });
+  const servers = [apiServer, proxy, publisher];
+  await Promise.all(servers.map(server => once(server.listen(0, "127.0.0.1"), "listening")));
+  t.after(async () => {
+    await Promise.all([apiServer.shutdown(), ...[proxy, publisher].map(server => new Promise(resolve => server.close(resolve)))]);
+    await db.close();
+    await rm(root, {recursive: true, force: true});
+  });
+  const origin = "http://127.0.0.1:" + proxy.address().port;
+  const article = "http://127.0.0.1:" + publisher.address().port + "/paper";
+  const extension = fileURLToPath(new URL("./", import.meta.url));
+  let context, extensionUrl, settings;
+  async function openProfile() {
+    context = await chromium.launchPersistentContext(join(root, "profile"), {channel: "chromium",
+      args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]});
+    if (!extensionUrl) {
+      const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker", {timeout: 10000});
+      extensionUrl = "chrome-extension://" + new URL(worker.url()).hostname + "/settings.html";
+    }
+    settings = context.pages()[0];
+    await settings.goto(extensionUrl);
+  }
+  async function connect(member) {
+    const connected = settings.getByText("Connected.", {exact: false});
+    if (await connected.isVisible()) {
+      await settings.getByRole("button", {name: "Disconnect"}).click();
+      await settings.getByText("Disconnected", {exact: true}).waitFor();
+    }
+    await settings.getByLabel("Server origin").fill(origin);
+    await settings.getByLabel("Library ID").fill(scope);
+    await settings.getByLabel("Browser capture token").fill(member.token);
+    await settings.getByRole("button", {name: "Connect library"}).click();
+    await connected.waitFor();
+  }
+  const capture = url => settings.evaluate(async url => {
+    const tab = (await chrome.tabs.query({})).find(entry => entry.url === url);
+    const {connection} = await chrome.storage.local.get("connection");
+    const {captureTab} = await import("./capture-tab.mjs");
+    return captureTab(tab, connection);
+  }, url);
+  const pending = () => settings.locator("#pending");
+  const retry = () => settings.getByRole("button", {name: "Retry connected library"});
+  const retryManually = async () => {
+    await retry().click();
+    await settings.getByText("This connection still has pending captures.", {exact: true}).waitFor();
+  };
+  try {
+    await openProfile();
+    await connect(original);
+    const source = await context.newPage();
+    await source.goto(article);
+    assert.deepEqual(await capture(article), {queued: true, blocked: false, pdf: "queued"});
+    await settings.getByText("Reference and PDF queued", {exact: false}).waitFor();
+    const [initial] = attempts;
+    assert.equal(attempts.length, 1);
+    assert.ok(initial.original);
+    assert.equal(downloads, 1);
+    assert.equal((await db.list(null, "")).items.length, 0);
+    await source.close();
+    publisherAvailable = false;
+
+    await connect(other);
+    await context.close();
+    await openProfile();
+    await settings.getByText("Waiting for its original connection", {exact: false}).waitFor();
+    assert.ok(await retry().isDisabled());
+    assert.equal(attempts.length, 1);
+    const persisted = await settings.evaluate(async () => {
+      const {pendingCaptures} = await import("./capture-store.mjs");
+      const [draft] = await pendingCaptures();
+      return [draft.scope, draft.id, draft.pdf.key, draft.pdf.data.size];
+    });
+    assert.equal(persisted[0].includes(original.token), false);
+    assert.equal(persisted[1], initial.key);
+    assert.equal(persisted[3], bytes.length);
+
+    mode = "lose-reference";
+    await connect(original);
+    const waitForServer = await settings.evaluate(async () => {
+      const {pendingCaptures} = await import("./capture-store.mjs");
+      return (await pendingCaptures())[0].serverRetryAt - Date.now();
+    });
+    await delay(Math.max(0, waitForServer) + 50);
+    await retryManually();
+    assert.deepEqual(attempts, Array.from({length: 3}, () => initial), await settings.locator("#captures").textContent());
+    const {items: [item]} = await db.list(null, "");
+    assert.equal((await db.get(item.id)).data.attachments, undefined);
+
+    mode = "lose-pdf";
+    await retryManually();
+    await settings.getByText("Reference saved, PDF pending", {exact: false}).waitFor();
+    assert.equal(attempts.filter(({method}) => method === "POST").length, 4);
+    const [firstUpload, secondUpload] = attempts.filter(({method}) => method === "PUT");
+    assert.ok(firstUpload.original);
+    assert.deepEqual(firstUpload, secondUpload);
+    assert.equal(firstUpload.key, persisted[2]);
+    assert.equal(firstUpload.bodyHash, digest);
+    assert.equal((await db.get(item.id)).data.attachments.length, 1);
+
+    await context.close();
+    mode = "online";
+    await openProfile();
+    await settings.getByText("Reference saved, PDF pending", {exact: false}).waitFor();
+    await pending().waitFor({state: "hidden", timeout: 65000});
+    assert.equal(downloads, 1);
+    assert.deepEqual(attempts.filter(({method}) => method === "POST"), Array.from({length: 4}, () => initial));
+    assert.deepEqual(attempts.filter(({method}) => method === "PUT"), Array.from({length: 3}, () => firstUpload));
+    assert.equal((await db.list(null, "")).items.length, 1);
+    const record = await db.get(item.id);
+    assert.deepEqual(record.data.attachments, [{name: "version.pdf", sha256: digest, size: bytes.length,
+      contentType: "application/pdf", source: "browser-capture"}]);
+    const url = "http://127.0.0.1:" + apiServer.address().port + "/v1/libraries/" + scope + "/blobs/" + digest;
+    const stored = await fetch(url, {headers: {authorization: "Bearer " + owner}});
+    assert.deepEqual(Buffer.from(await stored.arrayBuffer()), bytes);
+
+    mode = "blocked";
+    publisherAvailable = true;
+    const rejected = await context.newPage();
+    await rejected.goto(article);
+    assert.deepEqual(await capture(article), {queued: true, blocked: true, pdf: "queued"});
+    await settings.getByText("Test capture rejection", {exact: false}).waitFor();
+    settings.once("dialog", dialog => dialog.accept());
+    await settings.getByRole("button", {name: "Discard Queued field report"}).click();
+    await pending().waitFor({state: "hidden"});
+    assert.equal(attempts.length, 8);
+  } finally { await context?.close(); }
 });

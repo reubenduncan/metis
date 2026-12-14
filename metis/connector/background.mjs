@@ -1,7 +1,29 @@
 import {captureTab} from "./capture-tab.mjs";
 import {extension} from "./browser-api.mjs";
+import {captureAlarm, discardCapture, retryCaptures} from "./capture-queue.mjs";
 
 const trustedStorage = extension.storage.local.setAccessLevel?.({accessLevel: "TRUSTED_CONTEXTS"});
+
+function resume() {
+  Promise.resolve(trustedStorage).then(() => retryCaptures()).catch(error => console.error("Could not retry queued captures", error));
+}
+extension.runtime.onStartup.addListener(resume);
+extension.runtime.onInstalled.addListener(resume);
+extension.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === captureAlarm) resume();
+});
+extension.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.connection?.newValue) resume();
+});
+extension.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.url !== extension.runtime.getURL("settings.html")) return;
+  let operation;
+  if (message.type === "retry-captures") operation = retryCaptures(true);
+  else if (message.type === "discard-capture") operation = discardCapture(message.scope, message.id);
+  else return;
+  operation.then(() => respond({ok: true}), error => respond({error: error.message}));
+  return true;
+});
 
 const activeTabs = new Set();
 extension.action.onClicked.addListener(async tab => {
@@ -17,8 +39,10 @@ extension.action.onClicked.addListener(async tab => {
       return;
     }
     const result = await captureTab(tab, connection);
-    badge = "OK";
-    if (result.pdf === "attached") hint = "Reference and PDF saved in Metis";
+    badge = result.blocked ? "!" : result.queued ? "..." : "OK";
+    if (result.blocked) hint = "Capture needs attention. Open Metis Connector settings to review it.";
+    else if (result.queued) hint = result.pdf === "queued" ? "Reference and PDF queued for Metis" : "Reference queued for Metis";
+    else if (result.pdf === "attached") hint = "Reference and PDF saved in Metis";
     else if (result.pdf === "existing") hint = "Reference and PDF are in Metis";
     else if (result.pdf === "unavailable") hint = "Reference is in Metis. The publisher PDF could not be attached.";
     else hint = result.created ? "Reference saved in Metis" : "Reference is already in Metis";

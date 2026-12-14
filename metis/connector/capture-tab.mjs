@@ -1,19 +1,10 @@
 import {pageReference} from "./extract.mjs";
-import {destination, request} from "./connection.mjs";
+import {request} from "./connection.mjs";
 import {extension} from "./browser-api.mjs";
+import {captureDestination, deliverCapture, scheduleCaptureRetry} from "./capture-queue.mjs";
+import {stageCapture} from "./capture-store.mjs";
 
 const maxPdfBytes = 32 * 1024 * 1024;
-
-async function send(config, path, options, timeout) {
-  try { return await request(config, path, options, timeout); }
-  catch (error) {
-    if (!(error instanceof TypeError) && error.name !== "TimeoutError" && ![429, 500, 502, 503, 504].includes(error.status)) throw error;
-    const retryMs = /^\d+$/.test(error.retryAfter ?? "") ? Number(error.retryAfter) * 1000 : 300;
-    if (retryMs > timeout) throw error;
-    await new Promise(resolve => setTimeout(resolve, retryMs));
-    return request(config, path, options, timeout);
-  }
-}
 
 // The browser serializes this function when it runs in the tab. That context can
 // fetch its own origin. It only returns the bytes and never receives Metis credentials.
@@ -79,6 +70,14 @@ function pdfName(url, title) {
 }
 
 export async function captureTab(tab, config) {
+  const target = await captureDestination(config);
+  const draft = await prepareCapture(tab, target, config.zoteroTranslation === true);
+  await scheduleCaptureRetry(Date.now() + 60_000);
+  await stageCapture(draft);
+  return deliverCapture(draft.scope, draft.id);
+}
+
+async function prepareCapture(tab, target, translate) {
   if (!tab?.id || !/^https?:\/\//.test(tab.url ?? "")) throw new Error("Open a web page to save a reference.");
   const page = new URL(tab.url);
   const direct = /\.pdf$/i.test(page.pathname);
@@ -92,8 +91,7 @@ export async function captureTab(tab, config) {
     extracted = frame?.result;
   }
   if (!extracted?.reference?.title || extracted.origin !== page.origin) throw new Error("No reference metadata was found on this page.");
-  const target = destination(config), captureId = crypto.randomUUID();
-  if (config.zoteroTranslation === true && !direct && page.protocol === "https:" && extracted.extractor !== "arxiv") {
+  if (translate && !direct && page.protocol === "https:" && extracted.extractor !== "arxiv") {
     try {
       const {result: translation} = await request(target, "/capture/translate", {method: "POST",
         headers: {"content-type": "application/json"}, body: JSON.stringify({url: page.origin + page.pathname + page.search})}, 7000);
@@ -105,24 +103,21 @@ export async function captureTab(tab, config) {
       }
     } catch { /* The page metadata remains usable during a translator outage. */ }
   }
-  const result = await send(target, "/capture", {method: "POST",
-    headers: {"content-type": "application/json", "idempotency-key": captureId},
-    body: JSON.stringify(extracted.reference)});
-  if (!extracted.pdf) return extracted.pdfAdvertised ? {...result, pdf: "unavailable"} : result;
+  const draft = {scope: target.scope, id: crypto.randomUUID(), reference: extracted.reference, createdAt: Date.now(),
+    pdfUnavailable: Boolean(extracted.pdf || extracted.pdfAdvertised)};
+  if (!extracted.pdf) return draft;
   try {
     const pdf = new URL(extracted.pdf);
     if (pdf.origin !== page.origin || pdf.username || pdf.password ||
         !(pdf.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(pdf.hostname))) {
-      return {...result, pdf: "unavailable"};
+      return draft;
     }
     const bytes = await downloadPdf(tab, pdf, direct);
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
     const sha256 = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
-    const attached = await send(target, "/capture/" + captureId + "/pdf/" + sha256, {method: "PUT",
-      headers: {"content-type": "application/pdf", "x-metis-filename": encodeURIComponent(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title)),
-        "idempotency-key": crypto.randomUUID()}, body: bytes}, 25000);
-    return {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing", sha256};
-  } catch {
-    return {...result, pdf: "unavailable"};
-  }
+    draft.pdf = {key: crypto.randomUUID(), sha256, name: pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title),
+      data: new Blob([bytes], {type: "application/pdf"})};
+    draft.pdfUnavailable = false;
+  } catch { /* A blocked publisher download still leaves a usable reference. */ }
+  return draft;
 }

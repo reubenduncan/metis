@@ -2,7 +2,7 @@ import {copyFile, mkdir, readFile, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 
-const assets = ["background.mjs", "browser-api.mjs", "capture-tab.mjs", "connection.mjs", "extract.mjs",
+const assets = ["background.mjs", "browser-api.mjs", "capture-queue.mjs", "capture-store.mjs", "capture-tab.mjs", "connection.mjs", "extract.mjs",
   "settings.css", "settings.html", "settings.mjs"];
 
 export async function buildFirefoxConnector(output) {

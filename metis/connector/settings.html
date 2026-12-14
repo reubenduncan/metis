@@ -17,6 +17,12 @@
       <div><button>Connect library</button> <button id="disconnect" type="button" hidden>Disconnect</button></div>
     </form>
     <p id="status" role="status"></p>
+    <section id="pending" aria-labelledby="pending-heading" hidden>
+      <h2 id="pending-heading">Pending captures</h2>
+      <ul id="captures"></ul>
+      <button id="retry" type="button">Retry connected library</button>
+    </section>
+    <p id="capture-status" role="status"></p>
   </main>
 </body>
 </html>
