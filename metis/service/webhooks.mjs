@@ -2,7 +2,7 @@ import {createHash, createHmac, randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {libraryChange} from "./changes.mjs";
 import {ApiError, isUuid} from "./errors.mjs";
-import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
+import {lockWritableLibrary, recordMoveChanges, writableShardLibraries} from "./fence.mjs";
 
 const table = "metis_webhook_subscriptions";
 const validTarget = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -56,13 +56,11 @@ function due(query, now, idColumn = "id", ids) {
     .where("lease_until", "<=", now).where("retry_at", "<=", now);
 }
 
-export function readyWebhookLibraries(db, ids, after) {
-  const query = due(db(table), Date.now(), "id", ids).whereExists(db("metis_libraries").select("id")
-    .whereColumn("metis_libraries.id", table + ".library").whereNull("write_fence")
-    .whereColumn("metis_libraries.cursor", ">", table + ".cursor"))
-    .distinct().orderBy("library").limit(16);
-  if (after) query.where("library", ">", after);
-  return query.pluck("library");
+export function readyWebhookLibraries(db, shard, ids, after) {
+  const ready = due(db(table), Date.now(), "id", ids).select("library")
+    .whereColumn(table + ".library", "metis_libraries.id")
+    .whereColumn("metis_libraries.cursor", ">", table + ".cursor");
+  return writableShardLibraries(db, shard, after).whereExists(ready).pluck("id");
 }
 
 function summaries(rows, targets, library) {

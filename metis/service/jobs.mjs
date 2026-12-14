@@ -2,7 +2,7 @@ import {randomUUID, createHash} from "node:crypto";
 import {databaseEpochMs} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
-import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
+import {lockWritableLibrary, recordMoveChanges, writableShardLibraries} from "./fence.mjs";
 import {indexExtractedPages} from "./pdf-search.mjs";
 import {appendReceipt} from "./changes.mjs";
 import {metadataProposals} from "./metadata-proposals.mjs";
@@ -34,18 +34,15 @@ function claimable(db, query, {localOnly = false, canDiscover = false} = {}) {
   return query.whereIn("state", ["queued", "running"]).where("lease_until", "<=", databaseEpochMs(db));
 }
 
-export function readyLibraries(db, capabilities, after, maxActive) {
-  const query = claimable(db, db("metis_jobs"), capabilities)
-    .whereExists(db("metis_libraries").select("id")
-      .whereColumn("metis_libraries.id", "metis_jobs.library").whereNull("write_fence"))
-    .distinct().orderBy("library").limit(16);
-  if (after) query.where("library", ">", after);
+export function readyLibraries(db, shard, capabilities, after, maxActive) {
+  const ready = claimable(db, db("metis_jobs"), capabilities).select("library")
+    .whereColumn("metis_jobs.library", "metis_libraries.id");
+  const query = writableShardLibraries(db, shard, after).whereExists(ready);
   if (maxActive != null) {
-    // Count active leases once per library instead of looking them up for every queued job.
-    const full = activeLeases(db).select("library").groupBy("library").havingRaw("count(*) >= ?", [maxActive]);
-    query.whereNotIn("library", full);
+    const full = activeLeases(db).select("id").whereColumn("metis_jobs.library", "metis_libraries.id").limit(1).offset(maxActive - 1);
+    query.whereNotExists(full);
   }
-  return query.pluck("library");
+  return query.pluck("id");
 }
 
 export async function queuePdfIndex(tx, library, sources) {

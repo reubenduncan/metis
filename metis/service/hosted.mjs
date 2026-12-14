@@ -15,6 +15,7 @@ import {libraryBlobs} from "./blobs.mjs";
 import {postgresNotifications} from "./notifications.mjs";
 import {readyWebhookLibraries, researchWebhooks, webhookQueue} from "./webhooks.mjs";
 import {attachmentRepairs, readyAttachmentLibraries} from "./attachment-repairs.mjs";
+import {workerPlacements} from "./fence.mjs";
 
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
@@ -97,6 +98,23 @@ export async function openHosted(topologyFile, env = process.env) {
       await shard.db.migrate.latest();
       migrated.add(shard.url);
     }
+    // Older installations have a directory placement but no local worker index entry.
+    for (const {id: shard, db} of shards.values()) {
+      let after;
+      for (;;) {
+        const page = control(placements).where({shard}).whereIn("state", ["active", "copying"]).orderBy("id").limit(250);
+        if (after !== undefined) page.where("id", ">", after);
+        const ids = await page.pluck("id");
+        if (!ids.length) break;
+        await db.transaction(async tx => {
+          const local = await tx("metis_libraries").whereIn("id", ids).whereNull("write_fence")
+            .whereNotExists(tx(workerPlacements).select("library").whereColumn(workerPlacements + ".library", "metis_libraries.id"))
+            .orderBy("id").forUpdate().pluck("id");
+          if (local.length) await tx(workerPlacements).insert(local.map(library => ({library, shard}))).onConflict("library").ignore();
+        });
+        after = ids.at(-1);
+      }
+    }
   }
 
   async function provision(id, target, token) {
@@ -120,12 +138,16 @@ export async function openHosted(topologyFile, env = process.env) {
       // A failed shard write leaves an invisible reservation. Repeating the
       // same command can finish it without creating or changing another tenant.
       const reservation = {id, shard: target, owner_digest, state: "provisioning", provision_id: entry.provision_id};
-      const library = () => shard.db("metis_libraries");
-      await library().insert({id, provision_id: entry.provision_id}).onConflict("id").ignore();
-      const row = await library().where({id}).first("provision_id", "cursor", "write_fence", "restore_id");
-      // A legacy reservation may have created an empty library before the shard stored reservation IDs.
-      if (!row || row.provision_id !== entry.provision_id ||
-          (!entry.provision_id && (String(row.cursor) !== "0" || row.write_fence || row.restore_id))) {
+      const reserved = await shard.db.transaction(async db => {
+        await db("metis_libraries").insert({id, provision_id: entry.provision_id}).onConflict("id").ignore();
+        const row = await db("metis_libraries").where({id}).first("provision_id", "cursor", "write_fence", "restore_id");
+        // A legacy reservation may have created an empty library before the shard stored reservation IDs.
+        if (!row || row.provision_id !== entry.provision_id ||
+            (!entry.provision_id && (String(row.cursor) !== "0" || row.write_fence || row.restore_id))) return false;
+        await db(workerPlacements).insert({library: id, shard: target}).onConflict("library").merge({shard: target});
+        return true;
+      });
+      if (!reserved) {
         await control(placements).where(reservation).delete();
         throw new ApiError(409, "The destination already contains a library with this ID");
       }
@@ -189,7 +211,7 @@ export async function openHosted(topologyFile, env = process.env) {
       return {id, async claim(capabilities) {
         const start = after;
         let wrapped = false;
-        // A page can consist entirely of busy libraries or copies assigned elsewhere.
+        // The directory can advance while a move activates its local worker index entry.
         for (let page = 0; page < 8; page++) {
           const candidates = await candidatesFor(shard, capabilities, after);
           if (!candidates.length) {
@@ -215,7 +237,7 @@ export async function openHosted(topologyFile, env = process.env) {
   }
 
   function researchQueues(ids = [...shards.keys()]) {
-    return libraryQueues(ids, (shard, capabilities, after) => readyLibraries(shard.db, capabilities, after, researchConcurrency),
+    return libraryQueues(ids, (shard, capabilities, after) => readyLibraries(shard.db, shard.id, capabilities, after, researchConcurrency),
       async (shard, library, capabilities) => {
         const jobs = researchJobs(shard.db, library, researchConcurrency);
         const claim = await jobs.claim(capabilities, {skipBusy: true});
@@ -226,14 +248,14 @@ export async function openHosted(topologyFile, env = process.env) {
   function webhookQueues(targets, ids = [...shards.keys()]) {
     const names = [...targets.keys()];
     if (!names.length) return [];
-    return libraryQueues(ids, (shard, _, after) => readyWebhookLibraries(shard.db, names, after),
+    return libraryQueues(ids, (shard, _, after) => readyWebhookLibraries(shard.db, shard.id, names, after),
       (shard, library) => webhookQueue(researchWebhooks(shard.db, library), library, targets).claim());
   }
 
   function attachmentQueues(ids = [...shards.keys()], scope) {
     const mirrored = ids.filter(id => shards.get(id)?.storageConfig.replicas?.length);
     if (!mirrored.length) return [];
-    return libraryQueues(mirrored, (shard, _, after) => readyAttachmentLibraries(shard.db, after, scope),
+    return libraryQueues(mirrored, (shard, _, after) => readyAttachmentLibraries(shard.db, shard.id, after, scope),
       async (shard, library) => {
         const repairs = attachmentRepairs(shard.db, library);
         const job = await repairs.claim();

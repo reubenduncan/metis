@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {databaseEpochMs} from "./database.mjs";
 import {ApiError} from "./errors.mjs";
-import {lockWritableLibrary} from "./fence.mjs";
+import {lockWritableLibrary, writableShardLibraries} from "./fence.mjs";
 
 const table = "metis_attachment_repairs";
 const leaseMs = 30000;
@@ -20,11 +20,11 @@ export async function commitAttachment(tx, library, digest, publish) {
   return result === true || result?.added === true;
 }
 
-export async function readyAttachmentLibraries(db, after, scope) {
-  const rows = available(db).distinct("library").orderBy("library").limit(50);
-  if (after !== undefined) rows.where("library", ">", after);
-  if (scope) rows.where({library: scope});
-  return (await rows).map(({library}) => library);
+export function readyAttachmentLibraries(db, shard, after, scope) {
+  const ready = available(db).select("library").whereColumn(table + ".library", "metis_libraries.id");
+  const query = writableShardLibraries(db, shard, after, 50).whereExists(ready);
+  if (scope) query.where("metis_libraries.id", scope);
+  return query.pluck("id");
 }
 
 export function attachmentRepairs(db, library) {

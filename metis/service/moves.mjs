@@ -4,7 +4,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {backup, restore} from "./backup.mjs";
 import {uuid} from "./errors.mjs";
-import {libraryRow, lockWritableLibrary} from "./fence.mjs";
+import {libraryRow, lockWritableLibrary, workerPlacements} from "./fence.mjs";
 import {replayMove} from "./move-delta.mjs";
 
 export const placements = "metis_library_placements";
@@ -16,6 +16,7 @@ async function freeze(shard, id, operation) {
       throw new Error("Source is missing or fenced by another operation");
     }
     if (!row.write_fence) await libraryRow(tx, id).update({write_fence: operation});
+    await tx(workerPlacements).where({library: id}).delete();
   });
 }
 
@@ -131,6 +132,7 @@ export async function moveLibrary(control, shards, id, destination, {prepareOnly
             (row.write_fence && row.write_fence !== entry.move_id)) {
           throw new Error("Destination is missing or fenced by another operation");
         }
+        await db(workerPlacements).insert({library: id, shard: destination}).onConflict("library").merge({shard: destination});
         if (row.write_fence) await libraryRow(db, id).update({write_fence: null});
       });
       await query.update({state: "active", move_id: null, move_target: null});

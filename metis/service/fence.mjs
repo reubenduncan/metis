@@ -1,7 +1,17 @@
 import {ApiError} from "./errors.mjs";
 
+export const workerPlacements = "metis_worker_placements";
+
 export function libraryRow(db, id) {
   return db("metis_libraries").where({id});
+}
+
+export function writableShardLibraries(db, shard, after, limit = 16) {
+  const library = workerPlacements + ".library";
+  const query = db(workerPlacements).join("metis_libraries", "metis_libraries.id", library)
+    .where({shard}).whereNull("metis_libraries.write_fence").orderBy(library).limit(limit);
+  if (after !== undefined) query.where(library, ">", after);
+  return query;
 }
 
 export async function lockWritableLibrary(tx, id, {skipBusy = false} = {}) {

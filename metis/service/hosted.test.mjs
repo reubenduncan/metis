@@ -22,6 +22,7 @@ import {startHostedWorker} from "./worker.mjs";
 import {startWebhookWorker, webhookTargets} from "./webhooks.mjs";
 import {uploadAdmission} from "./upload-admission.mjs";
 import {liveAdmission} from "./live-admission.mjs";
+import {workerPlacements} from "./fence.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
@@ -687,6 +688,7 @@ test("shard queues skip locked libraries, rotate between tenants and follow a fe
   assert.equal(await eastQueue.claim(capabilities), null, "A prepared copy must stay ineligible");
   await hosted.move(moving, east);
   assert.equal(await westQueue.claim(capabilities), null, "The old shard must stay fenced");
+  assert.equal(await westDB(workerPlacements).where({library: moving}).first(), undefined);
   await assert.rejects(expired.jobs.finish(expired.claim, {results: []}), error => error.status === 503);
   for (let index = 0; index < 2; index++) {
     const recovered = await take(eastQueue);
@@ -699,26 +701,37 @@ test("shard queues skip locked libraries, rotate between tenants and follow a fe
   assert.equal((await destination.jobs.job(old.claim.id)).attempts, 3);
 });
 
-test("a hosted queue reaches assigned work beyond a page of unplaced copies", requiresShards, async t => {
+test("a hosted queue reaches assigned work amid hundreds of unplaced copies after an upgrade", requiresShards, async t => {
   const {west, east} = distinctWorkerShards();
   const {hosted, leftUrl} = await hostedFixture(t, {west, east});
   const scopedId = prefix => prefix + randomUUID().slice(8);
   const scope = scopedId("00000001");
-  const copies = Array.from({length: 17}, () => scopedId("00000000"));
+  const copies = Array.from({length: 192}, () => scopedId("00000000"));
   await hosted.provision(scope, west, randomBytes(32).toString("hex"));
   const {library} = await hosted.resolveLibrary(scope);
-  const {id} = await library.jobs.submit(randomUUID(), {mode: "discover", question: "Assigned research"});
+  const jobs = await Promise.all(["First", "Second"].map(name =>
+    library.jobs.submit(randomUUID(), {mode: "discover", question: name + " assigned research"})));
+  const remaining = new Set(jobs.map(job => job.id));
   const db = database(leftUrl);
   try {
     await db.transaction(async tx => {
+      // Reproduce a library provisioned before the worker index existed.
+      await tx(workerPlacements).where({library: scope}).delete();
       await tx("metis_libraries").insert(copies.map(id => ({id})));
       await tx("metis_jobs").insert(copies.map(library => ({library, id: randomUUID(), digest: "0".repeat(64),
         mode: "discover", state: "queued", created_ms: Date.now(), input: JSON.stringify({mode: "discover", question: "Unplaced copy"})})));
+      // A stale hint still needs a matching, routable directory placement.
+      await tx(workerPlacements).insert({library: copies[0], shard: west});
     });
+    await hosted.migrate();
     const [queue] = hosted.researchQueues([west]);
-    const claimed = await queue.claim({canDiscover: true});
-    assert.equal(claimed?.claim.id, id);
-    assert.equal(await claimed.jobs.finish(claimed.claim, {}), true);
+    for (let index = 0; index < jobs.length; index++) {
+      const claimed = await queue.claim({canDiscover: true});
+      assert.ok(remaining.delete(claimed?.claim.id));
+      assert.equal(await claimed.jobs.finish(claimed.claim, {}), true);
+    }
+    assert.equal(await queue.claim({canDiscover: true}), null);
+    assert.equal((await db("metis_jobs").where({library: copies[0]}).first("state")).state, "queued");
   } finally {
     await db.transaction(async tx => {
       await tx("metis_jobs").whereIn("library", copies).delete();
