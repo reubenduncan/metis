@@ -11,7 +11,7 @@
     "mcp": "node agents/stdio.mjs",
     "cli": "node agents/cli.mjs",
     "build:sdks": "node sdk/build.mjs",
-    "test": "node --test --test-concurrency=1 agents/*.test.mjs citations/*.test.mjs service/*.test.mjs",
+    "test": "node --test --test-concurrency=1 agents/*.test.mjs citations/*.test.mjs deploy/regions/*.test.mjs service/*.test.mjs",
     "test:sdks": "node --test sdk/clients.test.mjs",
     "test:browser": "node --test --test-concurrency=1 client/library.browser.test.mjs connector/connector.browser.test.mjs",
     "test:connector:firefox": "node --test connector/firefox.browser.test.mjs",

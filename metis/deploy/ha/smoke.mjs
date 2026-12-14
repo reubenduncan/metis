@@ -299,7 +299,11 @@ async function verifyRegionLoss({http, west}) {
   const simulatedOneWayLinkMs = Number(composeEnv.METIS_HA_LINK_DELAY_MS);
   assert.ok(result.readP95Ms >= simulatedOneWayLinkMs * 2 - 5, "The surviving gateway bypassed the delayed link");
   const survivingMetrics = await scrape("api-secondary");
-  assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >= result.readSamples + result.concurrentReadSamples);
+  const {reference, attachment} = result.readContinuity;
+  assert.ok(reference.unavailable > 0 && attachment.unavailable > 0, "The continuous reads missed the simulated outage");
+  assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >=
+    result.readSamples + result.concurrentReadSamples + reference.survivingGatewayReads);
+  assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);
   console.log(JSON.stringify({...result, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores: 1, metricsVerified: true}));
   // The following storage-only exercise starts with all attachment replicas available.
   await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
@@ -426,6 +430,7 @@ try {
   await verifyObjectStoreLoss(edge, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.stack);
+  if (error.readContinuity) console.error(JSON.stringify({readContinuity: error.readContinuity}));
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));
   process.exitCode = 1;

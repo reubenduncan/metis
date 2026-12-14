@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {readProbe, readSummary, referenceCanary, regionHeader, verifyAttachmentRange} from "./read-continuity.mjs";
+
+const original = {id: "reference", revision: 1, data: {title: "Before", attachments: [{sha256: "digest"}]}};
+const updated = {...original, revision: 2, data: {...original.data, title: "After"}};
+const json = value => Buffer.from(JSON.stringify(value));
+
+test("reference reads reject torn edits and cannot regress after observing a newer revision", () => {
+  const phase = {};
+  const verify = referenceCanary(original, updated, phase);
+  verify(json(original), null, 100);
+  assert.throws(() => verify(json(updated), null, 110), /before the drill sent an edit/);
+  phase.writeStarted = 120;
+  assert.throws(() => verify(json({...updated, data: original.data}), null, 130), /did not match the known edit/);
+  verify(json(updated), null, 130);
+  assert.throws(() => verify(json(original), null, 140), /regressed to an earlier revision/);
+});
+
+test("a request started after the write acknowledgement must see the new revision", () => {
+  const verify = referenceCanary(original, updated, {writeStarted: 100, writeAcknowledged: 150});
+  verify(json(original), null, 149);
+  assert.throws(() => verify(json(original), null, 150), /regressed to an earlier revision/);
+  verify(json(updated), null, 151);
+});
+
+test("a successful read from the departed gateway fails the outage probe", async () => {
+  const phase = {};
+  const controller = new AbortController();
+  const probe = readProbe({name: "Reference read", status: 200, primary: "west", secondary: "east", phase,
+    request: async () => new Response(json(original), {headers: {[regionHeader]: "west"}}),
+    verify: referenceCanary(original, updated, phase)});
+  await probe.baseline(controller.signal);
+  phase.primaryLost = performance.now();
+  await assert.rejects(probe.run(controller.signal), /used the primary gateway after/);
+  assert.deepEqual(probe.report().failures, {invalidResponse: 1});
+});
+
+test("attachment range reads verify their bytes as well as the digest and range headers", () => {
+  const file = Buffer.from("Expected attachment content");
+  const bytes = file.subarray(3, 15);
+  const response = new Response(null, {status: 206, headers: {etag: '"digest"', "content-range": "bytes 3-14/" + file.length}});
+  verifyAttachmentRange(response, bytes, file, "digest");
+  const corrupted = Buffer.from(bytes);
+  corrupted[0] ^= 1;
+  assert.throws(() => verifyAttachmentRange(response, corrupted, file, "digest"), {code: "ERR_ASSERTION"});
+});
+
+test("the continuity report counts failures through recovery and records later interruptions", () => {
+  const samples = [
+    {started: 0, finished: 10, region: "west"},
+    {started: 100, finished: 110, failure: "http503"},
+    {started: 200, finished: 250, failure: "transport"},
+    {started: 300, finished: 360, region: "east"},
+    {started: 450, finished: 510, failure: "http503"},
+    {started: 550, finished: 610, region: "east"}
+  ];
+  assert.deepEqual(readSummary(samples, {primaryLost: 150, writeAcknowledged: 400}, "east"), {
+    attempts: 6, unavailable: 3, failures: {http503: 2, transport: 1}, unavailableAfterWriteRecovery: 1,
+    survivingGatewayReads: 2, recoveryMs: 210, longestReadGapMs: 350
+  });
+});
+
+test("a failed recovery retains the read attempts and the observed gap", () => {
+  const samples = [
+    {started: 50, finished: 75, region: "west"},
+    {started: 100, finished: 120, failure: "http502"},
+    {started: 150, finished: 200, failure: "transport"}
+  ];
+  assert.deepEqual(readSummary(samples, {primaryLost: 120}, "east"), {
+    attempts: 3, unavailable: 2, failures: {http502: 1, transport: 1}, unavailableAfterWriteRecovery: null,
+    survivingGatewayReads: 0, recoveryMs: null, longestReadGapMs: 125
+  });
+});

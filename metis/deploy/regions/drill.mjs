@@ -5,8 +5,8 @@ import {setTimeout as delay} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
+import {readProbe, referenceCanary, regionHeader, verifyAttachmentRange} from "./read-continuity.mjs";
 
-const regionHeader = "x-metis-gateway-region";
 const digest = value => createHash("sha256").update(value).digest("hex");
 const p95 = samples => Math.round([...samples].sort((a, b) => a - b)[Math.ceil(samples.length * 0.95) - 1]);
 
@@ -48,9 +48,17 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const sockets = new Set();
   const documents = new Set();
   const members = [];
+  const stopReads = new AbortController();
+  const phase = {};
+  let probes, monitoring = [], readFailure;
+  async function finishReadProbes() {
+    stopReads.abort();
+    await Promise.all(monitoring);
+    if (probes) return {reference: probes.reference.report(), attachment: probes.attachment.report()};
+  }
   const fetchOptions = {redirect: "error", cache: "no-store"};
-  function request(base, path, {method = "GET", body, key, range, credential = token} = {}) {
-    return fetch(base + endpoint + path, {...fetchOptions, method, signal: AbortSignal.timeout(8000),
+  function request(base, path, {method = "GET", body, key, range, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
+    return fetch(base + endpoint + path, {...fetchOptions, method, signal,
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body), headers: {authorization: "Bearer " + credential,
         ...(key && {"idempotency-key": key}), ...(range && {range}),
         ...(body && {"content-type": Buffer.isBuffer(body) ? "application/octet-stream" : "application/json"})}});
@@ -88,10 +96,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const blobPath = "/blobs/" + fileDigest;
   async function checkAttachment(base, bytes, path, hash) {
     const response = await request(base, path, {range: "bytes=3-14"});
-    assert.equal(response.status, 206);
-    assert.equal(response.headers.get("etag"), '"' + hash + '"');
-    assert.equal(response.headers.get("content-range"), "bytes 3-14/" + bytes.length);
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes.subarray(3, 15));
+    verifyAttachmentRange(response, Buffer.from(await response.arrayBuffer()), bytes, hash);
     const complete = await request(base, path);
     assert.equal(complete.status, 200);
     assert.equal(digest(Buffer.from(await complete.arrayBuffer())), hash);
@@ -231,17 +236,39 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     await enrollEditors(firstRegion);
     const primaryEditors = await openEditors(1, body.toString());
 
+    const edit = {method: "PATCH", key: randomUUID(), body: {baseRevision: original.revision,
+      fields: {title: "Updated through the surviving region"}}};
+    const originalRecord = {id: original.id, revision: original.revision, data: {...write.body.data, id: original.id}};
+    const updatedRecord = {...originalRecord, revision: original.revision + 1, data: {...originalRecord.data, ...edit.body.fields}};
+    const routes = {primary: firstRegion, secondary: secondRegion, phase};
+    const reference = readProbe({...routes, name: "Reference read", status: 200,
+      request: signal => request(edge, itemPath, {signal}), verify: referenceCanary(originalRecord, updatedRecord, phase)});
+    const attachment = readProbe({...routes, name: "Attachment read", status: 206,
+      request: signal => request(edge, blobPath, {range: "bytes=3-14", signal}),
+      verify: (bytes, response) => verifyAttachmentRange(response, bytes, file, fileDigest)});
+    probes = {reference, attachment};
+    const allProbes = Object.values(probes);
+    await Promise.all(allProbes.map(probe => probe.baseline(stopReads.signal)));
+    monitoring = allProbes.map(probe => probe.run(stopReads.signal).catch(error => {
+      readFailure ??= error;
+      stopReads.abort();
+    }));
+
     if (failPrimary) await failPrimary();
     else announce("Take the primary region offline now and keep it offline until this drill finishes.");
-    await eventually("waiting for the primary health probe to fail", performance.now() + outageWaitMs,
-      async () => await ready(primary) === null);
+    await eventually("waiting for the primary health probe to fail", performance.now() + outageWaitMs, async () => {
+      if (readFailure) throw readFailure;
+      return await ready(primary) === null;
+    });
     const lost = performance.now(), deadline = lost + maxRecoveryMs;
+    phase.primaryLost = lost;
     const offline = primaryEditors.map((peer, index) => {
       const tag = `[offline editor ${index + 1}]`;
       return {tag, update: editNote(peer, tag)};
     });
-    const edit = {method: "PATCH", key: randomUUID(), body: {baseRevision: 1, fields: {title: "Updated through the surviving region"}}};
+    phase.writeStarted = performance.now();
     const changed = await eventually("waiting for an acknowledged write through the surviving gateway", deadline, async () => {
+      if (readFailure) throw readFailure;
       const response = await request(edge, itemPath, edit).catch(() => null);
       if (!response) return null;
       if ([502, 503, 504].includes(response.status)) { await response.body?.cancel(); return null; }
@@ -249,7 +276,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       assert.equal(response.headers.get(regionHeader), secondRegion);
       return response.json();
     });
-    const recoveryMs = Math.round(performance.now() - lost);
+    phase.writeAcknowledged = performance.now();
+    const recoveryMs = Math.round(phase.writeAcknowledged - lost);
     assert.ok(recoveryMs <= maxRecoveryMs, "Gateway write recovery exceeded the configured limit");
     assert.equal(BigInt(changed.cursor), BigInt(original.cursor) + 1n);
     const primaryClosed = Promise.all([events.closed, notes.closed, ...primaryEditors.map(peer => peer.connection.closed)]);
@@ -304,9 +332,19 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     await Promise.all([resumed.closed, resumedNote.closed]);
     const collaboration = await activeCollaboration(secondRegion, changed.revision, updatedNote.revision, body.toString(), offline);
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
-    return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs,
+    await eventually("waiting for post-recovery canary reads", performance.now() + 8000, () => {
+      if (readFailure) throw readFailure;
+      return allProbes.every(probe => probe.healthyAfterWrite());
+    });
+    const readContinuity = await finishReadProbes();
+    if (readFailure) throw readFailure;
+    return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, readContinuity,
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration,
       acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2};
+  } catch (error) {
+    const readContinuity = await finishReadProbes();
+    if (readContinuity && error instanceof Error) error.readContinuity = readContinuity;
+    throw error;
   } finally {
     for (const socket of sockets) socket.terminate();
     for (const document of documents) document.destroy();
@@ -327,6 +365,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error("Regional drill failed", error.message);
+    if (error.readContinuity) console.error(JSON.stringify({readContinuity: error.readContinuity}));
     process.exitCode = 1;
   }
 }
