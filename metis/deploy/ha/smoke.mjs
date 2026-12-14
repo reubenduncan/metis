@@ -62,8 +62,8 @@ function sample(metrics, selector) {
   return value;
 }
 
-async function patroniStatus(name, path) {
-  const code = await compose(["exec", "-T", "api", "node", "-e",
+async function patroniStatus(name, path, observer = "api") {
+  const code = await compose(["exec", "-T", observer, "node", "-e",
     "fetch(process.argv[1], {signal: AbortSignal.timeout(1200)}).then(r => console.log(r.status)).catch(() => console.log(0))",
     "http://" + name + ":8008/" + path]);
   return Number(code);
@@ -78,9 +78,9 @@ async function fencedInside(name) {
   return role !== "f";
 }
 
-async function primary(scope) {
+async function primary(scope, observer) {
   const names = ["a", "b", "c"].map(suffix => scope + "-" + suffix);
-  const checks = await Promise.all(names.map(name => patroniStatus(name, "primary")));
+  const checks = await Promise.all(names.map(name => patroniStatus(name, "primary", observer)));
   const leaders = names.filter((_, index) => checks[index] === 200);
   assert.ok(leaders.length <= 1, "More than one writable " + scope + " primary");
   return leaders[0];
@@ -258,11 +258,15 @@ async function verify({http, west, east}) {
   assert.deepEqual(await (await request(west, "/items/" + item, partitionChange)).json(), recovered);
   assert.equal((await request(east, "/items")).status, 200);
   assert.equal(await compose(["ps", "-q", "api"]), gateway);
+  await compose(["start", oldDirectory]);
+  await eventually("waiting for the former directory writer to rejoin as a replica",
+    async () => await patroniStatus(oldDirectory, "replica") === 200);
+  assert.equal(await primary("directory"), newDirectory);
   console.log(JSON.stringify({shardRecoverySeconds, partitionRecoverySeconds, directoryRecoverySeconds, acknowledgedReceiptsPreserved: 3,
     liveNoteRevisionsPreserved: 2, originalGateway: true}));
 }
 
-async function verifyGatewayLoss({http, west}) {
+async function verifyRegionLoss({http, west}) {
   await compose(["up", "-d", "--wait", "api-secondary", "edge"]);
   const edge = "http://" + await compose(["port", "edge", "8080"]);
   const secondary = "http://" + await compose(["port", "api-secondary", "8091"]);
@@ -273,14 +277,21 @@ async function verifyGatewayLoss({http, west}) {
   });
   const survivingGateway = await compose(["ps", "-q", "api-secondary"]);
   assert.ok(survivingGateway);
+  const [directoryWriter, shardWriter] = await Promise.all([primary("directory"), primary("west")]);
+  assert.ok(directoryWriter && shardWriter, "Both PostgreSQL writers must be active before the regional outage");
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
-    failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router"])});
+    failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"])});
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
+  const [directoryPromoted, shardPromoted] = await Promise.all([primary("directory", "regional-link"), primary("west", "regional-link")]);
+  assert.ok(directoryPromoted && directoryPromoted !== directoryWriter, "The surviving region did not promote another directory writer");
+  assert.ok(shardPromoted && shardPromoted !== shardWriter, "The surviving region did not promote another shard writer");
   const simulatedOneWayLinkMs = Number(composeEnv.METIS_HA_LINK_DELAY_MS);
   assert.ok(result.readP95Ms >= simulatedOneWayLinkMs * 2 - 5, "The surviving gateway bypassed the delayed link");
   const survivingMetrics = await scrape("api-secondary");
-  assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >= result.readSamples);
-  console.log(JSON.stringify({...result, simulatedOneWayLinkMs, metricsVerified: true}));
+  assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >= result.readSamples + result.concurrentReadSamples);
+  console.log(JSON.stringify({...result, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores: 1, metricsVerified: true}));
+  // The following storage-only exercise starts with all attachment replicas available.
+  await compose(["start", "objects"]);
   return edge;
 }
 
@@ -395,7 +406,7 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
 try {
   const fixture = await init();
   await verify(fixture);
-  const edge = await verifyGatewayLoss(fixture);
+  const edge = await verifyRegionLoss(fixture);
   await verifyObjectStoreLoss(edge, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.message);
