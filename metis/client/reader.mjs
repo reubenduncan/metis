@@ -8,7 +8,52 @@ function sortedRect(x1, y1, x2, y2) {
     .map(number => Math.round(number * 1000) / 1000);
 }
 
-export async function openReader({record, file, session, json, startPage = 1, readOnly = false, copyPageLink, exactPage = false}) {
+function pageRect(rect, origin, viewport) {
+  const bounds = [Math.max(rect.left - origin.left, 0), Math.max(rect.top - origin.top, 0),
+    Math.min(rect.right - origin.left, viewport.width), Math.min(rect.bottom - origin.top, viewport.height)];
+  return bounds[2] > bounds[0] && bounds[3] > bounds[1] ? bounds : null;
+}
+
+function mark(layer, [left, top, right, bottom]) {
+  const element = document.createElement("span");
+  Object.assign(element.style, {left: left + "px", top: top + "px", width: right - left + "px", height: bottom - top + "px"});
+  layer.append(element);
+}
+
+function citedRects(layer, {quote, start, end}, origin, viewport) {
+  if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || end !== start + quote.length) return [];
+  const {textContentItemsStr: values, textDivs: divs} = layer;
+  const spans = [];
+  let prefix = "";
+  // Match the worker's single-space normalization across PDF text items and within each item.
+  for (let index = 0; index < values.length && prefix.length < end; index++) {
+    const value = values[index];
+    for (const word of value.matchAll(/\S+/gu)) {
+      if (prefix) prefix += " ";
+      const offset = prefix.length;
+      prefix += word[0];
+      if (prefix.length > start && offset < end) {
+        const node = divs[index]?.firstChild;
+        if (node?.nodeType !== Node.TEXT_NODE || node.data !== value) return [];
+        const from = word.index + Math.max(0, start - offset);
+        const to = word.index + Math.min(end - offset, word[0].length);
+        const previous = spans.at(-1);
+        if (previous?.node === node) previous.to = to;
+        else spans.push({node, from, to});
+      }
+      if (prefix.length >= end) break;
+    }
+  }
+  if (prefix.slice(start, end) !== quote) return [];
+  return spans.flatMap(({node, from, to}) => {
+    const range = document.createRange();
+    range.setStart(node, from);
+    range.setEnd(node, to);
+    return [...range.getClientRects()].map(rect => pageRect(rect, origin, viewport)).filter(Boolean);
+  });
+}
+
+export async function openReader({record, file, session, json, startPage = 1, readOnly = false, copyPageLink, exactPage = false, evidence}) {
   const dialog = el("readerDialog");
   if (dialog.open) return;
   const data = await session.cache?.file(file.sha256).then(saved => saved?.arrayBuffer()).catch(() => undefined);
@@ -20,13 +65,15 @@ export async function openReader({record, file, session, json, startPage = 1, re
   const sheet = el("readerSheet");
   const text = el("readerText");
   const highlights = el("readerHighlights");
+  const evidenceMarks = el("readerEvidenceMarks");
+  const evidencePanel = el("readerEvidence");
   const list = el("annotationList");
   const status = el("readerStatus");
   const form = el("annotationForm");
   const abort = new AbortController();
   const {signal} = abort;
   let doc, viewport, page = 1, selected, draft, painting = false, writing = false, next;
-  let renderTask, textLayer, interval, visible = [], rendered;
+  let renderTask, textLayer, interval, visible = [], rendered, citation = evidence?.quote ? evidence : null;
 
   el("readerTitle").textContent = file.name ?? record.data.title;
   el("readerPageTotal").textContent = "";
@@ -39,6 +86,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
   el("moreAnnotations").hidden = true;
   el("readerPage").value = 1;
   sheet.hidden = true;
+  evidencePanel.hidden = true;
+  evidenceMarks.replaceChildren();
   list.replaceChildren();
   closeDraft();
   dialog.showModal();
@@ -60,6 +109,25 @@ export async function openReader({record, file, session, json, startPage = 1, re
     el("highlightSelection").disabled = true;
   }
 
+  function revealCitation() {
+    evidenceMarks.replaceChildren();
+    evidencePanel.hidden = citation?.page !== page;
+    if (evidencePanel.hidden) return;
+    el("readerEvidenceQuote").textContent = citation.quote;
+    const origin = sheet.getBoundingClientRect();
+    const rects = citation.method === "pdf-text" ? citedRects(textLayer, citation, origin, viewport) : [];
+    for (const rect of rects) mark(evidenceMarks, rect);
+    el("readerEvidenceStatus").textContent = rects.length ? "Highlighted on the page." : citation.method === "ocr"
+      ? "OCR evidence. Compare the quote with the scan." : "The quote could not be located in the PDF text layer.";
+    if (!rects.length) return;
+    const [left, top, right] = rects[0];
+    const visible = pane.getBoundingClientRect();
+    pane.scrollTop += origin.top + top - visible.top - pane.clientHeight / 3;
+    if (origin.left + right < visible.left || origin.left + left > visible.right) {
+      pane.scrollLeft += origin.left + left - visible.left - pane.clientWidth / 4;
+    }
+  }
+
   function selectionChanged() {
     const selection = globalThis.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed || !viewport) return;
@@ -68,11 +136,9 @@ export async function openReader({record, file, session, json, startPage = 1, re
     if (!quote) return;
     const origin = sheet.getBoundingClientRect();
     const rects = [...selection.getRangeAt(0).getClientRects()].flatMap(rect => {
-      const [left, top, right, bottom] = [
-        Math.max(rect.left - origin.left, 0), Math.max(rect.top - origin.top, 0),
-        Math.min(rect.right - origin.left, viewport.width), Math.min(rect.bottom - origin.top, viewport.height)
-      ];
-      if (right <= left || bottom <= top) return [];
+      const clipped = pageRect(rect, origin, viewport);
+      if (!clipped) return [];
+      const [left, top, right, bottom] = clipped;
       const result = sortedRect(...viewport.convertToPdfPoint(left, top), ...viewport.convertToPdfPoint(right, bottom));
       return result[0] < result[2] && result[1] < result[3] ? [result] : [];
     });
@@ -152,12 +218,15 @@ export async function openReader({record, file, session, json, startPage = 1, re
         source.textContent = [research.model, research.method === "ocr" && "OCR evidence"].filter(Boolean).join(" · ");
         row.append(source);
       }
+      if (research?.method === "pdf-text" && !(pending?.method === "DELETE" && !pending.conflict)) {
+        const locate = document.createElement("button");
+        locate.textContent = "Show cited passage";
+        locate.onclick = () => { citation = {...research, page: shownPage}; revealCitation(); };
+        row.append(locate);
+      }
       for (const rect of (pending?.method === "DELETE" && !pending.conflict ? [] : annotation.rects) ?? []) {
-        const [left, top, right, bottom] = sortedRect(...viewport.convertToViewportPoint(rect[0], rect[1]),
-          ...viewport.convertToViewportPoint(rect[2], rect[3]));
-        const mark = document.createElement("span");
-        Object.assign(mark.style, {left: left + "px", top: top + "px", width: right - left + "px", height: bottom - top + "px"});
-        highlights.append(mark);
+        mark(highlights, sortedRect(...viewport.convertToViewportPoint(rect[0], rect[1]),
+          ...viewport.convertToViewportPoint(rect[2], rect[3])));
       }
       if (pending) {
         const state = document.createElement("p");
@@ -251,6 +320,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
     visible = [];
     rendered = undefined;
     highlights.replaceChildren();
+    evidenceMarks.replaceChildren();
+    evidencePanel.hidden = true;
     text.replaceChildren();
     list.replaceChildren();
     el("moreAnnotations").hidden = true;
@@ -279,6 +350,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
       if (signal.aborted) return;
       sheet.hidden = false;
       pane.scrollTop = 0;
+      revealCitation();
       await refresh();
       announce("");
     } catch (error) { announce(error.message); }
@@ -365,7 +437,9 @@ export async function openReader({record, file, session, json, startPage = 1, re
     if (signal.aborted) return;
     el("readerPage").max = doc.numPages;
     el("readerPageTotal").textContent = "of " + doc.numPages;
-    if (exactPage && startPage > doc.numPages) throw new Error("This PDF version has no page " + startPage + ".");
+    if (exactPage && (!Number.isSafeInteger(startPage) || startPage < 1 || startPage > doc.numPages)) {
+      throw new Error("This PDF version has no page " + startPage + ".");
+    }
     await renderPage(startPage);
     if (signal.aborted) return;
     interval = setInterval(() => {

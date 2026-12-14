@@ -238,6 +238,7 @@ async function readResearchEvidence(evidence, title) {
   const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
   if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment,
+    exactPage: true, evidence,
     copyPageLink: attachment && pdfAttachment(file) && ((number, status) => copyReferenceLink(record.id, status, file.sha256, number))});
 }
 

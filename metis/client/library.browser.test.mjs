@@ -533,19 +533,22 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
   const publication = Promise.withResolvers();
   const question = "What do the two sources contribute?";
   const comparison = "Both sources contributed evidence.";
+  const printedQuote = "cite, and share your research sources.";
+  const scanQuote = "the archive opened in 1974";
   let requests = 0;
   const model = createServer(async (req, res) => {
     requests++;
     const prompt = JSON.parse(Buffer.concat(await req.toArray()));
     const {passages} = JSON.parse(prompt.messages.at(-1).content);
-    const supporting = [0, 1].map(index => passages.find(passage => passage.id.startsWith("s" + index)));
+    const quotes = [printedQuote, scanQuote];
+    const supporting = quotes.map((quote, index) => passages.find(passage => passage.id.startsWith("s" + index) && passage.text.includes(quote)));
     await publication.promise;
     if (!supporting.every(Boolean)) {
       res.statusCode = 422;
       res.end();
       return;
     }
-    const evidence = supporting.map(passage => ({passage: passage.id, quote: passage.text.slice(0, 60)}));
+    const evidence = supporting.map((passage, index) => ({passage: passage.id, quote: quotes[index]}));
     const content = JSON.stringify({findings: [{claim: comparison, evidence}]});
     res.end(JSON.stringify({choices: [{message: {content}}], model: "workspace-fixture"}));
   });
@@ -564,8 +567,9 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
   });
   const origin = "http://127.0.0.1:" + server.address().port;
   const records = [];
-  for (const [title, name] of [["Reference guide", "test.pdf"], ["Wonderland excerpt", "wonderland_short.pdf"]]) {
-    const bytes = await readFile(new URL("../../test/tests/data/" + name, import.meta.url));
+  for (const [title, fixture] of [["Reference guide", "../../test/tests/data/test.pdf"], ["Archive scan", "../fixtures/mixed-scan.pdf"]]) {
+    const bytes = await readFile(new URL(fixture, import.meta.url));
+    const name = fixture.slice(fixture.lastIndexOf("/") + 1);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const uploaded = await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha256, {
       method: "PUT", headers: {authorization: "Bearer " + owner, "content-type": "application/octet-stream"}, body: bytes
@@ -620,6 +624,10 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     const reviewingPdf = reviewer.getByRole("dialog", {name: "test.pdf", exact: true});
     const reviewing = response => new URL(response.url()).pathname.endsWith("/items/" + records[0].id + "/annotations");
     await reviewingPdf.locator("#readerSheet").waitFor({state: "visible"});
+    const marks = reviewingPdf.locator("#readerEvidenceMarks span");
+    await marks.first().waitFor();
+    assert.equal(await reviewingPdf.locator("#readerEvidenceQuote").textContent(), printedQuote);
+    assert.equal(await marks.evaluateAll(rects => new Set(rects.map(rect => rect.style.top)).size), 2);
     await reviewer.clock.pauseAt(await reviewer.evaluate(() => Date.now() + 300));
     const save = workspace(researcher).getByRole("button", {name: "Save as page note"}).first();
     const [live] = await Promise.all([reviewer.waitForResponse(reviewing), save.click()]);
@@ -629,6 +637,24 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await reviewer.clock.resume();
     await reviewingPdf.locator("#annotationList").getByText("Research note", {exact: true}).waitFor();
     await reviewingPdf.locator("#annotationList").getByText(note.researchEvidence.quote, {exact: true}).waitFor();
+    assert.equal(await marks.evaluateAll(rects => new Set(rects.map(rect => rect.style.top)).size), 2);
+    await reviewingPdf.getByRole("button", {name: "Close reader"}).click();
+    await workspace(reviewer).getByRole("button", {name: "Read Archive scan, page 2", exact: true}).click();
+    const scan = reviewer.getByRole("dialog", {name: "mixed-scan.pdf", exact: true});
+    await scan.getByText("OCR evidence. Compare the quote with the scan.").waitFor();
+    assert.equal(await scan.locator("#readerEvidenceQuote").textContent(), scanQuote);
+    assert.equal(await scan.locator("#readerEvidenceMarks span").count(), 0);
+    await scan.getByRole("button", {name: "Previous page"}).click();
+    await scan.locator("#readerEvidence").waitFor({state: "hidden"});
+    await scan.getByRole("button", {name: "Close reader"}).click();
+    await workspace(reviewer).getByRole("button", {name: "Close", exact: true}).click();
+    await reviewer.getByRole("button", {name: "Reference guide", exact: true}).click();
+    await reviewer.getByRole("button", {name: "Read test.pdf", exact: true}).click();
+    await reviewingPdf.getByRole("button", {name: "Show cited passage", exact: true}).click();
+    await marks.first().waitFor();
+    await reviewingPdf.getByLabel("Zoom", {exact: true}).selectOption("1.5");
+    await marks.first().waitFor();
+    assert.equal(await reviewingPdf.locator("#readerEvidenceQuote").textContent(), printedQuote);
 
     const history = await db.jobs.list();
     assert.deepEqual(history.jobs.map(job => job.input.mode), ["analyse"]);
@@ -645,6 +671,7 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await workspace(researcher).getByRole("button", {name: /^Read Reference guide, page /}).click();
     const pdf = researcher.getByRole("dialog", {name: "Reference guide"});
     await pdf.locator("#readerSheet").waitFor({state: "visible"});
+    await pdf.locator("#readerEvidenceMarks span").first().waitFor();
     assert.equal(await pdf.getByRole("button", {name: "Add page note"}).count(), 0);
   } finally {
     publication.resolve();
@@ -725,7 +752,39 @@ test("research workspace analyses indexed PDFs and shows pinned source links to 
   await pdfReader.locator("#readerSheet").waitFor({state: "visible"});
   const finished = (await db.jobs.list()).jobs.find(job => job.input.question === question);
   assert.equal(finished.input.sources[0].sha256, sha256);
-  assert.equal(await pdfReader.getByRole("spinbutton", {name: "Page"}).inputValue(), String(finished.input.sources[0].matchedPage));
+  const pageNumber = pdfReader.getByRole("spinbutton", {name: "Page"});
+  assert.equal(await pageNumber.inputValue(), String(finished.input.sources[0].matchedPage));
+
+  await pageNumber.fill("1");
+  await pageNumber.press("Enter");
+  await pdfReader.locator("#readerText").getByText("Title:", {exact: true}).waitFor();
+  const text = (await pdfReader.locator("#readerText span").allTextContents()).join(" ").replace(/\s+/gu, " ").trim();
+  const quote = "Alice";
+  const first = text.indexOf(quote), second = text.indexOf(quote, first + quote.length);
+  assert.ok(first > 0 && second > first);
+  const source = {itemId: id, sha256};
+  const fixture = {id: randomUUID(), state: "succeeded", input: {sources: [source]}, result: {
+    findings: [["Second occurrence", second], ["Unaligned occurrence", 0]].map(([claim, start]) => ({claim,
+      evidence: [{...source, page: 1, quote, start, end: start + quote.length, method: "pdf-text"}]}))
+  }};
+  for (const findingIndex of [0, 1]) {
+    await db.annotations.saveResearchEvidence(fixture, randomUUID(), {findingIndex, evidenceIndex: 0}, undefined, async () => {});
+  }
+  const locate = claim => pdfReader.locator("#annotationList li").filter({hasText: claim}).getByRole("button", {name: "Show cited passage"});
+  await locate("Second occurrence").click();
+  const mark = pdfReader.locator("#readerEvidenceMarks span").first();
+  await mark.waitFor();
+  const occurrence = pdfReader.locator("#readerText span").filter({hasText: /^Alice$/}).nth(1);
+  const expected = await occurrence.evaluate(span => {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return range.getBoundingClientRect().top;
+  });
+  assert.ok(Math.abs((await mark.boundingBox()).y - expected) < 1);
+  await locate("Unaligned occurrence").click();
+  await pdfReader.getByText("The quote could not be located in the PDF text layer.").waitFor();
+  assert.equal(await pdfReader.locator("#readerEvidenceQuote").textContent(), quote);
+  assert.equal(await pdfReader.locator("#readerEvidenceMarks span").count(), 0);
 });
 
 test("bibliography files transfer multiple pages and update a collaborator's library", {timeout: 60000}, async t => {
