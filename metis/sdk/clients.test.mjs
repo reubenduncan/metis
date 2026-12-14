@@ -96,6 +96,13 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   const imported = await cli("importReferencePackage", "--header", "Idempotency-Key=" + randomUUID(), "--input", referencePackage);
   const receipt = JSON.parse(imported.stdout);
   assert.deepEqual([receipt.addedFiles, receipt.addedAnnotations, receipt.existingAnnotations], [0, 0, 2]);
+  const source = {itemId: env.METIS_SMOKE_ITEM, sha256: env.METIS_SMOKE_DIGEST};
+  const quote = "An OCR excerpt";
+  const evidence = {...source, page: 1, method: "ocr", start: 0, end: quote.length, quote, ocrRects: [[10, 20, 80, 32]]};
+  const note = await library.annotations.saveResearchEvidence({id: randomUUID(), state: "succeeded", input: {sources: [source]},
+    result: {findings: [{claim: "Scan evidence", evidence: [evidence]}]}}, randomUUID(),
+    {findingIndex: 0, evidenceIndex: 0}, undefined, async () => {});
+  env.METIS_SMOKE_OCR_NOTE = note.id;
   await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
   await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);

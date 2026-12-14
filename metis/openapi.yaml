@@ -318,6 +318,7 @@ components:
                         quote: {type: string}
                         method: {enum: [pdf-text, ocr]}
                         attribution: {const: literal-match, description: The service located the proposed text verbatim in the single reference.}
+                        ocrRects: {$ref: '#/components/schemas/OcrEvidenceRectangles'}
             metadataProposals:
               type: array
               description: Supported, typed proposals from a completed parse job. Each proposal uses evidence from one reference.
@@ -391,6 +392,13 @@ components:
         end: {type: integer, minimum: 1}
         quote: {type: string, minLength: 1, maxLength: 10000}
         model: {type: string, maxLength: 500}
+        ocrRects: {$ref: '#/components/schemas/OcrEvidenceRectangles'}
+    OcrEvidenceRectangles:
+      type: array
+      minItems: 1
+      maxItems: 64
+      description: Optional locations for OCR evidence on the pinned page. Each rectangle is ordered x1, y1, x2, y2 in PDF coordinates.
+      items: {type: array, minItems: 4, maxItems: 4, items: {type: number}}
     ResearchNoteReceipt:
       allOf:
         - {$ref: '#/components/schemas/Receipt'}

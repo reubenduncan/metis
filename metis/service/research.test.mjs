@@ -445,7 +445,7 @@ test("model findings from a scanned page include OCR provenance and reject inven
     const {passages} = JSON.parse(input.messages.at(-1).content);
     const scan = passages.find(passage => passage.text.includes(expected));
     const content = JSON.stringify({findings: [{claim: "The archive opened in 1974.",
-      evidence: [{passage: scan?.id, quote}]}]});
+      evidence: [{passage: scan?.id, quote, ocrRects: [[0, 0, 1, 1]]}]}]});
     res.end(JSON.stringify({choices: [{message: {content}}]}));
   });
   provider.listen(0, "127.0.0.1");
@@ -460,8 +460,15 @@ test("model findings from a scanned page include OCR provenance and reject inven
   assert.equal((await request("/jobs/" + id + "/retry", "POST", {})).status, 200);
   const job = await finish(id);
   assert.equal(job.state, "succeeded", job.error);
-  const [evidence] = job.result.findings[0].evidence;
+  const [{ocrRects, ...evidence}] = job.result.findings[0].evidence;
   assert.deepEqual(evidence, {itemId, sha256, page: 2, method: "ocr", quote, start: 26, end: 26 + quote.length});
+  assert.equal(ocrRects.length, 1);
+  const [[left, bottom, right, top]] = ocrRects;
+  assert.ok(left > 260 && left < 270 && right > 480 && right < 492 && bottom > 325 && top < 355);
+  assert.equal((await request("/jobs/" + id + "/annotations", "POST", {findingIndex: 0, evidenceIndex: 0})).status, 200);
+  const marks = await request(`/items/${itemId}/annotations?attachment=${sha256}&page=2`);
+  const {annotations: [note]} = await marks.json();
+  assert.deepEqual(note.researchEvidence.ocrRects, ocrRects);
   assert.deepEqual(job.result.coverage[0].ocrPages, [2]);
 });
 
@@ -534,7 +541,7 @@ test("configured live model compares indexed text and scanned pages and saves th
   const {annotations: [note]} = await shared.json();
   assert.equal(note.id, saved.id);
   assert.deepEqual(note.researchEvidence, {jobId: job.id, findingIndex, evidenceIndex, model: job.result.model,
-    method: ref.method, start: ref.start, end: ref.end, quote: ref.quote});
+    method: ref.method, start: ref.start, end: ref.end, quote: ref.quote, ...(ref.ocrRects && {ocrRects: ref.ocrRects})});
   t.diagnostic(JSON.stringify({model: job.result.model, claims, sharedQuote: ref.quote}));
 });
 

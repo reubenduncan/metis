@@ -47,6 +47,9 @@ with connect() as api:
     assert api.upload_blob(digest, pdf).digest == digest
     attachment = api.attach_pdf(idempotency_key=uuid4(), id=item, sha256=digest, body=pdf)
     assert attachment.sha256 == digest and attachment.attached is False
+    notes = api.list_annotations(id=item, attachment=digest, page=1).annotations
+    evidence = next(note.research_evidence for note in notes if str(note.id) == os.environ["METIS_SMOKE_OCR_NOTE"])
+    assert evidence.ocr_rects == [[10, 20, 80, 32]]
     response = api.download_blob_without_preload_content(digest)
     try:
         assert hashlib.sha256(response.read()).hexdigest() == digest
@@ -65,12 +68,13 @@ job = ResearchJob.from_dict({
     "id": str(uuid4()), "state": "succeeded", "attempts": 1, "createdAt": 1000,
     "input": {"mode": "parse", "sources": [{"itemId": str(item), "sha256": digest}]}, "error": None,
     "result": {"retrieval": {"method": "hybrid", "embeddingModel": "local-embeddings"},
-               "findings": [{"field": "author", "value": authors}],
+               "findings": [{"field": "author", "value": authors, "evidence": [{"method": "ocr", "ocrRects": [[10, 20, 80, 32]]}]}],
                "metadataProposals": [{"index": 0, "itemId": str(item), "field": "author", "value": authors}]},
 })
 result = json.loads(job.to_json())["result"]
 assert result["retrieval"] == {"method": "hybrid", "embeddingModel": "local-embeddings"}
 assert result["findings"][0]["value"] == authors
+assert result["findings"][0]["evidence"][0]["ocrRects"] == [[10, 20, 80, 32]]
 assert result["metadataProposals"][0]["value"] == authors
 
 indexed_job = ResearchJob.from_dict({

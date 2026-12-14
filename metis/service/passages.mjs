@@ -3,16 +3,16 @@ import {createRequire} from "node:module";
 import {dirname, join, sep} from "node:path";
 import {getDocument} from "pdfjs-dist/legacy/build/pdf.mjs";
 import {ApiError} from "./errors.mjs";
+import {locateOcrWords, normalisePageText} from "./pdf-locations.mjs";
 
-const {bytes, ocr, limits, pageRange} = workerData;
+const {bytes, ocr, limits, pageRange, locateOcr} = workerData;
 const require = createRequire(import.meta.url);
 const pdfAssets = dirname(require.resolve("pdfjs-dist/package.json"));
 const asset = dir => join(pdfAssets, dir) + sep;
-const normalise = text => text.replace(/\s+/gu, " ").trim();
 const characters = text => text.match(/[\p{L}\p{N}]/gu)?.length ?? 0;
 let recognizer;
 
-async function recognise(page) {
+async function recognise(page, limit) {
   const original = page.getViewport({scale: 1});
   const scale = Math.min(200 / 72, Math.sqrt(4_000_000 / (original.width * original.height)),
     4096 / Math.max(original.width, original.height));
@@ -28,8 +28,10 @@ async function recognise(page) {
         errorHandler: () => {}});
       await recognizer.setParameters({tessedit_pageseg_mode: PSM.AUTO, user_defined_dpi: "200"});
     }
-    const {data} = await recognizer.recognize(await canvas.encode("png"));
-    return {text: normalise(data.text), confidence: data.confidence};
+    const {data} = await recognizer.recognize(await canvas.encode("png"), {}, {text: true, tsv: locateOcr});
+    const text = normalisePageText(data.text);
+    const words = locateOcr && locateOcrWords(text, data.tsv, viewport, canvas, limit);
+    return {text, confidence: data.confidence, words};
   } finally {
     canvas.width = canvas.height = 0;
   }
@@ -50,27 +52,29 @@ try {
     for (let page = first; page <= last; page++) {
       const handle = await pdf.getPage(page);
       try {
+        const end = Math.min(limits.maxPageCharacters, limits.maxCharacters - size);
         const content = await handle.getTextContent();
-        let text = normalise(content.items.map(item => item.str ?? "").join(" "));
+        let text = normalisePageText(content.items.map(item => item.str ?? "").join(" "));
         const nativeLength = characters(text);
         let method = text ? "pdf-text" : null;
-        let confidence, ocrSkipped, ocrFailed;
+        let confidence, ocrSkipped, ocrFailed, ocrWords;
         if (nativeLength < 24) {
           if (attempts >= limits.maxOcrPages) ocrSkipped = true;
           else {
             attempts++;
             let scan;
-            try { scan = await recognise(handle); }
+            try { scan = await recognise(handle, end); }
             catch { ocrFailed = true; }
             if (scan && characters(scan.text) >= Math.max(3, nativeLength + 3)) {
               text = scan.text;
               method = "ocr";
+              ocrWords = scan.words;
               if (Number.isFinite(scan.confidence)) confidence = scan.confidence;
             }
           }
         }
-        const end = Math.min(limits.maxPageCharacters, limits.maxCharacters - size);
         pages.push({page, text: text.slice(0, end), method, truncated: text.length > end,
+          ...(ocrWords && {ocrWords}),
           ...(confidence === undefined ? {} : {confidence}), ...(ocrSkipped ? {ocrSkipped} : {}),
           ...(ocrFailed ? {ocrFailed} : {})});
         size += pages.at(-1).text.length;

@@ -24,7 +24,7 @@ export function ocrSettings(env = process.env) {
   return {languages, dataDir};
 }
 
-export async function extractPdf(blobs, digest, signal, ocr, pageRange) {
+export async function extractPdf(blobs, digest, signal, ocr, pageRange, {locateOcr = false} = {}) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
   let worker;
   const stop = () => { void worker?.terminate(); };
@@ -44,7 +44,7 @@ export async function extractPdf(blobs, digest, signal, ocr, pageRange) {
     }
     const bytes = new Uint8Array(Buffer.concat(chunks, total));
     deadline.throwIfAborted();
-    worker = new Worker(new URL("./passages.mjs", import.meta.url), {workerData: {bytes, ocr, limits: pdfLimits, pageRange},
+    worker = new Worker(new URL("./passages.mjs", import.meta.url), {workerData: {bytes, ocr, limits: pdfLimits, pageRange, locateOcr},
       transferList: [bytes.buffer], execArgv: [], resourceLimits: {maxOldGenerationSizeMb: 256}});
     return await new Promise((resolve, reject) => {
       worker.once("message", result => result.error ? reject(new Error(result.error)) : resolve(result));

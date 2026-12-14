@@ -8,10 +8,17 @@ function sortedRect(x1, y1, x2, y2) {
     .map(number => Math.round(number * 1000) / 1000);
 }
 
-function pageRect(rect, origin, viewport) {
-  const bounds = [Math.max(rect.left - origin.left, 0), Math.max(rect.top - origin.top, 0),
-    Math.min(rect.right - origin.left, viewport.width), Math.min(rect.bottom - origin.top, viewport.height)];
+function clipRect([left, top, right, bottom], viewport) {
+  const bounds = [Math.max(left, 0), Math.max(top, 0), Math.min(right, viewport.width), Math.min(bottom, viewport.height)];
   return bounds[2] > bounds[0] && bounds[3] > bounds[1] ? bounds : null;
+}
+
+function pageRect(rect, origin, viewport) {
+  return clipRect([rect.left - origin.left, rect.top - origin.top, rect.right - origin.left, rect.bottom - origin.top], viewport);
+}
+
+function viewportRect([x1, y1, x2, y2], viewport) {
+  return sortedRect(...viewport.convertToViewportPoint(x1, y1), ...viewport.convertToViewportPoint(x2, y2));
 }
 
 function mark(layer, [left, top, right, bottom]) {
@@ -115,10 +122,16 @@ export async function openReader({record, file, session, json, startPage = 1, re
     if (evidencePanel.hidden) return;
     el("readerEvidenceQuote").textContent = citation.quote;
     const origin = sheet.getBoundingClientRect();
-    const rects = citation.method === "pdf-text" ? citedRects(textLayer, citation, origin, viewport) : [];
+    const ocr = citation.method === "ocr";
+    const rects = ocr ? (citation.ocrRects ?? []).flatMap(rect => {
+      const clipped = clipRect(viewportRect(rect, viewport), viewport);
+      return clipped ? [clipped] : [];
+    }) : citedRects(textLayer, citation, origin, viewport);
     for (const rect of rects) mark(evidenceMarks, rect);
-    el("readerEvidenceStatus").textContent = rects.length ? "Highlighted on the page." : citation.method === "ocr"
-      ? "OCR evidence. Compare the quote with the scan." : "The quote could not be located in the PDF text layer.";
+    const status = el("readerEvidenceStatus");
+    if (ocr) status.textContent = rects.length ? "OCR location. Compare the highlight with the scan."
+      : "OCR evidence. Compare the quote with the scan.";
+    else status.textContent = rects.length ? "Highlighted on the page." : "The quote could not be located in the PDF text layer.";
     if (!rects.length) return;
     const [left, top, right] = rects[0];
     const visible = pane.getBoundingClientRect();
@@ -218,15 +231,14 @@ export async function openReader({record, file, session, json, startPage = 1, re
         source.textContent = [research.model, research.method === "ocr" && "OCR evidence"].filter(Boolean).join(" · ");
         row.append(source);
       }
-      if (research?.method === "pdf-text" && !(pending?.method === "DELETE" && !pending.conflict)) {
+      if ((research?.method === "pdf-text" || research?.ocrRects?.length) && !(pending?.method === "DELETE" && !pending.conflict)) {
         const locate = document.createElement("button");
         locate.textContent = "Show cited passage";
         locate.onclick = () => { citation = {...research, page: shownPage}; revealCitation(); };
         row.append(locate);
       }
       for (const rect of (pending?.method === "DELETE" && !pending.conflict ? [] : annotation.rects) ?? []) {
-        mark(highlights, sortedRect(...viewport.convertToViewportPoint(rect[0], rect[1]),
-          ...viewport.convertToViewportPoint(rect[2], rect[3])));
+        mark(highlights, viewportRect(rect, viewport));
       }
       if (pending) {
         const state = document.createElement("p");

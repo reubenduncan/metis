@@ -69,12 +69,13 @@ test("portable packages carry verified files and keep citation links and metadat
     rects: [[10, 20, 60, 38]]};
   const pageNote = {attachment: sha(version), page: 1, kind: "page-note", comment: "Revision-specific observation"};
   const quote = "Down the Rabbit-Hole";
-  const evidence = {itemId: id, sha256: pageNote.attachment, page: 1, method: "pdf-text", start: 0, end: quote.length, quote};
+  const evidence = {itemId: id, sha256: pageNote.attachment, page: 1, method: "ocr", start: 0, end: quote.length, quote,
+    ocrRects: [[20, 100, 140, 112]]};
   const {id: noteId} = await source.annotations.saveResearchEvidence({id: jobId, state: "succeeded", input: {sources: [evidence]},
     result: {model: "research-fixture", findings: [{claim: pageNote.comment, evidence: [evidence]}]}}, randomUUID(),
     {findingIndex: 0, evidenceIndex: 0}, undefined, libraries.get(sourceId).blobs.describe);
   const researchEvidence = {jobId, findingIndex: 0, evidenceIndex: 0, method: evidence.method, start: evidence.start,
-    end: evidence.end, quote, model: "research-fixture"};
+    end: evidence.end, quote, model: "research-fixture", ocrRects: evidence.ocrRects};
   assert.equal((await writeMark(sourceId, highlightId, highlight)).status, 200);
   assert.equal((await writeMark(sourceId, deletedId, pageNote)).status, 200);
   assert.equal((await deleteMark(sourceId, deletedId)).status, 200);
@@ -115,6 +116,7 @@ test("portable packages carry verified files and keep citation links and metadat
     zip(new Map(archive).set("reference.json", Buffer.from(JSON.stringify({...annotatedManifest, ...changes}))));
   for (const bad of [[{id: highlightId, ...highlight, attachment: "0".repeat(64)}],
     [{id: highlightId, ...highlight, rects: [[20, 40, 15, 45]]}],
+    [{id: noteId, ...pageNote, researchEvidence: {...researchEvidence, ocrRects: [[140, 100, 20, 112]]}}],
     [{id: highlightId, ...highlight}, {id: highlightId, ...pageNote}]]) {
     assert.equal((await send(otherId, await withMetadata({annotations: bad}))).status, 422);
   }

@@ -51,6 +51,9 @@ if (uploaded.data?.digest !== sha256) throw new Error("The typed client did not 
 const attached = await client.PUT("/items/{id}/pdf/{sha256}", {params: {path: {id, sha256},
   header: {"Idempotency-Key": crypto.randomUUID()}}, body: blob, headers: {"Content-Type": "application/pdf"}});
 if (attached.data?.sha256 !== sha256 || attached.data.attached !== false) throw new Error("The typed client duplicated the attachment");
+const {data: notes} = await client.GET("/items/{id}/annotations", {params: {path: {id}, query: {attachment: sha256, page: 1}}});
+const evidence = notes?.annotations?.find(note => note.id === process.env.METIS_SMOKE_OCR_NOTE)?.researchEvidence;
+if (JSON.stringify(evidence?.ocrRects) !== "[[10,20,80,32]]") throw new Error("The typed client did not get the scan location");
 let refused = false;
 try { await client.GET("/session", {baseUrl: origin + "/v1/libraries/00000000-0000-0000-0000-000000000000"}); }
 catch (error) { refused = error instanceof Error && error.message.includes("configured Metis library"); }

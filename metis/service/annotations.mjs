@@ -2,9 +2,9 @@ import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {libraryChange, priorLibraryChange} from "./changes.mjs";
 import {managedPdfDigests} from "./pdf-search.mjs";
 import {uuidFromText} from "./identifiers.mjs";
+import {validPdfRects} from "./pdf-locations.mjs";
 
 const digest = /^[a-f0-9]{64}$/;
-const coordinate = value => Number.isFinite(value) && Math.abs(value) < 10_000_000;
 const pageNumber = value => Number.isSafeInteger(value) && value > 0 && value <= 1_000_000;
 const index = value => Number.isSafeInteger(value) && value >= 0;
 export const packageAnnotationLimit = 1000;
@@ -22,22 +22,22 @@ function content(input) {
     if (!comment.trim() || quote || rects !== undefined) throw new ApiError(400, "A page note requires a comment");
     return {kind, comment};
   }
-  if (!quote.trim() || !Array.isArray(rects) || !rects.length || rects.length > 64 || rects.some(rect =>
-    !Array.isArray(rect) || rect.length !== 4 || !rect.every(coordinate) || rect[0] >= rect[2] || rect[1] >= rect[3])) {
+  if (!quote.trim() || !validPdfRects(rects)) {
     throw new ApiError(400, "A highlight requires selected text and one or more PDF rectangles");
   }
   return {kind, quote, comment, rects};
 }
 
 function researchOrigin(input) {
-  const {jobId, findingIndex, evidenceIndex, method, start, end, quote, model} = input ?? {};
+  const {jobId, findingIndex, evidenceIndex, method, start, end, quote, model, ocrRects} = input ?? {};
   if (!isUuid(jobId) || !index(findingIndex) || findingIndex >= 64 || !index(evidenceIndex) ||
       !["pdf-text", "ocr"].includes(method) || !index(start) || !index(end) ||
       typeof quote !== "string" || !quote.trim() || quote.length > 10000 || end - start !== quote.length ||
+      (ocrRects !== undefined && (method !== "ocr" || !validPdfRects(ocrRects))) ||
       (model !== undefined && (typeof model !== "string" || model.length > 500))) {
     throw new ApiError(400, "Invalid research evidence provenance");
   }
-  return {jobId, findingIndex, evidenceIndex, method, start, end, quote, ...(model && {model})};
+  return {jobId, findingIndex, evidenceIndex, method, start, end, quote, ...(model && {model}), ...(ocrRects && {ocrRects})};
 }
 
 function portableContent(input) {

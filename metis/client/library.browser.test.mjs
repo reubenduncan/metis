@@ -535,6 +535,7 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
   const comparison = "Both sources contributed evidence.";
   const printedQuote = "cite, and share your research sources.";
   const scanQuote = "the archive opened in 1974";
+  const partialScanQuote = "rchive opened in 1974";
   let requests = 0;
   const model = createServer(async (req, res) => {
     requests++;
@@ -549,6 +550,7 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
       return;
     }
     const evidence = supporting.map((passage, index) => ({passage: passage.id, quote: quotes[index]}));
+    evidence.push({passage: supporting[1].id, quote: partialScanQuote});
     const content = JSON.stringify({findings: [{claim: comparison, evidence}]});
     res.end(JSON.stringify({choices: [{message: {content}}], model: "workspace-fixture"}));
   });
@@ -639,11 +641,26 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await reviewingPdf.locator("#annotationList").getByText(note.researchEvidence.quote, {exact: true}).waitFor();
     assert.equal(await marks.evaluateAll(rects => new Set(rects.map(rect => rect.style.top)).size), 2);
     await reviewingPdf.getByRole("button", {name: "Close reader"}).click();
-    await workspace(reviewer).getByRole("button", {name: "Read Archive scan, page 2", exact: true}).click();
+    const scanLinks = workspace(reviewer).getByRole("button", {name: "Read Archive scan, page 2", exact: true});
+    await scanLinks.first().click();
     const scan = reviewer.getByRole("dialog", {name: "mixed-scan.pdf", exact: true});
-    await scan.getByText("OCR evidence. Compare the quote with the scan.").waitFor();
+    const scanMark = scan.locator("#readerEvidenceMarks span");
+    await scan.getByText("OCR location. Compare the highlight with the scan.").waitFor();
     assert.equal(await scan.locator("#readerEvidenceQuote").textContent(), scanQuote);
-    assert.equal(await scan.locator("#readerEvidenceMarks span").count(), 0);
+    assert.equal(await scanMark.count(), 1);
+    const relativeLeft = await scanMark.evaluate(mark => Number.parseFloat(mark.style.left) / mark.offsetParent.clientWidth);
+    assert.ok(relativeLeft > 0.43 && relativeLeft < 0.45);
+    await workspace(researcher).getByRole("button", {name: "Save as page note", exact: true}).first().click();
+    await scan.getByRole("button", {name: "Show cited passage", exact: true}).waitFor();
+    await scan.getByRole("button", {name: "Close reader"}).click();
+    await scanLinks.nth(1).click();
+    await scan.getByText("OCR evidence. Compare the quote with the scan.").waitFor();
+    assert.equal(await scan.locator("#readerEvidenceQuote").textContent(), partialScanQuote);
+    assert.equal(await scanMark.count(), 0);
+    await scan.getByRole("button", {name: "Show cited passage", exact: true}).click();
+    await scan.getByText("OCR location. Compare the highlight with the scan.").waitFor();
+    assert.equal(await scan.locator("#readerEvidenceQuote").textContent(), scanQuote);
+    assert.equal(await scanMark.count(), 1);
     await scan.getByRole("button", {name: "Previous page"}).click();
     await scan.locator("#readerEvidence").waitFor({state: "hidden"});
     await scan.getByRole("button", {name: "Close reader"}).click();
