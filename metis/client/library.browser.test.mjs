@@ -109,6 +109,20 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await linked.goto(pageLink);
   await linked.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   assert.equal(await linked.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await linked.locator("#readerDialog").evaluate(dialog => {
+    // Deliver the previous PDF's close event after the next reader has opened.
+    dialog.addEventListener("close", event => {
+      event.stopImmediatePropagation();
+      const deliver = () => {
+        if (!dialog.open) return;
+        reopened.disconnect();
+        dialog.dispatchEvent(new Event("close"));
+      };
+      const reopened = new MutationObserver(deliver);
+      reopened.observe(dialog, {attributeFilter: ["open"]});
+      deliver();
+    }, {capture: true, once: true});
+  });
   await linked.goto(noteLink);
   await linked.locator("#annotationList [aria-current='true']").getByText("Verify the page evidence", {exact: true}).waitFor();
   await from.getByRole("button", {name: "Close reader"}).click();

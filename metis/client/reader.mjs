@@ -420,7 +420,10 @@ export async function openReader({record, file, session, json, startPage = 1, re
     dialog.close();
   };
   el("closeReader").onclick = requestClose;
-  dialog.addEventListener("close", close, {once: true, signal});
+  dialog.addEventListener("close", () => {
+    // A queued close event can arrive after another PDF opens in this dialog.
+    if (!dialog.open) close();
+  }, {signal});
   session.notesController.signal.addEventListener("abort", () => { close(); dialog.close(); }, {once: true, signal});
   dialog.addEventListener("cancel", event => { event.preventDefault(); requestClose(); }, {signal});
   document.addEventListener("selectionchange", selectionChanged, {signal});
