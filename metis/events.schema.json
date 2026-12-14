@@ -139,6 +139,8 @@
         }},
         "created": {"type": "boolean"},
         "attached": {"type": "boolean"},
+        "addedAnnotations": {"type": "integer", "minimum": 0, "maximum": 1000},
+        "existingAnnotations": {"type": "integer", "minimum": 0, "maximum": 1000},
         "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "deleted": {"type": "boolean"},
         "trashed": {"type": "boolean"},

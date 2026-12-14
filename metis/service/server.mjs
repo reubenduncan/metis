@@ -143,7 +143,11 @@ export function apiServer(resolveLibrary, {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
       } else if (itemPackage) {
-        await exportReferencePackage(library, blobs, id, res);
+        const annotations = url.searchParams.get("annotations");
+        if (annotations !== null && !["true", "false"].includes(annotations)) {
+          throw new ApiError(400, "Expected the annotations option to be true or false");
+        }
+        await exportReferencePackage(library, blobs, id, res, {includeAnnotations: annotations === "true"});
         return;
       } else if (resource === "reference-packages" && !id && method === "POST") {
         output = await importReferencePackage({scope, library, blobs, req, actor, key: uuid(req.headers["idempotency-key"]), admitUpload});

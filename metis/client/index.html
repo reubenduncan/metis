@@ -429,7 +429,10 @@
               <p id="arxivPdfStatus" role="status" hidden></p>
               <ul id="arxivPdfResult"></ul>
             </div>
-            <button id="exportReferencePackage" type="button" hidden>Export reference package</button>
+            <div id="referencePackageControls" hidden>
+              <label id="exportPackageAnnotationsOption" hidden><input id="exportPackageAnnotations" type="checkbox"> Include PDF annotations</label>
+              <button id="exportReferencePackage" type="button">Export reference package</button>
+            </div>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
             <details id="portableCitation" hidden>
               <summary>Portable citation marker</summary>

@@ -152,10 +152,14 @@ export function bibliographyDialog({json, download, refresh}) {
       if (file.size > 128 * 1024 * 1024) throw new Error("Choose a reference package ZIP up to 128 MiB.");
       const key = packageKeys.get(file) ?? crypto.randomUUID();
       packageKeys.set(file, key);
-      const {status: outcome, addedFiles} = await json("/reference-packages", {method: "POST", body: file,
+      const {status: outcome, addedFiles, addedAnnotations, existingAnnotations} = await json("/reference-packages", {method: "POST", body: file,
         headers: {"content-type": "application/zip", "idempotency-key": key}});
       const title = outcome === "imported" ? "Reference imported" : "Reference already present";
-      status.textContent = title + " · " + addedFiles + (addedFiles === 1 ? " file added" : " files added");
+      const results = [title, addedFiles + (addedFiles === 1 ? " file added" : " files added")];
+      if (addedAnnotations !== undefined) results.push(addedAnnotations + (addedAnnotations === 1 ? " PDF annotation added" : " PDF annotations added"));
+      if (existingAnnotations) results.push(existingAnnotations + (existingAnnotations === 1 ?
+        " existing annotation kept" : " existing annotations kept"));
+      status.textContent = results.join(" · ");
       packageForm.reset();
       void refresh().catch(() => {});
     });

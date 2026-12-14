@@ -4,6 +4,7 @@ import {libraryChange} from "./changes.mjs";
 const digest = /^[a-f0-9]{64}$/;
 const coordinate = value => Number.isFinite(value) && Math.abs(value) < 10_000_000;
 const pageNumber = value => Number.isSafeInteger(value) && value > 0 && value <= 1_000_000;
+export const packageAnnotationLimit = 1000;
 
 function attachmentVersion(value) {
   if (typeof value !== "string" || !digest.test(value)) throw new ApiError(400, "Expected an attachment SHA-256 digest");
@@ -30,10 +31,65 @@ function view(row) {
     revision: row.revision, ...JSON.parse(row.payload)};
 }
 
+export function packagedAnnotations(input, pdfs) {
+  if (!Array.isArray(input) || input.length > packageAnnotationLimit) {
+    throw new ApiError(422, "Invalid reference package annotation count");
+  }
+  const ids = new Set();
+  return input.map(annotation => {
+    if (!annotation || !pdfs.has(annotation.attachment) || !pageNumber(annotation.page)) {
+      throw new ApiError(422, "A packaged annotation must refer to a page of an included PDF");
+    }
+    const {id, attachment, page} = annotation;
+    try {
+      uuid(id);
+      if (ids.has(id)) throw new ApiError(400, "Duplicate annotation ID");
+      ids.add(id);
+      return {id, attachment, page, ...content(annotation)};
+    } catch (error) {
+      if (error instanceof ApiError) throw new ApiError(422, error.message);
+      throw error;
+    }
+  });
+}
+
+export async function importPackagedAnnotations(tx, library, item, annotations, recordChanged) {
+  if (!annotations.length) return 0;
+  // Keep existing UUIDs, including tombstones, across repeated imports and shard moves.
+  const existing = new Set(await tx("metis_annotations").where({library}).whereIn("id", annotations.map(({id}) => id)).pluck("id"));
+  const added = annotations.filter(({id}) => !existing.has(id)).map(({id, attachment, page, ...payload}) =>
+    ({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(payload)}));
+  if (added.length) await tx("metis_annotations").insert(added);
+  for (const {id} of added) recordChanged("annotations", id);
+  return added.length;
+}
+
 export function annotations(db, library) {
   const rows = () => db("metis_annotations").where({library});
   const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed");
   return {
+    async exportPackage(item, pdfs, byteLimit) {
+      const result = [];
+      let bytes = 0;
+      for (const attachment of pdfs) {
+        let after;
+        do {
+          const query = rows().where({item, attachment, deleted: false}).orderBy("id").limit(64);
+          if (after) query.where("id", ">", after);
+          const page = await query.select("id", "page", "payload");
+          for (const row of page) {
+            const entry = {id: row.id, attachment, page: row.page, ...content(JSON.parse(row.payload))};
+            bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+            if (result.length === packageAnnotationLimit || bytes > byteLimit) {
+              throw new ApiError(413, "The packaged PDF annotations exceed the reference package limits");
+            }
+            result.push(entry);
+          }
+          after = page.length === 64 ? page.at(-1).id : null;
+        } while (after);
+      }
+      return result;
+    },
     async list(item, {attachment, page = null, after}) {
       uuid(item);
       attachmentVersion(attachment);

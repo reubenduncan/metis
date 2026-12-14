@@ -30,6 +30,9 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
     if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
     if (req.url === path + "/session") return res.writeHead(200, {"content-type": "application/json"}).end('{"role":"editor"}');
     if (req.url === path + "/redirect") return res.writeHead(302, {location: "/unexpected"}).end();
+    if (req.url.endsWith("/package?annotations=true")) {
+      return res.writeHead(200, {"content-type": "application/zip", "x-metis-reference-package-version": "2"}).end("archive");
+    }
     return res.writeHead(200, {"content-type": "text/html", "set-cookie": "forbidden=1"}).end("<script>throw 1</script>");
   });
   const remoteSocket = new WebSocketServer({server: remote, path: path + "/events"});
@@ -67,6 +70,9 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
   assert.equal(requests.at(-1).bytes, "draft");
   assert.equal((await fetch(address + "/redirect", {headers})).status, 502);
   assert.ok(!requests.some(entry => entry.path === "/unexpected"));
+  const annotated = await fetch(address + "/items/" + randomUUID() + "/package?annotations=true", {headers});
+  assert.equal(annotated.headers.get("x-metis-reference-package-version"), "2");
+  assert.equal(await annotated.text(), "archive");
 
   const live = new WebSocket(address.replace("http", "ws") + "/events");
   await once(live, "open");

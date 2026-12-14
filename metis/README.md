@@ -367,9 +367,11 @@ Metis keeps UUIDs from the file so portable citation markers relink by ID in the
 
 ### Transfer a reference with its files
 
-Open a saved reference and choose **Export reference package**. In the receiving library, open **Bibliography → Import reference package** and select the downloaded ZIP. The package carries the reference UUID, CSL metadata, and up to 64 managed attachments in 128 MiB. Metis verifies each file's SHA-256 before importing the reference. Importing a package into a library that already has the UUID keeps the receiving metadata and adds only distinct files. Portable citation markers can still relink by the original UUID. Use a library backup to transfer the complete collection and collaboration history.
+Open a saved reference and choose **Export reference package**. In the receiving library, open **Bibliography → Import reference package** and select the downloaded ZIP. The package carries the reference UUID, CSL metadata, and up to 64 managed attachments in 128 MiB. Metis verifies each file's SHA-256 before importing the reference. Importing a package into a library that already has the UUID keeps the receiving metadata and adds distinct files. Portable citation markers can still relink by the original UUID. Use a library backup to transfer the complete collection and collaboration history.
 
-Agents can download the ZIP with `GET /items/{id}/package` and upload it to another library with `POST /reference-packages`, `Content-Type: application/zip`, and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
+Select **Include PDF annotations** to export up to 1,000 active Metis highlights and page notes with their attachment digests and page numbers. The receiving library keeps existing annotation IDs, including edits and deletions. The import reports how many annotations it added and how many existing records it kept. Annotation packages use version 2.
+
+Agents can download the ZIP with `GET /items/{id}/package` and add `?annotations=true` for version 2. To transfer it to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
 
 ### Move references to Trash
 

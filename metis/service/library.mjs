@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {createHash, randomUUID} from "node:crypto";
-import {annotations} from "./annotations.mjs";
+import {annotations, importPackagedAnnotations} from "./annotations.mjs";
 import {libraryChange, parseCursor, priorLibraryChange} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
@@ -567,29 +567,35 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       return priorLibraryChange(db, library, requestId, referencePackageCommand(digest));
     },
     async referencePackageTarget(id) { await packageTarget(db, id); },
-    importReferencePackage(requestId, digest, reference, files, actor) {
+    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
         const existing = await packageTarget(tx, reference.id);
         const id = existing?.id ?? reference.id;
         const previous = existing ? JSON.parse(existing.payload) : {};
         const currentFiles = Array.isArray(previous.attachments) ? previous.attachments : [];
         const incoming = new Map(files.map(file => [file.sha256, file]));
+        const annotated = new Set(marks?.map(mark => mark.attachment));
+        const currentPdfs = annotated.size && managedPdfDigests(previous);
         let changed = false;
         const retained = currentFiles.map(file => {
           const imported = incoming.get(file?.sha256);
           if (!imported) return file;
           incoming.delete(imported.sha256);
           const versions = mergeArxivVersions(file.arxivVersions, imported.arxivVersions);
-          if (versions === file.arxivVersions) return file;
+          const newType = annotated.has(file.sha256) && !currentPdfs.has(file.sha256);
+          if (versions === file.arxivVersions && !newType) return file;
           changed = true;
-          return {...file, arxivVersions: versions};
+          return {...file, ...(versions !== file.arxivVersions && {arxivVersions: versions}), ...(newType && {contentType: "application/pdf"})};
         });
         const added = [...incoming.values()];
         const next = existing ? {...previous} : {...reference};
         if (added.length || changed) next.attachments = [...retained, ...added];
         const revision = existing && !added.length && !changed ? existing.revision :
           await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
-        return {id, revision, status: existing ? "present" : "imported", addedFiles: added.length};
+        const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length};
+        if (!marks) return receipt;
+        const addedAnnotations = await importPackagedAnnotations(tx, library, id, marks, recordChanged);
+        return {...receipt, addedAnnotations, existingAnnotations: marks.length - addedAnnotations};
       });
     },
     async changeCursor() {

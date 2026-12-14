@@ -298,7 +298,7 @@ test("object storage stages checked bytes before publication and cleans staging 
   await assert.rejects(blobs.put(digest, stream(bytes)), {status: 409});
 });
 
-test("hosted workers fill replica gaps left by uploads, restores and live shard moves", {
+test("hosted workers fill replica gaps left by uploads, annotated transfers and live shard moves", {
   skip: (![endpoint, replicaEndpoint, tertiaryEndpoint].every(Boolean) ||
     new Set([endpoint, replicaEndpoint, tertiaryEndpoint]).size !== 3 || !process.env.RESTORE_DATABASE_URL) &&
     "Requires three independent S3 endpoints and two SQL databases",
@@ -349,15 +349,32 @@ test("hosted workers fill replica gaps left by uploads, restores and live shard 
     assert.equal((await send(a, token, item, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Quorum test"}}),
       "PUT", "application/json")).status, 200);
     assert.equal((await send(a, token, item + "/pdf/" + hash(pdf), pdf, "PUT", "application/pdf")).status, 201);
+    const annotationId = randomUUID();
+    const annotation = {attachment: hash(pdf), page: 1, kind: "page-note", comment: "Portable through a replica outage"};
+    assert.equal((await send(a, token, item + "/annotations/" + annotationId,
+      JSON.stringify({baseRevision: 0, ...annotation}), "PUT", "application/json")).status, 200);
     assert.equal((await upload(b, other, snapshot)).status, 200);
     await operator.prepareMove(b, west);
     assert.equal((await upload(b, other, tail)).status, 200);
-    await operator.move(b, west);
-    const exported = await send(a, token, item + "/package", undefined, "GET");
+    const exported = await send(a, token, item + "/package?annotations=true", undefined, "GET");
     assert.equal(exported.status, 200);
-    const receipt = await send(b, other, "/reference-packages", Buffer.from(await exported.arrayBuffer()), "POST", "application/zip");
+    assert.equal(exported.headers.get("x-metis-reference-package-version"), "2");
+    const zip = Buffer.from(await exported.arrayBuffer());
+    const receipt = await send(b, other, "/reference-packages", zip, "POST", "application/zip");
     assert.equal(receipt.status, 201);
-    assert.equal((await receipt.json()).addedFiles, 1);
+    const imported = await receipt.json();
+    assert.deepEqual([imported.addedFiles, imported.addedAnnotations], [1, 1]);
+    await operator.move(b, west);
+    const notes = await send(b, other, item + "/annotations?attachment=" + hash(pdf), undefined, "GET");
+    assert.equal(notes.status, 200);
+    const {annotations} = await notes.json();
+    assert.equal(annotations.length, 1);
+    assert.deepEqual([annotations[0].id, annotations[0].attachment, annotations[0].comment],
+      [annotationId, annotation.attachment, annotation.comment]);
+    const retry = await send(b, other, "/reference-packages", zip, "POST", "application/zip");
+    assert.equal(retry.status, 200);
+    const repeated = await retry.json();
+    assert.deepEqual([repeated.addedFiles, repeated.addedAnnotations, repeated.existingAnnotations], [0, 0, 1]);
     const files = [[a, raw], [a, pdf], [b, snapshot], [b, tail], [b, pdf]];
     const repairs = () => sql("metis_attachment_repairs").whereIn("library", [a, b]);
     assert.deepEqual(new Set((await repairs().select("digest")).map(row => row.digest)), new Set(files.map(([, bytes]) => hash(bytes))));

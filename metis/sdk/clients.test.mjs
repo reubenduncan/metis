@@ -79,10 +79,16 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--header", "Idempotency-Key=" + randomUUID(),
     "--header", "X-Metis-Filename=Agent%20copy.pdf", "--input", pdf);
   assert.equal(JSON.parse(attached.stdout).attached, true);
+  const annotation = join(consumer, "annotation.json");
+  await writeFile(annotation, JSON.stringify({baseRevision: 0, attachment: env.METIS_SMOKE_DIGEST,
+    page: 1, kind: "page-note", comment: "Portable CLI annotation"}));
+  await cli("writeAnnotation", "--path", "id=" + env.METIS_SMOKE_ITEM, "--path", "annotation=" + randomUUID(),
+    "--header", "Idempotency-Key=" + randomUUID(), "--json", annotation);
   const referencePackage = join(consumer, "reference.zip");
-  await cli("exportReferencePackage", "--path", "id=" + env.METIS_SMOKE_ITEM, "--output", referencePackage);
+  await cli("exportReferencePackage", "--path", "id=" + env.METIS_SMOKE_ITEM, "--query", "annotations=true", "--output", referencePackage);
   const imported = await cli("importReferencePackage", "--header", "Idempotency-Key=" + randomUUID(), "--input", referencePackage);
-  assert.equal(JSON.parse(imported.stdout).addedFiles, 0);
+  const receipt = JSON.parse(imported.stdout);
+  assert.deepEqual([receipt.addedFiles, receipt.addedAnnotations, receipt.existingAnnotations], [0, 0, 1]);
   await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
   await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);

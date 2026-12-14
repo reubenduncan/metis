@@ -8,9 +8,12 @@ import yauzl from "yauzl";
 import yazl from "yazl";
 import {bibliographyBatchBytes, bibliographyRecord} from "../citations/bibliography.mjs";
 import {mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
+import {packagedAnnotations} from "./annotations.mjs";
 import {withCheckedUpload} from "./blobs.mjs";
+import {checkedPdfBody} from "./capture-pdf.mjs";
 import {ApiError, isUuid} from "./errors.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
+import {managedPdfDigests} from "./pdf-search.mjs";
 
 const archiveLimit = 128 * 1024 * 1024;
 const zipDirectoryAllowance = 64_000;
@@ -51,7 +54,7 @@ function readReference(input) {
   catch (error) { throw new ApiError(422, "Invalid reference metadata. " + error.message); }
 }
 
-export async function exportReferencePackage(library, blobs, id, res) {
+export async function exportReferencePackage(library, blobs, id, res, {includeAnnotations = false} = {}) {
   const record = await library.get(id);
   if (record.trashed) throw new ApiError(409, "Restore the reference from Trash before exporting it");
   const reference = readReference(bibliographyRecord({...record.data, id}, {forExport: true}));
@@ -60,16 +63,25 @@ export async function exportReferencePackage(library, blobs, id, res) {
     if (typeof file?.sha256 === "string" && digestPattern.test(file.sha256) && !files.has(file.sha256)) files.set(file.sha256, file);
   }
   if (files.size > fileLimit) throw new ApiError(413, "A reference package supports up to 64 managed files");
+  const pdfs = includeAnnotations && managedPdfDigests(record.data);
   const metadata = [], sources = [];
   let total = 0;
   for (const [digest, file] of files) {
     const source = await blobs.describe(digest);
     total += source.size;
     if (total > archiveLimit) throw new ApiError(413, "The reference files exceed the package size limit");
-    metadata.push(portableFile(file, source.size));
+    const entry = portableFile(file, source.size);
+    if (pdfs && pdfs.has(digest)) entry.contentType = "application/pdf";
+    metadata.push(entry);
     sources.push(source);
   }
-  const manifest = Buffer.from(JSON.stringify({version: 1, reference, files: metadata}, null, 2));
+  const contents = {version: includeAnnotations ? 2 : 1, reference, files: metadata};
+  if (includeAnnotations) {
+    const metadataBudget = Math.min(bibliographyBatchBytes, archiveLimit - zipDirectoryAllowance - total);
+    const available = metadataBudget - Buffer.byteLength(JSON.stringify(contents, null, 2));
+    contents.annotations = await library.annotations.exportPackage(id, managedPdfDigests({attachments: metadata}), available);
+  }
+  const manifest = Buffer.from(JSON.stringify(contents, null, 2));
   if (manifest.length > bibliographyBatchBytes || total + manifest.length > archiveLimit - zipDirectoryAllowance) {
     throw new ApiError(413, "The reference package exceeds 128 MiB");
   }
@@ -79,6 +91,7 @@ export async function exportReferencePackage(library, blobs, id, res) {
   const onError = error => zip.outputStream.destroy(error);
   zip.on("error", onError);
   res.setHeader("content-type", "application/zip");
+  res.setHeader("x-metis-reference-package-version", String(contents.version));
   res.setHeader("content-disposition", `attachment; filename="metis-reference-${id}.zip"`);
   res.setHeader("x-content-type-options", "nosniff");
   try {
@@ -124,18 +137,27 @@ async function openPackage(path, budget) {
     const chunks = [];
     for await (const bytes of await zip.openReadStreamPromise(manifest)) chunks.push(bytes);
     const parsed = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(Buffer.concat(chunks)));
-    if (parsed?.version !== 1 || !Array.isArray(parsed.files) || parsed.files.length !== entries.size) throw invalidZip();
+    if (![1, 2].includes(parsed?.version) || !Array.isArray(parsed.files) || parsed.files.length !== entries.size) throw invalidZip();
     const reference = readReference(parsed.reference);
     const files = new Map();
     for (const file of parsed.files) {
       const entry = entries.get(file?.sha256);
       if (!entry || files.has(file.sha256) || file.size !== entry.uncompressedSize) throw invalidZip();
-      const digest = createHash("sha256");
-      for await (const bytes of await zip.openReadStreamPromise(entry)) digest.update(bytes);
-      if (digest.digest("hex") !== file.sha256) throw new ApiError(422, "A file in the reference package does not match its SHA-256 digest");
       files.set(file.sha256, portableFile(file, entry.uncompressedSize));
     }
-    return {reference, files, zip, entries};
+    const pdfs = managedPdfDigests({attachments: [...files.values()]});
+    const annotations = parsed.version === 2 ? packagedAnnotations(parsed.annotations, pdfs) : undefined;
+    const annotated = new Set(annotations?.map(mark => mark.attachment));
+    for (const [sha256, file] of files) {
+      const entry = entries.get(sha256);
+      const raw = await zip.openReadStreamPromise(entry);
+      const stream = annotated.has(sha256) ? checkedPdfBody(raw, file.size, file.size) : raw;
+      const digest = createHash("sha256");
+      for await (const bytes of stream) digest.update(bytes);
+      if (digest.digest("hex") !== sha256) throw new ApiError(422, "A file in the reference package does not match its SHA-256 digest");
+      if (annotated.has(sha256)) file.contentType = "application/pdf";
+    }
+    return {reference, files, annotations, zip, entries};
   } catch (error) {
     zip.close();
     throw error instanceof ApiError ? error : invalidZip();
@@ -155,14 +177,14 @@ export async function importReferencePackage({scope, library, blobs, req, actor,
       await withCheckedUpload(work, undefined, req.iterator({destroyOnReturn: false}), async (path, _size, digest) => {
         result = await library.priorReferencePackage(key, digest);
         if (result) return;
-        const {reference, files, zip, entries} = await openPackage(path, budget);
+        const {reference, files, annotations, zip, entries} = await openPackage(path, budget);
         try {
           await library.referencePackageTarget(reference.id);
           for (const [sha256, file] of files) {
             await blobs.put(sha256, await zip.openReadStreamPromise(entries.get(sha256)),
               publish => library.publishBlob(actor, publish, sha256), file.size);
           }
-          result = await library.importReferencePackage(key, digest, reference, [...files.values()], actor);
+          result = await library.importReferencePackage(key, digest, reference, [...files.values()], actor, {annotations});
         } finally { zip.close(); }
       }, budget);
     } finally { await rmdir(work); }

@@ -294,7 +294,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
   document.addEventListener("selectionchange", selectionChanged, {signal});
   window.addEventListener("metis-annotation-changes", event => {
     if (viewport && !writing && !painting && !next && event.detail.some(change =>
-      change.item === record.id && change.attachment === file.sha256 && change.page === page)) {
+      (change.addedAnnotations > 0 && change.id === record.id) ||
+      (change.item === record.id && change.attachment === file.sha256 && change.page === page))) {
       void refresh().catch(error => announce(error.message));
     }
   }, {signal});

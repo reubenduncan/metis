@@ -206,7 +206,8 @@ function showImportedEvidence(record) {
   el("importedEvidence").hidden = !list.childElementCount;
 }
 function pdfAttachment(file) {
-  return file.contentType === "application/pdf" || /\.pdf$/i.test(file.name ?? "");
+  return (typeof file.contentType === "string" && file.contentType.toLowerCase() === "application/pdf") ||
+    [file.name, file.path].some(value => typeof value === "string" && /\.pdf$/i.test(value));
 }
 
 async function readPdf(record, file, page = 1) {
@@ -238,9 +239,15 @@ async function downloadAttachment(file) {
 el("exportReferencePackage").onclick = action(async event => {
   const button = event.currentTarget;
   const {id} = selected;
+  const option = el("exportPackageAnnotations");
+  const includeAnnotations = !el("exportPackageAnnotationsOption").hidden && option.checked;
   button.disabled = true;
   try {
-    const response = await api("/items/" + id + "/package");
+    const response = await api("/items/" + id + "/package" + (includeAnnotations ? "?annotations=true" : ""));
+    if (includeAnnotations && response.headers.get("x-metis-reference-package-version") !== "2") {
+      await response.body?.cancel();
+      throw new Error("This gateway needs an update before it can export PDF annotations.");
+    }
     downloadLocal(await response.blob(), "application/zip", "metis-reference-" + id + ".zip");
   } finally { button.disabled = false; }
 });
@@ -477,6 +484,7 @@ function inspect(record, pending = null, focus = true) {
   el("portableCitation").open = false;
   el("citationMarker").value = "";
   el("files").replaceChildren();
+  el("exportPackageAnnotations").checked = false;
   el("attachPdf").reset();
   el("pmcPdfVersions").replaceChildren();
   el("pmcPdfStatus").hidden = true;
@@ -623,7 +631,7 @@ function trackLibrary(active) {
   }, receive(changes) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
-    const annotations = changes.filter(change => change.kind === "annotation");
+    const annotations = changes.filter(change => change.kind === "annotation" || change.addedAnnotations > 0);
     if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
     if (changes.some(change => change.kind === "research-job")) research.refresh(changes);
@@ -855,7 +863,8 @@ function showEdit(entry) {
   const canAttach = !readonly && (selected?.revision || (session.uploads && entry?.method === "PUT"));
   el("source").hidden = !selected?.revision && !canAttach;
   el("attachPdf").hidden = !canAttach;
-  el("exportReferencePackage").hidden = !selected?.revision || Boolean(selected.trashed) || Boolean(entry);
+  el("referencePackageControls").hidden = !selected?.revision || Boolean(selected.trashed) || Boolean(entry);
+  el("exportPackageAnnotationsOption").hidden = !objectList(selected?.data.attachments).some(file => file.sha256 && pdfAttachment(file));
   showRepositoryPdfs();
   el("cite").hidden = !selected?.revision;
   const body = entry ? JSON.parse(entry.body) : {};

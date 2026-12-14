@@ -80,6 +80,8 @@ components:
           properties:
             status: {enum: [imported, present]}
             addedFiles: {type: integer, minimum: 0, maximum: 64}
+            addedAnnotations: {type: integer, minimum: 0, maximum: 1000, description: New PDF annotations from a version 2 package.}
+            existingAnnotations: {type: integer, minimum: 0, maximum: 1000, description: Annotation IDs that already exist in the receiving library.}
     CapturedPdfReceipt:
       allOf:
         - {$ref: '#/components/schemas/Receipt'}
@@ -1054,9 +1056,18 @@ paths:
     get:
       operationId: exportReferencePackage
       description: Export an active reference and its managed files as a Metis reference package ZIP of up to 128 MiB.
+      parameters:
+        - name: annotations
+          in: query
+          schema: {type: boolean, default: false}
+          description: Include up to 1,000 active Metis PDF annotations for the packaged attachment versions. Selects package version 2.
       responses:
         '200':
           description: ZIP containing the reference manifest and SHA-256-addressed files.
+          headers:
+            X-Metis-Reference-Package-Version:
+              schema: {type: integer, enum: [1, 2]}
+              description: Manifest version in the returned ZIP.
           content:
             application/zip:
               schema: {type: string, format: binary}
@@ -1064,7 +1075,7 @@ paths:
   /reference-packages:
     post:
       operationId: importReferencePackage
-      description: Verify a reference package and import it by its stable UUID. The command preserves existing metadata and adds newly transferred files. Requires editor or owner access.
+      description: Import a version 1 or 2 reference package by its stable UUID. Preserve existing metadata and annotation IDs, and add new files and PDF annotations. Requires editor or owner access.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -1074,12 +1085,12 @@ paths:
             schema: {type: string, format: binary, description: A Metis reference package ZIP of up to 128 MiB.}
       responses:
         '200':
-          description: Existing reference with any newly attached files.
+          description: Existing reference with counts of any newly attached files and annotations.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReferencePackageReceipt'}
         '201':
-          description: Imported reference and attachment count.
+          description: Imported reference with counts of files and any PDF annotations.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReferencePackageReceipt'}

@@ -50,6 +50,11 @@ test("portable packages carry verified files and keep citation links and metadat
     fetch(`http://127.0.0.1:${server.address().port}/v1/libraries/${scope}${path}`, {method, body,
       headers: {authorization: "Bearer " + credential, "idempotency-key": key, ...(media && {"content-type": media})}});
   const paper = "/items/" + id;
+  const writeMark = (scope, annotation, mark) => request(scope, paper + "/annotations/" + annotation,
+    {method: "PUT", media: "application/json", body: JSON.stringify({baseRevision: 0, ...mark})});
+  const deleteMark = (scope, annotation) => request(scope, paper + "/annotations/" + annotation,
+    {method: "DELETE", media: "application/json", body: JSON.stringify({baseRevision: 1})});
+  const readMarks = async (scope, attachment) => (await (await request(scope, paper + "/annotations?attachment=" + attachment)).json()).annotations;
   const original = {id, type: "book", title: "Research atlas", author: [{family: "Ali", given: "Sam"}]};
   await source.put(id, randomUUID(), 0, {...original, zotero: {notes: [{text: "Internal note"}], key: "PRIVATE1"}});
   await target.put(id, randomUUID(), 0, {...original, title: "Team's edited atlas"});
@@ -59,6 +64,15 @@ test("portable packages carry verified files and keep citation links and metadat
   for (const [scope, content] of [[sourceId, pdf], [sourceId, version], [targetId, pdf]]) {
     assert.equal((await request(scope, paper + "/pdf/" + sha(content), {method: "PUT", body: content, media: "application/pdf"})).status, 201);
   }
+  const [highlightId, noteId, deletedId] = Array.from({length: 3}, randomUUID);
+  const highlight = {attachment: sha(pdf), page: 2, kind: "highlight", quote: "Selected passage", comment: "Original observation",
+    rects: [[10, 20, 60, 38]]};
+  const pageNote = {attachment: sha(version), page: 1, kind: "page-note", comment: "Revision-specific observation"};
+  assert.equal((await writeMark(sourceId, highlightId, highlight)).status, 200);
+  assert.equal((await writeMark(sourceId, noteId, pageNote)).status, 200);
+  assert.equal((await writeMark(sourceId, deletedId, pageNote)).status, 200);
+  assert.equal((await deleteMark(sourceId, deletedId)).status, 200);
+  assert.equal((await writeMark(targetId, highlightId, {...highlight, comment: "Team's edited observation"})).status, 200);
   const stored = await source.get(id);
   const [first, second] = stored.data.attachments;
   await source.patch(id, randomUUID(), stored.revision, {attachments: [first, {...second, name: "C:\\Users\\Private\\edited.pdf"}]});
@@ -67,11 +81,13 @@ test("portable packages carry verified files and keep citation links and metadat
   const response = await request(sourceId, paper + "/package", {credential: reader.token});
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("content-type"), "application/zip");
+  assert.equal(response.headers.get("x-metis-reference-package-version"), "1");
   const exported = Buffer.from(await response.arrayBuffer());
   const files = await entries(exported);
   assert.deepEqual([...files.keys()], ["reference.json", "files/" + sha(pdf), "files/" + sha(version)]);
   const manifest = JSON.parse(files.get("reference.json"));
   assert.deepEqual(manifest.reference, original);
+  assert.equal(manifest.annotations, undefined);
   assert.equal(manifest.files[1].name, "edited.pdf");
   assert.deepEqual(files.get("files/" + sha(pdf)), pdf);
   const send = (scope, body, options) => request(scope, "/reference-packages", {method: "POST", body, media: "application/zip", ...options});
@@ -80,6 +96,33 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await send(otherId, await zip(corrupted))).status, 422);
   assert.equal((await request(otherId, "/blobs/" + sha(pdf))).status, 404);
   assert.equal((await request(otherId, paper)).status, 404);
+  assert.equal((await request(sourceId, paper + "/package?annotations=unknown")).status, 400);
+  const annotatedPackage = await request(sourceId, paper + "/package?annotations=true", {credential: reader.token});
+  assert.equal(annotatedPackage.status, 200);
+  assert.equal(annotatedPackage.headers.get("x-metis-reference-package-version"), "2");
+  const annotatedZip = Buffer.from(await annotatedPackage.arrayBuffer());
+  const annotatedFiles = await entries(annotatedZip);
+  const annotatedManifest = JSON.parse(annotatedFiles.get("reference.json"));
+  assert.equal(annotatedManifest.version, 2);
+  assert.deepEqual(annotatedManifest.annotations, [{id: highlightId, ...highlight}, {id: noteId, ...pageNote}]);
+  const withMetadata = (changes, archive = annotatedFiles) =>
+    zip(new Map(archive).set("reference.json", Buffer.from(JSON.stringify({...annotatedManifest, ...changes}))));
+  for (const bad of [[{id: highlightId, ...highlight, attachment: "0".repeat(64)}],
+    [{id: highlightId, ...highlight, rects: [[20, 40, 15, 45]]}],
+    [{id: highlightId, ...highlight}, {id: highlightId, ...pageNote}]]) {
+    assert.equal((await send(otherId, await withMetadata({annotations: bad}))).status, 422);
+  }
+  const nonPdf = Buffer.from("This attachment is not a PDF");
+  const nonPdfId = sha(nonPdf);
+  const falsePdf = new Map(annotatedFiles);
+  falsePdf.delete("files/" + sha(version));
+  falsePdf.set("files/" + nonPdfId, nonPdf);
+  assert.equal((await send(otherId, await withMetadata({
+    files: [annotatedManifest.files[0], {...annotatedManifest.files[1], sha256: nonPdfId, size: nonPdf.length}],
+    annotations: [{id: noteId, ...pageNote, attachment: nonPdfId}]
+  }, falsePdf))).status, 422);
+  assert.equal((await request(otherId, paper)).status, 404);
+  assert.equal((await request(otherId, "/blobs/" + sha(pdf))).status, 404);
 
   const key = randomUUID();
   const merged = await send(targetId, exported, {key});
@@ -91,9 +134,32 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await (await send(targetId, exported)).json()).addedFiles, 0);
   assert.equal((await target.get(id)).data.title, "Team's edited atlas");
   assert.deepEqual(Buffer.from(await (await request(targetId, "/blobs/" + sha(version))).arrayBuffer()), version);
-  assert.equal((await send(otherId, exported)).status, 201);
+  const before = await target.get(id);
+  const existing = before.data.attachments.map(file => file.sha256 === sha(pdf) ?
+    {...file, contentType: "application/octet-stream", name: "Team's original file"} : file);
+  await target.patch(id, randomUUID(), before.revision, {attachments: existing});
+  const cursor = await target.changeCursor();
+  const marksKey = randomUUID();
+  const annotatedMerge = await send(targetId, annotatedZip, {key: marksKey});
+  assert.equal(annotatedMerge.status, 200);
+  const marksReceipt = await annotatedMerge.json();
+  assert.deepEqual([marksReceipt.addedFiles, marksReceipt.addedAnnotations, marksReceipt.existingAnnotations], [0, 1, 1]);
+  assert.deepEqual(await target.changes(cursor), [marksReceipt]);
+  assert.deepEqual(await (await send(targetId, annotatedZip, {key: marksKey})).json(), marksReceipt);
+  assert.equal((await readMarks(targetId, sha(pdf)))[0].comment, "Team's edited observation");
+  assert.deepEqual((await readMarks(targetId, sha(version))).map(mark => mark.id), [noteId]);
+  const preservedFile = (await target.get(id)).data.attachments.find(file => file.sha256 === sha(pdf));
+  assert.equal(preservedFile.name, "Team's original file");
+  assert.equal(preservedFile.contentType, "application/pdf");
+  const added = await send(otherId, annotatedZip);
+  assert.equal(added.status, 201);
+  assert.equal((await added.json()).addedAnnotations, 2);
   assert.equal((await other.get(id)).data.attachments.length, 2);
   assert.equal((await other.get(id)).data.zotero, undefined);
+  assert.equal((await deleteMark(otherId, noteId)).status, 200);
+  const repeated = await (await send(otherId, annotatedZip)).json();
+  assert.deepEqual([repeated.addedAnnotations, repeated.existingAnnotations], [0, 2]);
+  assert.deepEqual(await readMarks(otherId, sha(version)), []);
 
   const {styleVersion, localeVersion} = catalog();
   const marker = encodeTransfer({version: 1, style: "apa", styleVersion, locale: "en-US", localeVersion,

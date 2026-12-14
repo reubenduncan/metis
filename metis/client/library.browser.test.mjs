@@ -20,7 +20,7 @@ import {ApiError} from "../service/errors.mjs";
 import {oidcSettings} from "../service/oidc.mjs";
 import {testIssuer} from "../fixtures/oidc-provider.mjs";
 
-test("the browser transfers a reference and opens the packaged PDF in an existing library", {timeout: 30000}, async t => {
+test("the browser transfers a reference with its PDFs and updates annotations in an open reader", {timeout: 30000}, async t => {
   const [sourceId, targetId, id, owner] = Array.from({length: 4}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-package-browser-"));
   const source = await openLibrary(process.env.DATABASE_URL, sourceId);
@@ -38,34 +38,63 @@ test("the browser transfers a reference and opens the packaged PDF in an existin
   await source.put(id, randomUUID(), 0, {type: "book", title: "Source to share"});
   await target.put(id, randomUUID(), 0, {type: "book", title: "Team's saved source"});
   const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
-  const sha256 = createHash("sha256").update(pdf).digest("hex");
-  await contexts.get(sourceId).blobs.put(sha256, Readable.from([pdf]), (publish, size) =>
-    source.attachPdf(id, randomUUID(), {sha256, size, name: "Shared.pdf"}, undefined, publish));
+  async function attach(scope, bytes, name) {
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const {library, blobs} = contexts.get(scope);
+    await blobs.put(sha256, Readable.from([bytes]), (publish, size) =>
+      library.attachPdf(id, randomUUID(), {sha256, size, name}, undefined, publish));
+    return sha256;
+  }
+  const sha256 = await attach(sourceId, pdf, "Shared.pdf");
+  await attach(targetId, pdf, "Shared.pdf");
+  await attach(sourceId, Buffer.concat([pdf, Buffer.from("\n% Supplement\n")]), "Supplement.pdf");
+  const annotationId = randomUUID();
+  await source.annotations.write(id, annotationId, randomUUID(), {baseRevision: 0, attachment: sha256,
+    page: 2, kind: "page-note", comment: "Verify the page evidence"});
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
-  async function open(scope) {
+  async function open(scope, controlClock = false) {
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);
+    if (controlClock) await page.clock.install();
     await page.goto(origin);
     await page.getByLabel("Library ID").fill(scope);
     await page.getByLabel("Access token").fill(owner);
     await page.getByRole("button", {name: "Open library"}).click();
     return page;
   }
-  const [from, to] = await Promise.all([open(sourceId), open(targetId)]);
+  const [from, to, viewer] = await Promise.all([open(sourceId), open(targetId), open(targetId, true)]);
+  await viewer.getByRole("button", {name: "Team's saved source", exact: true}).click();
+  await viewer.getByRole("button", {name: "Read Shared.pdf", exact: true}).click();
+  const pageAnnotations = response => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith("/items/" + id + "/annotations") && url.searchParams.get("page") === "2";
+  };
+  const [emptyPage] = await Promise.all([viewer.waitForResponse(pageAnnotations),
+    viewer.getByRole("button", {name: "Next page", exact: true}).click()]);
+  assert.deepEqual((await emptyPage.json()).annotations, []);
+  // Freeze polling so the next request can only come from the live change feed.
+  await viewer.clock.pauseAt(await viewer.evaluate(() => Date.now() + 300));
   await from.getByRole("button", {name: "Source to share", exact: true}).click();
+  const include = from.getByLabel("Include PDF annotations", {exact: true});
+  assert.equal(await include.isChecked(), false);
+  await include.check();
   const downloaded = from.waitForEvent("download");
   await from.getByRole("button", {name: "Export reference package"}).click();
   const path = join(root, "reference.zip");
   await (await downloaded).saveAs(path);
   await to.getByRole("button", {name: "Bibliography", exact: true}).click();
   await to.getByLabel("Reference package ZIP").setInputFiles(path);
-  await to.getByRole("button", {name: "Import reference package"}).click();
-  await to.getByText("Reference already present · 1 file added", {exact: true}).waitFor();
+  const [updatedPage] = await Promise.all([viewer.waitForResponse(pageAnnotations),
+    to.getByRole("button", {name: "Import reference package"}).click()]);
+  assert.deepEqual((await updatedPage.json()).annotations.map(mark => mark.id), [annotationId]);
+  await viewer.clock.resume();
+  await viewer.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
+  await to.getByText("Reference already present · 1 file added · 1 PDF annotation added", {exact: true}).waitFor();
   await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
   await to.getByRole("button", {name: "Team's saved source", exact: true}).click();
-  await to.getByRole("button", {name: "Read Shared.pdf", exact: true}).click();
+  await to.getByRole("button", {name: "Read Supplement.pdf", exact: true}).click();
   await to.getByRole("button", {name: "Next page", exact: true}).click();
   assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
 });
