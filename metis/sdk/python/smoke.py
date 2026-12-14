@@ -47,8 +47,11 @@ with connect() as api:
     assert api.upload_blob(digest, pdf).digest == digest
     attachment = api.attach_pdf(idempotency_key=uuid4(), id=item, sha256=digest, body=pdf)
     assert attachment.sha256 == digest and attachment.attached is False
-    notes = api.list_annotations(id=item, attachment=digest, page=1).annotations
-    evidence = next(note.research_evidence for note in notes if str(note.id) == os.environ["METIS_SMOKE_OCR_NOTE"])
+    annotation_id = UUID(os.environ["METIS_SMOKE_OCR_NOTE"])
+    linked = api.resolve_reference_link(id=item, attachment=digest, annotation=annotation_id)
+    assert linked.matched_by == "annotation" and linked.annotation.id == annotation_id and linked.annotation.page == 1
+    notes = api.list_annotations(id=item, attachment=digest, page=1, focus=annotation_id).annotations
+    evidence = next(note.research_evidence for note in notes if note.id == annotation_id)
     assert evidence.ocr_rects == [[10, 20, 80, 32]]
     response = api.download_blob_without_preload_content(digest)
     try:

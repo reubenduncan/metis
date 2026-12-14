@@ -260,13 +260,25 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     return row;
   }
 
-  function resolveReferenceLink(id, attachment = null) {
+  function resolveReferenceLink(id, attachment = null, annotation = null) {
     uuid(id);
     if (attachment !== null) attachmentDigest(attachment);
+    if (annotation !== null) {
+      uuid(annotation);
+      if (attachment === null) throw new ApiError(400, "An annotation link requires its PDF digest");
+    }
     return db.transaction(async tx => {
       const rows = () => tx("metis_items").where({library});
-      const original = await rows().where({id}).first("id", "duplicate_of", "payload");
       const hasPdf = row => row && managedPdfDigests(JSON.parse(row.payload)).has(attachment);
+      if (annotation !== null) {
+        const mark = await tx("metis_annotations").where({library, id: annotation, attachment, deleted: false}).first("item", "page");
+        if (!mark) throw new ApiError(404, "The linked annotation is unavailable in this library");
+        if (!hasPdf(await rows().where({id: mark.item}).first("payload"))) {
+          throw new ApiError(409, "The PDF version linked to this annotation is unavailable");
+        }
+        return {id: mark.item, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotation, page: mark.page}};
+      }
+      const original = await rows().where({id}).first("id", "duplicate_of", "payload");
       if (attachment && hasPdf(original)) return {id, matchedBy: "id", attachmentAvailable: true};
       const canonical = original?.duplicate_of && (await duplicateTargets(tx, library, [[id, original.duplicate_of]])).get(id);
       const retained = canonical && await rows().where({id: canonical}).first("id", "payload");

@@ -121,9 +121,9 @@ export function libraryTools(request, actor, changes) {
     (query, call) => call("/items", {query}));
   tool("get_reference", "Read a reference's CSL metadata, library details, revision and managed attachment digests.",
     z.strictObject({id: uuid}), ({id}, call) => call("/items/" + id));
-  tool("resolve_reference_link", "Resolve a reference ID and optional PDF digest in this library. A PDF can resolve to a unique saved reference with the same bytes after a transfer.",
-    z.strictObject({id: uuid, attachment: digest.optional()}),
-    ({id, attachment}, call) => call("/items/" + id + "/link", {query: {attachment}}));
+  tool("resolve_reference_link", "Resolve a reference, PDF, or exact annotation in this library, including after a transfer. An annotation ID requires its PDF digest.",
+    z.strictObject({id: uuid, attachment: digest.optional(), annotation: uuid.optional()}),
+    ({id, attachment, annotation}, call) => call("/items/" + id + "/link", {query: {attachment, annotation}}));
   tool("search_pdf_text", "Search text or OCR from the library's PDFs. Results give an item ID, attachment digest, page and excerpt.",
     z.strictObject({q: z.string().trim().min(1).max(300), ...requestFilters}), (query, call) => call("/search", {query}));
   tool("list_collections", "List collections and parent IDs. Use a collection ID to scope a search.",
@@ -169,8 +169,8 @@ export function libraryTools(request, actor, changes) {
         return {id, revision, text: text.slice(after, end), next: end < text.length ? end : null};
       } finally { doc.destroy(); }
     });
-  tool("list_page_annotations", "Read highlights and comments anchored to a PDF attachment and optional page.",
-    z.strictObject({id: uuid, attachment: digest, page: pdfPage.optional(), after: cursor.optional()}),
+  tool("list_page_annotations", "Read highlights and comments from a PDF attachment and optional page. Supply focus to include an exact annotation independently of the result page.",
+    z.strictObject({id: uuid, attachment: digest, page: pdfPage.optional(), after: cursor.optional(), focus: uuid.optional()}),
     ({id, ...query}, call) => call("/items/" + id + "/annotations", {query}));
   tool("citation_styles", "List installed citation styles, locales and bundle revisions.", empty, (_, call) => call("/citations/styles"));
   tool("render_citations", "Render ordered citation clusters and their bibliography, and return the portable citation marker.",

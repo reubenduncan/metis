@@ -385,15 +385,15 @@ Select **Include PDF annotations** to export up to 1,000 active Metis highlights
 
 Agents can download the ZIP with `GET /items/{id}/package` and add `?annotations=true` for version 2. To transfer it to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
 
-### Share a reference or PDF page link
+### Share a reference, PDF page, or annotation link
 
-Choose **Copy reference link** from a saved reference or **Copy PDF page link** in the reader. Opening the link resumes at the saved reference or exact PDF page after sign-in. The URL carries library and reference IDs and, for a PDF page, its digest and page number. Recipients use their own library access.
+Choose **Copy reference link** from a saved reference, **Copy PDF page link** in the reader, or **Copy annotation link** on a saved highlight or page note. Opening the link resumes at the saved reference, exact PDF page, or selected annotation after sign-in. The URL carries library and reference IDs and, for a PDF page, its digest and page number. Annotation links also carry the annotation ID. Recipients use their own library access.
 
 The standalone desktop library copies `metis://` links that can reopen an installed Metis app from another application. Shared libraries still copy web links. Choose **Open in Metis Desktop** on a shared link to use an existing desktop connection. Metis opens a matching connection or asks you to connect to the linked library. The Linux Debian package, macOS app bundle, and Windows installer declare the protocol handler. [Electron protocol links](https://www.electronjs.org/docs/latest/tutorial/launch-app-from-url-in-another-app) · [Desktop Entry specification](https://specifications.freedesktop.org/desktop-entry/latest-single/)
 
-After transferring a reference or file, sign into the receiving library and paste the original link under **Open reference link**. Metis uses saved UUIDs, follows duplicate redirects, and can recover a PDF link by its digest when exactly one active reference has those bytes. If the original copy still holds the PDF, the link opens that copy with its annotations. A missing or ambiguous PDF is reported for review. The paste action resolves the link within the library you are using, including when the URL came from another server.
+After transferring a reference or file, sign into the receiving library and paste the original link under **Open reference link**. Metis uses saved UUIDs, follows duplicate redirects, and can recover a PDF link by its digest when exactly one active reference has those bytes. Include annotations in the export to retain annotation links. The receiving library matches the annotation ID and its PDF digest even when multiple references contain that PDF. A deleted or missing annotation is reported as unavailable. The paste action resolves the link within the library you are using, including when the URL came from another server.
 
-Agents can resolve these links with `GET /items/{id}/link`, optionally with `?attachment={sha256}`, or with the MCP tool `resolve_reference_link`. The response identifies the item to open and whether the requested PDF is available. [OpenAPI contract](openapi.yaml)
+Agents can resolve these links with `GET /items/{id}/link` or the MCP tool `resolve_reference_link`. Pass the `attachment` digest for a PDF link and both `attachment` and `annotation` for an annotation link. The response identifies the item to open and includes the saved annotation page when requested. [OpenAPI contract](openapi.yaml)
 
 ### Move references to Trash
 

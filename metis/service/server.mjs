@@ -147,7 +147,7 @@ export function apiServer(resolveLibrary, {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
       } else if (itemLink && method === "GET") {
-        output = await library.resolveReferenceLink(id, url.searchParams.get("attachment"));
+        output = await library.resolveReferenceLink(id, url.searchParams.get("attachment"), url.searchParams.get("annotation"));
       } else if (itemPackage) {
         const annotations = url.searchParams.get("annotations");
         if (annotations !== null && !["true", "false"].includes(annotations)) {
@@ -346,7 +346,7 @@ export function apiServer(resolveLibrary, {
       } else if (itemAnnotations && rest.length === 1 && method === "GET") {
         const page = url.searchParams.get("page");
         output = await library.annotations.list(id, {attachment: url.searchParams.get("attachment"),
-          page: page === null ? null : Number(page), after: url.searchParams.get("after")});
+          page: page === null ? null : Number(page), after: url.searchParams.get("after"), focus: url.searchParams.get("focus")});
       } else if (itemAnnotations && rest[1] === "zotero" && method === "POST") {
         output = await library.annotations.importZotero(id, req.headers["idempotency-key"], actor, digest => storedPdfHeader(blobs, digest));
       } else if (itemAnnotations && rest.length === 2 && (method === "PUT" || method === "DELETE")) {

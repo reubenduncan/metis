@@ -21,8 +21,9 @@ function viewportRect([x1, y1, x2, y2], viewport) {
   return sortedRect(...viewport.convertToViewportPoint(x1, y1), ...viewport.convertToViewportPoint(x2, y2));
 }
 
-function mark(layer, [left, top, right, bottom]) {
+function mark(layer, [left, top, right, bottom], linked = false) {
   const element = document.createElement("span");
+  if (linked) element.dataset.linked = "";
   Object.assign(element.style, {left: left + "px", top: top + "px", width: right - left + "px", height: bottom - top + "px"});
   layer.append(element);
 }
@@ -60,7 +61,8 @@ function citedRects(layer, {quote, start, end}, origin, viewport) {
   });
 }
 
-export async function openReader({record, file, session, json, startPage = 1, readOnly = false, copyPageLink, exactPage = false, evidence}) {
+export async function openReader({record, file, session, json, startPage = 1, readOnly = false, copyPdfLink, exactPage = false,
+  evidence, annotation: linkedId}) {
   const dialog = el("readerDialog");
   if (dialog.open) return;
   const data = await session.cache?.file(file.sha256).then(saved => saved?.arrayBuffer()).catch(() => undefined);
@@ -81,14 +83,16 @@ export async function openReader({record, file, session, json, startPage = 1, re
   const {signal} = abort;
   let doc, viewport, page = 1, selected, draft, painting = false, writing = false, next;
   let renderTask, textLayer, interval, visible = [], rendered, citation = evidence?.quote ? evidence : null;
+  let focusedAnnotation, jumpToAnnotation, focusOnce = Boolean(linkedId);
+  const linkedPage = () => linkedId && page === startPage;
 
   el("readerTitle").textContent = file.name ?? record.data.title;
   el("readerPageTotal").textContent = "";
   el("readerZoom").value = "fit";
   el("readerAnnotationActions").hidden = !writable;
-  el("copyPageLink").hidden = !copyPageLink;
-  el("copyPageLink").onclick = copyPageLink ? () => {
-    void copyPageLink(page, status).catch(error => announce(error.message));
+  el("copyPageLink").hidden = !copyPdfLink;
+  el("copyPageLink").onclick = copyPdfLink ? () => {
+    void copyPdfLink(page, status).catch(error => announce(error.message));
   } : null;
   el("moreAnnotations").hidden = true;
   el("readerPage").value = 1;
@@ -132,8 +136,10 @@ export async function openReader({record, file, session, json, startPage = 1, re
     if (ocr) status.textContent = rects.length ? "OCR location. Compare the highlight with the scan."
       : "OCR evidence. Compare the quote with the scan.";
     else status.textContent = rects.length ? "Highlighted on the page." : "The quote could not be located in the PDF text layer.";
-    if (!rects.length) return;
-    const [left, top, right] = rects[0];
+    if (rects.length) scrollToRect(rects[0], origin);
+  }
+
+  function scrollToRect([left, top, right], origin = sheet.getBoundingClientRect()) {
     const visible = pane.getBoundingClientRect();
     pane.scrollTop += origin.top + top - visible.top - pane.clientHeight / 3;
     if (origin.left + right < visible.left || origin.left + left > visible.right) {
@@ -207,7 +213,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
   async function updateList() {
     const request = ++displayRequest;
     const shownPage = page;
-    const rows = outbox ? await outbox.page(visible, record.id, file.sha256, shownPage) : visible.map(annotation => ({annotation}));
+    const annotations = focusedAnnotation ? [focusedAnnotation, ...visible.filter(mark => mark.id !== linkedId)] : visible;
+    const rows = outbox ? await outbox.page(annotations, record.id, file.sha256, shownPage) : annotations.map(annotation => ({annotation}));
     if (signal.aborted || request !== displayRequest || shownPage !== page || !viewport) return;
     const signature = JSON.stringify(rows);
     if (signature === rendered) return;
@@ -216,6 +223,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
     highlights.replaceChildren();
     for (const {annotation, current, draft: pending} of rows) {
       const row = document.createElement("li");
+      const linked = linkedPage() && annotation.id === linkedId;
+      if (linked) row.setAttribute("aria-current", "true");
       const label = document.createElement("strong");
       const research = annotation.researchEvidence;
       label.textContent = research ? "Research note" : annotation.kind === "highlight" ? "Highlight" : "Page note";
@@ -237,8 +246,14 @@ export async function openReader({record, file, session, json, startPage = 1, re
         locate.onclick = () => { citation = {...research, page: shownPage}; revealCitation(); };
         row.append(locate);
       }
-      for (const rect of (pending?.method === "DELETE" && !pending.conflict ? [] : annotation.rects) ?? []) {
-        mark(highlights, viewportRect(rect, viewport));
+      const rects = pending?.method === "DELETE" && !pending.conflict ? [] : annotation.rects ?? [];
+      const projected = rects.map(rect => viewportRect(rect, viewport));
+      for (const rect of projected) mark(highlights, rect, linked);
+      if (copyPdfLink && !pending) {
+        const copy = document.createElement("button");
+        copy.textContent = "Copy annotation link";
+        copy.onclick = () => { void copyPdfLink(shownPage, status, annotation.id).catch(error => announce(error.message)); };
+        row.append(copy);
       }
       if (pending) {
         const state = document.createElement("p");
@@ -280,6 +295,19 @@ export async function openReader({record, file, session, json, startPage = 1, re
         row.append(change, remove);
       }
       list.append(row);
+      if (linked && jumpToAnnotation) {
+        jumpToAnnotation = false;
+        if (focusOnce) {
+          focusOnce = false;
+          row.tabIndex = -1;
+          row.focus({preventScroll: true});
+        }
+        el("readerAnnotations").scrollTop = 0;
+        if (research && !pending) {
+          citation = {...research, page: shownPage, annotation: linkedId};
+          revealCitation();
+        } else if (projected.length) scrollToRect(projected[0]);
+      }
     }
   }
 
@@ -289,13 +317,20 @@ export async function openReader({record, file, session, json, startPage = 1, re
     let response;
     try {
       response = await json(path + "?" + new URLSearchParams({attachment: file.sha256, page,
-        ...(append && next && {after: next})}), {signal});
+        ...(append && next && {after: next}), ...(!append && linkedPage() && {focus: linkedId})}), {signal});
     } catch (error) {
       if (!append && outbox?.temporary(error) && !signal.aborted && request === annotationRequest) return updateList();
       throw error;
     }
     if (signal.aborted || request !== annotationRequest) return;
     visible = append ? visible.concat(response.annotations) : response.annotations;
+    if (!append && linkedPage()) {
+      focusedAnnotation = response.focusedAnnotation ?? visible.find(mark => mark.id === linkedId);
+      if (!focusedAnnotation) {
+        if (citation?.annotation === linkedId) { citation = null; revealCitation(); }
+        announce("The linked annotation is unavailable on this page.");
+      }
+    }
     next = response.next;
     el("moreAnnotations").hidden = !next;
     await updateList();
@@ -321,6 +356,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
     clearSelection();
     painting = true;
     page = Math.max(1, Math.min(number, doc.numPages));
+    focusedAnnotation = undefined;
+    jumpToAnnotation = linkedPage();
     el("readerPage").value = page;
     updateControls();
     ++annotationRequest;
@@ -363,8 +400,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
       sheet.hidden = false;
       pane.scrollTop = 0;
       revealCitation();
-      await refresh();
       announce("");
+      await refresh();
     } catch (error) { announce(error.message); }
     finally { painting = false; if (!signal.aborted) updateControls(); }
   }
@@ -388,7 +425,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
   dialog.addEventListener("cancel", event => { event.preventDefault(); requestClose(); }, {signal});
   document.addEventListener("selectionchange", selectionChanged, {signal});
   window.addEventListener("metis-annotation-changes", event => {
-    if (viewport && !writing && !painting && !next && event.detail.some(change =>
+    const linkedChange = linkedPage() && event.detail.some(change => change.id === linkedId);
+    if (viewport && !writing && !painting && (!next || linkedChange) && event.detail.some(change =>
       (change.addedAnnotations > 0 && change.id === record.id) ||
       (change.item === record.id && change.attachment === file.sha256 && change.page === page))) {
       void refresh().catch(error => announce(error.message));

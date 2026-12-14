@@ -1,6 +1,6 @@
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const digest = /^[0-9a-f]{64}$/;
-const keys = new Set(["library", "reference", "attachment", "page"]);
+const keys = new Set(["library", "reference", "attachment", "page", "annotation"]);
 
 function readFields(fields, desktop = false) {
   if ([...fields.keys()].some(key => (!keys.has(key) && !(desktop && key === "origin")) || fields.getAll(key).length !== 1)) return null;
@@ -8,10 +8,12 @@ function readFields(fields, desktop = false) {
   const reference = fields.get("reference");
   const attachment = fields.get("attachment");
   const page = fields.get("page");
+  const annotation = fields.get("annotation");
   if (!uuid.test(library ?? "") || !uuid.test(reference ?? "")) return null;
-  if (attachment === null && page === null) return {library, reference};
+  if (attachment === null && page === null && annotation === null) return {library, reference};
   if (!digest.test(attachment ?? "") || !/^[1-9]\d{0,6}$/.test(page ?? "") || Number(page) > 1_000_000) return null;
-  return {library, reference, attachment, page: Number(page)};
+  if (annotation !== null && !uuid.test(annotation)) return null;
+  return {library, reference, attachment, page: Number(page), ...(annotation && {annotation})};
 }
 
 function parseUrl(value) {

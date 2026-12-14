@@ -51,8 +51,11 @@ if (uploaded.data?.digest !== sha256) throw new Error("The typed client did not 
 const attached = await client.PUT("/items/{id}/pdf/{sha256}", {params: {path: {id, sha256},
   header: {"Idempotency-Key": crypto.randomUUID()}}, body: blob, headers: {"Content-Type": "application/pdf"}});
 if (attached.data?.sha256 !== sha256 || attached.data.attached !== false) throw new Error("The typed client duplicated the attachment");
-const {data: notes} = await client.GET("/items/{id}/annotations", {params: {path: {id}, query: {attachment: sha256, page: 1}}});
-const evidence = notes?.annotations?.find(note => note.id === process.env.METIS_SMOKE_OCR_NOTE)?.researchEvidence;
+const annotation = process.env.METIS_SMOKE_OCR_NOTE;
+const {data: linked} = await client.GET("/items/{id}/link", {params: {path: {id}, query: {attachment: sha256, annotation}}});
+if (linked?.matchedBy !== "annotation" || linked.annotation?.page !== 1) throw new Error("The typed client did not resolve the annotation");
+const {data: notes} = await client.GET("/items/{id}/annotations", {params: {path: {id}, query: {attachment: sha256, page: 1, focus: annotation}}});
+const evidence = notes?.focusedAnnotation?.researchEvidence;
 if (JSON.stringify(evidence?.ocrRects) !== "[[10,20,80,32]]") throw new Error("The typed client did not get the scan location");
 let refused = false;
 try { await client.GET("/session", {baseUrl: origin + "/v1/libraries/00000000-0000-0000-0000-000000000000"}); }

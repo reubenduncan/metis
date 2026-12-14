@@ -43,7 +43,7 @@ test("portable packages carry verified files and keep citation links and metadat
   await once(server, "listening");
   t.after(async () => {
     await server.shutdown();
-    await Promise.all([source.close(), target.close(), other.close()]);
+    await Promise.all([...libraries.values()].map(({library}) => library.close()));
     await rm(root, {recursive: true, force: true});
   });
   const request = (scope, path, {method = "GET", body, key = randomUUID(), credential = token, media} = {}) =>
@@ -196,9 +196,35 @@ test("portable packages carry verified files and keep citation links and metadat
   const sameFile = (await other.get(id)).data.attachments.find(file => file.sha256 === sha(pdf));
   await other.put(alias, randomUUID(), 0, {type: "book", title: "Another record for the PDF", attachments: [sameFile]});
   assert.equal((await link(otherId, randomUUID(), sha(pdf))).status, 409);
+  const annotationLink = (scope, reference, query, credential = token) => request(scope,
+    `/items/${reference}/link?` + new URLSearchParams(query), {credential});
+  const annotation = {attachment: sha(pdf), annotation: highlightId};
+  assert.deepEqual(await (await annotationLink(otherId, alias, annotation)).json(), {
+    id, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: highlightId, page: 2}
+  });
+  assert.equal((await annotationLink(otherId, alias, annotation, reader.token)).status, 401);
+  assert.equal((await annotationLink(otherId, alias, {annotation: highlightId})).status, 400);
+  assert.equal((await annotationLink(otherId, alias, {...annotation, attachment: sha(version)})).status, 404);
+  assert.equal((await annotationLink(otherId, id, {attachment: sha(version), annotation: noteId})).status, 404);
+  const wrongPage = await request(otherId, paper + "/annotations?" + new URLSearchParams({attachment: sha(pdf), page: 1, focus: highlightId}));
+  assert.equal((await wrongPage.json()).focusedAnnotation, null);
   await other.markDuplicate(alias, randomUUID(), {baseRevision: 1, target: id, targetRevision: (await other.get(id)).revision});
   assert.deepEqual(await (await link(otherId, alias)).json(), {id, matchedBy: "duplicate"});
   assert.deepEqual(await (await link(otherId, alias, sha(pdf))).json(), {id: alias, matchedBy: "id", attachmentAvailable: true});
   assert.deepEqual(await (await link(otherId, alias, sha(version))).json(), {id, matchedBy: "duplicate", attachmentAvailable: true});
   assert.deepEqual(await (await link(otherId, alias, "0".repeat(64))).json(), {id, matchedBy: "duplicate", attachmentAvailable: false});
+
+  const [mergedScope, retainedId] = Array.from({length: 2}, randomUUID);
+  const mergedLibrary = await openLibrary(process.env.RESTORE_DATABASE_URL ?? process.env.DATABASE_URL, mergedScope);
+  libraries.set(mergedScope, libraryContext(mergedLibrary, mergedScope, tokenDigest(token), root));
+  await mergedLibrary.put(id, randomUUID(), 0, original);
+  await mergedLibrary.put(retainedId, randomUUID(), 0, {...original, id: retainedId, title: "Retained atlas"});
+  await mergedLibrary.markDuplicate(id, randomUUID(), {baseRevision: 1, target: retainedId, targetRevision: 1});
+  assert.equal((await (await send(mergedScope, annotatedZip)).json()).id, retainedId);
+  assert.deepEqual(await (await annotationLink(mergedScope, id, annotation)).json(), {
+    id: retainedId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: highlightId, page: 2}
+  });
+  const retained = await mergedLibrary.get(retainedId);
+  await mergedLibrary.patch(retainedId, randomUUID(), retained.revision, {attachments: []});
+  assert.equal((await annotationLink(mergedScope, id, annotation)).status, 409);
 });

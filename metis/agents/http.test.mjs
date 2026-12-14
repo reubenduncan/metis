@@ -257,8 +257,15 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const {annotations: [visible]} = await call(viewer, "list_page_annotations", anchor);
   assert.equal(visible.id, highlight.annotationId);
   assert.deepEqual(visible.rects, highlight.content.rects);
+  const annotationLink = {id: randomUUID(), attachment: sha256, annotation: visible.id};
+  assert.deepEqual(await call(viewer, "resolve_reference_link", annotationLink),
+    {id: item.id, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: visible.id, page: 1}});
+  assert.deepEqual((await call(viewer, "list_page_annotations", {...anchor, focus: visible.id})).focusedAnnotation, visible);
   const remove = {id: item.id, annotationId: visible.id, baseRevision: highlightReceipt.revision, idempotencyKey: randomUUID()};
   assert.equal((await call(writer, "delete_page_annotation", remove)).deleted, true);
+  const gone = await viewer.callTool({name: "resolve_reference_link", arguments: annotationLink});
+  assert.equal(gone.isError, true);
+  assert.equal(JSON.parse(gone.content[0].text).status, 404);
   assert.deepEqual(await call(viewer, "list_page_annotations", anchor), {annotations: [], next: null});
   const researchNote = {jobId: analysis.id, findingIndex: 0, evidenceIndex: 0, idempotencyKey: randomUUID()};
   const unavailable = await writer.callTool({name: "save_research_evidence_note", arguments: researchNote});

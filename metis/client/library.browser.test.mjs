@@ -48,7 +48,7 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   const sha256 = await attach(sourceId, pdf, "Shared.pdf");
   await attach(targetId, pdf, "Shared.pdf");
   await attach(sourceId, Buffer.concat([pdf, Buffer.from("\n% Supplement\n")]), "Supplement.pdf");
-  const annotationId = randomUUID();
+  const annotationId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
   const original = await source.get(id);
   await source.patch(id, randomUUID(), original.revision, {zotero: {origin: randomUUID()},
     attachments: original.data.attachments.map(file => file.sha256 === sha256 ? {...file, annotations: [{id: annotationId,
@@ -103,9 +103,14 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await from.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
   const pageLink = await from.evaluate(() => window.metisCopiedLink);
   assert.equal(pageLink, referenceLink + "&attachment=" + sha256 + "&page=2");
+  await from.getByRole("button", {name: "Copy annotation link", exact: true}).click();
+  const noteLink = await from.evaluate(() => window.metisCopiedLink);
+  assert.equal(noteLink, pageLink + "&annotation=" + annotationId);
   await linked.goto(pageLink);
   await linked.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   assert.equal(await linked.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await linked.goto(noteLink);
+  await linked.locator("#annotationList [aria-current='true']").getByText("Verify the page evidence", {exact: true}).waitFor();
   await from.getByRole("button", {name: "Close reader"}).click();
   const include = from.getByLabel("Include PDF annotations", {exact: true});
   assert.equal(await include.isChecked(), false);
@@ -123,14 +128,21 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await viewer.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   await to.getByText("Reference already present · 1 file added · 1 PDF annotation added", {exact: true}).waitFor();
   await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
+  for (let n = 0; n < 100; n++) {
+    const earlier = "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+    await target.annotations.write(id, earlier, randomUUID(), {baseRevision: 0, attachment: sha256, page: 2, kind: "page-note", comment: "Field note " + n});
+  }
   await to.getByRole("button", {name: "Open reference link", exact: true}).click();
   const linkDialog = to.getByRole("dialog", {name: "Reference link", exact: true});
   await linkDialog.getByLabel("Link").fill(pageLink.replace(origin, "https://user:example@another-library.invalid"));
   await linkDialog.getByRole("button", {name: "Open in this library"}).click();
-  await linkDialog.getByText("Enter a Metis reference or PDF page link.", {exact: true}).waitFor();
-  await linkDialog.getByLabel("Link").fill(pageLink.replace(origin, "https://another-library.invalid"));
+  await linkDialog.getByText("Enter a Metis reference, PDF page, or annotation link.", {exact: true}).waitFor();
+  await linkDialog.getByLabel("Link").fill(noteLink.replace(origin, "https://another-library.invalid"));
   await linkDialog.getByRole("button", {name: "Open in this library"}).click();
-  await to.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
+  await to.locator("#annotationList [aria-current='true']").getByText("Verify the page evidence", {exact: true}).waitFor();
+  await to.getByRole("button", {name: "Load more annotations"}).click();
+  await to.getByRole("button", {name: "Load more annotations"}).waitFor({state: "hidden"});
+  assert.equal(await to.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).count(), 1);
   assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
   assert.equal(new URL(to.url()).origin, origin);
   await to.getByRole("button", {name: "Close reader"}).click();

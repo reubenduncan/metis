@@ -202,16 +202,20 @@ export function annotations(db, library) {
       }
       return result;
     },
-    async list(item, {attachment, page = null, after}) {
+    async list(item, {attachment, page = null, after, focus = null}) {
       uuid(item);
       attachmentVersion(attachment);
       if (page !== null && !pageNumber(page)) throw new ApiError(400, "Invalid page number");
+      if (focus !== null) uuid(focus);
       if (!await reference(db, item)) throw new ApiError(404, "Reference not found");
-      const query = rows().where({item, attachment, deleted: false}).orderBy("id").limit(101);
-      if (page !== null) query.where({page});
+      const matching = rows().where({item, attachment, deleted: false});
+      if (page !== null) matching.where({page});
+      const query = matching.clone().orderBy("id").limit(101);
       if (after) query.where("id", ">", uuid(after));
       const result = await query;
-      return {annotations: result.slice(0, 100).map(view), next: result.length > 100 ? result[99].id : null};
+      const focused = focus && (result.find(row => row.id === focus) ?? await matching.where({id: focus}).first());
+      return {annotations: result.slice(0, 100).map(view), next: result.length > 100 ? result[99].id : null,
+        ...(focus && {focusedAnnotation: focused ? view(focused) : null})};
     },
     async write(item, id, requestId, input, actor, {remove = false, ensureFile = async () => {}} = {}) {
       uuid(item);

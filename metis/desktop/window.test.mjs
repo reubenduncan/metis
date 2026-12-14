@@ -169,7 +169,12 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
     "content-type": type, "idempotency-key": randomUUID()}});
   assert.equal((await send(path, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Linked field notes"}}), "application/json")).status, 200);
   assert.equal((await send(path + "/pdf/" + attachment, bytes, "application/pdf")).status, 201);
+  const annotation = randomUUID();
+  const comment = "Open the linked note on page two";
+  assert.equal((await send(path + "/annotations/" + annotation, JSON.stringify({baseRevision: 0, attachment, page: 2,
+    kind: "page-note", comment}), "application/json")).status, 200);
   const link = desktopReferenceLinkUrl({library, reference, attachment, page: 2});
+  const annotationLink = desktopReferenceLinkUrl({library, reference, attachment, page: 2, annotation});
   const invoke = url => openPackagedReferenceLink(executable, profile, url);
   await invoke(desktopReferenceLinkUrl({library, reference, origin: "https://elsewhere.invalid"}));
   await page.getByText("Open the linked library from Library connection to view this reference.", {exact: true}).waitFor();
@@ -192,11 +197,16 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
     value: {writeText: async value => { globalThis.metisCopiedLink = value; }}}));
   await page.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
   assert.equal(await page.evaluate(() => globalThis.metisCopiedLink), link);
+  await page.getByRole("button", {name: "Copy annotation link", exact: true}).click();
+  assert.equal(await page.evaluate(() => globalThis.metisCopiedLink), annotationLink);
+  await invoke(annotationLink);
+  await page.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true}).waitFor();
   await app.close();
   app = null;
-  app = await launchDesktop(profile, executable, ["--", link]);
+  app = await launchDesktop(profile, executable, ["--", annotationLink]);
   page = await app.firstWindow();
   await verify();
+  await page.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true}).waitFor();
 });
 
 test("the desktop opens versioned PubMed Central article links in the system browser", {timeout: 60000}, async () => {

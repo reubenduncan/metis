@@ -223,11 +223,15 @@ function pdfAttachment(file) {
     [file.name, file.path].some(value => typeof value === "string" && /\.pdf$/i.test(value));
 }
 
-async function readPdf(record, file, page = 1, exactPage = false) {
+function pdfLinkCopier(record, file) {
+  if (pdfAttachment(file)) return (page, status, annotation) => copyReferenceLink(record.id, status, file.sha256, page, annotation);
+}
+
+async function readPdf(record, file, page = 1, exactPage = false, annotation) {
   const active = session;
   const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
   if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page, exactPage,
-    copyPageLink: pdfAttachment(file) && ((number, status) => copyReferenceLink(record.id, status, file.sha256, number))});
+    annotation, copyPdfLink: pdfLinkCopier(record, file)});
 }
 
 async function readResearchEvidence(evidence, title) {
@@ -239,7 +243,7 @@ async function readResearchEvidence(evidence, title) {
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
   if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment,
     exactPage: true, evidence,
-    copyPageLink: attachment && pdfAttachment(file) && ((number, status) => copyReferenceLink(record.id, status, file.sha256, number))});
+    copyPdfLink: attachment && pdfLinkCopier(record, file)});
 }
 
 function showReferenceLink(value = "", message = "") {
@@ -251,28 +255,29 @@ function showReferenceLink(value = "", message = "") {
   if (field.value) field.select();
 }
 
-async function copyReferenceLink(reference, status, attachment, page) {
-  const link = {library: session.library, reference, ...(attachment && {attachment, page})};
+async function copyReferenceLink(reference, status, attachment, page, annotation) {
+  const link = {library: session.library, reference, ...(attachment && {attachment, page}), ...(annotation && {annotation})};
   const url = window.metisDesktop && !session.origin ? desktopReferenceLinkUrl(link) : referenceLinkUrl(session.origin ?? location.origin, link);
   try {
     await navigator.clipboard.writeText(url);
-    status.textContent = attachment ? "PDF page link copied." : "Reference link copied.";
+    status.textContent = annotation ? "Annotation link copied." : attachment ? "PDF page link copied." : "Reference link copied.";
   } catch { showReferenceLink(url, "Link selected. Use your device’s copy shortcut."); }
 }
 
 async function openLinkedReference(link) {
   const active = session, ticket = selection;
   const attempt = ++linkAttempt;
-  const query = link.attachment ? "?" + new URLSearchParams({attachment: link.attachment}) : "";
+  const query = link.attachment ? "?" + new URLSearchParams({attachment: link.attachment, ...(link.annotation && {annotation: link.annotation})}) : "";
   const resolved = await json("/items/" + link.reference + "/link" + query);
   if (session !== active || ticket !== selection || attempt !== linkAttempt) return false;
+  if (link.annotation && resolved.annotation?.id !== link.annotation) throw new Error("The linked annotation is unavailable in this library.");
   if (el("readerDialog").open) el("closeReader").click();
   if (el("readerDialog").open) return false;
   const record = await openReference(resolved.id);
   if (!record || active !== session || attempt !== linkAttempt) return false;
   if (link.attachment) {
     const file = objectList(record.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
-    if (file) await readPdf(record, file, link.page, true);
+    if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page, true, resolved.annotation?.id);
     else el("status").textContent = "The linked PDF version is unavailable in this library.";
   }
   return true;
@@ -320,7 +325,7 @@ el("referenceLinkForm").onsubmit = async event => {
   event.preventDefault();
   const link = readReferenceLink(el("referenceLinkField").value);
   const status = el("referenceLinkStatus"), submit = el("resolveReferenceLink");
-  if (!link) { status.textContent = "Enter a Metis reference or PDF page link."; return; }
+  if (!link) { status.textContent = "Enter a Metis reference, PDF page, or annotation link."; return; }
   if (submit.disabled) return;
   submit.disabled = true;
   try {
