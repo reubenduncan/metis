@@ -3,6 +3,7 @@ import {fork} from "node:child_process";
 import {randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, rm, writeFile} from "node:fs/promises";
+import {createConnection, createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -48,7 +49,8 @@ async function fixture() {
   const db = database(connection);
   const created = [];
   const children = [];
-  let hosted;
+  const edgeClients = new Set();
+  let hosted, edge;
   async function temporaryDatabase() {
     const name = "metis_live_" + randomBytes(8).toString("hex");
     await db.raw("create database ??", [name]);
@@ -60,9 +62,13 @@ async function fixture() {
   async function startGateway(topology, env, region) {
     const child = fork(fileURLToPath(import.meta.url), ["--gateway", topology, region], {env, stdio: ["ignore", "inherit", "inherit", "ipc"]});
     const finished = once(child, "exit");
-    children.push({child, finished});
+    const runner = {child, finished};
+    children.push(runner);
     const startup = once(child, "message", {signal: AbortSignal.timeout(15000)});
-    return Promise.race([startup.then(([settings]) => settings), finished.then(([code]) => { throw new Error("Benchmark gateway exited with " + code); })]);
+    return Promise.race([startup.then(([settings]) => {
+      runner.origin = settings.origin;
+      return settings;
+    }), finished.then(([code]) => { throw new Error("Benchmark gateway exited with " + code); })]);
   }
   try {
     const env = {...process.env, METIS_BENCH_DIRECTORY: await temporaryDatabase(), METIS_BENCH_WEST: await temporaryDatabase(),
@@ -88,11 +94,34 @@ async function fixture() {
       libraries.push({id, shard, editorToken, readerTokens});
     }
     const gateways = await Promise.all(shards.map(shard => startGateway(topology, env, shard)));
+    let failGateway, failoverOrigin;
+    if (process.env.METIS_BENCH_FAILOVER === "1") {
+      let target = new URL(gateways[0].origin);
+      edge = createServer(client => {
+        edgeClients.add(client);
+        const upstream = createConnection({host: target.hostname, port: Number(target.port)});
+        const close = () => { client.destroy(); upstream.destroy(); };
+        client.on("error", close).once("close", () => { edgeClients.delete(client); close(); });
+        upstream.on("error", close).once("close", close);
+        client.pipe(upstream).pipe(client);
+      });
+      failoverOrigin = await listen(edge);
+      failGateway = async gateway => {
+        const runner = children.find(child => child.origin === gateway.origin);
+        assert.ok(runner?.child.kill("SIGKILL"), "Could not stop the disposable benchmark gateway");
+        await runner.finished;
+        target = new URL(gateways[1].origin);
+      };
+    }
     const result = await hostedLiveCapacity({gateways, libraries, rounds: Number(process.env.METIS_BENCH_ROUNDS ?? 36),
       roundIntervalMs: Number(process.env.METIS_BENCH_ROUND_INTERVAL_MS ?? 1_000),
-      concurrentLibraries: Number(process.env.METIS_BENCH_ACTIVE_LIBRARIES ?? 8)});
+      concurrentLibraries: Number(process.env.METIS_BENCH_ACTIVE_LIBRARIES ?? 8),
+      connectConcurrency: Number(process.env.METIS_BENCH_CONNECT_CONCURRENCY ?? 48),
+      failoverOrigin, failoverWaitMs: Number(process.env.METIS_BENCH_FAILOVER_WAIT_MS ?? 120_000)}, {failGateway});
     console.log(JSON.stringify({engine, ...result}, null, 2));
   } finally {
+    for (const client of edgeClients) client.destroy();
+    if (edge?.listening) await new Promise(resolve => edge.close(resolve));
     await Promise.allSettled(children.map(async ({child, finished}) => {
       child.kill("SIGTERM");
       const force = setTimeout(() => child.kill("SIGKILL"), 10_000);

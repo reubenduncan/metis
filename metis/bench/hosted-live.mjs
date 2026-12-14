@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
-import {once} from "node:events";
 import {readFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
@@ -9,6 +8,7 @@ import * as Y from "yjs";
 import {uuid} from "../service/errors.mjs";
 
 const timeout = 15_000;
+const regionHeader = "x-metis-gateway-region";
 
 function origin(value) {
   const url = new URL(value);
@@ -50,6 +50,7 @@ async function readMetrics(gateway) {
     open: count("connections", "events") + count("connections", "notes"),
     authenticated: count("authenticated_connections", "events") + count("authenticated_connections", "notes"),
     gatewayRejected: byScope("rejections_total", "gateway"), libraryRejected: byScope("rejections_total", "library"),
+    pendingRejected: byScope("rejections_total", "pending"),
     poolWaiting: [...samples].filter(([name]) => name.startsWith("metis_database_pool_waiting{")).reduce((total, [, waiting]) => total + waiting, 0)
   };
 }
@@ -96,7 +97,7 @@ function connect(gateway, library, channel, sockets, {after = library.cursor, cr
   address.protocol = address.protocol === "https:" ? "wss:" : "ws:";
   const socket = new WebSocket(address, {handshakeTimeout: timeout});
   const doc = channel === "notes" ? new Y.Doc() : null;
-  const peer = {socket, channel, gateway, doc, revision: -1, cursor: null, failure: null};
+  const peer = {socket, channel, gateway, credential, doc, revision: -1, cursor: null, failure: null};
   sockets.add(socket);
   let check;
   function fail(error) {
@@ -146,7 +147,8 @@ function connect(gateway, library, channel, sockets, {after = library.cursor, cr
   });
   peer.until = predicate => new Promise((resolve, reject) => {
     assert.equal(check, undefined, "A WebSocket already has an outstanding observation");
-    const timer = setTimeout(() => fail(new Error(`Timed out waiting for ${channel} in library ${library.id}`)), timeout);
+    const timer = setTimeout(() => fail(Object.assign(new Error(`Timed out waiting for ${channel} in library ${library.id}`),
+      {code: "ETIMEDOUT"})), timeout);
     check = () => {
       try {
         if (peer.failure) throw peer.failure;
@@ -163,6 +165,9 @@ function connect(gateway, library, channel, sockets, {after = library.cursor, cr
     library.usedReaders.add(credential);
     if (doc) assert.equal(doc.getText("body").toString(), library.doc.getText("body").toString());
     return peer;
+  }).catch(error => {
+    socket.terminate();
+    throw error;
   });
 }
 
@@ -200,7 +205,120 @@ async function edit(gateway, library, round, timings) {
   Object.assign(library, {cursor, noteRevision: revision, itemRevision: library.itemRevision + 1, title, lastWriter: gateway});
 }
 
-export async function hostedLiveCapacity(config) {
+async function ready(origin) {
+  const response = await fetch(origin + "/ready", {redirect: "error", signal: AbortSignal.timeout(2000)}).catch(() => null);
+  if (!response) return {healthy: false};
+  await response.body?.cancel();
+  return {healthy: response.ok, region: response.headers.get(regionHeader)};
+}
+
+async function closePeer(peer) {
+  if (peer.socket.readyState === WebSocket.CLOSED) return;
+  await new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => {
+      peer.socket.off("close", closed);
+      reject(new Error("Timed out closing a benchmark WebSocket"));
+    }, timeout);
+    function closed() { clearTimeout(deadline); resolve(); }
+    peer.socket.once("close", closed);
+    peer.socket.close();
+  });
+}
+
+async function recoverCapacity({gateways, libraries, sockets, stats, recoveryOrigin, failGateway, failoverWaitMs,
+  rounds, concurrentLibraries, connectConcurrency}) {
+  const [departing, survivor] = gateways;
+  const [departingHealth, survivorHealth] = await Promise.all(gateways.map(gateway => ready(gateway.origin)));
+  assert.ok(departingHealth.healthy && survivorHealth.healthy && departingHealth.region && survivorHealth.region &&
+    departingHealth.region !== survivorHealth.region,
+    "The failover requires two ready gateways with distinct region labels");
+  const edge = recoveryOrigin && {origin: recoveryOrigin};
+  if (edge) assert.deepEqual(await ready(edge.origin), departingHealth, "The edge must start on the departing gateway");
+
+  const displaced = [], released = [];
+  for (const library of libraries) {
+    const previous = library.peers.filter(peer => peer.gateway === departing);
+    const staying = library.peers.filter(peer => peer.gateway === survivor);
+    const count = Math.min(previous.length, Math.floor(staying.length / 2));
+    const migrating = new Set([...previous.filter(peer => peer.channel === "notes").slice(0, Math.ceil(count / 2)),
+      ...previous.filter(peer => peer.channel === "events").slice(0, Math.floor(count / 2))]);
+    assert.equal(migrating.size, count, "Each library must have a balanced set of departing subscribers");
+    for (const peer of migrating) displaced.push({library, peer});
+    released.push(...previous.filter(peer => !migrating.has(peer)), ...staying.slice(0, count));
+    library.peers = staying.slice(count);
+  }
+  assert.ok(displaced.some(({peer}) => peer.channel === "notes") && displaced.some(({peer}) => peer.channel === "events"),
+    "Reserve failover capacity for both live channels");
+  await batches(released, connectConcurrency, closePeer);
+  const [, reserved] = await Promise.all([settled(departing, displaced.length), settled(survivor, stats.capacity - displaced.length)]);
+
+  await failGateway(departing);
+  const observeUntil = performance.now() + failoverWaitMs;
+  let observedAt;
+  for (;;) {
+    const failed = !(await ready(departing.origin)).healthy;
+    if (failed) observedAt ??= performance.now();
+    const closed = displaced.every(({peer}) => peer.socket.readyState === WebSocket.CLOSED);
+    if (failed && closed) break;
+    assert.ok(performance.now() < observeUntil, "The departing gateway stayed ready or retained live connections");
+    await delay(100);
+  }
+  const disconnectedMs = Math.round(performance.now() - observedAt);
+  const deadline = observedAt + failoverWaitMs;
+  const recovery = edge ? {...survivor, origin: edge.origin} : survivor;
+  for (;;) {
+    const state = await ready(recovery.origin);
+    if (state.healthy && state.region === survivorHealth.region) break;
+    assert.ok(performance.now() < deadline, "The surviving gateway did not become ready on the recovery route");
+    await delay(100);
+  }
+
+  const replayLatency = [], timing = {notes: [], events: [], writes: []};
+  // Write while the displaced clients are offline so every reconnect must recover missed state.
+  await batches(libraries, concurrentLibraries, library => edit(recovery, library, rounds + 2, timing));
+  const reconnectAt = performance.now();
+  let retries = 0;
+  await batches(displaced, connectConcurrency, async ({library, peer: previous}) => {
+    const started = performance.now();
+    for (;;) {
+      assert.ok(performance.now() < deadline, "Timed out reconnecting displaced clients");
+      let peer;
+      try {
+        peer = await connect(recovery, library, previous.channel, sockets, {after: previous.cursor, credential: previous.credential});
+        if (peer.channel === "events") {
+          await peer.until(entry => entry.cursor === library.cursor);
+          assert.deepEqual(peer.receipt, {id: library.item, revision: library.itemRevision, cursor: library.cursor});
+        } else assert.equal(peer.revision, library.noteRevision);
+        library.peers.push(peer);
+        replayLatency.push(performance.now() - started);
+        break;
+      } catch (error) {
+        peer?.socket.terminate();
+        const transient = [429, 502, 503, 504].includes(error.status) || [1006, 1011, 1012, 1013].includes(error.closeCode) ||
+          ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT"].includes(error.code);
+        if (!transient) throw error;
+        retries++;
+        const afterMs = /^\d+$/.test(error.retryAfter ?? "") ? Number(error.retryAfter) * 1000 : Date.parse(error.retryAfter) - Date.now();
+        const wait = Number.isFinite(afterMs) ? Math.max(50, afterMs) : 250;
+        await delay(Math.min(Math.max(0, deadline - performance.now()), wait + Math.random() * 250));
+      }
+    }
+  });
+  const saturated = await settled(survivor, stats.capacity);
+  const recoveredAt = performance.now();
+  assert.ok(recoveredAt <= deadline, "Gateway recovery exceeded the configured time limit");
+  await batches(libraries, concurrentLibraries, library => edit(recovery, library, rounds + 3, timing));
+  await settled(survivor, stats.capacity);
+  return {departingRegion: departingHealth.region, survivingRegion: survivorHealth.region, lost: displaced.length,
+    replayedEvents: displaced.filter(({peer}) => peer.channel === "events").length,
+    restoredNotes: displaced.filter(({peer}) => peer.channel === "notes").length,
+    authenticatedOnSurvivor: saturated.authenticated, librariesVerified: libraries.length, retries,
+    rejectedWhileAuthenticating: saturated.pendingRejected - reserved.pendingRejected,
+    disconnectedMs, recoveryMs: Math.round(recoveredAt - observedAt),
+    reconnectWindowMs: Math.round(recoveredAt - reconnectAt), replayLatencyMs: percentiles(replayLatency)};
+}
+
+export async function hostedLiveCapacity(config, {failGateway} = {}) {
   const {rounds = 36, roundIntervalMs = 1_000, concurrentLibraries = 8, connectConcurrency = 48} = config;
   for (const value of [rounds, concurrentLibraries, connectConcurrency]) assert.ok(Number.isSafeInteger(value) && value > 0);
   assert.ok(Number.isSafeInteger(roundIntervalMs) && roundIntervalMs >= 0);
@@ -209,6 +327,13 @@ export async function hostedLiveCapacity(config) {
     metricsToken: token(entry.metricsToken)}));
   assert.notEqual(gateways[0].origin, gateways[1].origin);
   assert.notEqual(gateways[0].metricsOrigin, gateways[1].metricsOrigin);
+  const recoveryOrigin = config.failoverOrigin && origin(config.failoverOrigin);
+  const failoverWaitMs = config.failoverWaitMs ?? 120_000;
+  if (recoveryOrigin) {
+    assert.ok(!gateways.some(gateway => gateway.origin === recoveryOrigin), "Use a separate edge for the failover origin");
+    assert.equal(typeof failGateway, "function", "Configure how the departing gateway will be taken offline");
+  }
+  if (failGateway) assert.ok(Number.isSafeInteger(failoverWaitMs) && failoverWaitMs >= 1000 && failoverWaitMs <= 600_000);
   assert.ok(config.libraries.length >= 2 && new Set(config.libraries.map(entry => entry.id)).size === config.libraries.length,
     "Configure distinct benchmark libraries spanning both shards");
   assert.ok(config.libraries.every(entry => /^[a-z][a-z0-9-]{0,79}$/.test(entry.shard ?? "")), "Use configured shard names");
@@ -279,11 +404,7 @@ export async function hostedLiveCapacity(config) {
 
     const previousCursor = busy.cursor;
     const detached = ["notes", "events"].map(channel => busy.peers.find(peer => peer.gateway === gateways[0] && peer.channel === channel));
-    await Promise.all(detached.map(async peer => {
-      const closed = once(peer.socket, "close", {signal: AbortSignal.timeout(timeout)});
-      peer.socket.close();
-      await closed;
-    }));
+    await Promise.all(detached.map(closePeer));
     busy.peers = busy.peers.filter(peer => !detached.includes(peer));
     await settled(gateways[0], initial[0].capacity - detached.length);
     await edit(gateways[1], busy, rounds + 1, timings);
@@ -293,6 +414,7 @@ export async function hostedLiveCapacity(config) {
     assert.deepEqual(replay.receipt, {id: busy.item, revision: busy.itemRevision, cursor: busy.cursor});
     const restored = await connect(gateways[0], busy, "notes", sockets);
     assert.equal(restored.revision, busy.noteRevision);
+    busy.peers.push(replay, restored);
     const final = await Promise.all(gateways.map((gateway, index) => settled(gateway, initial[index].capacity)));
     await batches([...verified], concurrentLibraries, async library => {
       const gateway = gateways.find(candidate => candidate !== library.lastWriter);
@@ -311,13 +433,17 @@ export async function hostedLiveCapacity(config) {
         assert.equal(document.getText("body").toString(), library.doc.getText("body").toString());
       } finally { document.destroy(); }
     });
-    return {libraries: libraries.length, shards: new Set(libraries.map(library => library.shard)).size, rounds, activeWindowMs,
+    const capacityResult = {libraries: libraries.length, shards: new Set(libraries.map(library => library.shard)).size, rounds, activeWindowMs,
       connectionsPerGateway: final.map(stats => stats.open), librariesEdited: verified.size, editPairs: timings.notes.length,
       authenticatedReaderCredentials: libraries.reduce((total, library) => total + library.usedReaders.size, 0),
       refusedAtLibraryLimit: saturated.map((stats, i) => stats.libraryRejected - initial[i].libraryRejected),
       refusedAtGatewayLimit: saturated.map((stats, i) => stats.gatewayRejected - initial[i].gatewayRejected),
       peakSampledSqlPoolWaiting: sqlPoolWaiting,
       replayedEvent: true, restoredNote: true, latencyMs: Object.fromEntries(Object.entries(timings).map(([name, values]) => [name, percentiles(values)]))};
+    if (!failGateway) return capacityResult;
+    const failover = await recoverCapacity({gateways, libraries, sockets, stats: initial[1], recoveryOrigin, failGateway, failoverWaitMs,
+      rounds, concurrentLibraries, connectConcurrency});
+    return {...capacityResult, failover};
   } finally {
     for (const socket of sockets) socket.terminate();
     for (const library of libraries) library.doc.destroy();
@@ -327,5 +453,8 @@ export async function hostedLiveCapacity(config) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   assert.equal(process.argv.length, 3, "Pass the path to a hosted live benchmark configuration");
   const config = JSON.parse(await readFile(process.argv[2], "utf8"));
-  console.log(JSON.stringify(await hostedLiveCapacity(config), null, 2));
+  const failGateway = config.failoverOrigin && (gateway => {
+    console.error("Take the dedicated benchmark gateway at " + gateway.origin + " offline. Keep it offline until the report finishes.");
+  });
+  console.log(JSON.stringify(await hostedLiveCapacity(config, {failGateway}), null, 2));
 }

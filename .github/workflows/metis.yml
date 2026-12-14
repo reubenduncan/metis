@@ -93,6 +93,20 @@ jobs:
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
           RESTORE_DATABASE_URL: ${{ env.MYSQL_TEST_URL }}
+      - name: Recover live connections after losing a busy gateway
+        run: npm run bench:hosted-live
+        working-directory: metis
+        env:
+          DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
+          METIS_BENCH_FAILOVER: '1'
+          METIS_BENCH_LIBRARIES: '4'
+          METIS_BENCH_READERS_PER_LIBRARY: '8'
+          METIS_BENCH_ROUNDS: '2'
+          METIS_BENCH_ROUND_INTERVAL_MS: '10'
+          METIS_BENCH_FAILOVER_WAIT_MS: '30000'
+          METIS_LIVE_CONNECTIONS: '48'
+          METIS_LIBRARY_LIVE_CONNECTIONS: '16'
+          METIS_LIVE_PENDING_CONNECTIONS: '1'
       - name: Verify the installed SDKs against both database engines
         run: |
           DATABASE_URL="$MYSQL_TEST_URL" npm run test:sdks
