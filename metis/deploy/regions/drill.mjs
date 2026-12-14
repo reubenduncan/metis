@@ -53,7 +53,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const members = [];
   const stopReads = new AbortController();
   const phase = {};
-  let probes, monitoring = [], readFailure;
+  let probes, monitoring = [], readFailure, preOutageCollaboration;
   async function finishReadProbes() {
     stopReads.abort();
     await Promise.all(monitoring);
@@ -129,15 +129,16 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     return credential;
   }
 
-  function openEditors(noteRevision, originalText) {
-    return Promise.all(members.map(async ({credential}) => {
-      const connection = await connect(edge, notePath, {credential, deltas: true});
+  function openEditors(gateways, noteRevision, originalText) {
+    return Promise.all(members.map(async ({credential}, index) => {
+      const gateway = gateways[index % gateways.length];
+      const connection = await connect(gateway.origin, notePath, {credential, deltas: true});
       const snapshot = await connection.frame("snapshot");
       assert.equal(snapshot.revision, noteRevision);
       const document = newDocument(snapshot.snapshot);
       const text = document.getText("body");
       assert.equal(text.toString(), originalText);
-      return {connection, credential, document, text, revision: noteRevision};
+      return {gateway, connection, credential, document, text, revision: noteRevision};
     }));
   }
 
@@ -147,9 +148,10 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     return Y.encodeStateAsUpdate(peer.document, vector);
   }
 
-  async function activeCollaboration(region, itemRevision, noteRevision, originalText, offline) {
-    const peers = await openEditors(noteRevision, originalText);
-    const noteSamples = [], readSamples = [];
+  async function activeCollaboration({gateways, checkGateways = gateways, itemRevision, noteRevision, originalText, offline, phase}) {
+    const peers = await openEditors(gateways, noteRevision, originalText);
+    const noteSamples = [];
+    const traffic = new Map(gateways.map(({region}) => [region, {reads: [], httpEdits: 0, websocketEdits: 0}]));
     let deltaFrames = 0;
     const rounds = 6;
     async function waitForUpdate(peer, revision, expectAck) {
@@ -169,53 +171,74 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       return acknowledged;
     }
     async function httpEdit(peer, update) {
-      const response = await request(edge, notePath, {credential: peer.credential, method: "PUT", body: {update}});
-      assert.equal(response.status, 200, "A note update over HTTP failed after write recovery");
-      assert.equal(response.headers.get(regionHeader), region);
+      const response = await request(peer.gateway.origin, notePath, {credential: peer.credential, method: "PUT", body: {update}});
+      assert.equal(response.status, 200, "A note update over HTTP failed during " + phase);
+      assert.equal(response.headers.get(regionHeader), peer.gateway.region);
       return (await response.json()).revision;
     }
-    for (let round = 0; round < rounds; round++) {
-      const start = performance.now();
-      const revision = noteRevision + collaborators;
-      const tags = peers.map((_, index) => round === 0 ? offline[index].tag : `[round ${round + 1}, editor ${index + 1}]`);
-      const reads = Promise.all(peers.map(async ({credential}) => {
-        const started = performance.now();
-        const response = await request(edge, itemPath, {credential});
-        assert.equal(response.status, 200, "A reference read failed during collaboration after write recovery");
-        assert.equal(response.headers.get(regionHeader), region);
-        assert.equal((await response.json()).revision, itemRevision);
-        readSamples.push(performance.now() - started);
-      }));
-      const updates = Promise.all(peers.map(async (peer, index) => {
-        const update = round === 0 ? offline[index].update : editNote(peer, tags[index]);
-        if (round === 0) Y.applyUpdate(peer.document, update);
-        const encoded = Buffer.from(update).toString("base64");
-        if (index % 2 === 0) {
-          const [acknowledged] = await Promise.all([httpEdit(peer, encoded), waitForUpdate(peer, revision, false)]);
+    try {
+      for (let round = 0; round < rounds; round++) {
+        const start = performance.now();
+        const revision = noteRevision + collaborators;
+        const replay = round === 0 ? offline : null;
+        const tags = peers.map((_, index) => replay ? replay[index].tag : `[${phase}, round ${round + 1}, editor ${index + 1}]`);
+        const reads = Promise.all(peers.map(async ({gateway, credential}) => {
+          const started = performance.now();
+          const response = await request(gateway.origin, itemPath, {credential});
+          assert.equal(response.status, 200, "A reference read failed during " + phase);
+          assert.equal(response.headers.get(regionHeader), gateway.region);
+          assert.equal((await response.json()).revision, itemRevision);
+          traffic.get(gateway.region).reads.push(performance.now() - started);
+        }));
+        const updates = Promise.all(peers.map(async (peer, index) => {
+          const update = replay ? replay[index].update : editNote(peer, tags[index]);
+          if (replay) Y.applyUpdate(peer.document, update);
+          const encoded = Buffer.from(update).toString("base64");
+          const regional = traffic.get(peer.gateway.region);
+          if ((index + round) % 2 === 0) {
+            const [acknowledged] = await Promise.all([httpEdit(peer, encoded), waitForUpdate(peer, revision, false)]);
+            regional.httpEdits++;
+            return acknowledged;
+          }
+          peer.connection.socket.send(JSON.stringify({type: "update", update: encoded}));
+          const acknowledged = await waitForUpdate(peer, revision, true);
+          regional.websocketEdits++;
           return acknowledged;
-        }
-        peer.connection.socket.send(JSON.stringify({type: "update", update: encoded}));
-        return waitForUpdate(peer, revision, true);
-      })).then(acks => {
-        noteSamples.push(performance.now() - start);
-        return acks;
+        })).then(acks => {
+          noteSamples.push(performance.now() - start);
+          return acks;
+        });
+        const [acks] = await Promise.all([updates, reads]);
+        assert.deepEqual(acks.sort((a, b) => a - b), peers.map((_, index) => noteRevision + index + 1));
+        const expected = peers[0].text.toString();
+        for (const peer of peers) assert.equal(peer.text.toString(), expected);
+        for (const tag of tags) assert.equal(expected.split(tag).length - 1, 1);
+        noteRevision = revision;
+      }
+      assert.ok(deltaFrames > 0, "No incremental note updates reached the clients during " + phase);
+      const [snapshot, ...replicas] = await Promise.all(checkGateways.map(async ({origin, region}) => {
+        const persisted = await request(origin, notePath);
+        assert.equal(persisted.status, 200);
+        assert.equal(persisted.headers.get(regionHeader), region);
+        return persisted.json();
+      }));
+      assert.equal(snapshot.revision, noteRevision);
+      assert.equal(newDocument(snapshot.snapshot).getText("body").toString(), peers[0].text.toString());
+      for (const replica of replicas) assert.deepEqual(replica, snapshot);
+      const reads = [...traffic.values()].flatMap(({reads}) => reads);
+      const regions = gateways.map(({region}) => {
+        const {reads, httpEdits, websocketEdits} = traffic.get(region);
+        return {region, editors: peers.filter(peer => peer.gateway.region === region).length,
+          httpEdits, websocketEdits, readSamples: reads.length, readP95Ms: p95(reads)};
       });
-      const [acks] = await Promise.all([updates, reads]);
-      assert.deepEqual(acks.sort((a, b) => a - b), peers.map((_, index) => noteRevision + index + 1));
-      const expected = peers[0].text.toString();
-      for (const peer of peers) assert.equal(peer.text.toString(), expected);
-      for (const tag of tags) assert.equal(expected.split(tag).length - 1, 1);
-      noteRevision = revision;
+      return {snapshot, measurements: {collaborators, offlineEditsReplayed: offline?.length ?? 0,
+        collaborativeEdits: rounds * collaborators, httpEdits: regions.reduce((sum, region) => sum + region.httpEdits, 0),
+        websocketEdits: regions.reduce((sum, region) => sum + region.websocketEdits, 0),
+        deltaFrames, concurrentReadP95Ms: p95(reads), concurrentReadSamples: reads.length, collaborationP95Ms: p95(noteSamples), regions}};
+    } finally {
+      for (const {connection} of peers) connection.socket.terminate();
+      await Promise.all(peers.map(({connection}) => connection.closed));
     }
-    assert.ok(deltaFrames > 0, "No incremental note updates reached the recovered clients");
-    const persisted = await request(secondary, notePath);
-    assert.equal(persisted.status, 200);
-    const snapshot = await persisted.json();
-    assert.equal(snapshot.revision, noteRevision);
-    assert.equal(newDocument(snapshot.snapshot).getText("body").toString(), peers[0].text.toString());
-    return {snapshot, measurements: {collaborators, offlineEditsReplayed: offline.length, collaborativeEdits: rounds * collaborators,
-      httpEdits: rounds * Math.ceil(collaborators / 2), websocketEdits: rounds * Math.floor(collaborators / 2), deltaFrames,
-      concurrentReadP95Ms: p95(readSamples), concurrentReadSamples: readSamples.length, collaborationP95Ms: p95(noteSamples)}};
   }
 
   async function verifyFailback({firstRegion, secondRegion, expectedRecord, expectedNote, receipts, duringFile}) {
@@ -311,16 +334,26 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
 
     const events = await connect(edge, "/events", {after: original.cursor});
     assert.equal((await events.frame("ready")).cursor, original.cursor);
-    const notes = await connect(edge, notePath);
-    assert.equal((await notes.frame("snapshot")).revision, 0);
+    const seeded = await connect(edge, notePath);
+    assert.equal((await seeded.frame("snapshot")).revision, 0);
     const document = newDocument();
     const body = document.getText("body");
     body.insert(0, "Written before gateway loss\n" + "Shared field notes. ".repeat(3072));
     const noteUpdate = () => Buffer.from(Y.encodeStateAsUpdate(document)).toString("base64");
-    notes.socket.send(JSON.stringify({type: "update", update: noteUpdate()}));
-    assert.equal((await notes.frame("ack")).revision, 1);
-    for (let index = 0; index < collaborators; index++) await issueEditor("Regional drill editor " + (index + 1), firstRegion);
-    const primaryEditors = await openEditors(1, body.toString());
+    seeded.socket.send(JSON.stringify({type: "update", update: noteUpdate()}));
+    assert.equal((await seeded.frame("ack")).revision, 1);
+    seeded.socket.terminate();
+    await seeded.closed;
+    const editorLifetime = Math.max(600_000, outageWaitMs + maxRecoveryMs + 180_000);
+    for (let index = 0; index < collaborators; index++) await issueEditor("Regional drill editor " + (index + 1), firstRegion, editorLifetime);
+    const beforeOutage = await activeCollaboration({gateways: [{origin: primary, region: firstRegion}, {origin: secondary, region: secondRegion}],
+      itemRevision: original.revision, noteRevision: 1, originalText: body.toString(), phase: "before outage"});
+    Y.applyUpdate(document, Buffer.from(beforeOutage.snapshot.snapshot, "base64"));
+    const baselineRevision = beforeOutage.snapshot.revision;
+    preOutageCollaboration = beforeOutage.measurements;
+    const notes = await connect(edge, notePath);
+    assert.deepEqual(await notes.frame("snapshot"), {type: "snapshot", ...beforeOutage.snapshot});
+    const primaryEditors = await openEditors([{origin: edge, region: firstRegion}], baselineRevision, body.toString());
 
     const edit = {method: "PATCH", key: randomUUID(), body: {baseRevision: original.revision,
       fields: {title: "Updated through the surviving region"}}};
@@ -380,20 +413,20 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.deepEqual(changes.changes, [changed]);
     const resumedNote = await connect(edge, notePath);
     const snapshot = await resumedNote.frame("snapshot");
-    assert.equal(snapshot.revision, 1);
+    assert.deepEqual(snapshot, {type: "snapshot", ...beforeOutage.snapshot});
     const recovered = newDocument(snapshot.snapshot);
     assert.equal(recovered.getText("body").toString(), body.toString());
-    async function uploadNote() {
-      const result = await request(edge, notePath, {method: "PUT", body: {update: noteUpdate()}});
+    async function uploadNote(update) {
+      const result = await request(edge, notePath, {method: "PUT", body: {update}});
       assert.equal(result.status, 200);
       assert.equal(result.headers.get(regionHeader), secondRegion);
       return (await result.json()).revision;
     }
-    assert.equal(await uploadNote(), 1);
+    assert.equal(await uploadNote(beforeOutage.snapshot.snapshot), baselineRevision);
     body.insert(body.length, " and continued in the surviving region");
-    assert.equal(await uploadNote(), 2);
+    assert.equal(await uploadNote(noteUpdate()), baselineRevision + 1);
     const updatedNote = await resumedNote.frame("snapshot");
-    assert.equal(updatedNote.revision, 2);
+    assert.equal(updatedNote.revision, baselineRevision + 1);
     assert.deepEqual(await (await request(secondary, notePath)).json(), {
       revision: updatedNote.revision, snapshot: updatedNote.snapshot
     });
@@ -416,7 +449,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     resumed.socket.close();
     resumedNote.socket.close();
     await Promise.all([resumed.closed, resumedNote.closed]);
-    const collaboration = await activeCollaboration(secondRegion, changed.revision, updatedNote.revision, body.toString(), offline);
+    const collaboration = await activeCollaboration({gateways: [{origin: edge, region: secondRegion}],
+      checkGateways: [{origin: secondary, region: secondRegion}], itemRevision: changed.revision,
+      noteRevision: updatedNote.revision, originalText: body.toString(), offline, phase: "after recovery"});
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
     await checkRecoveredReads();
     const failback = restorePrimary && await verifyFailback({firstRegion, secondRegion, expectedRecord: updatedRecord,
@@ -426,10 +461,14 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     if (readFailure) throw readFailure;
     return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, readContinuity,
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
+      preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
       acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2, ...(failback && {failback})};
   } catch (error) {
     const readContinuity = await finishReadProbes();
-    if (readContinuity && error instanceof Error) error.readContinuity = readContinuity;
+    if (error instanceof Error) {
+      if (readContinuity) error.readContinuity = readContinuity;
+      if (preOutageCollaboration) error.preOutageCollaboration = preOutageCollaboration;
+    }
     throw error;
   } finally {
     for (const socket of sockets) socket.terminate();
@@ -456,7 +495,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error("Regional drill failed", error.message);
-    if (error.readContinuity) console.error(JSON.stringify({readContinuity: error.readContinuity}));
+    if (error.readContinuity || error.preOutageCollaboration) {
+      console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration}));
+    }
     process.exitCode = 1;
   }
 }

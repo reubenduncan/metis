@@ -409,6 +409,12 @@ async function verifyRegionLoss({http, west, east}) {
     routePrimary: () => setPrimaryRouting("ready")});
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
+  const baseline = result.preOutageCollaboration;
+  assert.deepEqual(baseline.regions.map(({region}) => region), [result.primaryRegion, result.survivingRegion]);
+  assert.ok(baseline.regions.every(({editors, readSamples, httpEdits, websocketEdits}) =>
+    editors > 0 && readSamples === editors * 6 && httpEdits === editors * 3 && websocketEdits === editors * 3));
+  assert.equal(baseline.preservedRevision, baseline.collaborativeEdits + 1);
+  assert.equal(result.failback.noteRevision, baseline.preservedRevision + result.collaborativeEdits + 2);
   const simulatedOneWayLinkMs = Number(composeEnv.METIS_HA_LINK_DELAY_MS);
   assert.ok(result.readP95Ms >= simulatedOneWayLinkMs * 2 - 5, "The surviving gateway bypassed the delayed link");
   const survivingMetrics = await scrape("api-secondary");
@@ -541,7 +547,9 @@ try {
   await verifyObjectStoreLoss(secondary, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity) console.error(JSON.stringify({readContinuity: error.readContinuity}));
+  if (error.readContinuity || error.preOutageCollaboration) {
+    console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration}));
+  }
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));
   process.exitCode = 1;
