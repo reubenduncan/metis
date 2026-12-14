@@ -23,9 +23,20 @@ const cluster = z.strictObject({
     "suppress-author": z.boolean().optional()
   })).min(1).max(100)
 });
-const pageRange = z.strictObject({from: z.number().int().min(1).max(1_000_000), to: z.number().int().min(1).max(1_000_000)})
+const pdfPage = z.number().int().min(1).max(1_000_000);
+const pageRange = z.strictObject({from: pdfPage, to: pdfPage})
   .refine(range => range.to >= range.from, "The end page must follow or equal the start page.");
 const pdfSource = z.strictObject({itemId: uuid, sha256: digest, pageRange: pageRange.optional()});
+const annotationText = z.string().max(10_000);
+const nonblankAnnotationText = annotationText.refine(text => Boolean(text.trim()), "Supply text.");
+const coordinate = z.number().gt(-10_000_000).lt(10_000_000);
+const rectangle = z.tuple([coordinate, coordinate, coordinate, coordinate])
+  .describe("PDF page coordinates in the order xMin, yMin, xMax, yMax.");
+const annotationContent = z.discriminatedUnion("kind", [
+  z.strictObject({kind: z.literal("page-note"), comment: nonblankAnnotationText}),
+  z.strictObject({kind: z.literal("highlight"), quote: nonblankAnnotationText, comment: annotationText.optional(),
+    rects: z.array(rectangle).min(1).max(64)})
+]);
 const captureReceiptId = uuid.describe("The idempotency key originally sent to capture_reference with this credential.");
 // Leave room for the JSON-RPC envelope inside the Streamable HTTP request limit.
 const pdfInputs = {
@@ -148,7 +159,7 @@ export function libraryTools(request, actor) {
       } finally { doc.destroy(); }
     });
   tool("list_page_annotations", "Read highlights and comments anchored to a PDF attachment and optional page.",
-    z.strictObject({id: uuid, attachment: digest, page: z.number().int().min(1).max(1_000_000).optional(), after: cursor.optional()}),
+    z.strictObject({id: uuid, attachment: digest, page: pdfPage.optional(), after: cursor.optional()}),
     ({id, ...query}, call) => call("/items/" + id + "/annotations", {query}));
   tool("citation_styles", "List installed citation styles, locales and bundle revisions.", empty, (_, call) => call("/citations/styles"));
   tool("render_citations", "Render ordered citation clusters and their bibliography, and return the portable citation marker.",
@@ -198,6 +209,17 @@ export function libraryTools(request, actor) {
     z.strictObject({id: uuid, text: z.string().min(1).max(65_536), idempotencyKey}),
     ({id, text, idempotencyKey: key}, call) => call("/notes/" + id + "/append", {method: "POST", key, body: {text}}),
     {write: true});
+  tool("write_page_annotation", "Create or edit a shared PDF page note or highlight. Use a new annotation ID and base revision 0 to create. Read the current revision with list_page_annotations before editing. Use a page note when you have a page number and comment.",
+    z.strictObject({id: uuid, annotationId: uuid, attachment: digest, page: pdfPage, content: annotationContent,
+      baseRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), idempotencyKey}),
+    ({id, annotationId, content, idempotencyKey: key, ...anchor}, call) =>
+      call("/items/" + id + "/annotations/" + annotationId, {method: "PUT", key, body: {...anchor, ...content}}),
+    {write: true, destructive: true});
+  tool("delete_page_annotation", "Delete a shared PDF annotation at its current revision. Get the annotation ID and revision with list_page_annotations.",
+    z.strictObject({id: uuid, annotationId: uuid, baseRevision: revision, idempotencyKey}),
+    ({id, annotationId, baseRevision, idempotencyKey: key}, call) =>
+      call("/items/" + id + "/annotations/" + annotationId, {method: "DELETE", key, body: {baseRevision}}),
+    {write: true, destructive: true});
   tool("start_research", "Queue research on pinned PDFs, analyse indexed PDFs selected by sourceSearch, or discover works from a question. Poll get_research_job. Model jobs can send selected text to the configured provider.",
     z.strictObject({mode: z.enum(["extract", "find", "parse", "summarise", "analyse", "discover"]),
       question: question.optional(), sources: z.array(pdfSource).min(1).max(8).optional(),

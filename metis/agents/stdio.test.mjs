@@ -171,11 +171,24 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.equal(page.next, null);
   const matches = await call(reviewer, "search_pdf_text", {q: "Alice"});
   assert.ok(matches.hits.some(match => match.itemId === stored.id && match.sha256 === sha256));
-  const annotation = randomUUID();
-  await library.annotations.write(stored.id, annotation, randomUUID(), {attachment: sha256, page: 1, kind: "page-note",
-    comment: "Read this page first", baseRevision: 0});
-  const annotated = await call(reviewer, "list_page_annotations", {id: stored.id, attachment: sha256, page: 1});
-  assert.equal(annotated.annotations[0].id, annotation);
+  const anchor = {id: stored.id, attachment: sha256, page: 1};
+  const noteInput = {...anchor, annotationId: randomUUID(), baseRevision: 0, idempotencyKey: randomUUID(),
+    content: {kind: "page-note", comment: "Read this page first"}};
+  const writtenNote = await call(writer, "write_page_annotation", noteInput);
+  assert.equal(writtenNote.revision, 1);
+  assert.deepEqual(await call(writer, "write_page_annotation", noteInput), writtenNote);
+  const annotated = await call(reviewer, "list_page_annotations", anchor);
+  assert.equal(annotated.annotations[0].id, noteInput.annotationId);
+  assert.equal(annotated.annotations[0].comment, noteInput.content.comment);
+  const updatedNote = {...noteInput, baseRevision: annotated.annotations[0].revision, idempotencyKey: randomUUID(),
+    content: {...noteInput.content, comment: "Start here for the revised finding"}};
+  assert.equal((await call(writer, "write_page_annotation", updatedNote)).revision, 2);
+  const staleNote = await writer.callTool({name: "write_page_annotation", arguments: {...updatedNote, idempotencyKey: randomUUID()}});
+  assert.equal(staleNote.isError, true);
+  const noteConflict = JSON.parse(staleNote.content[0].text);
+  assert.equal(noteConflict.status, 409);
+  assert.equal(noteConflict.details.current.comment, updatedNote.content.comment);
+  assert.equal((await call(reviewer, "list_library_changes")).changes.filter(change => change.cursor === writtenNote.cursor).length, 1);
   assert.ok((await call(reviewer, "list_research_jobs")).jobs.some(job => job.id === jobId));
   await library.members.revoke(reader.id);
   const revoked = await reviewer.callTool({name: "get_reference", arguments: {id}});

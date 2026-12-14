@@ -131,6 +131,21 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const itemUpload = {name: "attach_pdf", arguments: {...upload, idempotencyKey: randomUUID(), base64: "JVBERi0="}};
   assert.equal((await capturer.callTool(itemUpload)).isError, true);
   await assert.rejects(viewer.callTool(itemUpload), /Tool attach_pdf not found/);
+  const anchor = {id: item.id, attachment: sha256, page: 1};
+  const highlight = {...anchor, annotationId: randomUUID(), baseRevision: 0, idempotencyKey: randomUUID(),
+    content: {kind: "highlight", quote: "Tidal flood measurements", rects: [[10, 20, 55, 30]]}};
+  const annotation = {name: "write_page_annotation", arguments: highlight};
+  await assert.rejects(viewer.callTool(annotation), /Tool write_page_annotation not found/);
+  const wrongLibrary = await isolated.callTool(annotation);
+  assert.equal(wrongLibrary.isError, true);
+  assert.equal(JSON.parse(wrongLibrary.content[0].text).status, 404);
+  const highlightReceipt = await call(writer, annotation.name, highlight);
+  const {annotations: [visible]} = await call(viewer, "list_page_annotations", anchor);
+  assert.equal(visible.id, highlight.annotationId);
+  assert.deepEqual(visible.rects, highlight.content.rects);
+  const remove = {id: item.id, annotationId: visible.id, baseRevision: highlightReceipt.revision, idempotencyKey: randomUUID()};
+  assert.equal((await call(writer, "delete_page_annotation", remove)).deleted, true);
+  assert.deepEqual(await call(viewer, "list_page_annotations", anchor), {annotations: [], next: null});
   await call(writer, "append_shared_note", {id: item.id, text: "A finding from the HTTP agent.", idempotencyKey: randomUUID()});
   assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
   assert.deepEqual((await call(isolated, "search_references")).items, []);
