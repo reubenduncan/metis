@@ -1,0 +1,331 @@
+import assert from "node:assert/strict";
+import {randomUUID} from "node:crypto";
+import {once} from "node:events";
+import {readFile} from "node:fs/promises";
+import {setTimeout as delay} from "node:timers/promises";
+import {pathToFileURL} from "node:url";
+import {WebSocket} from "ws";
+import * as Y from "yjs";
+import {uuid} from "../service/errors.mjs";
+
+const timeout = 15_000;
+
+function origin(value) {
+  const url = new URL(value);
+  const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+  assert.ok(url.protocol === "https:" || (loopback && url.protocol === "http:"), "Use HTTPS or a loopback HTTP origin");
+  assert.ok(!url.username && !url.password && url.pathname === "/" && !url.search && !url.hash, "Use bare gateway and metrics origins");
+  return url.origin;
+}
+
+function token(value) {
+  assert.ok(/^[a-f0-9]{64}$/.test(value ?? ""), "Use an issued benchmark credential");
+  return value;
+}
+
+async function batches(values, size, run) {
+  for (let i = 0; i < values.length; i += size) {
+    const results = await Promise.allSettled(values.slice(i, i + size).map((value, index) => run(value, i + index)));
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
+function percentiles(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return Object.fromEntries([50, 95, 99].map(p => ["p" + p, Math.round(sorted[Math.ceil(p / 100 * sorted.length) - 1])]));
+}
+
+async function readMetrics(gateway) {
+  const response = await fetch(gateway.metricsOrigin + "/metrics", {headers: {authorization: "Bearer " + gateway.metricsToken},
+    redirect: "error", signal: AbortSignal.timeout(timeout)});
+  assert.equal(response.status, 200, "Could not read benchmark gateway metrics");
+  const samples = new Map((await response.text()).split("\n").filter(line => line && !line.startsWith("#"))
+    .map(line => { const split = line.lastIndexOf(" "); return [line.slice(0, split), Number(line.slice(split + 1))]; }));
+  const byScope = (name, scope) => samples.get(`metis_websocket_admission_${name}{scope="${scope}"}`);
+  const count = (series, channel) => samples.get(`metis_websocket_${series}{channel="${channel}"}`);
+  return {
+    capacity: byScope("capacity", "gateway"), perLibrary: byScope("capacity", "library"),
+    pending: byScope("capacity", "pending"), authenticating: samples.get("metis_websocket_authentication_slots_used"),
+    open: count("connections", "events") + count("connections", "notes"),
+    authenticated: count("authenticated_connections", "events") + count("authenticated_connections", "notes"),
+    gatewayRejected: byScope("rejections_total", "gateway"), libraryRejected: byScope("rejections_total", "library"),
+    poolWaiting: [...samples].filter(([name]) => name.startsWith("metis_database_pool_waiting{")).reduce((total, [, waiting]) => total + waiting, 0)
+  };
+}
+
+async function settled(gateway, connections) {
+  const deadline = performance.now() + timeout;
+  do {
+    const stats = await readMetrics(gateway);
+    if (stats.open === connections && stats.authenticated === connections && stats.authenticating === 0) return stats;
+    await delay(50);
+  } while (performance.now() < deadline);
+  throw new Error(`Expected ${connections} authenticated WebSockets on ${gateway.origin}`);
+}
+
+function request(gateway, library, path, method = "GET", body) {
+  const credential = method === "GET" ? library.readerTokens[0] : library.editorToken;
+  return fetch(gateway.origin + "/v1/libraries/" + library.id + path, {method, redirect: "error", signal: AbortSignal.timeout(timeout),
+    headers: {authorization: "Bearer " + credential, "content-type": "application/json", "idempotency-key": randomUUID()},
+    body: JSON.stringify(body)});
+}
+
+function updateNote(doc, text) {
+  const vector = Y.encodeStateVector(doc);
+  const body = doc.getText("body");
+  body.insert(body.length, text);
+  return Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString("base64");
+}
+
+async function seed(gateway, library) {
+  const receipt = await request(gateway, library, "/items/" + library.item, "PUT", {baseRevision: 0,
+    data: {type: "book", title: "Hosted live benchmark " + library.item}});
+  assert.equal(receipt.status, 200);
+  const {cursor, revision} = await receipt.json();
+  const text = (library.id + " · Reference evidence.\n").repeat(128);
+  const note = await request(gateway, library, "/notes/" + library.item, "PUT", {update: updateNote(library.doc, text)});
+  assert.equal(note.status, 200);
+  assert.deepEqual(await note.json(), {revision: 1});
+  Object.assign(library, {cursor, itemRevision: revision, noteRevision: 1});
+}
+
+function connect(gateway, library, channel, sockets, {after = library.cursor, credential = library.readerTokens[0]} = {}) {
+  const started = performance.now();
+  const address = new URL(`/v1/libraries/${library.id}/${channel === "events" ? "events" : "notes/" + library.item}`, gateway.origin);
+  address.protocol = address.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(address, {handshakeTimeout: timeout});
+  const doc = channel === "notes" ? new Y.Doc() : null;
+  const peer = {socket, channel, gateway, doc, revision: -1, cursor: null, failure: null};
+  sockets.add(socket);
+  let check;
+  function fail(error) {
+    peer.failure ??= error;
+    check?.();
+  }
+  socket.once("unexpected-response", (_request, response) => {
+    response.resume();
+    const error = new Error("WebSocket upgrade returned HTTP " + response.statusCode);
+    error.status = response.statusCode;
+    error.retryAfter = response.headers["retry-after"];
+    fail(error);
+    socket.terminate();
+  });
+  socket.on("error", fail);
+  socket.once("close", code => {
+    sockets.delete(socket);
+    doc?.destroy();
+    fail(Object.assign(new Error("WebSocket closed with code " + code), {closeCode: code}));
+  });
+  socket.once("open", () => socket.send(JSON.stringify({type: "auth", token: credential,
+    ...(channel === "events" ? {after} : {deltas: true})})));
+  socket.on("message", raw => {
+    try {
+      const frame = JSON.parse(raw.toString());
+      if (channel === "events" && frame.type === "ready") {
+        assert.equal(peer.cursor, null);
+        assert.equal(frame.cursor, after);
+        peer.cursor = after;
+      } else if (channel === "events" && frame.type === "changes") {
+        assert.ok(peer.cursor !== null && frame.changes.length > 0);
+        for (const change of frame.changes) {
+          assert.equal(change.id, library.item, "Another reference reached a dedicated benchmark change feed");
+          assert.equal(change.cursor, String(BigInt(peer.cursor) + 1n));
+          peer.cursor = change.cursor;
+          peer.receipt = change;
+        }
+        assert.equal(frame.cursor, peer.cursor);
+      } else if (channel === "notes" && ["delta", "snapshot"].includes(frame.type)) {
+        if (frame.type === "delta") assert.equal(frame.baseRevision, peer.revision);
+        assert.ok(frame.revision > peer.revision);
+        Y.applyUpdate(doc, Buffer.from(frame.update ?? frame.snapshot, "base64"));
+        peer.revision = frame.revision;
+      } else assert.fail("Unexpected benchmark frame " + frame.type);
+      check?.();
+    } catch (error) { fail(error); }
+  });
+  peer.until = predicate => new Promise((resolve, reject) => {
+    assert.equal(check, undefined, "A WebSocket already has an outstanding observation");
+    const timer = setTimeout(() => fail(new Error(`Timed out waiting for ${channel} in library ${library.id}`)), timeout);
+    check = () => {
+      try {
+        if (peer.failure) throw peer.failure;
+        if (!predicate(peer)) return;
+        resolve();
+      } catch (error) { reject(error); }
+      clearTimeout(timer);
+      check = undefined;
+    };
+    check();
+  });
+  return peer.until(entry => entry.cursor !== null || entry.revision >= 0).then(() => {
+    peer.authenticationMs = performance.now() - started;
+    library.usedReaders.add(credential);
+    if (doc) assert.equal(doc.getText("body").toString(), library.doc.getText("body").toString());
+    return peer;
+  });
+}
+
+async function edit(gateway, library, round, timings) {
+  const title = `Hosted benchmark ${library.item} edit ${round}`;
+  const note = updateNote(library.doc, "\nEdit " + round + " in " + library.id);
+  const expectedText = library.doc.getText("body").toString();
+  const revision = library.noteRevision + 1;
+  const cursor = String(BigInt(library.cursor) + 1n);
+  const started = performance.now();
+  const notes = Promise.all(library.peers.filter(peer => peer.channel === "notes").map(peer => peer.until(entry => {
+    if (entry.revision < revision) return false;
+    assert.equal(entry.revision, revision);
+    assert.equal(entry.doc.getText("body").toString(), expectedText);
+    return true;
+  }))).then(() => timings.notes.push(performance.now() - started));
+  const events = Promise.all(library.peers.filter(peer => peer.channel === "events").map(peer => peer.until(entry => {
+    if (entry.cursor !== cursor) return false;
+    assert.equal(entry.receipt.revision, library.itemRevision + 1);
+    return true;
+  }))).then(() => timings.events.push(performance.now() - started));
+  const changes = Promise.all([
+    request(gateway, library, "/notes/" + library.item, "PUT", {update: note}),
+    request(gateway, library, "/items/" + library.item, "PATCH", {baseRevision: library.itemRevision, fields: {title}})
+  ]).then(async ([updatedNote, updatedItem]) => {
+    assert.equal(updatedNote.status, 200, "Note write failed under load");
+    assert.equal(updatedItem.status, 200, "Reference write failed under load");
+    assert.deepEqual(await updatedNote.json(), {revision});
+    assert.deepEqual(await updatedItem.json(), {id: library.item, revision: library.itemRevision + 1, cursor});
+    timings.writes.push(performance.now() - started);
+  });
+  const results = await Promise.allSettled([notes, events, changes]);
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+  Object.assign(library, {cursor, noteRevision: revision, itemRevision: library.itemRevision + 1, title, lastWriter: gateway});
+}
+
+export async function hostedLiveCapacity(config) {
+  const {rounds = 36, roundIntervalMs = 1_000, concurrentLibraries = 8, connectConcurrency = 48} = config;
+  for (const value of [rounds, concurrentLibraries, connectConcurrency]) assert.ok(Number.isSafeInteger(value) && value > 0);
+  assert.ok(Number.isSafeInteger(roundIntervalMs) && roundIntervalMs >= 0);
+  assert.equal(config.gateways.length, 2, "Configure two dedicated gateways");
+  const gateways = config.gateways.map(entry => ({origin: origin(entry.origin), metricsOrigin: origin(entry.metricsOrigin),
+    metricsToken: token(entry.metricsToken)}));
+  assert.notEqual(gateways[0].origin, gateways[1].origin);
+  assert.notEqual(gateways[0].metricsOrigin, gateways[1].metricsOrigin);
+  assert.ok(config.libraries.length >= 2 && new Set(config.libraries.map(entry => entry.id)).size === config.libraries.length,
+    "Configure distinct benchmark libraries spanning both shards");
+  assert.ok(config.libraries.every(entry => /^[a-z][a-z0-9-]{0,79}$/.test(entry.shard ?? "")), "Use configured shard names");
+  assert.ok(new Set(config.libraries.map(entry => entry.shard)).size >= 2, "Use libraries from at least two shards");
+  for (const entry of config.libraries) assert.ok(Array.isArray(entry.readerTokens) && entry.readerTokens.length > 0,
+    "Give each dedicated library one or more reader credentials");
+  const libraries = config.libraries.map(entry => ({id: uuid(entry.id), shard: entry.shard, item: randomUUID(), doc: new Y.Doc(),
+    peers: [], editorToken: token(entry.editorToken), readerTokens: entry.readerTokens.map(token), usedReaders: new Set()}));
+  const sockets = new Set();
+  const timings = {authentication: [], events: [], notes: [], writes: []};
+  try {
+    const initial = await Promise.all(gateways.map(readMetrics));
+    for (const stats of initial) {
+      assert.equal(stats.open, 0, "Use dedicated benchmark gateways without other live clients");
+      assert.ok(stats.perLibrary >= 4 && stats.capacity >= stats.perLibrary + 2 * (libraries.length - 1),
+        "Allow at least two connections per neighboring library after filling the busy library");
+      assert.ok(stats.capacity <= stats.perLibrary * libraries.length, "Provide enough libraries to fill each gateway");
+      assert.ok(stats.pending > 0, "Enable hosted live admission and metrics");
+    }
+    await batches(libraries, concurrentLibraries, (library, index) => seed(gateways[index % 2], library));
+    const busy = libraries[0];
+    async function fill(gateway, stats, library, count, offset) {
+      await batches(Array.from({length: count}, (_, i) => i), Math.min(connectConcurrency, stats.pending), async i => {
+        const reader = (Math.floor(i / 2) + offset * Math.ceil(count / 2)) % library.readerTokens.length;
+        const peer = await connect(gateway, library, i % 2 ? "events" : "notes", sockets, {credential: library.readerTokens[reader]});
+        library.peers.push(peer);
+        timings.authentication.push(peer.authenticationMs);
+      });
+    }
+    await batches(gateways, gateways.length, async (gateway, index) => {
+      const stats = initial[index];
+      await fill(gateway, stats, busy, stats.perLibrary, index);
+      await assert.rejects(connect(gateway, busy, "events", sockets), {closeCode: 1013});
+      const neighbors = libraries.slice(1);
+      const remaining = stats.capacity - stats.perLibrary;
+      for (const [n, library] of neighbors.entries()) {
+        await fill(gateway, stats, library, Math.floor(remaining / neighbors.length) + Number(n < remaining % neighbors.length), index);
+      }
+      await assert.rejects(connect(gateway, neighbors[0], "notes", sockets), {status: 429, retryAfter: "1"});
+    });
+    const saturated = await Promise.all(gateways.map((gateway, index) => settled(gateway, initial[index].capacity)));
+    for (const [i, stats] of saturated.entries()) {
+      assert.equal(stats.libraryRejected - initial[i].libraryRejected, 1);
+      assert.equal(stats.gatewayRejected - initial[i].gatewayRejected, 1);
+    }
+    const verified = new Set();
+    const sqlPoolWaiting = saturated.map(stats => stats.poolWaiting);
+    const loadStarted = performance.now();
+    for (let round = 0; round < rounds; round++) {
+      const started = performance.now();
+      const active = Array.from({length: Math.min(concurrentLibraries, libraries.length)}, (_, i) =>
+        libraries[(round * concurrentLibraries + i) % libraries.length]);
+      const load = batches(active, concurrentLibraries, async (library, index) => {
+        await edit(gateways[(round + index) % 2], library, round + 1, timings);
+        verified.add(library);
+      });
+      const samples = await Promise.allSettled([load, ...gateways.map(readMetrics)]);
+      const failed = samples.find(sample => sample.status === "rejected");
+      if (failed) throw failed.reason;
+      for (const [i, {value: stats}] of samples.slice(1).entries()) {
+        assert.equal(stats.authenticated, saturated[i].authenticated, "An authenticated connection was lost during load");
+        sqlPoolWaiting[i] = Math.max(sqlPoolWaiting[i], stats.poolWaiting);
+      }
+      const remaining = started + roundIntervalMs - performance.now();
+      if (round + 1 < rounds && remaining > 0) await delay(remaining);
+    }
+    const activeWindowMs = Math.round(performance.now() - loadStarted);
+
+    const previousCursor = busy.cursor;
+    const detached = ["notes", "events"].map(channel => busy.peers.find(peer => peer.gateway === gateways[0] && peer.channel === channel));
+    await Promise.all(detached.map(async peer => {
+      const closed = once(peer.socket, "close", {signal: AbortSignal.timeout(timeout)});
+      peer.socket.close();
+      await closed;
+    }));
+    busy.peers = busy.peers.filter(peer => !detached.includes(peer));
+    await settled(gateways[0], initial[0].capacity - detached.length);
+    await edit(gateways[1], busy, rounds + 1, timings);
+    verified.add(busy);
+    const replay = await connect(gateways[0], busy, "events", sockets, {after: previousCursor});
+    await replay.until(peer => peer.cursor === busy.cursor);
+    assert.deepEqual(replay.receipt, {id: busy.item, revision: busy.itemRevision, cursor: busy.cursor});
+    const restored = await connect(gateways[0], busy, "notes", sockets);
+    assert.equal(restored.revision, busy.noteRevision);
+    const final = await Promise.all(gateways.map((gateway, index) => settled(gateway, initial[index].capacity)));
+    await batches([...verified], concurrentLibraries, async library => {
+      const gateway = gateways.find(candidate => candidate !== library.lastWriter);
+      const [item, note] = await Promise.all([request(gateway, library, "/items/" + library.item),
+        request(gateway, library, "/notes/" + library.item)]);
+      assert.equal(item.status, 200);
+      assert.equal(note.status, 200);
+      const {data, revision} = await item.json();
+      assert.equal(data.title, library.title);
+      assert.equal(revision, library.itemRevision);
+      const state = await note.json();
+      const document = new Y.Doc();
+      try {
+        Y.applyUpdate(document, Buffer.from(state.snapshot, "base64"));
+        assert.equal(state.revision, library.noteRevision);
+        assert.equal(document.getText("body").toString(), library.doc.getText("body").toString());
+      } finally { document.destroy(); }
+    });
+    return {libraries: libraries.length, shards: new Set(libraries.map(library => library.shard)).size, rounds, activeWindowMs,
+      connectionsPerGateway: final.map(stats => stats.open), librariesEdited: verified.size, editPairs: timings.notes.length,
+      authenticatedReaderCredentials: libraries.reduce((total, library) => total + library.usedReaders.size, 0),
+      refusedAtLibraryLimit: saturated.map((stats, i) => stats.libraryRejected - initial[i].libraryRejected),
+      refusedAtGatewayLimit: saturated.map((stats, i) => stats.gatewayRejected - initial[i].gatewayRejected),
+      peakSampledSqlPoolWaiting: sqlPoolWaiting,
+      replayedEvent: true, restoredNote: true, latencyMs: Object.fromEntries(Object.entries(timings).map(([name, values]) => [name, percentiles(values)]))};
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    for (const library of libraries) library.doc.destroy();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  assert.equal(process.argv.length, 3, "Pass the path to a hosted live benchmark configuration");
+  const config = JSON.parse(await readFile(process.argv[2], "utf8"));
+  console.log(JSON.stringify(await hostedLiveCapacity(config), null, 2));
+}

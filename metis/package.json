@@ -17,6 +17,7 @@
     "test:connector:firefox": "node --test connector/firefox.browser.test.mjs",
     "test:ha": "node deploy/ha/smoke.mjs",
     "test:regions": "node deploy/regions/drill.mjs",
+    "bench:hosted-live": "node bench/hosted-live-fixture.mjs",
     "build:client": "esbuild client/library.mjs --bundle --format=esm --outfile=client/build/library.mjs",
     "build:connector:firefox": "node connector/build-firefox.mjs",
     "prestart": "npm run build:client",
