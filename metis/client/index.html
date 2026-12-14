@@ -142,13 +142,18 @@
           <div class="library-actions"><button id="openDesktopResearch" hidden>Local model settings</button><button id="closeResearchWorkspace">Close</button></div>
         </div>
         <form id="workspaceResearchForm" hidden>
-          <h3>PDFs for the next job</h3>
-          <p id="researchSourcesEmpty">Add PDFs from reference details to analyse them together.</p>
-          <ul id="researchSources"></ul>
           <div><label for="workspaceResearchMode">Task</label> <select id="workspaceResearchMode">
             <option value="analyse">Analyse</option><option value="summarise">Summarise</option>
             <option value="find">Find passages</option><option value="parse">Extract fields</option><option value="extract">Extract text</option>
           </select></div>
+          <div id="workspaceSourcePicker"><label for="workspaceSourceMode">Sources</label> <select id="workspaceSourceMode">
+            <option value="pinned">Pinned PDFs</option><option value="indexed">Search indexed PDFs</option>
+          </select></div>
+          <div id="workspacePinnedPdfs">
+            <p id="researchSourcesEmpty">Add PDFs from reference details to analyse them together.</p>
+            <ul id="researchSources"></ul>
+          </div>
+          <label id="workspacePdfQueryLabel" hidden>PDF search terms <input id="workspacePdfQuery" type="search" maxlength="300"></label>
           <label id="workspaceResearchQuestionLabel">Research question <textarea id="workspaceResearchQuestion" rows="2" maxlength="2000"></textarea></label>
           <button id="startWorkspaceResearch" disabled>Run research</button>
         </form>
@@ -163,6 +168,7 @@
           <section id="researchJobDetails" aria-labelledby="researchJobTitle" hidden>
             <h3 id="researchJobTitle"></h3>
             <p id="researchJobQuestion"></p>
+            <p id="researchJobSearch" hidden></p>
             <p id="researchJobSources"></p>
             <p id="researchJobState" role="status"></p>
             <button id="cancelWorkspaceResearch" hidden>Cancel job</button>

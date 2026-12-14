@@ -8,6 +8,7 @@ import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
+import {setTimeout as delay} from "node:timers/promises";
 import {chromium} from "playwright";
 import * as Y from "yjs";
 import {decodeTransfer} from "../citations/manifest.mjs";
@@ -504,6 +505,82 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     publication.resolve();
     await browser.close();
   }
+});
+
+test("research workspace analyses indexed PDFs and shows pinned source links to readers", {timeout: 60000}, async t => {
+  const [scope, owner, id] = Array.from({length: 3}, randomUUID);
+  const files = await mkdtemp(join(tmpdir(), "metis-indexed-workspace-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await db.members.issue({name: "Research reader", role: "reader"});
+  const question = "What does the text say about Alice?";
+  const claim = "The selected edition mentions Alice.";
+  const title = "Wonderland study";
+  const model = createServer(async (req, res) => {
+    const prompt = JSON.parse(Buffer.concat(await req.toArray()));
+    const {passages} = JSON.parse(prompt.messages.at(-1).content);
+    const passage = passages.find(entry => /Alice/i.test(entry.text));
+    const evidence = passage ? [{passage: passage.id, quote: passage.text.slice(0, 65)}] : [];
+    const content = JSON.stringify({findings: [{claim, evidence}]});
+    res.end(JSON.stringify({choices: [{message: {content}}], model: "indexed-workspace"}));
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  const provider = {url: new URL("http://127.0.0.1:" + model.address().port), model: "indexed-workspace"};
+  const server = api(db, scope, owner, files, provider);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await server.shutdown();
+    await db.close();
+    await new Promise(resolve => model.close(resolve));
+    await rm(files, {recursive: true, force: true});
+  });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(pdf).digest("hex");
+  const uploaded = await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha256, {
+    method: "PUT", headers: {authorization: "Bearer " + owner, "content-type": "application/octet-stream"}, body: pdf
+  });
+  assert.equal(uploaded.status, 200);
+  await db.put(id, randomUUID(), 0, {type: "book", title, attachments: [{name: "wonderland.pdf", sha256, contentType: "application/pdf"}]});
+  const deadline = Date.now() + 13000;
+  let indexed;
+  do {
+    indexed = (await db.searchPdfs("Alice")).hits.find(hit => hit.itemId === id);
+    if (!indexed) await delay(100);
+  } while (!indexed && Date.now() < deadline);
+  assert.ok(indexed, "Background extraction must index the source before library analysis");
+
+  async function workspace(token) {
+    const page = await browser.newPage();
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(token);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("button", {name: "Research workspace", exact: true}).click();
+    return {page, dialog: page.getByRole("dialog", {name: "Research workspace"})};
+  }
+  const {dialog: researcher} = await workspace(owner);
+  const run = researcher.getByRole("button", {name: "Run research"});
+  assert.ok(await run.isDisabled());
+  await researcher.getByLabel("Sources", {exact: true}).selectOption("indexed");
+  await researcher.getByLabel("PDF search terms").fill("Alice");
+  assert.ok(await run.isDisabled());
+  await researcher.getByLabel("Research question").fill(question);
+  await run.click();
+  await researcher.getByText(claim, {exact: false}).waitFor();
+  const {page: readerPage, dialog: reviewer} = await workspace(reader.token);
+  await reviewer.getByRole("button", {name: question, exact: true}).click();
+  await reviewer.getByText(claim, {exact: false}).waitFor();
+  assert.equal(await reviewer.getByRole("button", {name: "Run research"}).count(), 0);
+  await reviewer.getByRole("button", {name: /^Wonderland study · Match on page /}).click();
+  const pdfReader = readerPage.getByRole("dialog", {name: "wonderland.pdf", exact: true});
+  await pdfReader.locator("#readerSheet").waitFor({state: "visible"});
+  const finished = (await db.jobs.list()).jobs.find(job => job.input.question === question);
+  assert.equal(finished.input.sources[0].sha256, sha256);
+  assert.equal(await pdfReader.getByRole("spinbutton", {name: "Page"}).inputValue(), String(finished.input.sources[0].matchedPage));
 });
 
 test("bibliography files transfer multiple pages and update a collaborator's library", {timeout: 60000}, async t => {

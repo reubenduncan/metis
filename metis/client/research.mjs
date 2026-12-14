@@ -67,10 +67,17 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
   const dialog = el("researchDialog"), form = el("workspaceResearchForm"), mode = el("workspaceResearchMode");
   const status = el("workspaceResearchStatus"), submit = el("startWorkspaceResearch"), history = el("researchHistory");
   const findings = el("workspaceFindings"), detail = el("researchJobDetails");
+  const sourceMode = el("workspaceSourceMode"), query = el("workspacePdfQuery"), question = el("workspaceResearchQuestion");
   const nextPage = el("moreResearchJobs");
   const sources = new Map();
   let readable = new Map(), current, selected, next, expanded = false, writable = false, submitting = false;
   let schedule, refreshDetail = false, historyRequest = 0, detailRequest = 0, lastSubmission;
+
+  const searchSources = () => mode.value === "analyse" && sourceMode.value === "indexed";
+  function updateSubmit() {
+    const ready = searchSources() ? query.value.trim() && question.value.trim() : sources.size > 0;
+    submit.disabled = submitting || !ready;
+  }
 
   function renderSources() {
     const entries = [...sources].map(([key, source]) => {
@@ -85,7 +92,7 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     });
     el("researchSources").replaceChildren(...entries);
     el("researchSourcesEmpty").hidden = entries.length > 0;
-    submit.disabled = !entries.length || submitting;
+    updateSubmit();
   }
 
   function renderHistory() {
@@ -127,9 +134,18 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     el("researchJobTitle").textContent = modeNames[job.input.mode];
     el("researchJobQuestion").textContent = job.input.question;
     el("researchJobQuestion").hidden = !job.input.question;
-    const names = job.input.sources.map(source => source.title || "PDF").join(" · ");
-    el("researchJobSources").textContent = names;
-    el("researchJobSources").hidden = !names;
+    const search = job.input.sourceSearch;
+    el("researchJobSearch").textContent = search ? "PDF search terms · " + search.query : "";
+    el("researchJobSearch").hidden = !search;
+    const names = el("researchJobSources");
+    if (search) {
+      names.replaceChildren(...job.input.sources.map(source => source.matchedPage ? button(
+        (source.title || "PDF") + " · Match on page " + source.matchedPage, async () => {
+          try { await openPage({...source, page: source.matchedPage}, source.title); }
+          catch (error) { status.textContent = error.message; }
+        }) : document.createTextNode(source.title || "PDF")));
+    } else names.textContent = job.input.sources.map(source => source.title || "PDF").join(" · ");
+    names.hidden = !job.input.sources.length;
     el("cancelWorkspaceResearch").hidden = !writable || !pending(job);
     el("retryWorkspaceResearch").hidden = !writable || !["failed", "cancelled"].includes(job.state);
     renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery,
@@ -172,9 +188,10 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
 
   form.onsubmit = async event => {
     event.preventDefault();
-    if (!sources.size || submitting) return;
-    const body = JSON.stringify({mode: mode.value, question: mode.value === "extract" ? undefined : el("workspaceResearchQuestion").value,
-      sources: [...sources.values()].map(({itemId, sha256}) => ({itemId, sha256}))});
+    if (submit.disabled) return;
+    const specification = searchSources() ? {sourceSearch: {query: query.value.trim()}} :
+      {sources: [...sources.values()].map(({itemId, sha256}) => ({itemId, sha256}))};
+    const body = JSON.stringify({mode: mode.value, question: mode.value === "extract" ? undefined : question.value.trim(), ...specification});
     if (lastSubmission?.body !== body) lastSubmission = {body, key: crypto.randomUUID()};
     submitting = submit.disabled = true;
     status.textContent = "Submitting…";
@@ -194,8 +211,18 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     }
   };
 
-  function updateMode() { el("workspaceResearchQuestionLabel").hidden = mode.value === "extract"; }
+  function updateMode() {
+    const search = searchSources();
+    el("workspaceSourcePicker").hidden = mode.value !== "analyse";
+    el("workspacePinnedPdfs").hidden = search;
+    el("workspaceResearchQuestionLabel").hidden = mode.value === "extract";
+    el("workspacePdfQueryLabel").hidden = !search;
+    query.required = question.required = search;
+    updateSubmit();
+  }
   mode.onchange = updateMode;
+  sourceMode.onchange = updateMode;
+  query.oninput = question.oninput = updateSubmit;
   el("openResearchWorkspace").onclick = () => {
     dialog.showModal();
     reload();

@@ -3,6 +3,7 @@ import {createHash, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {database} from "../service/database.mjs";
 import {openLibrary} from "../service/library.mjs";
+import {selectResearchPdfs} from "../service/pdf-search.mjs";
 import {api} from "../service/server.mjs";
 
 const connection = process.env.DATABASE_URL;
@@ -31,6 +32,7 @@ try {
       .map(word => ({library, sha256, page, term: terms[word]})));
     for (let i = 0; i < postings.length; i += 2000) await db("metis_pdf_terms").insert(postings.slice(i, i + 2000));
   }
+  const metric = samples => Number(samples.sort((a, b) => a - b)[Math.ceil(samples.length * .95) - 1].toFixed(2));
   const report = {};
   const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/search?";
   for (const [query, expected] of [["common", 50], ["common archivalmagnet", 50], ["archivalmagnet nonexistent", 0]]) {
@@ -42,11 +44,24 @@ try {
       assert.equal((await response.json()).hits.length, expected);
       if (i >= 5) samples.push(performance.now() - start);
     }
-    report[query] = Number(samples.sort((a, b) => a - b)[Math.ceil(samples.length * .95) - 1].toFixed(2));
+    report[query] = metric(samples);
+  }
+  const selection = {};
+  for (const [query, expected] of [["common", 4], ["common archivalmagnet", 4], ["nonexistent", 0]]) {
+    const samples = [];
+    for (let i = 0; i < 40; i++) {
+      const start = performance.now();
+      const sources = await selectResearchPdfs(db, scope, {query, limit: 4});
+      assert.equal(sources.length, expected);
+      assert.equal(new Set(sources.map(source => source.sha256)).size, expected);
+      if (query.includes("archivalmagnet")) assert.ok(sources.every(source => source.matchedPage === 1));
+      if (i >= 5) samples.push(performance.now() - start);
+    }
+    selection[query] = metric(samples);
   }
   console.log(JSON.stringify({engine: new URL(connection).protocol, documents, pages: documents * perDocument,
-    postings: documents * perDocument * 3, p95BudgetMs, p95SearchMs: report}, null, 2));
-  if (Object.values(report).some(p95 => p95 > p95BudgetMs)) process.exitCode = 1;
+    postings: documents * perDocument * 3, p95BudgetMs, p95SearchMs: report, p95ResearchSelectionMs: selection}, null, 2));
+  if ([...Object.values(report), ...Object.values(selection)].some(p95 => p95 > p95BudgetMs)) process.exitCode = 1;
 } finally {
   if (server.listening) await server.shutdown();
   await library.close();

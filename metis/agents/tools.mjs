@@ -187,11 +187,15 @@ export function libraryTools(request, actor) {
     z.strictObject({id: uuid, text: z.string().min(1).max(65_536), idempotencyKey}),
     ({id, text, idempotencyKey: key}, call) => call("/notes/" + id + "/append", {method: "POST", key, body: {text}}),
     {write: true});
-  tool("start_research", "Queue analysis of pinned PDF attachments or discovery from a question. Poll get_research_job. Model jobs can send selected text to the configured provider.",
+  tool("start_research", "Queue research on pinned PDFs, analyse indexed PDFs selected by sourceSearch, or discover works from a question. Poll get_research_job. Model jobs can send selected text to the configured provider.",
     z.strictObject({mode: z.enum(["extract", "find", "parse", "summarise", "analyse", "discover"]),
-      question: question.optional(), sources: z.array(pdfSource).min(1).max(8).optional(), idempotencyKey})
-      .refine(input => input.mode === "discover" ? input.question && !input.sources : input.sources,
-        "Discovery requires a question. Other modes require sources."),
+      question: question.optional(), sources: z.array(pdfSource).min(1).max(8).optional(),
+      sourceSearch: z.strictObject({query: z.string().trim().min(1).max(300).describe("Terms to match in indexed library PDFs."),
+        collection: uuid.optional(), tag: z.string().trim().min(1).max(150).optional(), limit: z.number().int().min(1).max(8).optional()}).optional(),
+      idempotencyKey})
+      .refine(input => input.sourceSearch ? input.mode === "analyse" && input.question && !input.sources
+        : input.mode === "discover" ? input.question && !input.sources : input.sources,
+      "Use a question with discover or indexed analysis. Other PDF jobs require pinned sources."),
     async ({idempotencyKey: key, ...body}, call) => researchOverview(await call("/jobs", {method: "POST", body, key})),
     {write: true, external: true});
   tool("cancel_research_job", "Cancel a queued or running research job.",

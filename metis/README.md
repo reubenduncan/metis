@@ -474,6 +474,18 @@ Use `GET /research/policy` to read the policy and effective usage or `PUT /resea
 
 Select a managed PDF in the inspector to summarise it, extract proposed fields or answer a question. To work across sources, choose **Add PDF to research workspace** for up to eight PDFs, then open **Research workspace** to submit them together. The workspace opens evidence at the cited page of the pinned attachment version.
 
+To analyse PDFs across the library, choose **Analyse → Search indexed PDFs** in the workspace. Enter focused PDF search terms and a research question. Metis ranks distinct attachments by the number and rarity of terms on their strongest indexed page. The job pins the chosen attachment versions and shows links to their matching pages. A late match shifts the extraction window so the matching page is included. Search terms also help rank passages for the original question. Source selection uses the local index and the analysis uses the configured model under the library's research policy.
+
+Agents can submit the same job via `POST /jobs` or MCP `start_research`. Send `sourceSearch` with `query` and optional `collection`, `tag`, and `limit`. The limit defaults to four PDFs and can be raised to eight. Metis searches indexed text from active references and samples up to 4,096 matching postings per term. Matching sources and attachment digests are returned in `input.sources`. Retrying the same submission key or requeuing the job keeps that selection even after the index changes.
+
+```json
+{
+  "mode": "analyse",
+  "question": "What changes in sediment stability did the field studies report?",
+  "sourceSearch": {"query": "seagrass estuary sediment", "limit": 4}
+}
+```
+
 **Shared history** shows manually submitted jobs and their current status to library readers, editors and owners. Results remain available after reload. Editors and owners can cancel or retry jobs from the workspace. Agents can page through summaries with GET /jobs and fetch results with GET /jobs/{id}. The live feed emits `research-job` changes when a visible job changes state.
 
 POST /jobs takes an Idempotency-Key UUID, a mode (find, parse, summarise or analyse), an optional question and an ordered sources array of objects with itemId and sha256. Cancel with DELETE /jobs/{id}, and retry a failed or cancelled job with POST /jobs/{id}/retry.
@@ -486,7 +498,7 @@ For model jobs, the worker selects passages and checks each quote against its ci
 
 Passage selection ranks question matches across the extracted pages and uses overlapping text windows to preserve evidence across chunk boundaries. Question-free summaries sample pages throughout each source. The worker sends up to 16 passages to the chat model, sharing those slots across the selected PDFs. [Robertson and Zaragoza on BM25](https://www.ccs.neu.edu/home/vip/teach/IRcourse/IR_surveys/robertson_foundations.pdf)
 
-For optional semantic reranking, set `METIS_AI_EMBEDDINGS_URL` to an OpenAI-compatible embeddings endpoint and `METIS_AI_EMBEDDINGS_MODEL` to its model. `METIS_AI_EMBEDDINGS_KEY` is a separate optional credential. For a question-bearing PDF job with more candidate passages than fit in the chat prompt, the embedding provider receives the question and up to 64 shortlisted passages in one request. Metadata extraction and question-free jobs use lexical selection. The library's inference policy applies to each provider, and remote providers require `METIS_AI_ALLOW_REMOTE=true`. [Embeddings API format](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
+For optional semantic reranking, set `METIS_AI_EMBEDDINGS_URL` to an OpenAI-compatible embeddings endpoint and `METIS_AI_EMBEDDINGS_MODEL` to its model. `METIS_AI_EMBEDDINGS_KEY` is a separate optional credential. For a question-bearing PDF job with more candidate passages than fit in the chat prompt, the embedding provider receives the question, any PDF search terms, and up to 64 shortlisted passages in one request. Metadata extraction and question-free jobs use lexical selection. The library's inference policy applies to each provider, and remote providers require `METIS_AI_ALLOW_REMOTE=true`. [Embeddings API format](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
 
 An embedding request counts toward the daily inference limit. The worker skips reranking when the policy bars the provider or only one inference request remains, and uses lexical selection if the endpoint fails. Completed PDF inference jobs report the actual selection method in `result.retrieval.method` and include `embeddingModel` when reranking was applied.
 
@@ -698,7 +710,7 @@ These baseline measurements use local database containers. Regional performance 
 
 A separate run on PostgreSQL 17 compared the two live delivery paths using the same 20 peers and 50 ms simulated round-trip latency. Note propagation to the last peer measured 98.82 ms p95 with `METIS_POSTGRES_NOTIFICATIONS=0` and 66.71 ms p95 with notifications enabled.
 
-Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP search for common terms, selective terms, and no matches across 100,000 indexed PDF pages. The fixture seeds text and postings directly and reports retrieval latency separately from OCR time. It exits with an error if any search exceeds 250 ms p95.
+Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP search and research source selection across 100,000 indexed PDF pages. The fixture seeds text and postings directly and measures retrieval before PDF extraction or model inference. It exits with an error if either retrieval path exceeds 250 ms p95.
 
 | Database | Common term | Selective two-word query | No match |
 | --- | ---: | ---: | ---: |
@@ -706,6 +718,8 @@ Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP se
 | PostgreSQL 17 | 122.03 ms | 55.23 ms | 47.50 ms |
 
 These measurements come from local containers on one Linux ARM64 host. Search samples term postings and reads matching pages in one repeatable-read snapshot. When the rarest term fits within the sample limit, its posting list is selected before checking other terms, collection and tag filters, or Trash state.
+
+On the same fixture, selecting four PDFs for analysis took 84.57 ms p95 for a common term and 40.47 ms for a two-word query on MySQL. PostgreSQL took 11.90 ms and 15.83 ms, respectively.
 
 ### Research evidence selection
 

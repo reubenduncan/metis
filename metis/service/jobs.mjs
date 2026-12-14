@@ -3,7 +3,9 @@ import {databaseEpochMs} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
 import {lockWritableLibrary, recordMoveChanges, writableShardLibraries} from "./fence.mjs";
-import {indexExtractedPages} from "./pdf-search.mjs";
+import {indexExtractedPages, selectResearchPdfs} from "./pdf-search.mjs";
+import {pdfLimits} from "./extract.mjs";
+import {tagLabel} from "./tags.mjs";
 import {appendReceipt} from "./changes.mjs";
 import {metadataProposals} from "./metadata-proposals.mjs";
 import {researchControls} from "./research-controls.mjs";
@@ -12,6 +14,24 @@ export const researchModes = Object.freeze(["extract", "find", "parse", "summari
 const leaseMs = 60_000;
 const historyPageSize = 25;
 const inputDigest = input => createHash("sha256").update(JSON.stringify(input)).digest("hex");
+
+function researchSourceSearch(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !["query", "collection", "tag", "limit"].includes(key)) ||
+      typeof value.query !== "string" || !value.query.trim() || value.query.length > 300) {
+    throw new ApiError(400, "Expected PDF search terms of up to 300 characters and optional collection, tag and PDF limit");
+  }
+  const limit = value.limit === undefined ? 4 : value.limit;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 8) throw new ApiError(400, "Select between one and eight PDFs");
+  return {query: value.query.trim(), ...(value.collection !== undefined && {collection: uuid(value.collection)}),
+    ...(value.tag !== undefined && {tag: tagLabel(value.tag)}), limit};
+}
+
+function includeMatchedPage(source) {
+  if (source.matchedPage <= pdfLimits.maxPages) return source;
+  const from = source.matchedPage - Math.floor(pdfLimits.maxPages / 2);
+  return {...source, pageRange: {from, to: Math.min(1_000_000, from + pdfLimits.maxPages - 1)}};
+}
 
 export function configuredResearchConcurrency(env = process.env, hosted = false) {
   const input = env.METIS_LIBRARY_RESEARCH_CONCURRENCY;
@@ -173,8 +193,12 @@ export function researchJobs(db, library, maxActive) {
       }
       const question = body.question?.trim() ?? "";
       const discovery = body.mode === "discover";
-      const requested = discovery && body.sources === undefined ? [] : body.sources;
-      if (!Array.isArray(requested) || (discovery ? requested.length || !question : !requested.length || requested.length > 8)) {
+      const sourceSearch = body.sourceSearch === undefined ? undefined : researchSourceSearch(body.sourceSearch);
+      if (sourceSearch && (body.mode !== "analyse" || !question || body.sources !== undefined)) {
+        throw new ApiError(400, "Analysis with PDF search requires a question and no pinned sources");
+      }
+      const requested = (discovery || sourceSearch) && body.sources === undefined ? [] : body.sources;
+      if (!sourceSearch && (!Array.isArray(requested) || (discovery ? requested.length || !question : !requested.length || requested.length > 8))) {
         throw new ApiError(400, discovery ? "Discovery requires a question and no attached sources" : "Expected one to eight PDF sources");
       }
       const sources = requested.map(source => {
@@ -188,8 +212,17 @@ export function researchJobs(db, library, maxActive) {
         }
         return {itemId, sha256: source.sha256, pageRange: {from: pageRange.from, to: pageRange.to}};
       });
-      const input = {mode: body.mode, question, sources};
+      const input = {mode: body.mode, question, sources, ...(sourceSearch && {sourceSearch})};
       const digest = inputDigest(input);
+      let selected = sources;
+      if (sourceSearch) {
+        await assertEditor(db, library, actor);
+        // Resolve candidates before taking the write lock. A retry reads the
+        // original job even if its index matches have since changed.
+        if (!await rows().where({id}).first("id")) {
+          selected = (await selectResearchPdfs(db, library, sourceSearch)).map(includeMatchedPage);
+        }
+      }
       return db.transaction(async tx => {
         const clock = await lockWritableLibrary(tx, library);
         await assertEditor(tx, library, actor);
@@ -199,7 +232,9 @@ export function researchJobs(db, library, maxActive) {
           return publicJob(prior);
         }
         await controls.check(tx, input.mode, runtime);
-        for (const source of sources) {
+        if (sourceSearch && !selected.length) throw new ApiError(404, "No indexed PDFs match these search terms and filters");
+        input.sources = selected;
+        for (const source of selected) {
           const item = await tx("metis_items").where({library, id: source.itemId}).first();
           if (!item) throw new ApiError(404, "Source item not found");
           if (item.trashed) throw new ApiError(409, "Restore this reference from Trash before starting research");

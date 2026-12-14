@@ -61,6 +61,7 @@ ul {padding:0;list-style:none}
 .research-columns {display:grid;grid-template-columns:minmax(14rem,1fr) minmax(0,2fr);gap:1.25rem;align-items:start}
 #researchSources li,#researchHistory li {display:flex;align-items:center;gap:.5rem;padding:.4rem 0;border-bottom:1px solid #d2dcd3}
 #researchSources li span {flex:1}
+#researchJobSources button {margin:0 .35rem .35rem 0}
 #researchHistory button {text-align:left}
 #researchHistory button[aria-current=true] {background:#edf3e9;color:#173d33}
 @media(max-width:48rem) {.research-columns{grid-template-columns:1fr}}

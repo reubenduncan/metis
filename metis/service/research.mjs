@@ -144,8 +144,9 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
     signal.throwIfAborted();
     return embeddingSimilarity(provider.embedding, question, passages, signal);
   } : undefined;
+  const retrievalQuestion = input.sourceSearch ? input.question + "\n" + input.sourceSearch.query : input.question;
   const {sources: selected, ...retrieval} = await retrievePassages(sources.map(source => source.pages), {
-    mode: input.mode, question: input.question, embed, signal
+    mode: input.mode, question: retrievalQuestion, embed, signal
   });
   const passages = selected.flatMap((items, index) => {
     coverage[index].suppliedPassages = items.length;

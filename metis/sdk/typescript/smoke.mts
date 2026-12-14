@@ -12,6 +12,9 @@ const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
 const {data: policy} = await client.GET("/research/policy");
 if (policy?.policy.inference !== "local" || policy.usage.remaining !== 0) throw new Error("The typed client did not see the CLI research policy");
+const {response: unavailable} = await client.POST("/jobs", {params: {header: {"Idempotency-Key": crypto.randomUUID()}},
+  body: {mode: "analyse", question: "What do the indexed PDFs say?", sourceSearch: {query: "evidence", limit: 2}}});
+if (unavailable.status !== 503) throw new Error("The indexed analysis request did not reach the provider check");
 const {response: forbidden} = await client.GET("/webhooks");
 if (forbidden.status !== 403) throw new Error("The editor could access owner webhook settings");
 const {data: webhooks} = await createMetisClient({origin, library, token: owner}).GET("/webhooks");

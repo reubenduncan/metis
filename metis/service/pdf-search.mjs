@@ -98,7 +98,7 @@ function excerpt(text, terms) {
   return (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
 }
 
-async function searchTerms(db, library, terms) {
+async function searchTerms(db, library, terms, {requireAll = true} = {}) {
   const hashes = [...terms].sort((a, b) => b.length - a.length).map(termDigest);
   // Small index-only samples let common terms follow selective terms
   // without counting the entire library or relying on engine statistics.
@@ -109,15 +109,27 @@ async function searchTerms(db, library, terms) {
   });
   const counts = await (probes.length === 1 ? probes[0] : db.unionAll(probes, true))
     .timeout(searchTimeout, {cancel: true});
-  if (counts.some(row => Number(row.count) === 0)) return [];
-  return counts.sort((a, b) => Number(a.count) - Number(b.count) || Number(a.position) - Number(b.position))
+  if (requireAll && counts.some(row => Number(row.count) === 0)) return [];
+  return counts.filter(row => Number(row.count) > 0)
+    .sort((a, b) => Number(a.count) - Number(b.count) || Number(a.position) - Number(b.position))
     .map(row => ({digest: hashes[Number(row.position)], count: Number(row.count)}));
 }
 
-export async function searchPdfs(db, library, query, {after, collection, tag} = {}) {
+function pdfQueryTerms(query) {
   if (typeof query !== "string" || query.length > 300) throw new ApiError(400, "PDF search text can contain up to 300 characters");
   const terms = new Set(Array.from(words(query), entry => entry.word));
   if (terms.size > 12) throw new ApiError(400, "Use up to 12 different PDF search terms");
+  return terms;
+}
+
+function filterPdfLinks(db, pages, library, collectionId, tagHash) {
+  if (collectionId) pages.whereIn("link.item", db("metis_collection_items").where({library, collection: collectionId}).select("item"));
+  if (tagHash) pages.whereIn("link.item", db("metis_item_tags").where({library, digest: tagHash}).select("item"));
+  return pages.whereNotIn("link.item", db("metis_items").where({library, trashed: true}).select("id"));
+}
+
+export async function searchPdfs(db, library, query, {after, collection, tag} = {}) {
+  const terms = pdfQueryTerms(query);
   const cursor = after == null ? null : readCursor(after);
   const collectionId = collection ? uuid(collection) : null;
   const tagHash = tag?.trim() ? tagDigest(tag) : null;
@@ -125,6 +137,39 @@ export async function searchPdfs(db, library, query, {after, collection, tag} = 
   return db.transaction(tx => readHits(tx, library, terms, {cursor, collectionId, tagHash}), {
     isolationLevel: "repeatable read"
   });
+}
+
+export async function selectResearchPdfs(db, library, {query, collection, tag, limit: sourceLimit}) {
+  const terms = pdfQueryTerms(query);
+  if (!terms.size) throw new ApiError(400, "Enter PDF search terms containing letters or numbers");
+  const tagHash = tag ? tagDigest(tag) : null;
+  return db.transaction(async tx => {
+    const found = await searchTerms(tx, library, terms, {requireAll: false});
+    if (!found.length) return [];
+    const eligibleLinks = sha256 => filterPdfLinks(tx, tx("metis_pdf_links as link").where({"link.library": library})
+      .whereColumn("link.sha256", sha256), library, collection, tagHash);
+    // Rank each digest by its strongest page. This avoids filling the source
+    // list with pages from one long PDF or copies of the same attachment.
+    const candidates = found.map(({digest, count}) => {
+      // Probe a link from each posting so the term index can stop at the
+      // sample limit without first joining and sorting the whole corpus.
+      const link = eligibleLinks("term.sha256").select(tx.raw("1")).limit(1);
+      return tx("metis_pdf_terms as term").where({"term.library": library, "term.term": digest})
+        .whereRaw("1 = (?)", [link])
+        .select("term.sha256", "term.page", tx.raw("cast(? as decimal(10, 0)) as weight", [Math.round(1000 / Math.sqrt(count))]))
+        .orderBy(["term.sha256", "term.page"]).limit(selectiveLimit);
+    });
+    const matches = (candidates.length === 1 ? candidates[0] : tx.unionAll(candidates, true)).as("matches");
+    const pages = tx.from(matches).select("sha256", "page").count("* as matched_terms").sum("weight as specificity")
+      .groupBy("sha256", "page").as("pages");
+    const ranked = tx.from(pages).select("sha256", "page", "matched_terms", "specificity", tx.raw(
+      "row_number() over (partition by sha256 order by matched_terms desc, specificity desc, page) as position"
+    )).as("ranked");
+    const item = eligibleLinks("ranked.sha256").select("link.item").orderBy("link.item").limit(1);
+    return tx.from(ranked).where({position: 1})
+      .orderBy([{column: "matched_terms", order: "desc"}, {column: "specificity", order: "desc"}, "page", "sha256"])
+      .select({itemId: item, sha256: "sha256", matchedPage: "page"}).limit(sourceLimit).timeout(searchTimeout, {cancel: true});
+  }, {isolationLevel: "repeatable read"});
 }
 
 async function readHits(db, library, terms, {cursor, collectionId, tagHash}) {
@@ -145,9 +190,7 @@ async function readHits(db, library, terms, {cursor, collectionId, tagHash}) {
       .whereColumn("more.sha256", "term.sha256").whereColumn("more.page", "term.page").select(db.raw("1")).limit(1);
     pages.whereRaw("1 = (?)", [lookup]);
   }
-  if (collectionId) pages.whereIn("link.item", db("metis_collection_items").where({library, collection: collectionId}).select("item"));
-  if (tagHash) pages.whereIn("link.item", db("metis_item_tags").where({library, digest: tagHash}).select("item"));
-  pages.whereNotIn("link.item", db("metis_items").where({library, trashed: true}).select("id"));
+  filterPdfLinks(db, pages, library, collectionId, tagHash);
   if (cursor) pages.whereRaw("(link.item, link.sha256, term.page) > (?, ?, ?)", cursor);
   const pageKeys = pages.orderBy(["link.item", "link.sha256", "term.page"]).limit(limit + 1)
     .select("link.library", "link.item", "link.sha256", "term.page").as("matches");

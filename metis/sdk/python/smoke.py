@@ -5,7 +5,9 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from metis_client import DefaultApi, connect
-from metis_client.models import BibliographyReference, CaptureMetadata, PatchItemFieldsRequest, ResearchJob
+from metis_client.exceptions import ServiceException
+from metis_client.models import (BibliographyReference, CaptureMetadata, IndexedAnalysisInput, PatchItemFieldsRequest,
+                                 ResearchInput, ResearchJob, ResearchSourceSearch)
 
 
 item = UUID(os.environ["METIS_SMOKE_ITEM"])
@@ -18,6 +20,14 @@ with connect() as api:
     assert str(session.mcp_endpoint) == os.environ["METIS_SMOKE_MCP"]
     policy = api.get_research_policy()
     assert policy.policy.inference == "local" and policy.usage.remaining == 0
+    indexed = ResearchInput(IndexedAnalysisInput(mode="analyse", question="What do the indexed PDFs say?",
+                                                source_search=ResearchSourceSearch(query="evidence", limit=2)))
+    try:
+        api.submit_research(idempotency_key=uuid4(), research_input=indexed)
+    except ServiceException as error:
+        assert error.status == 503
+    else:
+        raise AssertionError("The unconfigured provider accepted an indexed analysis request")
     record = api.get_item(item)
     assert record.data.title == "SDK contract reference"
     source = CaptureMetadata.from_dict({"title": record.data.title, "type": "book", "DOI": "10.5100/sdk"})
@@ -61,3 +71,11 @@ result = json.loads(job.to_json())["result"]
 assert result["retrieval"] == {"method": "hybrid", "embeddingModel": "local-embeddings"}
 assert result["findings"][0]["value"] == authors
 assert result["metadataProposals"][0]["value"] == authors
+
+indexed_job = ResearchJob.from_dict({
+    "id": str(uuid4()), "state": "queued", "attempts": 0, "createdAt": 1000, "error": None,
+    "input": {"mode": "analyse", "question": "What do the PDFs say?", "sourceSearch": {"query": "evidence", "limit": 2},
+              "sources": [{"itemId": str(item), "sha256": digest, "matchedPage": 7, "title": "An indexed PDF", "revision": 2}]},
+})
+assert indexed_job.input.actual_instance.source_search.query == "evidence"
+assert indexed_job.input.actual_instance.sources[0].matched_page == 7

@@ -79,9 +79,9 @@ async function researchLibrary(t, provider, attachment = new URL("../../test/tes
   await once(server, "listening");
   t.after(async () => { await server.shutdown(); await db.close(); await rm(root, {recursive: true, force: true}); });
   const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
-  async function request(path, method = "GET", body, id = randomUUID()) {
+  async function request(path, method = "GET", body, id = randomUUID(), credential = token) {
     return fetch(base + path, {method, body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
-      headers: {authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": id}});
+      headers: {authorization: "Bearer " + credential, "content-type": "application/json", "idempotency-key": id}});
   }
   const bytes = Buffer.isBuffer(attachment) ? attachment : await readFile(attachment);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -136,6 +136,81 @@ function textPdf(lines) {
   });
   return Buffer.from(pdf + `xref\n0 ${records.length + 1}\n0000000000 65535 f \n${records.join("")}trailer\n<< /Size ${records.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
 }
+
+test("indexed analysis selects distinct PDF versions with filters and replays the original sources after index changes", {timeout: 60000}, async t => {
+  const quote = "Seagrass stabilised sediment in the brackish estuary following the restoration project.";
+  const pages = Array.from({length: 207}, (_, n) => "Administrative notes for the survey appendix on page " + (n + 1));
+  pages[205] = quote;
+  const prompts = [];
+  const model = http.createServer(async (req, res) => {
+    const payload = JSON.parse(Buffer.concat(await req.toArray()));
+    const prompt = JSON.parse(payload.messages.at(-1).content);
+    prompts.push(prompt);
+    const supporting = prompt.passages.find(passage => passage.text.includes(quote));
+    const content = JSON.stringify({findings: supporting ? [{claim: "The survey recorded stabilised sediment.",
+      evidence: [{passage: supporting.id, quote}]}] : []});
+    res.end(JSON.stringify({choices: [{message: {content}}], model: "indexed-research-fixture"}));
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  t.after(() => new Promise(resolve => model.close(resolve)));
+  const provider = {url: new URL("http://127.0.0.1:" + model.address().port), model: "indexed-research-fixture"};
+  const {request, itemId, sha256, db, finish} = await researchLibrary(t, provider, textPdf(pages));
+  const collection = randomUUID(), tag = "Field study";
+  await db.collections.put(collection, randomUUID(), {baseRevision: 0, name: "Restoration studies"});
+  await db.patch(itemId, randomUUID(), 1, {tags: [tag]});
+  await db.collections.membership(collection, itemId, randomUUID(), true);
+  async function reference(title, bytes, include, id = randomUUID()) {
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    assert.equal((await request("/blobs/" + digest, "PUT", bytes)).status, 200);
+    await db.put(id, randomUUID(), 0, {type: "report", title, tags: [tag], attachments: [{sha256: digest}]});
+    if (include) await db.collections.membership(collection, id, randomUUID(), true);
+    return {itemId: id, sha256: digest};
+  }
+  const weaker = await reference("Seagrass inventory", textPdf(["A seagrass inventory was recorded by shoreline observers."]), true);
+  await reference("Duplicate survey copy", textPdf(pages), true, "ffffffff-ffff-ffff-ffff-ffffffffffff");
+  const competing = textPdf(["Seagrass estuary sediment and glaciology entries matched in the general index."]);
+  const outsider = await reference("Unrelated collection", competing, false);
+  const trashed = await reference("Discarded report", competing, true);
+  const extract = await request("/jobs", "POST", {mode: "extract", sources: [
+    {itemId, sha256, pageRange: {from: 205, to: 207}}, weaker, outsider
+  ]});
+  assert.equal(extract.status, 202);
+  const indexed = await finish((await extract.json()).id);
+  assert.equal(indexed.state, "succeeded", indexed.error);
+  await db.setTrash(trashed.itemId, randomUUID(), {baseRevision: 1, trashed: true});
+
+  assert.equal((await request("/research/policy", "PUT", {inference: "local", externalDiscovery: false, dailyRequests: null})).status, 200);
+  const question = "What did the restoration project find?";
+  const query = "seagrass estuary sediment glaciology";
+  const body = {mode: "analyse", question, sourceSearch: {query, collection, tag, limit: 2}};
+  const key = randomUUID();
+  const {token: reader} = await db.members.issue({name: "Reader", role: "reader"});
+  assert.equal((await request("/jobs", "POST", body, key, reader)).status, 403);
+  assert.equal((await request("/jobs", "POST", {...body, sources: []})).status, 400);
+  assert.equal((await request("/jobs", "POST", {...body, sourceSearch: {...body.sourceSearch, tag: "Other study"}})).status, 404);
+  const queued = await request("/jobs", "POST", body, key);
+  assert.equal(queued.status, 202, await queued.clone().text());
+  const finished = await finish(key);
+  assert.equal(finished.state, "succeeded", finished.error);
+  assert.deepEqual(finished.input.sourceSearch, body.sourceSearch);
+  assert.deepEqual(finished.input.sources.map(({itemId, sha256, matchedPage}) => ({itemId, sha256, matchedPage})),
+    [{itemId, sha256, matchedPage: 206}, {...weaker, matchedPage: 1}]);
+  assert.ok(finished.input.sources[0].pageRange.from <= 206 && finished.input.sources[0].pageRange.to >= 206);
+  const [evidence] = finished.result.findings[0].evidence;
+  assert.deepEqual([evidence.itemId, evidence.sha256, evidence.page, evidence.quote], [itemId, sha256, 206, quote]);
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].question, question);
+
+  for (const id of [itemId, weaker.itemId, "ffffffff-ffff-ffff-ffff-ffffffffffff"]) {
+    await db.collections.membership(collection, id, randomUUID(), false);
+  }
+  assert.equal((await request("/jobs", "POST", body)).status, 404);
+  const replay = await request("/jobs", "POST", body, key);
+  assert.equal(replay.status, 202);
+  assert.deepEqual(await replay.json(), finished);
+  assert.equal((await request("/jobs", "POST", {...body, question: "Different question"}, key)).status, 409);
+});
 
 test("research jobs use a policy-approved embedding request and fall back with the final inference slot", {timeout: 30000}, async t => {
   const quote = "Customers stopped renewing their subscriptions once prices increased.";

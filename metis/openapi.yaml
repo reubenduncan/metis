@@ -116,6 +116,7 @@ components:
     ResearchInput:
       oneOf:
         - {$ref: '#/components/schemas/PdfResearchInput'}
+        - {$ref: '#/components/schemas/IndexedAnalysisInput'}
         - {$ref: '#/components/schemas/SourceDiscoveryInput'}
     SourceDiscoveryInput:
       type: object
@@ -124,12 +125,14 @@ components:
         mode: {const: discover}
         question: {type: string, minLength: 1, maxLength: 2000, pattern: '\S'}
         sources: {type: array, maxItems: 0, items: {}}
+        sourceSearch: false
     PdfResearchInput:
       type: object
       required: [mode, sources]
       properties:
         mode: {enum: [extract, find, parse, summarise, analyse]}
         question: {type: string, maxLength: 2000}
+        sourceSearch: false
         sources:
           type: array
           minItems: 1
@@ -141,6 +144,44 @@ components:
               itemId: {type: string, format: uuid}
               sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
               pageRange: {$ref: '#/components/schemas/PdfPageRange'}
+    ResearchSourceSearch:
+      type: object
+      required: [query]
+      additionalProperties: false
+      properties:
+        query: {type: string, minLength: 1, maxLength: 300, description: Up to twelve distinct terms to match in indexed PDFs.}
+        collection: {type: string, format: uuid}
+        tag: {type: string, minLength: 1, maxLength: 150}
+        limit: {type: integer, minimum: 1, maximum: 8, default: 4}
+    IndexedAnalysisInput:
+      type: object
+      required: [mode, question, sourceSearch]
+      additionalProperties: false
+      properties:
+        mode: {const: analyse}
+        question: {type: string, minLength: 1, maxLength: 2000, pattern: '\S'}
+        sourceSearch: {$ref: '#/components/schemas/ResearchSourceSearch'}
+    PinnedPdfResearchInput:
+      type: object
+      required: [mode, sources]
+      properties:
+        mode: {enum: [extract, find, parse, summarise, analyse]}
+        question: {type: string, maxLength: 2000}
+        sourceSearch: {$ref: '#/components/schemas/ResearchSourceSearch'}
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [itemId, sha256]
+            properties:
+              itemId: {type: string, format: uuid}
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+              pageRange: {$ref: '#/components/schemas/PdfPageRange'}
+              revision: {type: integer, minimum: 1}
+              title: {type: string}
+              matchedPage: {type: integer, minimum: 1, description: Best indexed match when the library selected this PDF.}
     DiscoveryCandidate:
       type: object
       required: [data, evidence]
@@ -160,7 +201,10 @@ components:
         state: {enum: [queued, running, succeeded, failed, cancelled]}
         attempts: {type: integer}
         createdAt: {type: integer, description: Unix time in milliseconds.}
-        input: {$ref: '#/components/schemas/ResearchInput'}
+        input:
+          oneOf:
+            - {$ref: '#/components/schemas/PinnedPdfResearchInput'}
+            - {$ref: '#/components/schemas/SourceDiscoveryInput'}
         error: {type: [string, 'null']}
         result:
           type: [object, 'null']
@@ -1466,7 +1510,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     post:
       operationId: submitResearch
-      description: Use discover with a research question to search configured catalogues. Other modes work with attached PDFs.
+      description: Use discover to search configured catalogues, analyse with sourceSearch to select and pin indexed library PDFs, or specify attached PDFs explicitly.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -1476,6 +1520,7 @@ paths:
             schema: {$ref: '#/components/schemas/ResearchInput'}
       responses:
         '202': {$ref: '#/components/responses/ResearchJob'}
+        '404': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/ResearchLimit'}
         default: {$ref: '#/components/responses/Error'}
   /jobs/{id}:

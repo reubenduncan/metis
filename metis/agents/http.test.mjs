@@ -59,7 +59,8 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const publicOrigin = mcpOrigin("http://127.0.0.1:" + edge.address().port);
   for (const region of ["atlantic", "pacific"]) {
     const hosted = await openHosted(topology, env);
-    const server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, provider: null, discover: null, translate: null,
+    const server = apiServer(hosted.resolveLibrary, {ready: hosted.ready,
+      provider: {url: new URL("http://127.0.0.1:1/chat"), model: "queued-only"}, discover: null, translate: null,
       agentOrigin: publicOrigin, region});
     replicas.push({hosted, server});
     server.listen(0, "127.0.0.1");
@@ -110,6 +111,19 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.equal(attached.attached, true);
   assert.deepEqual(await call(writer, "attach_pdf", upload), attached);
   assert.equal((await call(viewer, "get_reference", {id: item.id})).data.attachments[0].size, bytes.length);
+  const extraction = await library.jobs.claim({localOnly: true});
+  assert.equal(extraction.input.sources[0].sha256, sha256);
+  await library.jobs.finish(extraction, {sources: [{itemId: item.id, sha256,
+    pages: [{page: 1, text: "Tidal flood measurements from the coastal station.", method: "text", truncated: false}]}]});
+  const indexed = {mode: "analyse", question: "What did the station measure?", sourceSearch: {query: "tidal coastal"}, idempotencyKey: randomUUID()};
+  const analysis = await call(writer, "start_research", indexed);
+  assert.deepEqual(analysis.input.sources.map(({itemId, sha256, matchedPage}) => ({itemId, sha256, matchedPage})),
+    [{itemId: item.id, sha256, matchedPage: 1}]);
+  assert.deepEqual(await call(writer, "start_research", indexed), analysis);
+  assert.deepEqual(await call(viewer, "get_research_job", {id: analysis.id}), analysis);
+  const noMatches = await isolated.callTool({name: "start_research", arguments: {...indexed, idempotencyKey: randomUUID()}});
+  assert.equal(noMatches.isError, true);
+  assert.equal(JSON.parse(noMatches.content[0].text).status, 404);
   const tooLarge = await writer.callTool({name: "attach_pdf", arguments: {...upload, idempotencyKey: randomUUID(),
     base64: Buffer.concat([bytes, Buffer.from("x")]).toString("base64")}});
   assert.equal(tooLarge.isError, true);
