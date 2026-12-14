@@ -39,7 +39,7 @@ import {liveAdmission, liveAdmissionSettings} from "./live-admission.mjs";
 import {mcpGateway, mcpOrigin} from "../agents/http.mjs";
 
 export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"),
-  provider = researchProvider(), discover = discoveryCatalog(), desktopWorkspace, metrics, admission,
+  provider = researchProvider(), discover = discoveryCatalog({crossrefSlot: library.crossrefRequestSlot}), desktopWorkspace, metrics, admission,
   live = liveAdmission(liveAdmissionSettings())) {
   if (typeof token !== "string" || token.length < 32) throw new Error("Configure a token of at least 32 characters");
   const agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN);
@@ -249,10 +249,11 @@ export function apiServer(resolveLibrary, {
         if (output.attached) res.statusCode = 201;
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
-        requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
+        const beforeRequest = async () => requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
+        await beforeRequest();
         const controller = new AbortController();
         res.once("close", () => controller.abort());
-        output = await discover(url.searchParams, {signal: controller.signal});
+        output = await discover(url.searchParams, {signal: controller.signal, beforeRequest});
       } else if (appendNote && method === "POST") {
         const {text} = await readBody(req, 400_000);
         output = await library.appendNote(id, req.headers["idempotency-key"], text, actor);
@@ -477,7 +478,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(process.env.METIS_TOPOLOGY_FILE);
     server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, readyShard: hosted.readyShard,
-      arxiv: arxivProvider(hosted.arxivRequestSlot), metrics, admission, live});
+      arxiv: arxivProvider(hosted.arxivRequestSlot), discover: discoveryCatalog({crossrefSlot: hosted.crossrefRequestSlot}), metrics, admission, live});
     close = hosted.close;
     pools = hosted.poolStats;
   } else {

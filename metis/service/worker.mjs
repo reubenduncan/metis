@@ -122,20 +122,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(METIS_TOPOLOGY_FILE);
     close = hosted.close;
+    const discover = discoveryCatalog({crossrefSlot: hosted.crossrefRequestSlot});
     try {
       const shards = METIS_WORKER_SHARDS?.trim() ? METIS_WORKER_SHARDS.split(",").map(shard => shard.trim()) : undefined;
       if (METIS_LIBRARY_ID) {
         worker = pollWorker(async () => {
           const context = await hosted.resolveLibrary(METIS_LIBRARY_ID);
           return context && {jobs: context.library.jobs, blobs: context.blobs};
-        }, provider);
+        }, provider, undefined, discover);
         webhooks = startWebhookWorker([{async claim() {
           const context = await hosted.resolveLibrary(METIS_LIBRARY_ID);
           return context ? webhookQueue(context.library.webhooks, METIS_LIBRARY_ID, targets).claim() : null;
         }}], targets);
       } else {
         const concurrency = METIS_WORKER_CONCURRENCY === undefined ? undefined : Number(METIS_WORKER_CONCURRENCY);
-        worker = startHostedWorker(hosted.researchQueues(shards), {provider, concurrency});
+        worker = startHostedWorker(hosted.researchQueues(shards), {provider, concurrency, discover});
         webhooks = startWebhookWorker(hosted.webhookQueues(targets, shards), targets);
       }
       repairs = startAttachmentRepairWorker(hosted.attachmentQueues(shards, METIS_LIBRARY_ID));
@@ -146,7 +147,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     const library = await openLibrary(DATABASE_URL, METIS_LIBRARY_ID);
     close = library.close;
-    worker = startWorker(library.jobs, fileBlobs(METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), METIS_LIBRARY_ID), provider);
+    worker = startWorker(library.jobs, fileBlobs(METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"), METIS_LIBRARY_ID),
+      provider, undefined, discoveryCatalog({crossrefSlot: library.crossrefRequestSlot}));
     webhooks = startWebhookWorker([webhookQueue(library.webhooks, METIS_LIBRARY_ID, targets)], targets);
   }
   // Keep the standalone worker alive between jobs when the connection pool is idle.

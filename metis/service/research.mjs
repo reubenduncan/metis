@@ -91,7 +91,7 @@ export async function runDiscovery(question, catalog, provider, signal, {beforeI
     signal.throwIfAborted();
     await beforeCatalog?.();
     let found;
-    try { found = await catalog(new URLSearchParams({q: query}), {signal, scholarlyOnly: true}); }
+    try { found = await catalog(new URLSearchParams({q: query}), {signal, scholarlyOnly: true, beforeRequest: beforeCatalog}); }
     catch (error) {
       signal.throwIfAborted();
       if (error.status !== 502) throw error;

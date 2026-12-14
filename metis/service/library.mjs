@@ -19,6 +19,7 @@ import {databaseNotifications} from "./notifications.mjs";
 import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
 import {arxivIdentifier, arxivReference, mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
 import {arxivRequestGate} from "./arxiv-requests.mjs";
+import {crossrefRequestGate} from "./crossref-requests.mjs";
 import {attachmentDigest} from "./blobs.mjs";
 
 import {ApiError, isUuid, uuid} from "./errors.mjs";
@@ -64,7 +65,8 @@ export async function openLibrary(connection, libraryId) {
     await signals?.close();
     await db.destroy();
   }});
-  return {...store, arxivRequestSlot: arxivRequestGate(db, "metis_arxiv_requests"), poolStats: () => [databasePoolStats(db, "library")]};
+  return {...store, arxivRequestSlot: arxivRequestGate(db, "metis_arxiv_requests"),
+    crossrefRequestSlot: crossrefRequestGate(db, "metis_crossref_requests"), poolStats: () => [databasePoolStats(db, "library")]};
 }
 
 export function libraryStore(db, library, {close = async () => {}, signals, researchConcurrency, authenticateMember} = {}) {

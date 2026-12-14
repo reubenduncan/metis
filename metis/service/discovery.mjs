@@ -24,7 +24,7 @@ function searchInput(params) {
 
 const doiUrl = doi => "https://doi.org/" + encodeURIComponent(doi).replace(/%2F/gi, "/");
 
-async function catalogJson(url, fetcher, label, {doi, signal} = {}) {
+async function catalogJson(url, fetcher, label, {doi, signal, defer} = {}) {
   const timeout = AbortSignal.timeout(8000);
   let response;
   try { response = await fetcher(url, {redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout}); }
@@ -32,6 +32,13 @@ async function catalogJson(url, fetcher, label, {doi, signal} = {}) {
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     if (doi && response.status === 404) return null;
+    const retry = response.headers.get("retry-after");
+    if (defer && (response.status === 429 || (response.status === 503 && retry !== null))) {
+      const seconds = /^\d+$/.test(retry ?? "") ? Number(retry) : Math.ceil((Date.parse(retry) - Date.now()) / 1000);
+      const retryAfter = Number.isSafeInteger(seconds) ? Math.min(86_400, Math.max(1, seconds)) : 2;
+      defer(retryAfter);
+      throw new ApiError(502, label + " is temporarily limiting requests", {retryAfter});
+    }
     throw new ApiError(502, label + " lookup is temporarily unavailable");
   }
   const chunks = [];
@@ -51,9 +58,9 @@ async function catalogJson(url, fetcher, label, {doi, signal} = {}) {
 function candidate(data, label, url) { return {data: captureMetadata(data), evidence: {provider: label, url}}; }
 
 export function crossrefCatalog({enabled = process.env.METIS_CROSSREF_ENABLED === "1",
-  email = process.env.METIS_CROSSREF_EMAIL, fetcher = fetch} = {}) {
+  email = process.env.METIS_CROSSREF_EMAIL, fetcher = fetch, requestSlot} = {}) {
   if (!enabled) return null;
-  return async (params, {signal, scholarlyOnly = false} = {}) => {
+  return async (params, {signal, scholarlyOnly = false, beforeRequest} = {}) => {
     const {query, doi} = searchInput(params);
     const url = new URL(crossrefEndpoint + (doi ? "/" + encodeURIComponent(doi) : ""));
     if (!doi) {
@@ -62,7 +69,16 @@ export function crossrefCatalog({enabled = process.env.METIS_CROSSREF_ENABLED ==
       if (scholarlyOnly) url.searchParams.set("filter", scholarlyFilter);
     }
     if (email) url.searchParams.set("mailto", email);
-    const response = await catalogJson(url, fetcher, "Crossref", {doi, signal});
+    const request = requestSlot
+      ? () => requestSlot({doi: Boolean(doi), polite: Boolean(email), signal, beforeRequest},
+        (admitted, defer) => catalogJson(url, fetcher, "Crossref", {doi, signal: admitted, defer}))
+      : () => catalogJson(url, fetcher, "Crossref", {doi, signal});
+    let response;
+    try { response = await request(); }
+    catch (error) {
+      if (error.status !== 502 || !(error.details?.retryAfter <= 2)) throw error;
+      response = await request();
+    }
     if (!response) return {source: "crossref", results: []};
     const works = doi && response.message ? [response.message] : response.message?.items;
     if (!Array.isArray(works)) throw new ApiError(502, "Crossref returned unusable metadata");
@@ -126,7 +142,7 @@ export function dataciteCatalog({enabled = process.env.METIS_DATACITE_ENABLED ==
   };
 }
 
-export function discoveryCatalog({crossref = crossrefCatalog(), datacite = dataciteCatalog()} = {}) {
+export function discoveryCatalog({crossrefSlot, crossref = crossrefCatalog({requestSlot: crossrefSlot}), datacite = dataciteCatalog()} = {}) {
   if (!crossref || !datacite) return crossref ?? datacite;
   return async (params, options = {}) => {
     const {doi} = searchInput(params);

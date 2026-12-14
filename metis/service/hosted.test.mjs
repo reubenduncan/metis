@@ -10,7 +10,7 @@ import {Readable} from "node:stream";
 import {setTimeout as delay} from "node:timers/promises";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
-import {database, databasePoolStats, writerReadiness} from "./database.mjs";
+import {database, databaseEpochMs, databasePoolStats, writerReadiness} from "./database.mjs";
 import {backup, restore} from "./backup.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {openHosted} from "./hosted.mjs";
@@ -23,6 +23,7 @@ import {startWebhookWorker, webhookTargets} from "./webhooks.mjs";
 import {uploadAdmission} from "./upload-admission.mjs";
 import {liveAdmission} from "./live-admission.mjs";
 import {workerPlacements} from "./fence.mjs";
+import {crossrefCatalog} from "./discovery.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
@@ -84,6 +85,57 @@ function distinctWorkerShards() {
   const suffix = randomUUID().slice(0, 8);
   return {west: "workers-west-" + suffix, east: "workers-east-" + suffix};
 }
+
+test("hosted Crossref requests share pacing and upstream cooldown across gateways", requiresShards, async t => {
+  const {hosted, replica, leftUrl} = await hostedFixture(t);
+  const {hosted: peer} = await replica();
+  const starts = [];
+  const entered = Promise.withResolvers();
+  const fetcher = async url => {
+    const query = url.searchParams.get("query.bibliographic");
+    starts.push({query, time: performance.now()});
+    if (starts.length === 1) {
+      entered.resolve();
+      await delay(50);
+      return new Response(null, {status: 429, headers: {"retry-after": "1"}});
+    }
+    if (query === "long cooldown") return new Response(null, {status: 429, headers: {"retry-after": "20"}});
+    return Response.json({message: {items: [{DOI: "10.5555/fixture", title: ["A study"], type: "journal-article"}]}});
+  };
+  const catalog = runtime => crossrefCatalog({enabled: true, email: "", requestSlot: runtime.crossrefRequestSlot, fetcher});
+  const first = catalog(hosted)(new URLSearchParams({q: "one"}), {beforeRequest: () => delay(125)});
+  await Promise.race([entered.promise, first]);
+  const controller = new AbortController();
+  const cancelled = catalog(peer)(new URLSearchParams({q: "cancelled"}), {signal: controller.signal});
+  const observedCancellation = assert.rejects(cancelled, {name: "AbortError"});
+  controller.abort();
+  await observedCancellation;
+  const second = catalog(peer)(new URLSearchParams({q: "two"}), {beforeRequest: () => delay(150)});
+  const [one, two] = await Promise.all([first, second]);
+  assert.equal(one.results[0].data.DOI, "10.5555/fixture");
+  assert.equal(two.results[0].data.DOI, "10.5555/fixture");
+  assert.deepEqual(starts.map(({query}) => query).sort(), ["one", "one", "two"]);
+  assert.ok(starts[1].time - starts[0].time >= 1000, "The second request must honor the upstream cooldown");
+  assert.ok(starts[2].time - starts[1].time >= 960, "Public search starts must be spaced one second apart");
+  const denied = new Error("Discovery disabled while waiting");
+  await assert.rejects(catalog(peer)(new URLSearchParams({q: "denied"}), {beforeRequest() { throw denied; }}), denied);
+  assert.equal(starts.length, 3);
+
+  const db = database(leftUrl);
+  const slot = () => db("metis_hosted_crossref_requests").where({id: "crossref"});
+  try {
+    await assert.rejects(catalog(hosted)(new URLSearchParams({q: "long cooldown"})),
+      error => error.status === 502 && error.details?.retryAfter === 20);
+    await assert.rejects(catalog(peer)(new URLSearchParams({doi: "10.5555/fixture"})), {status: 502});
+    assert.equal(starts.length, 4);
+    // An abandoned lease from another gateway must expire on the directory database clock.
+    await slot().update({cooldown_until: 0, lease: randomUUID(), lease_until: db.raw("? - 1", [databaseEpochMs(db)])});
+    assert.equal(await peer.crossrefRequestSlot({doi: true}, () => "recovered"), "recovered");
+  } finally {
+    try { await slot().update({cooldown_until: 0}); }
+    finally { await db.destroy(); }
+  }
+});
 
 test("shard readiness checks SQL writers and shares concurrent probes", requiresShards, async t => {
   const {gateway, leftUrl} = await hostedFixture(t);

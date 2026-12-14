@@ -17,6 +17,7 @@ import {readyWebhookLibraries, researchWebhooks, webhookQueue} from "./webhooks.
 import {attachmentRepairs, readyAttachmentLibraries} from "./attachment-repairs.mjs";
 import {workerPlacements} from "./fence.mjs";
 import {arxivRequestGate} from "./arxiv-requests.mjs";
+import {crossrefRequestGate} from "./crossref-requests.mjs";
 
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const locationId = /^[a-z][a-z0-9-]{0,79}$/;
@@ -285,6 +286,7 @@ export async function openHosted(topologyFile, env = process.env) {
 
   return {resolveLibrary, researchQueues, webhookQueues, attachmentQueues, close, migrate, provision, getPlacement, listPlacements, listShards,
     reconcileAttachments, readyShard, arxivRequestSlot: arxivRequestGate(control, "metis_hosted_arxiv_requests"),
+    crossrefRequestSlot: crossrefRequestGate(control, "metis_hosted_crossref_requests"),
     poolStats: () => [databasePoolStats(control, "directory"), ...[...shards.values()].map(shard => databasePoolStats(shard.db, "shard:" + shard.id))],
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),

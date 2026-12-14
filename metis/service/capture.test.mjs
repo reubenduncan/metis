@@ -274,7 +274,9 @@ test("live model discovery returns independently retrievable Crossref metadata",
     "Requires a configured model and live Crossref access",
   timeout: 150000
 }, async t => {
-  const catalog = crossrefCatalog({enabled: true});
+  const library = process.env.DATABASE_URL ? await openLibrary(process.env.DATABASE_URL, randomUUID()) : null;
+  if (library) t.after(() => library.close());
+  const catalog = crossrefCatalog({enabled: true, requestSlot: library?.crossrefRequestSlot});
   const result = await runDiscovery("What papers measure temperature inside living cells with nitrogen-vacancy centers in nanodiamonds?",
     catalog, researchProvider(), AbortSignal.timeout(140000));
   assert.ok(result.searches.some(search => search.state === "succeeded"));
