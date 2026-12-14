@@ -12,7 +12,7 @@ import {database} from "./database.mjs";
 import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {api, apiServer} from "./server.mjs";
-import {researchProvider} from "./research.mjs";
+import {researchProvider, runDiscovery} from "./research.mjs";
 import {ocrSettings} from "./extract.mjs";
 
 const mixedScan = new URL("../fixtures/mixed-scan.pdf", import.meta.url);
@@ -117,6 +117,29 @@ test("the optional embedding service has its own endpoint and key under the infe
   const configured = researchProvider({...localChat, ...embedding, METIS_AI_ALLOW_REMOTE: "true"});
   assert.equal(configured.embedding.url.hostname, "embedding.example");
   assert.equal(configured.embedding.key, undefined);
+});
+
+test("chat requests use reasoning effort when configured", async t => {
+  const completions = [];
+  const endpoint = http.createServer(async (req, res) => {
+    const {reasoning_effort, temperature, max_tokens, max_completion_tokens} = JSON.parse(Buffer.concat(await req.toArray()));
+    completions.push({reasoning_effort, temperature, max_tokens, max_completion_tokens});
+    res.end(JSON.stringify({choices: [{message: {content: '{"queries":["archive history"]}'}}]}));
+  });
+  endpoint.listen(0, "127.0.0.1");
+  await once(endpoint, "listening");
+  t.after(() => new Promise(resolve => endpoint.close(resolve)));
+  const env = {METIS_AI_URL: "http://127.0.0.1:" + endpoint.address().port, METIS_AI_MODEL: "fixture"};
+  assert.throws(() => researchProvider({...env, METIS_AI_REASONING_EFFORT: "automatic"}), /METIS_AI_REASONING_EFFORT/);
+  const catalog = async () => ({source: "fixture", results: []});
+  for (const effort of ["", "low"]) {
+    const provider = researchProvider({...env, METIS_AI_REASONING_EFFORT: effort});
+    await runDiscovery("When did the archive open?", catalog, provider, AbortSignal.timeout(5000));
+  }
+  assert.deepEqual(completions, [
+    {reasoning_effort: undefined, temperature: 0, max_tokens: 1800, max_completion_tokens: undefined},
+    {reasoning_effort: "low", temperature: undefined, max_tokens: undefined, max_completion_tokens: 1800}
+  ]);
 });
 
 function textPdf(lines) {
@@ -462,4 +485,77 @@ test("configured live model summarises a PDF with verified evidence", {
     assert.equal(ref.method, scan ? "ocr" : "pdf-text");
   }
   t.diagnostic(JSON.stringify({model: job.result.model, findings: job.result.findings, coverage: job.result.coverage}));
+});
+
+test("configured live model compares indexed text and scanned pages and saves the evidence", {
+  skip: !process.env.METIS_TEST_LIVE_AI && "Requires a configured local inference server", timeout: 165000
+}, async t => {
+  const {request, finish, itemId, sha256, db} = await researchLibrary(t, researchProvider(), mixedScan);
+  const text = textPdf(["The archive closed in 1996."]);
+  const scan = {itemId, sha256};
+  const transcript = {itemId: randomUUID(), sha256: createHash("sha256").update(text).digest("hex")};
+  assert.equal((await request("/blobs/" + transcript.sha256, "PUT", text)).status, 200);
+  const data = {type: "report", title: "Closure record", attachments: [{sha256: transcript.sha256}]};
+  assert.equal((await request("/items/" + transcript.itemId, "PUT", {baseRevision: 0, data})).status, 200);
+
+  const extraction = await request("/jobs", "POST", {mode: "extract", sources: [scan, transcript]});
+  assert.equal(extraction.status, 202);
+  const indexed = await finish((await extraction.json()).id);
+  assert.equal(indexed.state, "succeeded", indexed.error);
+  const question = "Compare the archive's opening and closing dates. Quote an exact phrase with the year from each record.";
+  const response = await request("/jobs", "POST", {mode: "analyse", question, sourceSearch: {query: "archive", limit: 2}});
+  assert.equal(response.status, 202, await response.clone().text());
+  const job = await finish((await response.json()).id);
+  assert.equal(job.state, "succeeded", job.error);
+  assert.deepEqual(new Set(job.input.sources.map(({itemId}) => itemId)), new Set([scan.itemId, transcript.itemId]));
+  const claims = job.result.findings.map(({claim}) => claim).join(" ");
+  assert.match(claims, /\b1974\b/);
+  assert.match(claims, /\b1996\b/);
+  const citations = job.result.findings.flatMap(({evidence}, findingIndex) =>
+    evidence.map((ref, evidenceIndex) => ({ref, findingIndex, evidenceIndex})));
+  const opening = citations.find(({ref}) => ref.itemId === scan.itemId && ref.quote.includes("1974"));
+  const closing = citations.find(({ref}) => ref.itemId === transcript.itemId && ref.quote.includes("1996"));
+  assert.ok(opening && closing, "The comparison must cite both dates from their respective PDFs");
+  assert.deepEqual([opening.ref.sha256, opening.ref.page, opening.ref.method], [scan.sha256, 2, "ocr"]);
+  assert.deepEqual([closing.ref.sha256, closing.ref.page, closing.ref.method], [transcript.sha256, 1, "pdf-text"]);
+  for (const {ref} of [opening, closing]) {
+    const page = indexed.result.sources.find(source => source.sha256 === ref.sha256).pages.find(page => page.page === ref.page);
+    assert.equal(page.text.slice(ref.start, ref.end), ref.quote);
+  }
+
+  const {ref, findingIndex, evidenceIndex} = opening;
+  const save = await request(`/jobs/${job.id}/annotations`, "POST", {findingIndex, evidenceIndex});
+  assert.equal(save.status, 200);
+  const saved = await save.json();
+  const reader = await db.members.issue({name: "Archive collaborator", role: "reader"});
+  const annotationPath = `/items/${scan.itemId}/annotations?attachment=${scan.sha256}&page=2`;
+  const shared = await request(annotationPath, "GET", undefined, randomUUID(), reader.token);
+  assert.equal(shared.status, 200);
+  const {annotations: [note]} = await shared.json();
+  assert.equal(note.id, saved.id);
+  assert.deepEqual(note.researchEvidence, {jobId: job.id, findingIndex, evidenceIndex, model: job.result.model,
+    method: ref.method, start: ref.start, end: ref.end, quote: ref.quote});
+  t.diagnostic(JSON.stringify({model: job.result.model, claims, sharedQuote: ref.quote}));
+});
+
+test("configured live model proposes PDF metadata for explicit approval", {
+  skip: !process.env.METIS_TEST_LIVE_AI && "Requires a configured local inference server", timeout: 145000
+}, async t => {
+  const title = "Collected River Surveys";
+  const {request, input, finish, itemId, sha256} = await researchLibrary(t, researchProvider(), textPdf([title]));
+  const response = await request("/jobs", "POST", {...input, mode: "parse", question: "Extract only the title printed on this page."});
+  assert.equal(response.status, 202, await response.clone().text());
+  const job = await finish((await response.json()).id);
+  assert.equal(job.state, "succeeded", job.error);
+  const proposal = job.result.metadataProposals?.find(proposal => proposal.field === "title" && proposal.value === title);
+  assert.ok(proposal, "The original printed title must be available for review");
+  const evidence = job.result.findings[proposal.index].evidence[0];
+  assert.deepEqual([evidence.itemId, evidence.sha256, evidence.page, evidence.quote], [itemId, sha256, 1, title]);
+  const path = "/items/" + itemId;
+  const original = await (await request(path)).json();
+  assert.equal(original.data.title, "Zotero overview");
+  const approved = await request(path + "/metadata-approval", "POST", {jobId: job.id,
+    baseRevision: original.revision, findings: [proposal.index]});
+  assert.equal(approved.status, 200, await approved.clone().text());
+  assert.equal((await (await request(path)).json()).data.title, title);
 });

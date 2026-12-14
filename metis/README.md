@@ -499,9 +499,11 @@ Agents can call `GET /items/{id}/arxiv-pdf` with an optional `version` query, th
 
 ## Research jobs
 
-In the desktop app, open **Research workspace → Local model settings** to connect the private library to a model running on your machine. Enter its full chat completions endpoint, such as `http://127.0.0.1:11434/v1/chat/completions`, and the model name. If the model server requires an API key, Metis encrypts it with the system credential store. Save to enable the research tasks allowed by the library's policy. Settings persist in the desktop profile. An already running job can finish with its current model. For a shared library, the server administrator configures its provider.
+In the desktop app, open **Research workspace → Local model settings** to connect the private library to a model running on your machine. Enter its full chat completions endpoint, such as `http://127.0.0.1:11434/v1/chat/completions`, and the model name. If the provider supports reasoning controls, you can also choose a reasoning effort. If the model server requires an API key, Metis encrypts it with the system credential store. Save to enable the research tasks allowed by the library's policy. Settings persist in the desktop profile. An already running job can finish with its current model. For a shared library, the server administrator configures its provider.
 
 Configure a chat-completions-compatible model with METIS_AI_URL (the full completions endpoint) and METIS_AI_MODEL. A loopback provider keeps PDF text on the machine. A remote endpoint requires HTTPS and METIS_AI_ALLOW_REMOTE=true. METIS_AI_KEY supplies the provider credential when required. The application makes inference requests only after a library user submits a job.
+
+For a model that supports Chat Completions reasoning controls, set `METIS_AI_REASONING_EFFORT` to a supported value such as `low`. The completion budget includes reasoning tokens, so lower effort can give the model more room for the answer and reduce latency. The setting applies to chat requests on the gateway and workers. [OpenAI reasoning controls](https://developers.openai.com/api/docs/guides/reasoning?api-mode=chat) · [vLLM reasoning controls](https://docs.vllm.ai/en/stable/features/reasoning_outputs/)
 
 ### Research policy and usage
 
@@ -725,6 +727,8 @@ Include `"deltas":true` in the auth frame to receive smaller incremental updates
 ## Run tests
 
 `npm test` exercises the codec and starts real HTTP servers against the configured test database. Use a dedicated disposable database. CI runs the same contract on MySQL 8.4 and PostgreSQL 17. The standalone codec suite runs with `node --test citations/manifest.test.mjs` and requires no service. Use npm run test:browser with Chromium installed via Playwright to exercise the UI. The codec is an early exchange format. Word and Google Docs round trips require separate host verification.
+
+With `DATABASE_URL`, `METIS_AI_URL`, and `METIS_AI_MODEL` set, run `METIS_TEST_LIVE_AI=1 node --test --test-concurrency=1 --test-name-pattern='configured live model' service/research.test.mjs`. The test sends synthetic PDF fixtures to the configured model. It checks summary evidence, a comparison that cites dates from OCR and digital text, a collaborator's access to a saved evidence note, and explicit approval of a proposed title. Run the database configurations sequentially when sharing one inference server.
 
 Run `npm run test:connector:firefox` with `DATABASE_URL` set, OpenSSL on PATH, and Firefox 138 or later with GeckoDriver 0.36 or later. The test uses a disposable Firefox profile and clicks the connector's toolbar button. Set `METIS_GECKODRIVER` and `METIS_FIREFOX` to use specific binaries. If Firefox runs in a sandboxed package, set `METIS_FIREFOX_TEST_ROOT` to a directory accessible to both Firefox and GeckoDriver. [GeckoDriver flags](https://source.firefox.dev/docs/testing/geckodriver/Flags.html)
 

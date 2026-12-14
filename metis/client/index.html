@@ -73,6 +73,12 @@
         <label>Completion endpoint <input id="desktopModelEndpoint" type="url" required maxlength="2048" autocomplete="off"
           spellcheck="false" placeholder="http://127.0.0.1:11434/v1/chat/completions"></label>
         <label>Model name <input id="desktopModelName" required maxlength="200" autocomplete="off" spellcheck="false"></label>
+        <label>Reasoning effort <select id="desktopModelReasoningEffort" aria-describedby="desktopModelReasoningHint">
+          <option value="">Provider default</option><option value="none">None</option><option value="minimal">Minimal</option>
+          <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+          <option value="xhigh">Extra high</option><option value="max">Maximum</option>
+        </select></label>
+        <small id="desktopModelReasoningHint">Choose an effort supported by your model.</small>
         <label>API key (optional) <input id="desktopModelKey" type="password" autocomplete="new-password" maxlength="4096"
           aria-describedby="desktopModelKeyHint"></label>
         <small id="desktopModelKeyHint"></small>

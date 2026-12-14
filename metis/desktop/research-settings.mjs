@@ -1,10 +1,10 @@
 import {readFile, rm} from "node:fs/promises";
 import {join} from "node:path";
-import {researchProvider} from "../service/research.mjs";
+import {reasoningEfforts, researchProvider} from "../service/research.mjs";
 import {replaceProfileFile} from "./profile.mjs";
 
 function configuration(input) {
-  const {endpoint, model} = input ?? {};
+  const {endpoint, model, reasoningEffort = ""} = input ?? {};
   if (typeof endpoint !== "string" || endpoint.length > 2048 ||
       typeof model !== "string" || !model.trim() || model.length > 200 || /[\p{Cc}\p{Cf}]/u.test(model)) {
     throw new Error("Enter the full completion endpoint and the model name.");
@@ -15,7 +15,8 @@ function configuration(input) {
   }
   try { researchProvider({METIS_AI_URL: url.href, METIS_AI_MODEL: model.trim()}); }
   catch { throw new Error("Use an HTTP or HTTPS completion endpoint on localhost."); }
-  return {endpoint: url.href, model: model.trim()};
+  if (reasoningEffort !== "" && !reasoningEfforts.includes(reasoningEffort)) throw new Error("Choose a valid reasoning effort.");
+  return {endpoint: url.href, model: model.trim(), ...(reasoningEffort && {reasoningEffort})};
 }
 
 function apiKey(value) {
@@ -36,7 +37,8 @@ export async function desktopResearchSettings(home, credentials, env = process.e
   const file = join(home, "research-provider.json");
   let settings, key, provider, warning;
   function install(next, secret) {
-    provider = next && researchProvider({METIS_AI_URL: next.endpoint, METIS_AI_MODEL: next.model, METIS_AI_KEY: secret});
+    provider = next && researchProvider({METIS_AI_URL: next.endpoint, METIS_AI_MODEL: next.model,
+      METIS_AI_KEY: secret, METIS_AI_REASONING_EFFORT: next.reasoningEffort});
     settings = next;
     key = secret;
     warning = undefined;
@@ -61,7 +63,8 @@ export async function desktopResearchSettings(home, credentials, env = process.e
   }
 
   function view() {
-    return {endpoint: settings?.endpoint, model: settings?.model, hasKey: Boolean(settings?.key), configured: Boolean(provider), warning};
+    return {endpoint: settings?.endpoint, model: settings?.model, reasoningEffort: settings?.reasoningEffort,
+      hasKey: Boolean(settings?.key), configured: Boolean(provider), warning};
   }
   return {
     provider: () => provider ?? null,

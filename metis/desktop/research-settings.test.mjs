@@ -28,9 +28,15 @@ test("the desktop protects model keys and keeps them scoped to the saved endpoin
 
   settings = await desktopResearchSettings(home, credentials, {});
   assert.equal(settings.provider().key, secret);
-  assert.equal((await settings.save({...input, model: "Updated model", key: ""})).hasKey, true);
+  await assert.rejects(settings.save({...input, reasoningEffort: "automatic"}), /valid reasoning effort/);
+  assert.equal((await settings.save({...input, model: "Updated model", reasoningEffort: "low", key: ""})).hasKey, true);
   assert.equal(settings.provider().key, secret);
   assert.equal(settings.provider().model, "Updated model");
+  settings = await desktopResearchSettings(home, credentials, {});
+  assert.equal(settings.view().reasoningEffort, "low");
+  assert.equal(settings.provider().reasoningEffort, "low");
+  await settings.save({...input, reasoningEffort: ""});
+  assert.equal(settings.provider().reasoningEffort, undefined);
   const locked = await desktopResearchSettings(home, null, {});
   assert.equal(locked.provider(), null);
   assert.match(locked.view().warning, /unlock or replace/);

@@ -281,7 +281,8 @@ test("live model discovery returns independently retrievable Crossref metadata",
   assert.ok(result.results.length > 0);
   const match = result.results.find(({data}) => data.type !== "webpage" &&
     /nanodiamond/i.test(data.title) && /thermometry|temperature|thermal/i.test(data.title));
-  assert.ok(match, "Expected temperature-related research among the discovered records");
+  assert.ok(match, "Expected temperature-related research among the discovered records. " +
+    JSON.stringify({searches: result.searches, titles: result.results.map(({data}) => data.title)}));
   const {results: [record]} = await catalog(new URLSearchParams({doi: match.data.DOI}));
   assert.equal(record?.data.title, match.data.title);
   assert.equal(record.evidence.url, match.evidence.url);

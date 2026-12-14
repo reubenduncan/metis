@@ -495,7 +495,7 @@ test("desktop model settings start evidence-backed research and survive restart"
   const quote = "the archive opened in 1974";
   const provider = createServer(async (req, res) => {
     const input = JSON.parse(Buffer.concat(await req.toArray()));
-    calls.push({url: req.url, model: input.model, key: req.headers.authorization});
+    calls.push({url: req.url, model: input.model, reasoningEffort: input.reasoning_effort, key: req.headers.authorization});
     const {passages} = JSON.parse(input.messages.at(-1).content);
     const source = passages.find(passage => passage.text.includes(quote));
     const content = JSON.stringify({findings: [{claim: "The archive opened in 1974.", evidence: [{passage: source?.id, quote}]}]});
@@ -518,9 +518,11 @@ test("desktop model settings start evidence-backed research and survive restart"
     const settings = await openSettings(first);
     await settings.getByLabel("Completion endpoint").fill(endpoint);
     await settings.getByLabel("Model name").fill(configuredModel);
+    await settings.getByLabel("Reasoning effort").selectOption("low");
     if (useKey) await settings.getByLabel("API key (optional)", {exact: true}).fill(secret);
     await settings.getByRole("button", {name: "Save model"}).click();
-    await settings.getByText("Model saved.", {exact: true}).waitFor();
+    try { await settings.getByText("Model saved.", {exact: true}).waitFor(); }
+    catch (error) { throw new Error(await settings.locator("#desktopResearchStatus").textContent(), {cause: error}); }
     assert.equal(await settings.getByLabel("API key (optional)", {exact: true}).inputValue(), "");
     const disk = await readFile(join(profile, "research-provider.json"), "utf8");
     assert.equal(JSON.parse(disk).key?.version, useKey ? 1 : undefined);
@@ -544,7 +546,8 @@ test("desktop model settings start evidence-backed research and survive restart"
     try { await first.locator("#findings li").filter({hasText: "The archive opened in 1974."}).waitFor({timeout: 20000}); }
     catch (error) { throw new Error(await first.locator("#researchState").textContent(), {cause: error}); }
     await first.getByRole("button", {name: "Read PDF page 2", exact: true}).waitFor();
-    assert.deepEqual(calls, [{url: "/v1/chat/completions", model: configuredModel, key: useKey ? "Bearer " + secret : undefined}]);
+    assert.deepEqual(calls, [{url: "/v1/chat/completions", model: configuredModel, reasoningEffort: "low",
+      key: useKey ? "Bearer " + secret : undefined}]);
 
     await app.close();
     app = null;
@@ -553,6 +556,7 @@ test("desktop model settings start evidence-backed research and survive restart"
     const after = await openSettings(reopened);
     assert.equal(await after.getByLabel("Completion endpoint").inputValue(), endpoint);
     assert.equal(await after.getByLabel("Model name").inputValue(), configuredModel);
+    assert.equal(await after.getByLabel("Reasoning effort").inputValue(), "low");
     assert.equal(await after.getByLabel("API key (optional)", {exact: true}).inputValue(), "");
     assert.equal(await after.getByLabel("Remove saved API key", {exact: true}).isVisible(), useKey);
     assert.equal((await reopened.evaluate(() => window.metisDesktop.researchSettings())).configured, true);

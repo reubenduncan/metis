@@ -6,6 +6,7 @@ export function desktopResearchControl(desktop, refreshCapabilities) {
   const dialog = el("desktopResearch"), form = el("desktopResearchForm"), status = el("desktopResearchStatus");
   const open = el("openDesktopResearch"), save = el("saveDesktopModel"), remove = el("removeDesktopModel");
   const endpoint = el("desktopModelEndpoint"), model = el("desktopModelName"), key = el("desktopModelKey");
+  const reasoningEffort = el("desktopModelReasoningEffort");
   const clearKey = el("desktopClearModelKey");
   open.hidden = false;
   el("closeDesktopResearch").onclick = () => dialog.close();
@@ -15,6 +16,7 @@ export function desktopResearchControl(desktop, refreshCapabilities) {
     form.hidden = Boolean(settings.managed);
     endpoint.value = settings.endpoint ?? "";
     model.value = settings.model ?? "";
+    reasoningEffort.value = settings.reasoningEffort ?? "";
     clearKey.checked = false;
     el("desktopClearModelKeyLabel").hidden = !settings.hasKey;
     el("desktopModelKeyHint").textContent = settings.hasKey
@@ -50,7 +52,8 @@ export function desktopResearchControl(desktop, refreshCapabilities) {
   }
   form.onsubmit = event => {
     event.preventDefault();
-    void update({endpoint: endpoint.value, model: model.value, key: key.value, clearKey: clearKey.checked});
+    void update({endpoint: endpoint.value, model: model.value, reasoningEffort: reasoningEffort.value,
+      key: key.value, clearKey: clearKey.checked});
   };
   remove.onclick = () => void update(null);
 }

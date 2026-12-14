@@ -7,6 +7,7 @@ import {embeddingSimilarity} from "./research-embeddings.mjs";
 const promptVersion = "research-evidence-v3";
 const metadataPromptVersion = "research-metadata-v2";
 const discoveryPromptVersion = "discovery-queries-v2";
+export const reasoningEfforts = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const literalFields = new Set(["title", "container-title", "collection-title", "publisher", "DOI", "ISBN", "ISSN", "URL"]);
 const instructions = {
   summarise: "Summarise the source material in concise factual claims.",
@@ -29,10 +30,17 @@ function inferenceUrl(value, allowRemote) {
 }
 
 export function researchProvider(env = process.env) {
-  const {METIS_AI_URL, METIS_AI_MODEL, METIS_AI_KEY, METIS_AI_EMBEDDINGS_URL, METIS_AI_EMBEDDINGS_MODEL, METIS_AI_EMBEDDINGS_KEY} = env;
+  const {METIS_AI_URL, METIS_AI_MODEL, METIS_AI_KEY, METIS_AI_REASONING_EFFORT,
+    METIS_AI_EMBEDDINGS_URL, METIS_AI_EMBEDDINGS_MODEL, METIS_AI_EMBEDDINGS_KEY} = env;
   if (!METIS_AI_URL || !METIS_AI_MODEL) return null;
   const allowRemote = env.METIS_AI_ALLOW_REMOTE === "true";
   const provider = {url: inferenceUrl(METIS_AI_URL, allowRemote), model: METIS_AI_MODEL, key: METIS_AI_KEY};
+  if (METIS_AI_REASONING_EFFORT) {
+    if (!reasoningEfforts.includes(METIS_AI_REASONING_EFFORT)) {
+      throw new Error("Invalid METIS_AI_REASONING_EFFORT");
+    }
+    provider.reasoningEffort = METIS_AI_REASONING_EFFORT;
+  }
   if (METIS_AI_EMBEDDINGS_URL || METIS_AI_EMBEDDINGS_MODEL) {
     if (!METIS_AI_EMBEDDINGS_URL || !METIS_AI_EMBEDDINGS_MODEL) throw new Error("Set both the research embeddings URL and model");
     provider.embedding = {url: inferenceUrl(METIS_AI_EMBEDDINGS_URL, allowRemote), model: METIS_AI_EMBEDDINGS_MODEL, key: METIS_AI_EMBEDDINGS_KEY};
@@ -44,9 +52,11 @@ async function researchCompletion(provider, system, input, signal, beforeInferen
   signal.throwIfAborted();
   await beforeInference?.();
   signal.throwIfAborted();
+  const completion = provider.reasoningEffort ? {reasoning_effort: provider.reasoningEffort, max_completion_tokens: 1800}
+    : {temperature: 0, max_tokens: 1800};
   const response = await fetch(provider.url, {method: "POST", redirect: "error",
     headers: {"content-type": "application/json", ...(provider.key ? {authorization: "Bearer " + provider.key} : {})},
-    body: JSON.stringify({model: provider.model, temperature: 0, max_tokens: 1800, response_format: {type: "json_object"},
+    body: JSON.stringify({model: provider.model, ...completion, response_format: {type: "json_object"},
       messages: [{role: "system", content: system}, {role: "user", content: JSON.stringify(input)}]}),
     signal: AbortSignal.any([signal, AbortSignal.timeout(120000)])});
   if (!response.ok) throw new Error("Research provider returned HTTP " + response.status);
