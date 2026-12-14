@@ -542,6 +542,7 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
       await page.getByRole("button", {name: "Research workspace", exact: true}).waitFor();
     }
     const researcher = await browser.newPage(), reviewer = await browser.newPage();
+    await reviewer.clock.install();
     await open(researcher, owner);
     await open(reviewer, reader.token);
     await researcher.getByRole("button", {name: "Team access"}).click();
@@ -571,6 +572,20 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     publication.resolve();
     await workspace(reviewer).getByText(comparison, {exact: false}).waitFor();
     assert.equal(await workspace(reviewer).getByRole("button", {name: "Cancel job"}).count(), 0);
+    assert.equal(await workspace(reviewer).getByRole("button", {name: "Save as page note"}).count(), 0);
+    await workspace(reviewer).getByRole("button", {name: /^Read Reference guide, page /}).click();
+    const reviewingPdf = reviewer.getByRole("dialog", {name: "test.pdf", exact: true});
+    const reviewing = response => new URL(response.url()).pathname.endsWith("/items/" + records[0].id + "/annotations");
+    await reviewingPdf.locator("#readerSheet").waitFor({state: "visible"});
+    await reviewer.clock.pauseAt(await reviewer.evaluate(() => Date.now() + 300));
+    const save = workspace(researcher).getByRole("button", {name: "Save as page note"}).first();
+    const [live] = await Promise.all([reviewer.waitForResponse(reviewing), save.click()]);
+    const [note] = (await live.json()).annotations;
+    assert.equal(note.comment, comparison);
+    assert.equal(note.attachment, records[0].sha256);
+    await reviewer.clock.resume();
+    await reviewingPdf.locator("#annotationList").getByText("Research note", {exact: true}).waitFor();
+    await reviewingPdf.locator("#annotationList").getByText(note.researchEvidence.quote, {exact: true}).waitFor();
 
     const history = await db.jobs.list();
     assert.deepEqual(history.jobs.map(job => job.input.mode), ["analyse"]);

@@ -113,6 +113,7 @@ export function apiServer(resolveLibrary, {
       const itemAnnotations = resource === "items" && id && rest[0] === "annotations" &&
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
+      const researchNote = resource === "jobs" && id && rest.length === 1 && rest[0] === "annotations";
       const retryWebhook = resource === "webhooks" && id && rest.length === 1 && rest[0] === "retry";
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
@@ -122,7 +123,7 @@ export function apiServer(resolveLibrary, {
       const itemPackage = resource === "items" && id && rest.length === 1 && rest[0] === "package" && req.method === "GET";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
+          !itemMetadata && !itemAnnotations && !retryJob && !researchNote && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
           !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
@@ -302,6 +303,10 @@ export function apiServer(resolveLibrary, {
         output = await library.jobs.job(id);
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
         output = await library.jobs.cancel(id, actor);
+      } else if (researchNote && method === "POST") {
+        const selection = await readBody(req, 4096);
+        output = await library.annotations.saveResearchEvidence(await library.jobs.job(id),
+          req.headers["idempotency-key"], selection, actor, blobs.describe);
       } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
         output = await library.jobs.retry(id, actor, {provider: readProvider(), discover, dailyRequests});
         worker?.wake();

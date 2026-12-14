@@ -146,6 +146,20 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const remove = {id: item.id, annotationId: visible.id, baseRevision: highlightReceipt.revision, idempotencyKey: randomUUID()};
   assert.equal((await call(writer, "delete_page_annotation", remove)).deleted, true);
   assert.deepEqual(await call(viewer, "list_page_annotations", anchor), {annotations: [], next: null});
+  const researchNote = {jobId: analysis.id, findingIndex: 0, evidenceIndex: 0, idempotencyKey: randomUUID()};
+  const unavailable = await writer.callTool({name: "save_research_evidence_note", arguments: researchNote});
+  assert.equal(unavailable.isError, true);
+  assert.equal(JSON.parse(unavailable.content[0].text).status, 409);
+  const running = await library.jobs.claim();
+  assert.equal(running.id, analysis.id);
+  const quote = "Tidal flood measurements";
+  await library.jobs.finish(running, {model: "mcp-fixture", findings: [{claim: "The station measured tidal flooding.",
+    evidence: [{itemId: item.id, sha256, page: 1, method: "pdf-text", start: 0, end: quote.length, quote}]}]});
+  const savedNote = await call(writer, "save_research_evidence_note", researchNote);
+  assert.equal(savedNote.created, true);
+  const {annotations: [researchPageNote]} = await call(viewer, "list_page_annotations", anchor);
+  assert.equal(researchPageNote.id, savedNote.id);
+  assert.equal(researchPageNote.researchEvidence.quote, quote);
   await call(writer, "append_shared_note", {id: item.id, text: "A finding from the HTTP agent.", idempotencyKey: randomUUID()});
   assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
   assert.deepEqual((await call(isolated, "search_references")).items, []);

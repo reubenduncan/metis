@@ -1,10 +1,12 @@
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {libraryChange, priorLibraryChange} from "./changes.mjs";
 import {managedPdfDigests} from "./pdf-search.mjs";
+import {uuidFromText} from "./identifiers.mjs";
 
 const digest = /^[a-f0-9]{64}$/;
 const coordinate = value => Number.isFinite(value) && Math.abs(value) < 10_000_000;
 const pageNumber = value => Number.isSafeInteger(value) && value > 0 && value <= 1_000_000;
+const index = value => Number.isSafeInteger(value) && value >= 0;
 export const packageAnnotationLimit = 1000;
 
 function attachmentVersion(value) {
@@ -27,9 +29,31 @@ function content(input) {
   return {kind, quote, comment, rects};
 }
 
+function researchOrigin(input) {
+  const {jobId, findingIndex, evidenceIndex, method, start, end, quote, model} = input ?? {};
+  if (!isUuid(jobId) || !index(findingIndex) || findingIndex >= 64 || !index(evidenceIndex) ||
+      !["pdf-text", "ocr"].includes(method) || !index(start) || !index(end) ||
+      typeof quote !== "string" || !quote.trim() || quote.length > 10000 || end - start !== quote.length ||
+      (model !== undefined && (typeof model !== "string" || model.length > 500))) {
+    throw new ApiError(400, "Invalid research evidence provenance");
+  }
+  return {jobId, findingIndex, evidenceIndex, method, start, end, quote, ...(model && {model})};
+}
+
+function portableContent(input) {
+  const data = content(input);
+  if (data.kind === "page-note" && input.researchEvidence !== undefined) data.researchEvidence = researchOrigin(input.researchEvidence);
+  return data;
+}
+
 function view(row) {
   return {id: row.id, item: row.item, attachment: row.attachment, page: row.page,
     revision: row.revision, ...JSON.parse(row.payload)};
+}
+
+function hasAttachment(reference, attachment) {
+  const files = JSON.parse(reference.payload).attachments;
+  return Array.isArray(files) && files.some(file => file?.sha256 === attachment);
 }
 
 export function packagedAnnotations(input, pdfs) {
@@ -46,7 +70,7 @@ export function packagedAnnotations(input, pdfs) {
       uuid(id);
       if (ids.has(id)) throw new ApiError(400, "Duplicate annotation ID");
       ids.add(id);
-      return {id, attachment, page, ...content(annotation)};
+      return {id, attachment, page, ...portableContent(annotation)};
     } catch (error) {
       if (error instanceof ApiError) throw new ApiError(422, error.message);
       throw error;
@@ -87,6 +111,43 @@ export function annotations(db, library) {
   const rows = () => db("metis_annotations").where({library});
   const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed", "revision");
   return {
+    saveResearchEvidence(job, requestId, {findingIndex, evidenceIndex}, actor, ensureFile) {
+      if (!index(findingIndex) || findingIndex >= 64 || !index(evidenceIndex)) throw new ApiError(400, "Choose a finding and its evidence index");
+      if (job.state !== "succeeded") throw new ApiError(409, "The research job must finish before saving evidence");
+      const finding = job.result?.findings?.[findingIndex];
+      const evidence = finding?.evidence?.[evidenceIndex];
+      if (!evidence) throw new ApiError(404, "Research evidence not found");
+      const {itemId: item, sha256: attachment, page} = evidence;
+      if (!isUuid(item) || typeof attachment !== "string" || !digest.test(attachment) || !pageNumber(page) ||
+          !job.input.sources.some(source => source.itemId === item && source.sha256 === attachment)) {
+        throw new ApiError(422, "Research evidence is missing its pinned PDF page");
+      }
+      const origin = researchOrigin({...evidence, jobId: job.id, findingIndex, evidenceIndex,
+        model: typeof job.result.model === "string" ? job.result.model.slice(0, 500) : undefined});
+      const data = {...content({kind: "page-note", comment: finding.claim}), researchEvidence: origin};
+      const command = ["research-evidence", job.id, findingIndex, evidenceIndex];
+      const id = uuidFromText("metis:research-evidence:v1", JSON.stringify(command.slice(1)));
+      return libraryChange(db, library, requestId, command, actor, async (tx, recordChanged) => {
+        const source = await reference(tx, item);
+        if (!source) throw new ApiError(404, "Reference not found");
+        if (source.trashed) throw new ApiError(409, "Restore this reference from Trash before saving evidence");
+        if (!hasAttachment(source, attachment)) throw new ApiError(409, "The cited PDF version is no longer attached");
+        const existing = await tx("metis_annotations").where({library, id}).first();
+        const receipt = {kind: "annotation", id, item, attachment, page};
+        if (existing) {
+          const saved = JSON.parse(existing.payload).researchEvidence;
+          if (existing.item !== item || existing.attachment !== attachment || existing.page !== page ||
+              saved?.jobId !== job.id || saved.findingIndex !== findingIndex || saved.evidenceIndex !== evidenceIndex) {
+            throw new ApiError(409, "Annotation ID is in use by another note");
+          }
+          return {...receipt, revision: existing.revision, created: false, ...(existing.deleted && {deleted: true})};
+        }
+        await ensureFile(attachment);
+        await tx("metis_annotations").insert({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(data)});
+        recordChanged("annotations", id);
+        return {...receipt, revision: 1, created: true};
+      }, {journal: null});
+    },
     async importZotero(item, requestId, actor, checkPdf) {
       uuid(item);
       const payload = ["zotero-annotations", item];
@@ -129,7 +190,7 @@ export function annotations(db, library) {
           if (after) query.where("id", ">", after);
           const page = await query.select("id", "page", "payload");
           for (const row of page) {
-            const entry = {id: row.id, attachment, page: row.page, ...content(JSON.parse(row.payload))};
+            const entry = {id: row.id, attachment, page: row.page, ...portableContent(JSON.parse(row.payload))};
             bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
             if (result.length === packageAnnotationLimit || bytes > byteLimit) {
               throw new ApiError(413, "The packaged PDF annotations exceed the reference package limits");
@@ -182,13 +243,13 @@ export function annotations(db, library) {
           throw new ApiError(409, "An annotation cannot move to a different attachment version or page");
         }
         if (!existing) {
-          const files = JSON.parse(source.payload).attachments;
-          if (!Array.isArray(files) || !files.some(file => file?.sha256 === attachment)) {
+          if (!hasAttachment(source, attachment)) {
             throw new ApiError(404, "Attachment version is not linked to this reference");
           }
           await ensureFile(attachment);
         }
-        const record = {revision, payload: JSON.stringify(data)};
+        const researchEvidence = existing && JSON.parse(existing.payload).researchEvidence;
+        const record = {revision, payload: JSON.stringify({...data, ...(researchEvidence && {researchEvidence})})};
         if (existing) await query.update(record);
         else await tx("metis_annotations").insert({library, id, item, attachment, page, ...record});
         return {kind: "annotation", id, item, attachment, page, revision};

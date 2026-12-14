@@ -1,6 +1,13 @@
 import {createHash} from "node:crypto";
 import {insertIsbns, isbnRows} from "./isbns.mjs";
 
+export function uuidFromText(namespace, text) {
+  const digest = createHash("sha256").update(namespace + "\0").update(text).digest();
+  digest[6] = (digest[6] & 0x0f) | 0x80;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  return [[0, 4], [4, 6], [6, 8], [8, 10], [10, 16]].map(([start, end]) => digest.toString("hex", start, end)).join("-");
+}
+
 export function normalizedDoi(input) {
   if (typeof input !== "string") return null;
   let value = input.trim().replace(/^doi:\s*/i, "");

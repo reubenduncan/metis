@@ -4,14 +4,14 @@ import {commitAttachment} from "./attachment-repairs.mjs";
 import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
-import {createHash, randomUUID} from "node:crypto";
+import {randomUUID} from "node:crypto";
 import {annotations, insertMissingAnnotations} from "./annotations.mjs";
 import {libraryChange, parseCursor, priorLibraryChange} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {citationLinks} from "./citation-links.mjs";
-import {identifiers, indexItem, normalizedDoi} from "./identifiers.mjs";
+import {identifiers, indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
@@ -44,10 +44,7 @@ function bibliographyId(id, data) {
   const supplied = typeof id === "string" ? id.toLowerCase() : id;
   if (isUuid(supplied)) return supplied;
   // Keep repeated imports independent of the source catalogue's local IDs.
-  const digest = createHash("sha256").update("metis:csl-json:v1\0").update(JSON.stringify(data)).digest();
-  digest[6] = (digest[6] & 0x0f) | 0x80;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  return [[0, 4], [4, 6], [6, 8], [8, 10], [10, 16]].map(([start, end]) => digest.toString("hex", start, end)).join("-");
+  return uuidFromText("metis:csl-json:v1", JSON.stringify(data));
 }
 
 export async function openLibrary(connection, libraryId) {

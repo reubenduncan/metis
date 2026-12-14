@@ -220,6 +220,10 @@ export function libraryTools(request, actor) {
     ({id, annotationId, baseRevision, idempotencyKey: key}, call) =>
       call("/items/" + id + "/annotations/" + annotationId, {method: "DELETE", key, body: {baseRevision}}),
     {write: true, destructive: true});
+  tool("save_research_evidence_note", "Save a finding from get_research_job as a shared page note on its cited PDF. Select one finding and one evidence entry by their zero-based indexes. Repeat saves keep the existing note and any edits.",
+    z.strictObject({jobId: uuid, findingIndex: z.number().int().min(0).max(63),
+      evidenceIndex: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), idempotencyKey}),
+    ({jobId, idempotencyKey: key, ...body}, call) => call("/jobs/" + jobId + "/annotations", {method: "POST", key, body}), {write: true});
   tool("start_research", "Queue research on pinned PDFs, analyse indexed PDFs selected by sourceSearch, or discover works from a question. Poll get_research_job. Model jobs can send selected text to the configured provider.",
     z.strictObject({mode: z.enum(["extract", "find", "parse", "summarise", "analyse", "discover"]),
       question: question.optional(), sources: z.array(pdfSource).min(1).max(8).optional(),

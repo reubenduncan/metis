@@ -12,7 +12,7 @@ function button(label, onclick) {
   return element;
 }
 
-export function renderResearchResult({job, status, findings, openPage, openDiscovery, review, reviewMetadata, showSources = false}) {
+export function renderResearchResult({job, status, findings, openPage, openDiscovery, review, reviewMetadata, saveEvidence, showSources = false}) {
   findings.replaceChildren();
   const {input, result} = job;
   review.hidden = job.state !== "succeeded" || !reviewMetadata || !result?.metadataProposals?.length;
@@ -50,20 +50,37 @@ export function renderResearchResult({job, status, findings, openPage, openDisco
     append().append(button("Open discovery results", () => openDiscovery(result)));
   } else {
     status.textContent = result.model + " · " + result.findings.length + " findings";
-    for (const finding of result.findings) {
+    for (const [findingIndex, finding] of result.findings.entries()) {
       const row = append();
       row.textContent = finding.field ? finding.field + " · " + finding.claim : finding.claim;
-      for (const evidence of finding.evidence) {
+      for (const [evidenceIndex, evidence] of finding.evidence.entries()) {
         const quote = document.createElement("blockquote");
         quote.textContent = "p. " + evidence.page + (evidence.method === "ocr" ? " · OCR" : "") + " · " + evidence.quote;
         row.append(quote);
         pageLink(row, evidence);
+        if (saveEvidence) {
+          const key = crypto.randomUUID();
+          row.append(button("Save as page note", async event => {
+            const control = event.currentTarget;
+            control.disabled = true;
+            try {
+              const receipt = await saveEvidence(job.id, {findingIndex, evidenceIndex}, key);
+              if (!control.isConnected) return;
+              control.textContent = receipt.deleted ? "Page note was deleted" : "Page note saved";
+              status.textContent = control.textContent;
+            } catch (error) {
+              if (!control.isConnected) return;
+              control.disabled = false;
+              status.textContent = error.message;
+            }
+          }));
+        }
       }
     }
   }
 }
 
-export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata}) {
+export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata, saveEvidence}) {
   const dialog = el("researchDialog"), form = el("workspaceResearchForm"), mode = el("workspaceResearchMode");
   const status = el("workspaceResearchStatus"), submit = el("startWorkspaceResearch"), history = el("researchHistory");
   const findings = el("workspaceFindings"), detail = el("researchJobDetails");
@@ -149,7 +166,8 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     el("cancelWorkspaceResearch").hidden = !writable || !pending(job);
     el("retryWorkspaceResearch").hidden = !writable || !["failed", "cancelled"].includes(job.state);
     renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery,
-      review: el("reviewWorkspaceMetadata"), reviewMetadata: writable ? reviewMetadata : null, showSources: true});
+      review: el("reviewWorkspaceMetadata"), reviewMetadata: writable ? reviewMetadata : null,
+      saveEvidence: writable ? saveEvidence : null, showSources: true});
   }
 
   async function select(id, initial) {

@@ -134,13 +134,19 @@ export async function openReader({record, file, session, json, startPage = 1, re
     for (const {annotation, current, draft: pending} of rows) {
       const row = document.createElement("li");
       const label = document.createElement("strong");
-      label.textContent = annotation.kind === "highlight" ? "Highlight" : "Page note";
+      const research = annotation.researchEvidence;
+      label.textContent = research ? "Research note" : annotation.kind === "highlight" ? "Highlight" : "Page note";
       row.append(label);
-      for (const [tag, value] of [["blockquote", annotation.quote], ["p", annotation.comment]]) {
+      for (const [tag, value] of [["blockquote", annotation.quote], ["p", annotation.comment], ["blockquote", research?.quote]]) {
         if (!value) continue;
         const body = document.createElement(tag);
         body.textContent = value;
         row.append(body);
+      }
+      if (research?.model || research?.method === "ocr") {
+        const source = document.createElement("p");
+        source.textContent = [research.model, research.method === "ocr" && "OCR evidence"].filter(Boolean).join(" · ");
+        row.append(source);
       }
       for (const rect of (pending?.method === "DELETE" && !pending.conflict ? [] : annotation.rects) ?? []) {
         const [left, top, right, bottom] = sortedRect(...viewport.convertToViewportPoint(rect[0], rect[1]),

@@ -1200,6 +1200,12 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   const finding = {field: "genre", claim: "Field report", evidence: [{itemId: item, sha256: liveDigest,
     page: 1, start: 0, end: liveBytes.length, quote: liveBytes.toString(), method: "pdf-text"}]};
   await source.jobs.finish(lease, {findings: [finding]});
+  const evidenceKey = randomUUID();
+  const saveEvidence = () => send("/jobs/" + job + "/annotations", {
+    method: "POST", key: evidenceKey, body: {findingIndex: 0, evidenceIndex: 0}
+  });
+  const evidenceReceipt = await (await saveEvidence()).json();
+  assert.equal(evidenceReceipt.created, true);
   assert.equal((await hosted.prepareMove(id, "east")).state, "copying");
   assert.ok(BigInt((await staged()).move_replayed) > checkpointAfterFailure);
   assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
@@ -1265,7 +1271,12 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual((await moved.list(null, "gulf coast bur", {mode: "metadata"})).items.map(row => row.id), [item]);
   assert.deepEqual(await moved.collections.forItem(item), [replacement]);
   assert.deepEqual((await moved.collections.list()).collections.map(entry => entry.id), [replacement]);
-  assert.equal((await moved.annotations.list(item, {attachment: liveDigest})).annotations[0].comment, "After the snapshot");
+  const {annotations: movedMarks} = await moved.annotations.list(item, {attachment: liveDigest});
+  assert.equal(movedMarks.find(mark => mark.id === annotation).comment, "After the snapshot");
+  const savedEvidence = movedMarks.find(mark => mark.id === evidenceReceipt.id);
+  assert.equal(savedEvidence.researchEvidence.jobId, job);
+  assert.equal(savedEvidence.researchEvidence.quote, finding.evidence[0].quote);
+  assert.deepEqual(await (await saveEvidence()).json(), evidenceReceipt);
   assert.equal((await moved.note(note)).snapshot, noteUpdate.toString("base64"));
   assert.deepEqual(await moved.appendNote(item, agentKey, agentText), agentNote);
   const agentDoc = new Y.Doc();

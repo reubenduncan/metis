@@ -5,7 +5,8 @@ export function annotationPage(annotations, drafts) {
   const rows = new Map(annotations.map(annotation => [annotation.id, {annotation}]));
   for (const draft of drafts) {
     const current = draft.conflict?.current ?? rows.get(draft.id)?.annotation;
-    const proposed = draft.method === "PUT" ? {...draft.body, id: draft.id} : current ?? draft.original;
+    const researchEvidence = (current ?? draft.original)?.researchEvidence;
+    const proposed = draft.method === "PUT" ? {...draft.body, id: draft.id, ...(researchEvidence && {researchEvidence})} : current ?? draft.original;
     rows.set(draft.id, {annotation: proposed, current, draft});
   }
   return [...rows.values()];

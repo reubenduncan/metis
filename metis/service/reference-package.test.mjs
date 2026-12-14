@@ -64,12 +64,18 @@ test("portable packages carry verified files and keep citation links and metadat
   for (const [scope, content] of [[sourceId, pdf], [sourceId, version], [targetId, pdf]]) {
     assert.equal((await request(scope, paper + "/pdf/" + sha(content), {method: "PUT", body: content, media: "application/pdf"})).status, 201);
   }
-  const [highlightId, noteId, deletedId] = Array.from({length: 3}, randomUUID);
+  const [highlightId, deletedId, jobId] = Array.from({length: 3}, randomUUID);
   const highlight = {attachment: sha(pdf), page: 2, kind: "highlight", quote: "Selected passage", comment: "Original observation",
     rects: [[10, 20, 60, 38]]};
   const pageNote = {attachment: sha(version), page: 1, kind: "page-note", comment: "Revision-specific observation"};
+  const quote = "Down the Rabbit-Hole";
+  const evidence = {itemId: id, sha256: pageNote.attachment, page: 1, method: "pdf-text", start: 0, end: quote.length, quote};
+  const {id: noteId} = await source.annotations.saveResearchEvidence({id: jobId, state: "succeeded", input: {sources: [evidence]},
+    result: {model: "research-fixture", findings: [{claim: pageNote.comment, evidence: [evidence]}]}}, randomUUID(),
+    {findingIndex: 0, evidenceIndex: 0}, undefined, libraries.get(sourceId).blobs.describe);
+  const researchEvidence = {jobId, findingIndex: 0, evidenceIndex: 0, method: evidence.method, start: evidence.start,
+    end: evidence.end, quote, model: "research-fixture"};
   assert.equal((await writeMark(sourceId, highlightId, highlight)).status, 200);
-  assert.equal((await writeMark(sourceId, noteId, pageNote)).status, 200);
   assert.equal((await writeMark(sourceId, deletedId, pageNote)).status, 200);
   assert.equal((await deleteMark(sourceId, deletedId)).status, 200);
   assert.equal((await writeMark(targetId, highlightId, {...highlight, comment: "Team's edited observation"})).status, 200);
@@ -104,7 +110,7 @@ test("portable packages carry verified files and keep citation links and metadat
   const annotatedFiles = await entries(annotatedZip);
   const annotatedManifest = JSON.parse(annotatedFiles.get("reference.json"));
   assert.equal(annotatedManifest.version, 2);
-  assert.deepEqual(annotatedManifest.annotations, [{id: highlightId, ...highlight}, {id: noteId, ...pageNote}]);
+  assert.deepEqual(annotatedManifest.annotations, [{id: highlightId, ...highlight}, {id: noteId, ...pageNote, researchEvidence}]);
   const withMetadata = (changes, archive = annotatedFiles) =>
     zip(new Map(archive).set("reference.json", Buffer.from(JSON.stringify({...annotatedManifest, ...changes}))));
   for (const bad of [[{id: highlightId, ...highlight, attachment: "0".repeat(64)}],
@@ -147,7 +153,9 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual(await target.changes(cursor), [marksReceipt]);
   assert.deepEqual(await (await send(targetId, annotatedZip, {key: marksKey})).json(), marksReceipt);
   assert.equal((await readMarks(targetId, sha(pdf)))[0].comment, "Team's edited observation");
-  assert.deepEqual((await readMarks(targetId, sha(version))).map(mark => mark.id), [noteId]);
+  const [transferredNote] = await readMarks(targetId, sha(version));
+  assert.equal(transferredNote.id, noteId);
+  assert.deepEqual(transferredNote.researchEvidence, researchEvidence);
   const preservedFile = (await target.get(id)).data.attachments.find(file => file.sha256 === sha(pdf));
   assert.equal(preservedFile.name, "Team's original file");
   assert.equal(preservedFile.contentType, "application/pdf");

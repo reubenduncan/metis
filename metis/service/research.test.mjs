@@ -199,6 +199,30 @@ test("indexed analysis selects distinct PDF versions with filters and replays th
   assert.ok(finished.input.sources[0].pageRange.from <= 206 && finished.input.sources[0].pageRange.to >= 206);
   const [evidence] = finished.result.findings[0].evidence;
   assert.deepEqual([evidence.itemId, evidence.sha256, evidence.page, evidence.quote], [itemId, sha256, 206, quote]);
+  const savePath = "/jobs/" + key + "/annotations";
+  const selection = {findingIndex: 0, evidenceIndex: 0};
+  assert.equal((await request(savePath, "POST", selection, randomUUID(), reader)).status, 403);
+  assert.equal((await request(savePath, "POST", {...selection, findingIndex: -1})).status, 400);
+  assert.equal((await request(savePath, "POST", {...selection, evidenceIndex: 10})).status, 404);
+  const saveKey = randomUUID();
+  const [saved, duplicate] = await Promise.all([saveKey, randomUUID()].map(async requestId => {
+    const response = await request(savePath, "POST", selection, requestId);
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  }));
+  assert.equal(saved.id, duplicate.id);
+  assert.deepEqual([saved.created, duplicate.created].sort(), [false, true]);
+  assert.deepEqual(await (await request(savePath, "POST", selection, saveKey)).json(), saved);
+  const annotationPath = "/items/" + itemId + "/annotations";
+  const input = {kind: "page-note", attachment: sha256, page: 206, baseRevision: 1, comment: "Checked against the survey"};
+  assert.equal((await request(annotationPath + "/" + saved.id, "PUT", input)).status, 200);
+  const {annotations} = await (await request(annotationPath + "?attachment=" + sha256 + "&page=206", "GET", undefined, randomUUID(), reader)).json();
+  assert.deepEqual(annotations, [{id: saved.id, item: itemId, attachment: sha256, page: 206, revision: 2, kind: "page-note",
+    comment: input.comment, researchEvidence: {jobId: key, findingIndex: 0, evidenceIndex: 0, method: "pdf-text",
+      start: evidence.start, end: evidence.end, quote, model: "indexed-research-fixture"}}]);
+  assert.equal((await request(annotationPath + "/" + saved.id, "DELETE", {baseRevision: 2})).status, 200);
+  assert.equal((await (await request(savePath, "POST", selection)).json()).deleted, true);
+  assert.deepEqual(await db.annotations.list(itemId, {attachment: sha256, page: 206}), {annotations: [], next: null});
   assert.equal(prompts.length, 1);
   assert.equal(prompts[0].question, question);
 
@@ -210,6 +234,9 @@ test("indexed analysis selects distinct PDF versions with filters and replays th
   assert.equal(replay.status, 202);
   assert.deepEqual(await replay.json(), finished);
   assert.equal((await request("/jobs", "POST", {...body, question: "Different question"}, key)).status, 409);
+  const record = await db.get(itemId);
+  await db.patch(itemId, randomUUID(), record.revision, {attachments: []});
+  assert.equal((await request(savePath, "POST", selection)).status, 409);
 });
 
 test("research jobs use a policy-approved embedding request and fall back with the final inference slot", {timeout: 30000}, async t => {

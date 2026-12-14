@@ -39,7 +39,7 @@ const bibliography = bibliographyDialog({json, download: downloadLocal, refresh:
 const duplicates = duplicateDialog({json, openReference: id => action(() => openReference(id))(), refresh: () => browse(false, true)});
 const reviewMetadata = metadataReview({json, label: metadata.label, describe: metadata.describe,
   openEvidence: readResearchEvidence, saved: receipt => { void refreshInspectedReference(receipt.id); }});
-const research = researchWorkspace({json, openPage: readResearchEvidence, reviewMetadata, openDiscovery(result) {
+const research = researchWorkspace({json, openPage: readResearchEvidence, reviewMetadata, saveEvidence: saveResearchEvidence, openDiscovery(result) {
   el("discoveryDialog").showModal();
   return showDiscovery(() => result);
 }});
@@ -224,6 +224,10 @@ async function readResearchEvidence(evidence, title) {
   const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
   if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment});
+}
+
+function saveResearchEvidence(jobId, selection, key) {
+  return json("/jobs/" + jobId + "/annotations", {method: "POST", body: JSON.stringify(selection), headers: {"idempotency-key": key}});
 }
 
 async function downloadAttachment(file) {
@@ -1388,7 +1392,7 @@ el("researchForm").onsubmit = action(async () => {
     }
     if (researchJob !== id || selected !== record) return;
     renderResearchResult({job, status: el("researchState"), findings: el("findings"), openPage: readResearchEvidence,
-      review: el("reviewInlineMetadata"), reviewMetadata: result => reviewMetadata(result, record.id)});
+      review: el("reviewInlineMetadata"), reviewMetadata: result => reviewMetadata(result, record.id), saveEvidence: saveResearchEvidence});
   } finally {
     if (researchJob === id) { submit.disabled = false; el("cancelResearch").hidden = true; }
   }
