@@ -12,6 +12,7 @@ import {fileURLToPath} from "node:url";
 import {on, once} from "node:events";
 import {database} from "./database.mjs";
 import {libraryStore, openLibrary} from "./library.mjs";
+import {memberAuthenticator} from "./members.mjs";
 import {api} from "./server.mjs";
 import {backup, restore} from "./backup.mjs";
 
@@ -437,6 +438,49 @@ test("a note batch commits valid offline edits without authorizing other queued 
   const [closed] = await library.mergeNoteBatch(note, [{actor: institutional, update: denied}]);
   assert.equal(closed.error?.status, 403);
   assert.deepEqual(await library.note(note), persisted);
+});
+
+test("member authentication batches fresh SQL reads and scopes every credential to its library", async t => {
+  const [first, second] = Array.from({length: 2}, randomUUID);
+  const connection = process.env.DATABASE_URL;
+  const provisioned = await openLibrary(connection, first);
+  await provisioned.close();
+  const sql = database(connection);
+  t.after(() => sql.destroy());
+  await sql("metis_libraries").insert({id: second});
+  const authenticateMember = memberAuthenticator(sql);
+  const firstLibrary = libraryStore(sql, first, {authenticateMember});
+  const secondLibrary = libraryStore(sql, second, {authenticateMember});
+  const editor = await firstLibrary.members.issue({name: "First editor", role: "editor"});
+  const reader = await secondLibrary.members.issue({name: "Second reader", role: "reader"});
+  const expired = await firstLibrary.members.issue({name: "Former reader", role: "reader"});
+  await sql("metis_members").where({library: first, id: expired.id}).update({expires_ms: Date.now() - 1});
+  const editorActor = {id: editor.id, role: editor.role, name: editor.name};
+  const readerActor = {id: reader.id, role: reader.role, name: reader.name};
+  let queries = 0;
+  sql.on("query", event => { if (/^select .*metis_members/.test(event.sql)) queries++; });
+  assert.deepEqual(await Promise.all([
+    firstLibrary.members.authenticate(editor.token), firstLibrary.members.authenticate(editor.token),
+    secondLibrary.members.authenticate(reader.token), firstLibrary.members.authenticate(reader.token),
+    secondLibrary.members.authenticate(editor.token), firstLibrary.members.authenticate(expired.token),
+    firstLibrary.members.authenticate("malformed")
+  ]), [editorActor, editorActor, readerActor, null, null, null, null]);
+  assert.equal(queries, 1);
+
+  queries = 0;
+  const burst = [firstLibrary.members.authenticate(editor.token), ...Array.from({length: 128}, (_, index) =>
+    firstLibrary.members.authenticate(index.toString(16).padStart(64, "0")))];
+  assert.deepEqual(await Promise.all(burst), [editorActor, ...Array(128).fill(null)]);
+  assert.equal(queries, 2);
+
+  queries = 0;
+  const started = once(sql, "query");
+  const earlier = firstLibrary.members.authenticate(editor.token);
+  await started;
+  assert.deepEqual(await Promise.all([earlier, firstLibrary.members.authenticate(editor.token)]), [editorActor, editorActor]);
+  assert.equal(queries, 2);
+  await firstLibrary.members.revoke(editor.id);
+  assert.equal(await firstLibrary.members.authenticate(editor.token), null);
 });
 
 test("note refresh reads changed snapshots, member access and the library fence in one SQL statement", async t => {

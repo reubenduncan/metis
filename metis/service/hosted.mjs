@@ -6,7 +6,7 @@ import {database, databasePoolStats, writerReadiness} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {libraryStore} from "./library.mjs";
 import {libraryContext} from "./context.mjs";
-import {tokenDigest} from "./members.mjs";
+import {memberAuthenticator, tokenDigest} from "./members.mjs";
 import {moveLibrary, placements} from "./moves.mjs";
 import {objectStorage, objectStorageConfig} from "./object-storage.mjs";
 import {backup, restore} from "./backup.mjs";
@@ -74,6 +74,7 @@ export async function openHosted(topologyFile, env = process.env) {
       const db = database(shard.url, {maxConnections: shard.maxConnections, acquireConnectionTimeout: 5000});
       const storage = typeof shard.storageConfig === "string" ? shard.storageConfig : objectStorage(shard.storageConfig);
       shards.set(shard.id, {...shard, db, storage, signals: databaseNotifications(db, shard.url, env),
+        authenticateMember: memberAuthenticator(db),
         writerReady: writerReadiness(db, "metis_libraries")});
     }
   } catch (error) {
@@ -96,7 +97,7 @@ export async function openHosted(topologyFile, env = process.env) {
     if (!["active", "copying"].includes(placement.state)) throw new ApiError(503, "Library placement is temporarily unavailable");
     const shard = shards.get(placement.shard);
     if (!shard) throw new ApiError(503, "Library placement is unavailable");
-    const library = libraryStore(shard.db, id, {signals: shard.signals, researchConcurrency});
+    const library = libraryStore(shard.db, id, {signals: shard.signals, researchConcurrency, authenticateMember: shard.authenticateMember});
     return {...libraryContext(library, id, placement.owner_digest, shard.storage), shard: shard.id};
   }
 

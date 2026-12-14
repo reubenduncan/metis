@@ -7,14 +7,54 @@ export const owner = Object.freeze({id: "owner", role: "owner", name: "Installat
 export const tokenDigest = token => createHash("sha256").update(token).digest("hex");
 export const memberAccessKey = actor => actor.sessionId ?? actor.id;
 export const desktopSessionToken = /^msd_[0-9a-f]{64}$/;
+const memberTokenPattern = /^[0-9a-f]{64}$/;
+const authenticationBatchSize = 128;
 
 function validSessions(db, library) {
   return db("metis_member_sessions").where({library}).where("expires_ms", ">", Date.now());
 }
 
-function activeRows(db, library) {
-  return db("metis_members").where({library}).whereNull("revoked_ms")
+function unexpiredMembers(db) {
+  return db("metis_members").whereNull("revoked_ms")
     .where(q => q.whereNull("expires_ms").orWhere("expires_ms", ">", Date.now()));
+}
+
+function activeRows(db, library) {
+  return unexpiredMembers(db).where({library});
+}
+
+export function memberAuthenticator(db) {
+  let pending;
+  const lookupKey = (library, digest) => library + "/" + digest;
+  async function flush(batch) {
+    if (pending === batch) pending = undefined;
+    try {
+      const credentials = [...batch.values()].map(({library, digest}) => [library, digest]);
+      const rows = await unexpiredMembers(db).whereIn(["library", "digest"], credentials).select("library", "digest", "id", "role", "name");
+      const actors = new Map(rows.map(({library, digest, ...actor}) => [lookupKey(library, digest), actor]));
+      for (const [key, request] of batch) request.resolve(actors.get(key) ?? null);
+    } catch (error) {
+      for (const request of batch.values()) request.reject(error);
+    }
+  }
+  return async function authenticate(library, token) {
+    if (typeof token !== "string" || !memberTokenPattern.test(token)) return null;
+    const digest = tokenDigest(token);
+    const key = lookupKey(library, digest);
+    if (!pending) {
+      const batch = new Map();
+      pending = batch;
+      // Set the cohort before the query starts. Later requests always get a
+      // new read, even if an earlier authentication still awaits the shard.
+      setImmediate(() => void flush(batch));
+    }
+    const prior = pending.get(key);
+    if (prior) return prior.promise;
+    const request = Promise.withResolvers();
+    pending.set(key, {library, digest, ...request});
+    if (pending.size === authenticationBatchSize) pending = undefined;
+    return request.promise;
+  };
 }
 
 export function activeCredentialRows(db, library, actors, role) {
@@ -55,13 +95,9 @@ export function institutionalIdentity(issuer, subject) {
   return tokenDigest(JSON.stringify([issuer, subject]));
 }
 
-export function memberships(db, library) {
+export function memberships(db, library, authenticate = memberAuthenticator(db)) {
   return {
-    async authenticate(token) {
-      if (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token)) return null;
-      const row = await activeRows(db, library).where({digest: tokenDigest(token)}).first("id", "role", "name");
-      return row ?? null;
-    },
+    authenticate: token => authenticate(library, token),
     async authenticateSession(sessionId, issuer) {
       const ticket = validSessions(db, library).where({digest: sessionId, issuer: tokenDigest(issuer)}).select("member");
       const member = await activeRows(db, library).whereIn("id", ticket).first("id", "name", "role");

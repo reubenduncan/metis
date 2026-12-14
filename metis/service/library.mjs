@@ -69,7 +69,7 @@ export async function openLibrary(connection, libraryId) {
   return {...store, arxivRequestSlot: arxivRequestGate(db, "metis_arxiv_requests"), poolStats: () => [databasePoolStats(db, "library")]};
 }
 
-export function libraryStore(db, library, {close = async () => {}, signals, researchConcurrency} = {}) {
+export function libraryStore(db, library, {close = async () => {}, signals, researchConcurrency, authenticateMember} = {}) {
   uuid(library);
   async function readNotes(ids) {
     const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid))
@@ -406,7 +406,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         return {jobs, next: rows.length > 25 ? items.at(-1).id : null};
       });
     },
-    members: memberships(db, library),
+    members: memberships(db, library, authenticateMember),
     jobs: researchJobs(db, library, researchConcurrency),
     webhooks: researchWebhooks(db, library),
     close,
