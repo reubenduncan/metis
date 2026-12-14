@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFile, execFileSync} from "node:child_process";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from "node:fs/promises";
 import {createServer} from "node:http";
@@ -10,6 +10,8 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {_electron} from "playwright";
+import semver from "semver";
+import {nativeUpgrade, persistenceTest} from "./native-upgrade.mjs";
 
 const exec = promisify(execFile);
 
@@ -148,15 +150,21 @@ test("the desktop opens versioned PubMed Central article links in the system bro
   }
 });
 
-test("a fresh desktop profile reads, annotates and extracts PDF text locally", {timeout: 180000}, async () => {
-  const profile = await mkdtemp(join(tmpdir(), "metis-window-test-"));
+const previousInstaller = process.env.METIS_TEST_PREVIOUS_INSTALLER;
+test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () => {
+  const root = await mkdtemp(join(tmpdir(), "metis-window-test-"));
+  const profile = join(root, "profile");
   const previousApp = process.env.METIS_TEST_PREVIOUS_APP;
+  const upgrading = Boolean(previousInstaller || previousApp);
   const settings = async () => JSON.parse(await readFile(join(profile, "settings.json"), "utf8"));
   const launch = executable => launchDesktop(profile, executable);
-  let app;
+  let app, upgrade, installed;
   try {
-    app = await launch(previousApp);
+    await mkdir(profile);
+    if (previousInstaller) upgrade = await nativeUpgrade(previousInstaller, process.env.METIS_TEST_INSTALLER, root);
+    app = await launch(upgrade ? await upgrade.installPrevious() : previousApp);
     let window = await app.firstWindow();
+    const initialVersion = upgrade && await app.evaluate(({app}) => app.getVersion());
     let externalRequests = 0;
     async function blockExternal(page) {
       await page.route("**/*", route => {
@@ -168,7 +176,12 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await blockExternal(window);
     await window.getByRole("button", {name: "Add reference"}).click();
     await window.getByLabel("Title", {exact: true}).fill("Desktop persistence");
+    const savedReference = window.waitForResponse(response => response.request().method() === "PUT" &&
+      /\/items\/[0-9a-f-]{36}$/.test(new URL(response.url()).pathname));
     await window.getByRole("button", {name: "Save reference"}).click();
+    const saved = await savedReference;
+    assert.equal(saved.status(), 200);
+    const originalItem = new URL(saved.url()).pathname.split("/").at(-1);
     await window.getByRole("button", {name: "Desktop persistence", exact: true}).waitFor();
     await window.getByLabel("Shared note", {exact: true}).fill("A note saved through the private library");
     await window.getByText("Note synced", {exact: true}).waitFor();
@@ -186,13 +199,21 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByText("Saved locally on page two", {exact: true}).waitFor();
     await window.getByRole("button", {name: "Close reader"}).click();
     const original = await settings();
-    if (previousApp) assert.equal(typeof original.token, "string");
+    const ownerToken = async page => (await page.evaluate(() => window.metisDesktop.session())).token;
+    const originalToken = upgrading && await ownerToken(window);
+    if (upgrading) assert.match(originalToken, /^[a-f0-9]{64}$/);
+    if (upgrade) {
+      assert.equal(original.protectedCredentials?.version, 1);
+      assert.ok(["token", "password", "admin"].every(field => !Object.hasOwn(original, field)));
+    }
+    if (previousApp && !original.protectedCredentials) assert.ok(original.token === originalToken);
     await app.close();
     app = null;
-    if (process.platform === "win32" && process.env.METIS_TEST_INSTALLER) {
+    if (upgrade) installed = await upgrade.installCandidate();
+    else if (process.platform === "win32" && process.env.METIS_TEST_INSTALLER) {
       execFileSync(process.env.METIS_TEST_INSTALLER, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], {timeout: 90000});
     }
-    app = await launch();
+    app = await launch(installed);
     window = await app.firstWindow();
     const reopened = await settings();
     assert.equal(reopened.library, original.library);
@@ -203,7 +224,24 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
       assert.ok(!Object.hasOwn(reopened, "protectedCredentials"));
     }
     await blockExternal(window);
-    await window.getByRole("button", {name: "Desktop persistence", exact: true}).click();
+    const savedButton = window.getByRole("button", {name: "Desktop persistence", exact: true});
+    await savedButton.waitFor();
+    const candidateVersion = upgrade && await app.evaluate(({app}) => app.getVersion());
+    if (upgrade) assert.ok(semver.gt(candidateVersion, initialVersion), "The candidate must be newer than the previous release");
+    if (upgrading) {
+      assert.ok(await ownerToken(window) === originalToken, "The local API credential changed during the upgrade");
+      const bytes = await readFile(pdf);
+      const hash = createHash("sha256").update(bytes).digest("hex");
+      const libraryPath = `/v1/libraries/${original.library}`;
+      const fetchLocal = path => fetch(new URL(libraryPath + path, window.url()), {headers: {authorization: "Bearer " + originalToken}});
+      const [itemResponse, blobResponse] = await Promise.all([fetchLocal("/items/" + originalItem), fetchLocal("/blobs/" + hash)]);
+      assert.equal(itemResponse.status, 200);
+      assert.equal(blobResponse.status, 200);
+      const item = await itemResponse.json();
+      assert.ok(item.data.attachments.some(file => file.sha256 === hash));
+      assert.deepEqual(Buffer.from(await blobResponse.arrayBuffer()), bytes);
+    }
+    await savedButton.click();
     await window.getByLabel("Title", {exact: true}).waitFor({state: "visible"});
     assert.equal(await window.getByLabel("Title", {exact: true}).inputValue(), "Desktop persistence");
     await window.waitForFunction(() => document.getElementById("note").value === "A note saved through the private library");
@@ -221,7 +259,7 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     const env = {...process.env, METIS_API_ORIGIN: new URL(window.url()).origin, METIS_LIBRARY_ID: reopened.library,
       METIS_TOKEN: await issued.inputValue()};
     await window.getByRole("button", {name: "Close", exact: true}).click();
-    const cli = process.env.METIS_PACKAGED_APP ? join(await app.evaluate(() => process.resourcesPath), "app", "metis", "agents", "cli.mjs")
+    const cli = upgrade || process.env.METIS_PACKAGED_APP ? join(await app.evaluate(() => process.resourcesPath), "app", "metis", "agents", "cli.mjs")
       : fileURLToPath(new URL("../agents/cli.mjs", import.meta.url));
     async function runCli(operation, ...args) { return JSON.parse((await exec(process.execPath, [cli, operation, ...args], {env})).stdout); }
     const researchPolicy = await runCli("getResearchPolicy");
@@ -233,6 +271,7 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
       return ["--json", path];
     }
     const {items: [listed]} = await runCli("listItems", "--query", "q=Desktop persistence");
+    assert.equal(listed.id, originalItem);
     const item = ["--path", "id=" + listed.id];
     const record = await runCli("getItem", ...item);
     await runCli("patchItemFields", ...item, "--header", "Idempotency-Key=" + randomUUID(),
@@ -281,17 +320,25 @@ test("a fresh desktop profile reads, annotates and extracts PDF text locally", {
     await window.getByRole("button", {name: "Desktop persistence · page 2", exact: true}).click();
     await window.waitForFunction(() => document.getElementById("readerPage").value === "2");
     assert.equal(externalRequests, 0);
-    if (previousApp) {
+    if (upgrading) {
       await app.close();
       app = null;
-      app = await launch();
+      app = await launch(installed);
       const restarted = await app.firstWindow();
       await restarted.getByRole("button", {name: "Desktop persistence", exact: true}).waitFor();
       assert.equal((await settings()).library, original.library);
+      assert.ok(await ownerToken(restarted) === originalToken, "The local API credential changed after restart");
+      if (upgrade) {
+        assert.equal(await app.evaluate(({app}) => app.getVersion()), candidateVersion);
+        console.log(JSON.stringify({platform: process.platform, previousVersion: initialVersion, candidateVersion,
+          protectedProfilePreserved: true, originalAttachmentVerified: true}));
+      }
     }
   } finally {
-    if (app) await app.close();
-    await rm(profile, {recursive: true, force: true});
+    try {
+      if (app) await app.close();
+      await upgrade?.uninstall?.();
+    } finally { await rm(root, {recursive: true, force: true}); }
   }
 });
 

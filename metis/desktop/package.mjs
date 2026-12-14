@@ -24,7 +24,7 @@ try {
   await mkdir(moduleDir, {recursive: true});
   for (const path of ["package.json", "package-lock.json", "openapi.yaml", "events.schema.json", "agents", "client", "citations", "service", "desktop"]) {
     await cp(join(source, path), join(moduleDir, path), {recursive: true,
-      filter: file => !file.endsWith(".test.mjs") && !["build", "package.mjs", "fetch-mysql.mjs", "installer.mjs",
+      filter: file => !file.endsWith(".test.mjs") && !["build", "package.mjs", "fetch-mysql.mjs", "installer.mjs", "native-upgrade.mjs",
         "windows.iss", "freeze-zotero.py"].includes(basename(file))});
   }
   // Keep the same relative paths that the source build uses to load CSL data.

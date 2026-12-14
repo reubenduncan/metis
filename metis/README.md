@@ -54,7 +54,17 @@ Installers are written to `metis/build/installers`. MySQL 8.4.13.1 archives are 
 
 For Mac release builds, set `METIS_MAC_SIGN_IDENTITY` before packaging and creating the disk image. Set `METIS_MAC_NOTARY_PROFILE` to an Xcode `notarytool` Keychain profile to submit the signed image and staple the ticket. For Windows release builds, set `METIS_WIN_CERT_THUMBPRINT` to an installed Authenticode certificate before creating the installer. A Windows SDK SignTool on `PATH` is used by default. `METIS_WIN_SIGNTOOL` and `METIS_ISCC` accept explicit tool paths. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 
-Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port, recovery after killing the private database, and upgrading an older packaged build to GNOME Keyring. The native CI jobs cover the Mac disk image, Windows setup program and system credential stores, including reopening the Windows library after a reinstall. Native runner results, release signing and upgrades between signed native builds remain open.
+### Verify a signed desktop upgrade
+
+On a disposable native desktop test account, run this from `metis` with `npm ci` already complete. Pass the previous release's installer and then the candidate's installer. Use `.dmg` files on Apple Silicon or `-setup.exe` files on Windows x64. On Windows, install the Visual C++ runtime and make Windows SDK SignTool available on `PATH` or through `METIS_WIN_SIGNTOOL`. The Windows setup updates the Metis application registration for the signed-in user.
+
+```sh
+node desktop/native-upgrade.mjs /path/to/previous-installer /path/to/candidate-installer
+```
+
+The test checks Apple's notarization ticket and Gatekeeper assessment or Windows Authenticode signatures and timestamps. It installs the two releases in the same location and uses one private test profile. It requires the candidate to be newer and checks that the protected credentials, library and reference IDs, shared note, page annotation, and complete PDF bytes survive the upgrade. The candidate must also accept edits and reopen the library after a restart. [Apple disk image assessment](https://developer.apple.com/library/archive/technotes/tn2206/_index.html) · [Microsoft SignTool verification](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-verify-a-file-signature)
+
+Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port, recovery after killing the private database, and upgrading an older packaged build to GNOME Keyring. The native CI jobs cover installation from the Mac disk image and Windows setup program, including Windows reinstall. Verification with signed release artifacts on both native platforms remains open.
 
 ## Run the single-library service
 
