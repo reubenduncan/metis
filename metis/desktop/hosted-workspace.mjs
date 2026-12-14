@@ -141,7 +141,7 @@ export function hostedWorkspace(home, credentialStore) {
         upstream.on("error", () => close(1013, "Shared library unavailable"));
         upstream.on("close", (code, reason) => close(code, reason));
         upstream.on("open", () => upstream.send(JSON.stringify({type: "auth", token: target.token,
-          after: message.after, deltas: message.deltas, presence: message.presence})));
+          after: message.after, deltas: message.deltas, presence: message.presence, heartbeat: message.heartbeat})));
         const send = (dest, data, isBinary) => {
           if (dest.readyState !== WebSocket.OPEN || dest.bufferedAmount > 4 * 1024 * 1024) {
             close(1013, "Reconnect to the shared library");

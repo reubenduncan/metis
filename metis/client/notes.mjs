@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import {decodeNoteUpdate} from "./note-outbox.mjs";
+import {liveSocket} from "./live-socket.mjs";
 
 const splitsPair = (text, index) => index > 0 && /[\uD800-\uDBFF]/.test(text[index - 1]) && /[\uDC00-\uDFFF]/.test(text[index] ?? "");
 
@@ -40,7 +41,7 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
   if (snapshot || updates.length) editor.disabled = !editable;
   const url = new URL(base + "/notes/" + itemId, location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  let socket, timer, retrySave, collecting, saving = false;
+  let retrySave, collecting, saving = false, reconnecting = false;
   const unsaved = [];
 
   function message(text) { if (!signal.aborted) status.textContent = text; }
@@ -88,21 +89,16 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
     persist();
   }
   if (editable) editor.addEventListener("input", input);
-  let retry = 1200;
-  function connect() {
-    if (signal.aborted) return;
+  function handlers(channel) {
     let checkpoint, revision, firstSnapshot = true;
-    socket = new WebSocket(url);
-    socket.onopen = () => socket.send(JSON.stringify({type: "auth", token, sessionId, deltas: true}));
-    socket.onmessage = event => {
+    return frame => {
       if (signal.aborted) return;
-      const frame = JSON.parse(event.data);
       let update;
       if (frame.type === "snapshot") {
         update = decodeNoteUpdate(frame.snapshot);
         checkpoint = update;
       } else if (frame.type === "delta") {
-        if (!checkpoint || frame.baseRevision !== revision) { socket.close(); return; }
+        if (!checkpoint || frame.baseRevision !== revision) { channel.reconnect(); return; }
         update = decodeNoteUpdate(frame.update);
         checkpoint = Y.mergeUpdates([checkpoint, update]);
       } else return;
@@ -111,28 +107,28 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
       editor.disabled = !editable;
       if (firstSnapshot) {
         firstSnapshot = false;
-        retry = 1200;
+        channel.ready();
         if (!unsaved.length) message("Connected");
+        if (reconnecting) {
+          reconnecting = false;
+          changed();
+        }
       }
       void outbox.saveSnapshot(itemId, checkpoint, revision).catch(() => message("Device storage unavailable. Keep this note open."));
     };
-    socket.onclose = event => {
-      if (signal.aborted) return;
-      if (event.code === 1008) { message("Sync rejected. Local edits are retained."); return; }
-      message("Offline · saved edits stay on this device");
-      timer = setTimeout(connect, retry + Math.random() * (retry / 4));
-      retry = Math.min(retry * 2, 5000);
-    };
   }
   message("Connecting…");
+  const live = liveSocket({url, initialRetryMs: 1200, authenticate: () => ({token, sessionId, deltas: true}), handlers,
+    denied: () => message("Sync rejected. Local edits are retained."),
+    disconnected() {
+      reconnecting = true;
+      message("Offline · saved edits stay on this device");
+    }});
   signal.addEventListener("abort", () => {
-    clearTimeout(timer);
+    live.close();
     clearTimeout(retrySave);
     editor.removeEventListener("input", input);
-    if (socket?.readyState === WebSocket.CONNECTING) socket.onopen = () => socket.close();
-    else socket?.close();
     doc.destroy();
   }, {once: true});
-  connect();
   if (migrated || updates.length) changed();
 }

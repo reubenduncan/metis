@@ -4,9 +4,11 @@ import {ApiError, uuid} from "./errors.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
 import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
+import {heartbeatFrame, monitorLiveConnections} from "./live-heartbeat.mjs";
 
 const maximumWriteBatch = 32;
 const maximumPendingUpdates = 128;
+const heartbeatMessage = JSON.stringify(heartbeatFrame);
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
@@ -173,7 +175,8 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
           const msg = JSON.parse(bytes.toString());
           if (!room) {
             if (authenticating || !socketCredential(msg) ||
-                (msg.deltas !== undefined && typeof msg.deltas !== "boolean")) {
+                (msg.deltas !== undefined && typeof msg.deltas !== "boolean") ||
+                (msg.heartbeat !== undefined && typeof msg.heartbeat !== "boolean")) {
               return socket.close(1008, "Unauthorized");
             }
             authenticating = true;
@@ -186,6 +189,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
             if (slot && !slot.accept(libraryId)) return socket.close(1013, "Library live connections are busy");
             socket.actor = actor;
             socket.acceptsDeltas = msg.deltas === true;
+            socket.acceptsHeartbeat = msg.heartbeat === true;
             clearTimeout(timeout);
             key = (context.shard ?? "") + "/" + libraryId;
             group = groups.get(key);
@@ -206,6 +210,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
             group.rooms.set(noteId, room);
             room.sockets.add(socket);
             authenticated?.();
+            if (socket.acceptsHeartbeat) send(socket, heartbeatMessage);
             await refresh(group, [room]);
           } else if (msg.type === "update" && typeof msg.update === "string" && !writing) {
             if (socket.actor.role === "reader") {
@@ -234,15 +239,8 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
       if (!group.observer?.connected() || now - group.checkedAt >= liveRecheckMs) refreshAll(group);
     }
   }, 175);
-  const heartbeat = setInterval(() => {
-    for (const socket of sockets.clients) {
-      if (!socket.alive) { socket.terminate(); continue; }
-      socket.alive = false;
-      if (socket.readyState === WebSocket.OPEN) socket.ping();
-    }
-  }, 30_000);
+  const heartbeat = monitorLiveConnections(sockets, socket => send(socket, heartbeatMessage));
   poll.unref();
-  heartbeat.unref();
   server.on("close", () => { clearInterval(poll); clearInterval(heartbeat); sockets.close(); });
   return {changed, mergeUpdate, disconnect() { for (const client of sockets.clients) client.terminate(); }};
 }

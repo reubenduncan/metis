@@ -5,6 +5,7 @@ import {liveRecheckMs} from "./notifications.mjs";
 import {presenceFeed} from "./presence-feed.mjs";
 import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
+import {heartbeatFrame, monitorLiveConnections} from "./live-heartbeat.mjs";
 
 export function serveEvents(server, resolveLibrary, identity, metrics, live) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
@@ -114,7 +115,8 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live) {
             return;
           }
           if (authenticating || !socketCredential(message) ||
-              (message.presence !== undefined && typeof message.presence !== "boolean")) throw new ApiError(400, "Expected authentication");
+              (message.presence !== undefined && typeof message.presence !== "boolean") ||
+              (message.heartbeat !== undefined && typeof message.heartbeat !== "boolean")) throw new ApiError(400, "Expected authentication");
           authenticating = true;
           finish = slot?.begin();
           const context = await resolveLibrary(libraryId);
@@ -133,6 +135,8 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live) {
           clearTimeout(timeout);
           socket.actor = actor;
           socket.presence = presence;
+          socket.acceptsHeartbeat = message.heartbeat === true;
+          if (socket.acceptsHeartbeat) send(socket, heartbeatFrame);
           socket.cursor = String(parseCursor(after));
           key = (context.shard ?? "") + "/" + libraryId;
           group = groups.get(key);
@@ -170,15 +174,8 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live) {
       }
     }
   }, 250);
-  const heartbeat = setInterval(() => {
-    for (const socket of sockets.clients) {
-      if (!socket.alive) { socket.terminate(); continue; }
-      socket.alive = false;
-      if (socket.readyState === WebSocket.OPEN) socket.ping();
-    }
-  }, 30_000);
+  const heartbeat = monitorLiveConnections(sockets, socket => send(socket, heartbeatFrame));
   ticker.unref();
-  heartbeat.unref();
   server.on("close", () => { clearInterval(ticker); clearInterval(heartbeat); sockets.close(); });
   return () => { for (const socket of sockets.clients) socket.terminate(); };
 }

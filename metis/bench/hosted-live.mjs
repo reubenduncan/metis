@@ -118,11 +118,15 @@ function connect(gateway, library, channel, sockets, {after = library.cursor, cr
     doc?.destroy();
     fail(Object.assign(new Error("WebSocket closed with code " + code), {closeCode: code}));
   });
-  socket.once("open", () => socket.send(JSON.stringify({type: "auth", token: credential,
+  socket.once("open", () => socket.send(JSON.stringify({type: "auth", token: credential, heartbeat: true,
     ...(channel === "events" ? {after} : {deltas: true})})));
   socket.on("message", raw => {
     try {
       const frame = JSON.parse(raw.toString());
+      if (frame.type === "heartbeat") {
+        assert.ok(Number.isSafeInteger(frame.intervalMs) && frame.intervalMs > 0);
+        return;
+      }
       if (channel === "events" && frame.type === "ready") {
         assert.equal(peer.cursor, null);
         assert.equal(frame.cursor, after);

@@ -33,7 +33,10 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
     return res.writeHead(200, {"content-type": "text/html", "set-cookie": "forbidden=1"}).end("<script>throw 1</script>");
   });
   const remoteSocket = new WebSocketServer({server: remote, path: path + "/events"});
-  remoteSocket.on("connection", socket => socket.on("message", message => socket.send(message.toString())));
+  remoteSocket.on("connection", socket => socket.on("message", message => {
+    socket.send(message.toString());
+    if (JSON.parse(message).heartbeat) socket.send('{"type":"heartbeat","intervalMs":15000}');
+  }));
   const proxy = apiServer(() => null, {ready: async () => true, provider: null, discover: null, desktopWorkspace: workspace});
   const [origin, local] = await Promise.all([listen(remote), listen(proxy)]);
   t.after(async () => {
@@ -67,8 +70,16 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
 
   const live = new WebSocket(address.replace("http", "ws") + "/events");
   await once(live, "open");
-  live.send(JSON.stringify({type: "auth", token: active.token, after: "9", presence: true}));
-  assert.deepEqual(JSON.parse((await once(live, "message"))[0]), {type: "auth", token, after: "9", presence: true});
+  const frames = [];
+  const received = new Promise(resolve => live.on("message", function collect(raw) {
+    frames.push(JSON.parse(raw));
+    if (frames.length < 2) return;
+    live.off("message", collect);
+    resolve();
+  }));
+  live.send(JSON.stringify({type: "auth", token: active.token, after: "9", presence: true, heartbeat: true}));
+  await received;
+  assert.deepEqual(frames, [{type: "auth", token, after: "9", presence: true, heartbeat: true}, {type: "heartbeat", intervalMs: 15000}]);
   live.send('{"type":"focus","item":null}');
   assert.equal((await once(live, "message"))[0].toString(), '{"type":"focus","item":null}');
   const ended = once(live, "close");

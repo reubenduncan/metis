@@ -1,11 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Metis library change stream v1",
-  "description": "Frames for /v1/libraries/{library}/events. A client sends auth once, then receives ready and changes frames. Clients can also opt into reference presence. On close code 1012, reconnect and authenticate with the last applied cursor.",
+  "description": "Frames for /v1/libraries/{library}/events. A client sends auth once, then receives ready and changes frames. Clients can opt into reference presence and heartbeats. On close code 1012, reconnect and authenticate with the last applied cursor.",
   "oneOf": [
     {"$ref": "#/$defs/Auth"},
     {"$ref": "#/$defs/Ready"},
     {"$ref": "#/$defs/Changes"},
+    {"$ref": "#/$defs/Heartbeat"},
     {"$ref": "#/$defs/Focus"},
     {"$ref": "#/$defs/Presence"}
   ],
@@ -20,7 +21,8 @@
         "token": {"type": "string", "minLength": 32, "maxLength": 4096},
         "sessionId": {"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Binding for the browser's institutional session cookie."},
         "after": {"$ref": "#/$defs/Cursor"},
-        "presence": {"type": "boolean", "description": "Request support for reference presence."}
+        "presence": {"type": "boolean", "description": "Request support for reference presence."},
+        "heartbeat": {"type": "boolean", "description": "Request application-level heartbeat frames."}
       }
     },
     "Ready": {
@@ -30,6 +32,14 @@
         "type": {"const": "ready"},
         "cursor": {"$ref": "#/$defs/Cursor"},
         "presence": {"const": true, "description": "The server accepted the presence opt-in."}
+      }
+    },
+    "Heartbeat": {
+      "type": "object",
+      "required": ["type", "intervalMs"],
+      "properties": {
+        "type": {"const": "heartbeat"},
+        "intervalMs": {"const": 15000}
       }
     },
     "Focus": {

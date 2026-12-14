@@ -1252,6 +1252,110 @@ test("metadata staged offline survives a browser restart, an ambiguous response 
   assert.equal(JSON.parse(Buffer.concat(chunks)).fields.title, "Draft after access was revoked");
 });
 
+test("silent live connections resume missed changes and sync a queued note", {timeout: 35000}, async t => {
+  const [scope, owner, id] = Array.from({length: 3}, randomUUID);
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const original = new Y.Doc();
+  let server, browser;
+  t.after(async () => {
+    original.destroy();
+    await browser?.close();
+    if (server?.listening) await server.shutdown();
+    await db.close();
+  });
+  await db.put(id, randomUUID(), 0, {type: "book", title: "Shared reference"});
+  original.getText("body").insert(0, "Shared note\n");
+  await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(original)));
+  server = api(db, scope, owner, undefined, null, null);
+  browser = await chromium.launch();
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const path = "/v1/libraries/" + scope;
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.clock.install();
+  const connections = {events: [], notes: []};
+  let blockFirstConnections = false, rejectWrites = false, blockedNoteWrites = 0, supportsHeartbeat = true;
+  await page.routeWebSocket(url => [path + "/events", path + "/notes/" + id].includes(url.pathname), client => {
+    const channel = client.url().endsWith("/events") ? "events" : "notes";
+    const entry = {initial: connections[channel].length === 0};
+    connections[channel].push(entry);
+    const upstream = client.connectToServer();
+    client.onMessage(payload => {
+      const message = JSON.parse(payload.toString());
+      if (message.type === "auth") {
+        entry.after = message.after;
+        entry.requestedHeartbeat = message.heartbeat;
+      }
+      upstream.send(payload);
+    });
+    upstream.onMessage(payload => {
+      const frame = JSON.parse(payload.toString());
+      if (frame.type === "heartbeat") {
+        if (!supportsHeartbeat) return;
+        entry.heartbeatMs = frame.intervalMs;
+      }
+      if (frame.type === "ready") entry.cursor = frame.cursor;
+      if (frame.type === "snapshot") {
+        entry.revision ??= frame.revision;
+        if (!entry.initial) rejectWrites = false;
+      }
+      if (!entry.initial || !blockFirstConnections) client.send(payload);
+    });
+  });
+  await page.route(origin + path + "/notes/" + id, async route => {
+    if (rejectWrites && route.request().method() === "PUT") {
+      blockedNoteWrites++;
+      await route.fulfill({status: 503, json: {error: "Gateway unavailable"}});
+    } else await route.continue();
+  });
+  async function openNote(title) {
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(owner);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("button", {name: title, exact: true}).click();
+    await page.getByText("Connected", {exact: true}).waitFor();
+  }
+  await openNote("Shared reference");
+  const note = page.getByLabel("Shared note", {exact: true});
+  assert.equal(await note.inputValue(), "Shared note\n");
+  for (const deadline = Date.now() + 5000; !connections.events[0]?.heartbeatMs && Date.now() < deadline;) await delay(25);
+  assert.deepEqual(connections.events[0], {initial: true, after: undefined, requestedHeartbeat: true, heartbeatMs: 15000, cursor: "1"});
+  assert.deepEqual(connections.notes[0], {initial: true, after: undefined, requestedHeartbeat: true, heartbeatMs: 15000, revision: 1});
+
+  blockFirstConnections = rejectWrites = true;
+  const body = original.getText("body");
+  body.insert(body.length, "Peer conclusion\n");
+  await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(original)));
+  await db.patch(id, randomUUID(), 1, {title: "Updated while disconnected"});
+  await note.fill("Local introduction\nShared note\n");
+  const pending = page.getByRole("heading", {name: "Pending shared notes"});
+  await pending.waitFor();
+  assert.ok(blockedNoteWrites > 0);
+  assert.equal((await db.note(id)).revision, 2);
+  await page.clock.fastForward(30_000);
+  assert.equal(connections.events.length, 1);
+  assert.equal(connections.notes.length, 1);
+  await page.clock.fastForward(6000);
+  await page.clock.runFor(4500);
+  await page.getByRole("button", {name: "Updated while disconnected", exact: true}).waitFor();
+  await pending.waitFor({state: "hidden"});
+  await page.waitForFunction(() => document.getElementById("note").value === "Local introduction\nShared note\nPeer conclusion\n");
+  assert.equal(connections.events[1].after, "1");
+  assert.equal(connections.notes[1].revision, 2);
+  assert.equal((await db.note(id)).revision, 3);
+
+  // Gateways from before the heartbeat protocol still serve live connections.
+  supportsHeartbeat = false;
+  const previousCounts = [connections.events.length, connections.notes.length];
+  await openNote("Updated while disconnected");
+  await page.clock.fastForward(40_000);
+  assert.deepEqual([connections.events.length, connections.notes.length], previousCounts.map(count => count + 1));
+  assert.equal(await note.inputValue(), "Local introduction\nShared note\nPeer conclusion\n");
+});
+
 test("queued shared notes replay after restart, keep Unicode intact and can be recovered after revocation", {timeout: 90000}, async t => {
   const profile = await mkdtemp(join(tmpdir(), "metis-note-outbox-"));
   const scope = randomUUID(), owner = randomUUID(), id = randomUUID();
