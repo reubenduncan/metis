@@ -139,6 +139,28 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const noteSamples = [], readSamples = [];
     let deltaFrames = 0;
     const rounds = 6;
+    async function waitForUpdate(peer, revision, expectAck) {
+      let acknowledged;
+      while (peer.revision < revision || (expectAck && acknowledged === undefined)) {
+        const frame = await peer.connection.frame();
+        if (frame.type === "ack" && expectAck) acknowledged = frame.revision;
+        else if (frame.type === "snapshot" || frame.type === "delta") {
+          if (frame.type === "delta") {
+            assert.equal(frame.baseRevision, peer.revision);
+            deltaFrames++;
+          }
+          Y.applyUpdate(peer.document, Buffer.from(frame.update ?? frame.snapshot, "base64"));
+          peer.revision = frame.revision;
+        } else assert.fail("Unexpected collaboration frame " + frame.type);
+      }
+      return acknowledged;
+    }
+    async function httpEdit(peer, update) {
+      const response = await request(edge, notePath, {credential: peer.credential, method: "PUT", body: {update}});
+      assert.equal(response.status, 200, "A note update over HTTP failed after write recovery");
+      assert.equal(response.headers.get(regionHeader), region);
+      return (await response.json()).revision;
+    }
     for (let round = 0; round < rounds; round++) {
       const start = performance.now();
       const revision = noteRevision + collaborators;
@@ -146,7 +168,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       const reads = Promise.all(peers.map(async ({credential}) => {
         const started = performance.now();
         const response = await request(edge, itemPath, {credential});
-        assert.equal(response.status, 200);
+        assert.equal(response.status, 200, "A reference read failed during collaboration after write recovery");
         assert.equal(response.headers.get(regionHeader), region);
         assert.equal((await response.json()).revision, itemRevision);
         readSamples.push(performance.now() - started);
@@ -154,21 +176,13 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       const updates = Promise.all(peers.map(async (peer, index) => {
         const update = round === 0 ? offline[index].update : editNote(peer, tags[index]);
         if (round === 0) Y.applyUpdate(peer.document, update);
-        peer.connection.socket.send(JSON.stringify({type: "update", update: Buffer.from(update).toString("base64")}));
-        let acknowledged;
-        while (peer.revision < revision || acknowledged === undefined) {
-          const frame = await peer.connection.frame();
-          if (frame.type === "ack") acknowledged = frame.revision;
-          else if (frame.type === "snapshot" || frame.type === "delta") {
-            if (frame.type === "delta") {
-              assert.equal(frame.baseRevision, peer.revision);
-              deltaFrames++;
-            }
-            Y.applyUpdate(peer.document, Buffer.from(frame.update ?? frame.snapshot, "base64"));
-            peer.revision = frame.revision;
-          } else assert.fail("Unexpected collaboration frame " + frame.type);
+        const encoded = Buffer.from(update).toString("base64");
+        if (index % 2 === 0) {
+          const [acknowledged] = await Promise.all([httpEdit(peer, encoded), waitForUpdate(peer, revision, false)]);
+          return acknowledged;
         }
-        return acknowledged;
+        peer.connection.socket.send(JSON.stringify({type: "update", update: encoded}));
+        return waitForUpdate(peer, revision, true);
       })).then(acks => {
         noteSamples.push(performance.now() - start);
         return acks;
@@ -186,7 +200,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const snapshot = await persisted.json();
     assert.equal(snapshot.revision, noteRevision);
     assert.equal(newDocument(snapshot.snapshot).getText("body").toString(), peers[0].text.toString());
-    return {collaborators, offlineEditsReplayed: offline.length, collaborativeEdits: rounds * collaborators, deltaFrames,
+    return {collaborators, offlineEditsReplayed: offline.length, collaborativeEdits: rounds * collaborators,
+      httpEdits: rounds * Math.ceil(collaborators / 2), websocketEdits: rounds * Math.floor(collaborators / 2), deltaFrames,
       concurrentReadP95Ms: p95(readSamples), concurrentReadSamples: readSamples.length, collaborationP95Ms: p95(noteSamples)};
   }
   try {

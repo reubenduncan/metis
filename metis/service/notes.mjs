@@ -5,11 +5,15 @@ import {liveRecheckMs} from "./notifications.mjs";
 import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
 
+const maximumWriteBatch = 32;
+const maximumPendingUpdates = 128;
+
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
 export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade, metrics, live) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   const groups = new Map();
+  const writes = new Map();
   function send(socket, message) {
     if (socket.readyState !== WebSocket.OPEN) return false;
     if (socket.bufferedAmount > 6_000_000) {
@@ -103,6 +107,35 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
     const room = group?.rooms.get(noteId);
     if (room && !group.observer?.connected()) void refresh(group, [room]);
   }
+  async function flushEdits(context, libraryId, noteId, key, queue) {
+    while (queue.length) {
+      const batch = queue.splice(0, maximumWriteBatch);
+      try {
+        const results = await context.library.mergeNoteBatch(noteId, batch.map(entry => entry.edit));
+        for (const [index, {resolve, reject}] of batch.entries()) {
+          const {revision, error} = results[index];
+          if (error) reject(error);
+          else resolve(revision);
+        }
+        if (results.some(result => !result.error)) changed(libraryId, noteId, context.shard);
+      } catch (error) {
+        for (const entry of batch) entry.reject(error);
+      }
+    }
+    writes.delete(key);
+  }
+  function mergeUpdate(context, libraryId, noteId, update, actor) {
+    const key = (context.shard ?? "") + "/" + libraryId + "/" + noteId;
+    let queue = writes.get(key);
+    if (!queue) {
+      queue = [];
+      writes.set(key, queue);
+      // Give updates already arriving on other connections one turn to join the write.
+      setImmediate(() => void flushEdits(context, libraryId, noteId, key, queue));
+    }
+    if (queue.length >= maximumPendingUpdates) throw new ApiError(503, "Note updates are temporarily busy");
+    return new Promise((resolve, reject) => queue.push({edit: {update, actor}, resolve, reject}));
+  }
   server.on("upgrade", (req, stream, head) => {
     if (ownsAlternateUpgrade?.(req)) return;
     const path = req.url?.split("/");
@@ -156,7 +189,8 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
             key = (context.shard ?? "") + "/" + libraryId;
             group = groups.get(key);
             if (!group) {
-              const created = {library: context.library, hosted: Boolean(context.shard), rooms: new Map(), checkedAt: performance.now()};
+              const created = {library: context.library, shard: context.shard, hosted: Boolean(context.shard),
+                rooms: new Map(), checkedAt: performance.now()};
               created.observer = context.library.observe?.((kind, id) => {
                 if (kind === "access" || kind === "resync") refreshAll(created);
                 else if (kind === "notes") {
@@ -178,10 +212,9 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
               return;
             }
             writing = true;
-            const revision = await group.library.mergeNote(room.id, Buffer.from(msg.update, "base64"), socket.actor);
+            const revision = await mergeUpdate(group, libraryId, noteId, Buffer.from(msg.update, "base64"), socket.actor);
             writing = false;
             send(socket, JSON.stringify({type: "ack", revision}));
-            if (!group.observer?.connected()) await refresh(group, [room]);
           } else {
             socket.close(1008, "Expected one update at a time");
           }
@@ -210,5 +243,5 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
   poll.unref();
   heartbeat.unref();
   server.on("close", () => { clearInterval(poll); clearInterval(heartbeat); sockets.close(); });
-  return {changed, disconnect() { for (const client of sockets.clients) client.terminate(); }};
+  return {changed, mergeUpdate, disconnect() { for (const client of sockets.clients) client.terminate(); }};
 }

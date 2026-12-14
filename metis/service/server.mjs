@@ -209,8 +209,7 @@ export function apiServer(resolveLibrary, {
         if (typeof update !== "string" || !update.length) throw new ApiError(400, "Expected a base64 note update");
         const bytes = Buffer.from(update, "base64");
         if (bytes.toString("base64") !== update) throw new ApiError(400, "Expected a base64 note update");
-        output = {revision: await library.mergeNote(id, bytes, actor)};
-        notes.changed(scope, id, context.shard);
+        output = {revision: await notes.mergeUpdate(context, scope, id, bytes, actor)};
       } else if (resource === "members") {
         if (actor.role !== "owner") throw new ApiError(403, "Membership management requires the installation owner");
         if (!id && method === "GET") output = {members: await library.members.list()};

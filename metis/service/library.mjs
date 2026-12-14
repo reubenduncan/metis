@@ -21,7 +21,7 @@ import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliograp
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {duplicateReview, duplicateTargets} from "./duplicates.mjs";
 import {referencePresence} from "./presence.mjs";
-import {assertEditor, memberships} from "./members.mjs";
+import {activeEditors, assertEditor, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
 const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
@@ -29,6 +29,13 @@ const bibliographyPageSize = 50;
 
 function pmcPdfCommand(id, {doi, versionedId, checksum}) { return ["pmc-pdf", uuid(id), doi, versionedId, checksum]; }
 const referencePackageCommand = digest => ["reference-package", digest];
+
+function mergeNoteState(row, update) {
+  const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
+  if (merged.length > MAX_NOTE_SNAPSHOT_BYTES) throw new ApiError(413, "Note exceeds snapshot limit");
+  const snapshot = Buffer.from(merged).toString("base64");
+  return snapshot === row?.snapshot ? row : {revision: (row?.revision ?? 0) + 1, snapshot};
+}
 
 function bibliographyId(id, data) {
   const supplied = typeof id === "string" ? id.toLowerCase() : id;
@@ -68,15 +75,48 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     for (const {id, revision, snapshot} of rows) result.set(id, {revision, snapshot});
     return result;
   }
-  async function saveNoteUpdate(trx, id, row, update) {
-    const merged = row ? Y.mergeUpdates([Buffer.from(row.snapshot, "base64"), update]) : update;
-    if (merged.length > MAX_NOTE_SNAPSHOT_BYTES) throw new ApiError(413, "Note exceeds snapshot limit");
-    const snapshot = Buffer.from(merged).toString("base64");
-    if (row && snapshot === row.snapshot) return row.revision;
-    const revision = (row?.revision ?? 0) + 1;
-    if (row) await trx("metis_notes").where({library, id}).update({revision, snapshot});
-    else await trx("metis_notes").insert({library, id, revision, snapshot});
-    return revision;
+  function saveNoteState(trx, id, previous, state) {
+    const row = {revision: state.revision, snapshot: state.snapshot};
+    return previous ? trx("metis_notes").where({library, id}).update(row)
+      : trx("metis_notes").insert({library, id, ...row});
+  }
+  async function mergeNoteBatch(id, updates) {
+    uuid(id);
+    const edits = updates.map(({actor, update}) => {
+      if (!Buffer.isBuffer(update) || !update.length || update.length > 256 * 1024) {
+        return {error: new ApiError(400, "Invalid note update size")};
+      }
+      // Decode before taking the database lock. mergeUpdates retains offline
+      // operations whose dependencies have not arrived yet.
+      try { Y.decodeUpdate(update); }
+      catch { return {error: new ApiError(400, "Invalid Yjs update")}; }
+      return {actor, update};
+    });
+    if (edits.every(edit => edit.error)) return edits;
+    return db.transaction(async trx => {
+      const clock = await lockWritableLibrary(trx, library);
+      const actors = edits.map(edit => edit.actor).filter(actor => actor && actor.role !== "owner");
+      const allowed = await activeEditors(trx, library, actors);
+      const previous = await trx("metis_notes").where({library, id}).first("revision", "snapshot");
+      let state = previous;
+      const results = edits.map(({actor, update, error}) => {
+        if (error) return {error};
+        if (actor && actor.role !== "owner" && !allowed.has(actor)) {
+          return {error: new ApiError(403, "Write access has ended")};
+        }
+        try { state = mergeNoteState(state, update); }
+        catch (error) {
+          if (!(error instanceof ApiError)) throw error;
+          return {error};
+        }
+        return {revision: state.revision};
+      });
+      if (state !== previous) {
+        await saveNoteState(trx, id, previous, state);
+        await recordMoveChanges(trx, library, clock, ["notes", id]);
+      }
+      return results;
+    });
   }
   function fieldState(existing) {
     // Older rows have no field history. Their revision is our merge floor.
@@ -336,23 +376,11 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       return new Map(rows.map(({id, revision}) => [id, revision]));
     },
     async note(id) { return (await readNotes([id])).get(id); },
+    mergeNoteBatch,
     async mergeNote(id, update, actor) {
-      uuid(id);
-      if (!Buffer.isBuffer(update) || !update.length || update.length > 256 * 1024) {
-        throw new ApiError(400, "Invalid note update size");
-      }
-      // Decode before taking the database lock. mergeUpdates retains offline
-      // operations whose dependencies have not arrived yet.
-      try { Y.decodeUpdate(update); }
-      catch { throw new ApiError(400, "Invalid Yjs update"); }
-      return db.transaction(async trx => {
-        const clock = await lockWritableLibrary(trx, library);
-        await assertEditor(trx, library, actor);
-        const row = await trx("metis_notes").where({library, id}).first();
-        const revision = await saveNoteUpdate(trx, id, row, update);
-        if (revision !== row?.revision) await recordMoveChanges(trx, library, clock, ["notes", id]);
-        return revision;
-      });
+      const [{revision, error}] = await mergeNoteBatch(id, [{update, actor}]);
+      if (error) throw error;
+      return revision;
     },
     appendNote(id, requestId, text, actor) {
       uuid(id);
@@ -368,8 +396,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           if (row) Y.applyUpdate(doc, Buffer.from(row.snapshot, "base64"));
           const before = Y.encodeStateVector(doc), body = doc.getText("body");
           body.insert(body.length, text);
-          const revision = await saveNoteUpdate(trx, id, row, Y.encodeStateAsUpdate(doc, before));
-          return {kind: "note-append", id, revision};
+          const state = mergeNoteState(row, Y.encodeStateAsUpdate(doc, before));
+          if (state !== row) await saveNoteState(trx, id, row, state);
+          return {kind: "note-append", id, revision: state.revision};
         } finally { doc.destroy(); }
       }, {journal: () => ["notes", id]});
     },

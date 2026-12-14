@@ -393,6 +393,51 @@ test("HTTP note merges are durable and idempotent with scoped credentials", asyn
   assert.equal(remote.getText("body").toString(), "A note written by an agent");
 });
 
+test("a note batch commits valid offline edits without authorizing other queued edits", async t => {
+  const [scope, note] = Array.from({length: 2}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  t.after(() => library.close());
+  const issuer = "https://institution.example";
+  await library.members.issue({name: "Institution editor", role: "editor", subject: "editor"}, issuer);
+  const {token} = await library.members.openInstitution(issuer, "editor", Date.now() + 60_000);
+  const sessionId = createHash("sha256").update(token).digest("hex");
+  const institutional = await library.members.authenticateSession(sessionId, issuer);
+  assert.ok(institutional);
+  const [editor, reader, revoked] = await Promise.all(["editor", "reader", "editor"].map((role, index) =>
+    library.members.issue({name: `Batch collaborator ${index}`, role})));
+  await library.members.revoke(revoked.id);
+
+  function update(text) {
+    const document = new Y.Doc();
+    document.getText("body").insert(0, text);
+    const bytes = Buffer.from(Y.encodeStateAsUpdate(document));
+    document.destroy();
+    return bytes;
+  }
+  const alpha = update("alpha"), beta = update("beta"), denied = update("denied");
+  const results = await library.mergeNoteBatch(note, [
+    {actor: editor, update: Buffer.from([255])},
+    {actor: reader, update: denied},
+    {actor: revoked, update: denied},
+    {actor: {...editor, sessionId}, update: denied},
+    {actor: institutional, update: alpha},
+    {actor: editor, update: beta},
+    {actor: institutional, update: alpha}
+  ]);
+  assert.deepEqual(results.map(({error, revision}) => error ? [error.status] : revision), [[400], [403], [403], [403], 1, 2, 2]);
+  const persisted = await library.note(note);
+  assert.equal(persisted.revision, 2);
+  const restored = new Y.Doc();
+  t.after(() => restored.destroy());
+  Y.applyUpdate(restored, Buffer.from(persisted.snapshot, "base64"));
+  assert.match(restored.getText("body").toString(), /^(alphabeta|betaalpha)$/);
+
+  await library.members.closeSession(sessionId);
+  const [closed] = await library.mergeNoteBatch(note, [{actor: institutional, update: denied}]);
+  assert.equal(closed.error?.status, 403);
+  assert.deepEqual(await library.note(note), persisted);
+});
+
 test("independent gateways converge offline note edits and recover the document after restart", {timeout: 20000}, async () => {
   const scope = randomUUID(), note = randomUUID(), token = randomUUID();
   const gateways = [];

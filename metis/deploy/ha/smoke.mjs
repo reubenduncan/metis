@@ -62,6 +62,16 @@ function sample(metrics, selector) {
   return value;
 }
 
+async function restoreObjectStore(service, endpoint) {
+  await compose(["start", service]);
+  await eventually("waiting for " + service + " to respond through the surviving gateway", async () =>
+    await compose(["exec", "-T", "api-secondary", "node", "-e", `
+      fetch(process.env[process.argv[1]] + '/health/live', {signal: AbortSignal.timeout(1500)})
+        .then(async response => { await response.body?.cancel(); console.log(response.ok); })
+        .catch(() => console.log(false));
+    `, endpoint]) === "true", 15);
+}
+
 async function patroniStatus(name, path, observer = "api") {
   const code = await compose(["exec", "-T", observer, "node", "-e",
     "fetch(process.argv[1], {signal: AbortSignal.timeout(1200)}).then(r => console.log(r.status)).catch(() => console.log(0))",
@@ -280,6 +290,7 @@ async function verifyRegionLoss({http, west}) {
   const [directoryWriter, shardWriter] = await Promise.all([primary("directory"), primary("west")]);
   assert.ok(directoryWriter && shardWriter, "Both PostgreSQL writers must be active before the regional outage");
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
+    collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
     failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"])});
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   const [directoryPromoted, shardPromoted] = await Promise.all([primary("directory", "regional-link"), primary("west", "regional-link")]);
@@ -291,7 +302,7 @@ async function verifyRegionLoss({http, west}) {
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >= result.readSamples + result.concurrentReadSamples);
   console.log(JSON.stringify({...result, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores: 1, metricsVerified: true}));
   // The following storage-only exercise starts with all attachment replicas available.
-  await compose(["start", "objects"]);
+  await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
   return edge;
 }
 
@@ -358,7 +369,7 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   assert.equal(rejected.status, 503);
   await rejected.body?.cancel();
   assert.equal((await getRecord()).data.attachments, undefined);
-  await compose(["start", "objects"]);
+  await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
   await eventually("waiting for the object store write quorum to recover", async () => {
     const response = await request(later, "PUT");
     await response.body?.cancel();
@@ -371,7 +382,8 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   assert.deepEqual(await (await attach()).json(), await published.json());
   assert.deepEqual((await getRecord()).data.attachments.map(file => file.sha256), [digest]);
   await verifyRead(pdf);
-  await compose(["start", "objects-secondary"]);
+  await restoreObjectStore("objects-secondary", "METIS_OBJECT_SECONDARY_ENDPOINT");
+  const repairStarted = performance.now();
   const worker = await compose(["run", "-d", "--rm", "--no-deps", "api-secondary", "node", "service/worker.mjs"]);
   assert.ok(worker);
   async function restoredCopy(endpoint, bytes) {
@@ -391,15 +403,19 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
       } catch {} finally { s3.destroy(); }
     `, endpoint, id, expected])) === expected;
   }
-  await eventually("waiting for the recovered primary store to regain the quorum upload",
-    () => restoredCopy("METIS_OBJECT_ENDPOINT", during), 20);
-  await eventually("waiting for the recovered secondary store to regain the PDF and later upload",
-    async () => await restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", pdf) &&
-      await restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", later), 20);
+  // The worker drains earlier publications as well as these three copies. The
+  // repair budget covers its queue and retry backoff on the delayed link.
+  await eventually("waiting for the recovered object stores to regain the quorum uploads", async () =>
+    (await Promise.all([
+      restoredCopy("METIS_OBJECT_ENDPOINT", during),
+      restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", pdf),
+      restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", later)
+    ])).every(Boolean), 60);
+  const replicaRepairMs = Math.round(performance.now() - repairStarted);
   const uploads = await scrape("api-secondary");
   assert.equal(sample(uploads, reservedBytes), 0);
   assert.equal(sample(uploads, 'metis_attachment_upload_rejections_total{scope="library"}'), 1);
-  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, fileWritesResumed: true,
+  console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, replicaRepairMs, fileWritesResumed: true,
     pdfAttachmentRetried: true, stagingCapacityVerified: true, recoveredReplicasVerified: 3}));
 }
 
@@ -409,7 +425,7 @@ try {
   const edge = await verifyRegionLoss(fixture);
   await verifyObjectStoreLoss(edge, fixture.west);
 } catch (error) {
-  console.error("HA smoke failed", error.message);
+  console.error("HA smoke failed", error.stack);
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));
   process.exitCode = 1;

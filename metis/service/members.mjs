@@ -16,6 +16,22 @@ function activeRows(db, library) {
     .where(q => q.whereNull("expires_ms").orWhere("expires_ms", ">", Date.now()));
 }
 
+async function activeActors(db, library, actors, role) {
+  if (!actors.length) return [];
+  const ids = [...new Set(actors.map(actor => actor.id))];
+  const sessions = [...new Set(actors.map(actor => actor.sessionId).filter(Boolean))];
+  const query = activeRows(db, library).whereIn("id", ids);
+  if (role) query.where({role});
+  const active = new Set((await query.select("id")).map(row => row.id));
+  const activeSessions = sessions.length ? await validSessions(db, library).whereIn("digest", sessions).select("digest", "member") : [];
+  const byDigest = new Map(activeSessions.map(row => [row.digest, row.member]));
+  return actors.filter(actor => active.has(actor.id) && (!actor.sessionId || byDigest.get(actor.sessionId) === actor.id));
+}
+
+export async function activeEditors(db, library, actors) {
+  return new Set(await activeActors(db, library, actors, "editor"));
+}
+
 export async function assertEditor(db, library, actor, capture = false) {
   // Trusted local callers and workers may use the repository directly.
   if (!actor || actor.role === "owner") return;
@@ -89,15 +105,7 @@ export function memberships(db, library) {
       });
     },
     async active(actors) {
-      if (!actors.length) return new Set();
-      const ids = [...new Set(actors.map(actor => actor.id))];
-      const sessions = [...new Set(actors.map(actor => actor.sessionId).filter(Boolean))];
-      const rows = await activeRows(db, library).whereIn("id", ids).select("id");
-      const active = new Set(rows.map(row => row.id));
-      const activeSessions = sessions.length ? await validSessions(db, library).whereIn("digest", sessions).select("digest", "member") : [];
-      const byDigest = new Map(activeSessions.map(row => [row.digest, row.member]));
-      return new Set(actors.filter(actor => active.has(actor.id) && (!actor.sessionId || byDigest.get(actor.sessionId) === actor.id))
-        .map(memberAccessKey));
+      return new Set((await activeActors(db, library, actors)).map(memberAccessKey));
     },
     async list() {
       const rows = await db("metis_members").where({library}).orderBy("created_ms").orderBy("id");
