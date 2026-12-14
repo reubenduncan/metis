@@ -137,7 +137,7 @@ These limits apply to uploads in progress. A busy library or gateway returns HTT
 
 ### Live connection capacity
 
-Each hosted gateway budgets connections across the library event feed and shared note sockets.
+Each hosted gateway shares a connection budget across the library event feed, shared note sockets, and MCP HTTP subscriptions.
 
 | Setting | Default |
 | --- | ---: |
@@ -145,7 +145,7 @@ Each hosted gateway budgets connections across the library event feed and shared
 | `METIS_LIVE_PENDING_CONNECTIONS` | 128 waiting for authentication per gateway |
 | `METIS_LIBRARY_LIVE_CONNECTIONS` | 256 authenticated connections per library per gateway |
 
-When the gateway or authentication pool is full, an upgrade returns HTTP 429 with `Retry-After: 1`. When a library reaches its allowance, the gateway closes a new authenticated connection with WebSocket code 1013. Retry with backoff and resume the events feed from the last applied cursor. Note clients can reconnect for a fresh snapshot and merge pending local updates. A closed connection releases its slot. An authentication attempt whose socket closes holds its pending slot until the outstanding database check finishes. In Compose, set overrides on the gateway. Setting any of the limits enables admission control for a single-library service as well.
+When the gateway or authentication pool is full, a WebSocket upgrade or MCP subscription request returns HTTP 429 with `Retry-After: 1`. If a library reaches its allowance, the gateway closes a newly authenticated WebSocket with code 1013 or returns HTTP 429 before acknowledging the MCP subscription. Retry with backoff and resume the events feed from the last applied cursor. Note clients can reconnect for a fresh snapshot and merge pending local updates. A closed connection releases its slot. An authentication attempt whose connection closes holds its pending slot until the outstanding check finishes. In Compose, set overrides on the gateway. Setting any of the limits enables shared admission control for a single-library service as well.
 
 #### Measure live connection capacity
 
@@ -213,7 +213,7 @@ scrape_configs:
       - targets: [gateway-a.internal:9093, gateway-b.internal:9093]
 ```
 
-The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. When capacity limits apply, the listener also reports upload staging reservations, WebSocket authentication slots in use, and admission rejections by scope. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
+The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. With shared capacity limits enabled, the `metis_live_*` metrics report connections by transport, authentication slots in use, and admission rejections by transport and scope. The listener also reports upload staging reservations. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
 
 ### PostgreSQL writer failover
 

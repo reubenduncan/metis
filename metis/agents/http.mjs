@@ -2,11 +2,10 @@ import {toNodeHandler} from "@modelcontextprotocol/node";
 import {createMcpHandler} from "@modelcontextprotocol/server";
 import {ApiError} from "../service/errors.mjs";
 import {readBody} from "../service/http-body.mjs";
+import {liveAdmission} from "../service/live-admission.mjs";
 import {metisApi} from "./api.mjs";
 import {changeResourceUri, changeSubscriptionBus, scopeChangeSubscription} from "./live.mjs";
 import {libraryTools} from "./tools.mjs";
-
-const maxSubscriptions = 1024;
 
 export function mcpOrigin(value) {
   if (!value) return null;
@@ -25,8 +24,9 @@ function internalOrigin(address) {
   return "http://" + host + ":" + address.port;
 }
 
-export function mcpGateway(origin, address, authenticate) {
+export function mcpGateway(origin, address, authenticate, live) {
   if (!origin) return null;
+  const admission = live ?? liveAdmission({gateway: 1024, pending: 128, library: 1024});
   const options = {maxRequestBodySize: 2_200_000};
   function factory({authInfo, era}) {
     const {backend, library, actor} = authInfo.extra;
@@ -45,36 +45,27 @@ export function mcpGateway(origin, address, authenticate) {
   const handler = createMcpHandler(factory, options);
   const serve = nodeHandler(handler);
   const subscriptions = new Set();
-  let closing = false, subscriptionRequests = 0;
+  let closing = false;
 
-  async function listen(req, res, auth) {
+  async function listen(req, res, auth, slot) {
     const {actor, library} = auth.extra;
     if (actor.role === "capture") throw new ApiError(403, "A library reader credential is required for subscriptions.");
     const body = await readBody(req, options.maxRequestBodySize);
     if (!scopeChangeSubscription(body, library)) return serve(req, res, body);
 
+    // Use the head from before the stream starts so a write during startup still signals the client.
+    const after = await actor.changeCursor();
+    if (res.destroyed) return;
     if (closing) throw new ApiError(503, "The MCP gateway is shutting down.");
-    if (subscriptionRequests >= maxSubscriptions) throw new ApiError(429, "MCP subscriptions are busy.", {retryAfter: 1});
-    subscriptionRequests++;
-    let stream;
+    if (!slot.accept(library)) throw new ApiError(429, "Library live connections are busy", {retryAfter: 1});
+    const bus = changeSubscriptionBus(library, res, listener => actor.subscribeChanges(after, listener), () => void stream.close());
+    const stream = createMcpHandler(factory, {...options, bus});
+    subscriptions.add(stream);
     try {
-      // Read the head before acknowledging the stream, so its WebSocket can
-      // catch up on edits made during startup.
-      const after = await actor.changeCursor();
-      if (res.destroyed) return;
-      if (closing) throw new ApiError(503, "The MCP gateway is shutting down.");
-      const bus = changeSubscriptionBus({...auth.extra, token: auth.token}, after, res, () => void stream.close());
-      // This handler and bus live for exactly one authenticated listen request.
-      stream = createMcpHandler(factory, {...options, bus});
-      subscriptions.add(stream);
       await nodeHandler(stream)(req, res, body);
-    }
-    finally {
-      subscriptionRequests--;
-      if (stream) {
-        subscriptions.delete(stream);
-        await stream.close();
-      }
+    } finally {
+      subscriptions.delete(stream);
+      await stream.close();
     }
   }
 
@@ -90,17 +81,21 @@ export function mcpGateway(origin, address, authenticate) {
         throw new ApiError(403, "Unrecognized MCP host or origin.");
       }
       const token = req.headers.authorization?.match(/^Bearer ([!-~]{32,4096})$/i)?.[1];
-      const actor = token && await authenticate(library, token);
-      if (!actor) {
-        res.setHeader("www-authenticate", 'Bearer realm="Metis"');
-        throw new ApiError(401, "Unauthorized");
-      }
-      req.auth = {token, clientId: actor.id, scopes: [actor.role], extra: {actor, library, backend: internalOrigin(address())}};
+      const listening = req.headers["mcp-method"] === "subscriptions/listen";
+      if (listening && closing) throw new ApiError(503, "The MCP gateway is shutting down.");
+      const slot = listening && token ? admission.reserveHttp(res) : null;
+      const finish = slot?.begin();
       try {
-        if (req.headers["mcp-method"] === "subscriptions/listen") await listen(req, res, req.auth);
+        const actor = token && await authenticate(library, token);
+        if (res.destroyed) return;
+        if (!actor) {
+          res.setHeader("www-authenticate", 'Bearer realm="Metis"');
+          throw new ApiError(401, "Unauthorized");
+        }
+        req.auth = {token, clientId: actor.id, scopes: [actor.role], extra: {actor, library, backend: internalOrigin(address())}};
+        if (listening) await listen(req, res, req.auth, slot);
         else await serve(req, res);
-      }
-      finally { delete req.auth; }
+      } finally { finish?.(); delete req.auth; }
     }
   };
 }

@@ -92,6 +92,9 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.match(text, /^metis_websocket_authentication_slots_used 1$/m);
   assert.match(text, /^metis_websocket_admission_capacity\{scope="pending"\} 1$/m);
   assert.match(text, /^metis_websocket_admission_rejections_total\{scope="pending"\} 1$/m);
+  assert.match(text, /^metis_live_connections\{transport="websocket"\} 1$/m);
+  assert.match(text, /^metis_live_connections\{transport="mcp"\} 0$/m);
+  assert.match(text, /^metis_live_authentication_slots_used 1$/m);
   assert.match(text, /^metis_database_pool_waiting\{pool="directory"\} 2$/m);
   assert.match(text, /^metis_database_pool_capacity\{pool="directory"\} 3$/m);
   for (const value of [token, libraryToken, scope, id, query, "nonexistent-", "a".repeat(64)]) {

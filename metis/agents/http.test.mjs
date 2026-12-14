@@ -8,9 +8,65 @@ import {join} from "node:path";
 import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {Client, StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
+import {WebSocket} from "ws";
 import {openHosted} from "../service/hosted.mjs";
+import {liveAdmission} from "../service/live-admission.mjs";
 import {apiServer} from "../service/server.mjs";
 import {mcpOrigin} from "./http.mjs";
+
+test("a disconnected MCP listener retains its pending admission slot until authentication finishes", {timeout: 10000}, async t => {
+  const scope = randomUUID(), token = randomBytes(32).toString("hex");
+  const entered = Promise.withResolvers(), blocked = Promise.withResolvers();
+  let lookups = 0;
+  const live = liveAdmission({gateway: 2, pending: 1, library: 1});
+  const agentOrigin = mcpOrigin("http://127.0.0.1");
+  const server = apiServer(async () => {
+    lookups++;
+    entered.resolve();
+    return blocked.promise;
+  }, {ready: async () => true, provider: null, discover: null, live, agentOrigin});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { blocked.resolve(null); await server.shutdown(); });
+
+  function listen() {
+    const path = `/v1/libraries/${scope}/mcp`;
+    const req = request({hostname: "127.0.0.1", port: server.address().port, path, method: "POST", headers: {
+      host: agentOrigin.host, authorization: "Bearer " + token, "content-type": "application/json",
+      accept: "application/json, text/event-stream", "mcp-method": "subscriptions/listen", "mcp-protocol-version": "2026-07-28"
+    }});
+    req.end(JSON.stringify({jsonrpc: "2.0", id: 1, method: "subscriptions/listen",
+      params: {notifications: {resourceSubscriptions: [`metis://libraries/${scope}/changes`]}}}));
+    return req;
+  }
+  async function waitForSlots(open, pending) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const state = live.snapshot();
+      if (state.open === open && state.pending === pending) return;
+      await delay(20);
+    }
+    assert.fail("Live admission slots did not settle");
+  }
+
+  const disconnected = listen();
+  const ended = once(disconnected, "error");
+  await entered.promise;
+  disconnected.destroy();
+  await ended;
+  await waitForSlots(0, 1);
+  const [refused] = await once(listen(), "response");
+  refused.resume();
+  assert.equal(refused.statusCode, 429);
+  assert.equal(refused.headers["retry-after"], "1");
+  assert.equal(lookups, 1);
+  blocked.resolve(null);
+  await waitForSlots(0, 0);
+  const [denied] = await once(listen(), "response");
+  denied.resume();
+  assert.equal(denied.statusCode, 401);
+  await waitForSlots(0, 0);
+  assert.equal(lookups, 2);
+});
 
 test("hosted MCP authenticates each request and works across gateway replicas in both protocol versions", {timeout: 30000}, async t => {
   const root = await mkdtemp(join(tmpdir(), "metis-mcp-http-"));
@@ -22,7 +78,7 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     id, region: i === 0 ? "west" : "east", databaseEnv: i === 0 ? "WEST" : "EAST", blobRoot: join(root, id)
   }))}));
   const state = await openHosted(topology, env);
-  const replicas = [], clients = [];
+  const replicas = [], clients = [], browsers = [];
   let nextReplica = 0;
   const edge = createServer((req, res) => {
     const active = replicas.filter(({server}) => server.listening);
@@ -37,6 +93,7 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     req.pipe(upstream);
   });
   t.after(async () => {
+    for (const browser of browsers) browser.terminate();
     await Promise.allSettled(clients.map(client => client.close()));
     await new Promise(resolve => edge.close(resolve));
     await Promise.all(replicas.map(async ({server, hosted}) => { await server.shutdown(); await hosted.close(); }));
@@ -61,15 +118,17 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const publicOrigin = mcpOrigin("http://127.0.0.1:" + edge.address().port);
   for (const region of ["atlantic", "pacific"]) {
     const hosted = await openHosted(topology, env);
+    const live = liveAdmission({gateway: 2, pending: 1, library: 1});
     const server = apiServer(hosted.resolveLibrary, {ready: hosted.ready,
       provider: {url: new URL("http://127.0.0.1:1/chat"), model: "queued-only"}, discover: null, translate: null,
-      agentOrigin: publicOrigin, region});
-    replicas.push({hosted, server});
+      agentOrigin: publicOrigin, region, live});
+    replicas.push({hosted, server, live});
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
   }
   const endpoint = scope => new URL("/v1/libraries/" + scope + "/mcp", publicOrigin);
   const receipts = [];
+  const rejected = [];
   async function throughEdge(input, init) {
     const method = new Headers(init?.headers).get("mcp-method");
     const timeout = AbortSignal.timeout(method === "subscriptions/listen" ? 20_000 : 5000);
@@ -78,6 +137,7 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     assert.equal(response.headers.get("mcp-session-id"), null);
     assert.equal(response.headers.get("cache-control"), "no-store");
     receipts.push(response.headers.get("x-metis-gateway-region"));
+    if (response.status === 429) rejected.push(response.headers.get("retry-after"));
     return response;
   }
   async function connect(scope, token, mode) {
@@ -93,6 +153,15 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     const result = await client.callTool({name, arguments: args});
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent;
+  }
+  async function openBrowser() {
+    const socket = new WebSocket(`ws://127.0.0.1:${replicas[0].server.address().port}/v1/libraries/${main.id}/events`);
+    browsers.push(socket);
+    const message = once(socket, "message");
+    const closed = once(socket, "close");
+    await once(socket, "open");
+    socket.send(JSON.stringify({type: "auth", token: reader.token}));
+    return {socket, message, closed};
   }
   const [writer, viewer, capturer, isolated, subscriber] = await Promise.all([
     connect(main.id, editor.token, "modern"), connect(main.id, reader.token, "legacy"),
@@ -116,9 +185,27 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const refused = await isolated.listen({resourceSubscriptions: [uri]});
   assert.equal(refused.honoredFilter.resourceSubscriptions, undefined);
   assert.equal(await refused.closed, "graceful");
+  const browser = await openBrowser();
+  assert.equal(JSON.parse((await browser.message)[0].toString()).type, "ready");
+  nextReplica = 0;
+  await assert.rejects(subscriber.listen({resourceSubscriptions: [uri]}), {status: 429});
+  nextReplica = 0;
+  const otherSubscription = await isolated.listen({resourceSubscriptions: [foreignUri]});
+  const primaryLive = replicas[0].live;
+  assert.equal(primaryLive.snapshot().websocket.open, 1);
+  assert.equal(primaryLive.snapshot().mcp.open, 1);
+  nextReplica = 0;
+  await assert.rejects(subscriber.listen({resourceSubscriptions: [uri]}), {status: 429});
+  assert.deepEqual(rejected, ["1", "1"]);
+  assert.deepEqual(primaryLive.snapshot().mcp.rejected, {gateway: 1, pending: 0, library: 1});
+  await otherSubscription.close();
+  browser.socket.close();
+  await browser.closed;
   nextReplica = 0;
   const subscription = await subscriber.listen({resourceSubscriptions: [uri, foreignUri]});
   assert.deepEqual(subscription.honoredFilter.resourceSubscriptions, [uri]);
+  const competingBrowser = await openBrowser();
+  assert.equal((await competingBrowser.closed)[0], 1013);
   const item = {id: randomUUID(), idempotencyKey: randomUUID(), data: {type: "book", title: "Research through HTTP MCP"}};
   nextReplica = 1;
   const receipt = await call(writer, "create_reference", item);

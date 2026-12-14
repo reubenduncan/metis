@@ -102,11 +102,20 @@ export function gatewayMetrics() {
     family("metis_websocket_disconnects_total", "counter", "WebSocket disconnects by channel and close code.",
       [...feeds].flatMap(([channel, series]) => [...series.closes].map(([code, count]) => `{channel="${channel}",code="${code}"} ${count}`)));
     if (live) {
-      family("metis_websocket_authentication_slots_used", "gauge", "Slots reserved for WebSocket authentication.", [" " + live.pending]);
-      family("metis_websocket_admission_capacity", "gauge", "WebSocket admission limit by scope.",
+      const transports = [["websocket", live.websocket], ["mcp", live.mcp]];
+      family("metis_live_connections", "gauge", "Open live connections by transport.",
+        transports.map(([transport, {open}]) => `{transport="${transport}"} ${open}`));
+      family("metis_live_authentication_slots_used", "gauge", "Shared slots reserved for live authentication.", [" " + live.pending]);
+      family("metis_live_admission_capacity", "gauge", "Shared live admission limit by scope.",
+        Object.entries(live.capacity).map(([scope, count]) => `{scope="${scope}"} ${count}`));
+      family("metis_live_admission_rejections_total", "counter", "Live connections refused due to capacity by transport and scope.",
+        transports.flatMap(([transport, {rejected}]) =>
+          Object.entries(rejected).map(([scope, count]) => `{transport="${transport}",scope="${scope}"} ${count}`)));
+      family("metis_websocket_authentication_slots_used", "gauge", "Slots reserved for WebSocket authentication.", [" " + live.websocket.pending]);
+      family("metis_websocket_admission_capacity", "gauge", "Shared live admission limit used for WebSockets by scope.",
         Object.entries(live.capacity).map(([scope, count]) => `{scope="${scope}"} ${count}`));
       family("metis_websocket_admission_rejections_total", "counter", "WebSocket connections refused due to capacity.",
-        Object.entries(live.rejected).map(([scope, count]) => `{scope="${scope}"} ${count}`));
+        Object.entries(live.websocket.rejected).map(([scope, count]) => `{scope="${scope}"} ${count}`));
     }
     if (pools.length) {
       family("metis_database_pool_connections", "gauge", "Database connections in the SQL pool by state.",

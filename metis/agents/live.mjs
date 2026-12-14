@@ -14,11 +14,8 @@ export function scopeChangeSubscription(message, library) {
   return filter.resourceSubscriptions.length > 0;
 }
 
-export function openChangeFeed({origin, library, token}, {after, output, notifyOnReady, updated, disconnected}) {
-  const url = new URL("/v1/libraries/" + library + "/events", origin);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(url, {handshakeTimeout: 5000, followRedirects: false});
-  let pending = false, stopped = false, delivery, watchdog;
+function coalesceUpdates(output, updated) {
+  let pending = false, stopped = false, delivery;
   function flush() {
     if (stopped) return;
     delivery = undefined;
@@ -29,6 +26,28 @@ export function openChangeFeed({origin, library, token}, {after, output, notifyO
     pending = false;
     updated();
   }
+  return {
+    push() {
+      if (pending || stopped) return;
+      pending = true;
+      // One notification is enough to catch up to the latest durable cursor.
+      delivery = setTimeout(flush, 100);
+      delivery.unref();
+    },
+    close() {
+      stopped = true;
+      clearTimeout(delivery);
+      output.removeListener("drain", flush);
+    }
+  };
+}
+
+export function openChangeFeed({origin, library, token}, {after, output, notifyOnReady, updated, disconnected}) {
+  const url = new URL("/v1/libraries/" + library + "/events", origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(url, {handshakeTimeout: 5000, followRedirects: false});
+  const delivery = coalesceUpdates(output, updated);
+  let stopped = false, watchdog;
   function monitor(delay) {
     clearTimeout(watchdog);
     watchdog = setTimeout(() => socket.terminate(), delay);
@@ -42,11 +61,7 @@ export function openChangeFeed({origin, library, token}, {after, output, notifyO
     try { message = JSON.parse(data.toString()); }
     catch { socket.terminate(); return; }
     monitor(35_000);
-    if (pending || !(message?.type === "changes" || (notifyOnReady && message?.type === "ready"))) return;
-    pending = true;
-    // One notification is enough to catch up to the latest durable cursor.
-    delivery = setTimeout(flush, 100);
-    delivery.unref();
+    if (message?.type === "changes" || (notifyOnReady && message?.type === "ready")) delivery.push();
   });
   socket.on("error", () => socket.terminate());
   socket.once("close", disconnected);
@@ -54,23 +69,21 @@ export function openChangeFeed({origin, library, token}, {after, output, notifyO
     stopped = true;
     socket.removeListener("close", disconnected);
     socket.terminate();
-    clearTimeout(delivery);
+    delivery.close();
     clearTimeout(watchdog);
-    output.removeListener("drain", flush);
   };
 }
 
-export function changeSubscriptionBus({backend, library, token}, after, response, unavailable) {
+export function changeSubscriptionBus(library, response, subscribe, unavailable) {
   const event = {kind: "resource_updated", uri: changeResourceUri(library)};
   const bus = new InMemoryServerEventBus();
   return {
     publish: change => bus.publish(change),
     subscribe(listener) {
       const unsubscribe = bus.subscribe(listener);
-      const dispose = openChangeFeed({origin: backend, library, token}, {
-        after, output: response, updated: () => bus.publish(event), disconnected: unavailable
-      });
-      return () => { unsubscribe(); dispose(); };
+      const delivery = coalesceUpdates(response, () => bus.publish(event));
+      const dispose = subscribe({updated: delivery.push, close: unavailable});
+      return () => { unsubscribe(); delivery.close(); dispose(); };
     }
   };
 }

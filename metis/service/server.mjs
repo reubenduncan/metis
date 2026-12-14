@@ -71,8 +71,9 @@ export function apiServer(resolveLibrary, {
     const context = await resolveLibrary(scope);
     const actor = await context?.authenticate(token);
     return actor && {...actor, changeCursor: () => context.library.changeCursor(),
+      subscribeChanges: (cursor, listener) => events.subscribe(context, scope, actor, cursor, listener),
       zoteroTranslation: Boolean(translate), pmcPdfs: Boolean(pmc), arxivPdfs: Boolean(arxiv)};
-  });
+  }, live);
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
@@ -451,7 +452,7 @@ export function apiServer(resolveLibrary, {
   });
   if (metrics) server.prependListener("request", metrics.request);
   const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade, metrics, live);
-  const disconnectEvents = serveEvents(server, resolveLibrary, identity, metrics, live);
+  const events = serveEvents(server, resolveLibrary, identity, metrics, live);
   desktopWorkspace?.attach(server);
   const closeWorkers = () => Promise.all([worker?.close(), webhookWorker?.close()]);
   server.on("close", () => { void closeWorkers(); });
@@ -462,7 +463,7 @@ export function apiServer(resolveLibrary, {
     server.on("upgrade", (_req, stream) => stream.destroy());
     await Promise.all([closeWorkers(), mcp?.close()]);
     notes.disconnect();
-    disconnectEvents();
+    events.disconnect();
     desktopWorkspace?.disconnect();
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   })();
