@@ -58,7 +58,7 @@ test("desktop imports a Zotero copy and repairs moved files using the same refer
     await dialog.getByRole("status").getByText(/1 reference ready/).waitFor();
     assert.deepEqual((await (await request("/items")).json()).items, []);
     await dialog.getByRole("button", {name: "Import library", exact: true}).click();
-    await dialog.getByRole("status").getByText(/1 reference processed.*0 failed/).waitFor();
+    await dialog.getByRole("status").getByText(/1 reference processed.*1 shared PDF annotation.*0 failed/).waitFor();
     const {items: [first]} = await (await request("/items")).json();
     const recordPath = "/items/" + first.id;
     const {data: metadata} = await (await request(recordPath)).json();
@@ -77,7 +77,7 @@ test("desktop imports a Zotero copy and repairs moved files using the same refer
     await dialog.getByRole("button", {name: "Choose current folder"}).click();
     await dialog.getByText(linked, {exact: true}).waitFor();
     await dialog.getByRole("button", {name: "Import library", exact: true}).click();
-    await dialog.getByRole("status").getByText(/1 reference processed.*0 failed/).waitFor();
+    await dialog.getByRole("status").getByText(/1 reference processed.*2 shared PDF annotations.*0 failed/).waitFor();
     const {items} = await (await request("/items")).json();
     assert.deepEqual(items.map(({id, title}) => ({id, title})), [{id: first.id, title: "Curated local title"}]);
     const {data: repaired} = await (await request(recordPath)).json();
@@ -86,6 +86,11 @@ test("desktop imports a Zotero copy and repairs moved files using the same refer
     assert.equal(linkedFile.annotations[0].comment, "Keep this highlight");
     assert.deepEqual(Buffer.from(await (await request("/blobs/" + linkedFile.sha256)).arrayBuffer()), shifted);
     assert.deepEqual(await readFile(source), originalBytes);
+    await dialog.getByRole("button", {name: "Close", exact: true}).click();
+    await page.getByRole("button", {name: "Curated local title", exact: true}).click();
+    await page.getByRole("button", {name: "Read Windows.pdf", exact: true}).click();
+    await page.locator("#annotationList").getByText("Keep this highlight", {exact: true}).waitFor();
+    await page.locator("#readerHighlights span").waitFor();
 
     await app.close();
     app = null;

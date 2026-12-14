@@ -78,7 +78,8 @@ export function zoteroImportDialog(desktop, refreshLibrary) {
       if (!dryRun) void refreshLibrary().catch(() => {});
       status.textContent = result.cancelled ? "Import stopped. You can resume with the same source profile UUID."
         : count(dryRun ? result.ready : result.accepted, "reference") + (dryRun ? " ready" : " processed") + " · " +
-          [count(result.collections, "collection"), count(result.notes, "note"), count(result.annotations, "annotation"),
+          [count(result.collections, "collection"), count(result.notes, "note"), count(result.annotations, "source annotation"),
+            ...(result.sharedAnnotations === undefined ? [] : [count(result.sharedAnnotations, "shared PDF annotation")]),
             result.skipped + " skipped", result.failed + " failed"].join(" · ");
       for (const entry of result.issues) {
         const row = document.createElement("li");

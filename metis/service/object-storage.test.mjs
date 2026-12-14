@@ -346,13 +346,17 @@ test("hosted workers fill replica gaps left by uploads, annotated transfers and 
     const tail = Buffer.from("Copied from the filesystem in the move journal");
     assert.equal((await upload(a, token, raw)).status, 200);
     const item = "/items/" + randomUUID();
-    assert.equal((await send(a, token, item, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Quorum test"}}),
+    assert.equal((await send(a, token, item, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Quorum test", zotero: {origin: randomUUID()}}}),
       "PUT", "application/json")).status, 200);
     assert.equal((await send(a, token, item + "/pdf/" + hash(pdf), pdf, "PUT", "application/pdf")).status, 201);
     const annotationId = randomUUID();
-    const annotation = {attachment: hash(pdf), page: 1, kind: "page-note", comment: "Portable through a replica outage"};
-    assert.equal((await send(a, token, item + "/annotations/" + annotationId,
-      JSON.stringify({baseRevision: 0, ...annotation}), "PUT", "application/json")).status, 200);
+    const comment = "Portable through a replica outage";
+    const {revision, data: {attachments: [file]}} = await (await send(a, token, item, undefined, "GET")).json();
+    const fields = {attachments: [{...file, annotations: [{id: annotationId, type: 2, comment, position: '{"pageIndex":0}'}]}]};
+    assert.equal((await send(a, token, item, JSON.stringify({baseRevision: revision, fields}), "PATCH", "application/json")).status, 200);
+    const shared = await send(a, token, item + "/annotations/zotero", undefined, "POST");
+    assert.equal(shared.status, 200);
+    assert.equal((await shared.json()).addedAnnotations, 1);
     assert.equal((await upload(b, other, snapshot)).status, 200);
     await operator.prepareMove(b, west);
     assert.equal((await upload(b, other, tail)).status, 200);
@@ -370,7 +374,7 @@ test("hosted workers fill replica gaps left by uploads, annotated transfers and 
     const {annotations} = await notes.json();
     assert.equal(annotations.length, 1);
     assert.deepEqual([annotations[0].id, annotations[0].attachment, annotations[0].comment],
-      [annotationId, annotation.attachment, annotation.comment]);
+      [annotationId, hash(pdf), comment]);
     const retry = await send(b, other, "/reference-packages", zip, "POST", "application/zip");
     assert.equal(retry.status, 200);
     const repeated = await retry.json();

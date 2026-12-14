@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {createHash, randomUUID} from "node:crypto";
-import {annotations, importPackagedAnnotations} from "./annotations.mjs";
+import {annotations, insertMissingAnnotations} from "./annotations.mjs";
 import {libraryChange, parseCursor, priorLibraryChange} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
@@ -594,7 +594,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
         const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length};
         if (!marks) return receipt;
-        const addedAnnotations = await importPackagedAnnotations(tx, library, id, marks, recordChanged);
+        const addedAnnotations = await insertMissingAnnotations(tx, library, id, marks, recordChanged);
         return {...receipt, addedAnnotations, existingAnnotations: marks.length - addedAnnotations};
       });
     },

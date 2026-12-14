@@ -1,5 +1,6 @@
-import {ApiError, uuid} from "./errors.mjs";
-import {libraryChange} from "./changes.mjs";
+import {ApiError, isUuid, uuid} from "./errors.mjs";
+import {libraryChange, priorLibraryChange} from "./changes.mjs";
+import {managedPdfDigests} from "./pdf-search.mjs";
 
 const digest = /^[a-f0-9]{64}$/;
 const coordinate = value => Number.isFinite(value) && Math.abs(value) < 10_000_000;
@@ -53,21 +54,71 @@ export function packagedAnnotations(input, pdfs) {
   });
 }
 
-export async function importPackagedAnnotations(tx, library, item, annotations, recordChanged) {
-  if (!annotations.length) return 0;
+export async function insertMissingAnnotations(tx, library, item, annotations, recordChanged) {
   // Keep existing UUIDs, including tombstones, across repeated imports and shard moves.
-  const existing = new Set(await tx("metis_annotations").where({library}).whereIn("id", annotations.map(({id}) => id)).pluck("id"));
-  const added = annotations.filter(({id}) => !existing.has(id)).map(({id, attachment, page, ...payload}) =>
-    ({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(payload)}));
-  if (added.length) await tx("metis_annotations").insert(added);
-  for (const {id} of added) recordChanged("annotations", id);
-  return added.length;
+  let count = 0;
+  for (let offset = 0; offset < annotations.length; offset += 250) {
+    const batch = annotations.slice(offset, offset + 250);
+    const existing = new Set(await tx("metis_annotations").where({library}).whereIn("id", batch.map(({id}) => id)).pluck("id"));
+    const added = batch.filter(({id}) => !existing.has(id)).map(({id, attachment, page, ...payload}) =>
+      ({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(payload)}));
+    if (added.length) await tx("metis_annotations").insert(added);
+    for (const {id} of added) recordChanged("annotations", id);
+    count += added.length;
+  }
+  return count;
+}
+
+function zoteroAnnotation(mark, attachment) {
+  if (!isUuid(mark?.id) || ![1, 2].includes(mark.type) || typeof mark.position !== "string") return null;
+  try {
+    const {pageIndex, rects} = JSON.parse(mark.position) ?? {};
+    if (!Number.isSafeInteger(pageIndex) || !pageNumber(pageIndex + 1) || pageIndex < 0) return null;
+    const data = mark.type === 1 ? {kind: "highlight", quote: mark.text ?? "", comment: mark.comment ?? "", rects}
+      : {kind: "page-note", comment: mark.comment ?? ""};
+    return {id: mark.id, attachment, page: pageIndex + 1, ...content(data)};
+  } catch (error) {
+    if (error instanceof ApiError || error instanceof SyntaxError) return null;
+    throw error;
+  }
 }
 
 export function annotations(db, library) {
   const rows = () => db("metis_annotations").where({library});
-  const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed");
+  const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed", "revision");
   return {
+    async importZotero(item, requestId, actor, checkPdf) {
+      uuid(item);
+      const payload = ["zotero-annotations", item];
+      const prior = await priorLibraryChange(db, library, requestId, payload);
+      if (prior) return prior;
+      const record = await reference(db, item);
+      if (!record) throw new ApiError(404, "Reference not found");
+      if (record.trashed) throw new ApiError(409, "Restore this reference from Trash before importing annotations");
+      const data = JSON.parse(record.payload);
+      if (!isUuid(data.zotero?.origin)) throw new ApiError(422, "The reference has no Zotero import metadata");
+      const pdfs = managedPdfDigests(data);
+      const verified = new Map();
+      const marks = new Map();
+      let skippedAnnotations = 0;
+      for (const file of Array.isArray(data.attachments) ? data.attachments : []) {
+        if (!Array.isArray(file?.annotations)) continue;
+        for (const original of file.annotations) {
+          const mark = pdfs.has(file.sha256) && zoteroAnnotation(original, file.sha256);
+          if (!mark || marks.has(mark.id)) { skippedAnnotations++; continue; }
+          if (!verified.has(file.sha256)) verified.set(file.sha256, await checkPdf(file.sha256));
+          if (verified.get(file.sha256)) marks.set(mark.id, mark);
+          else skippedAnnotations++;
+        }
+      }
+      return libraryChange(db, library, requestId, payload, actor, async (tx, recordChanged) => {
+        const current = await reference(tx, item);
+        if (current?.trashed || current?.revision !== record.revision) throw new ApiError(409, "Reference changed while reading Zotero annotations");
+        const addedAnnotations = await insertMissingAnnotations(tx, library, item, [...marks.values()], recordChanged);
+        return {kind: "zotero-annotations", id: item, revision: current.revision, addedAnnotations,
+          existingAnnotations: marks.size - addedAnnotations, skippedAnnotations};
+      }, {journal: null});
+    },
     async exportPackage(item, pdfs, byteLimit) {
       const result = [];
       let bytes = 0;

@@ -72,3 +72,54 @@ test("an authenticated PDF supports partial reads and revisioned annotations anc
   assert.equal((await request(write, {method: "DELETE", body: {baseRevision: 2}})).status, 200);
   assert.deepEqual((await list()).annotations, []);
 });
+
+test("archived Zotero highlights and notes become shared annotations once per source ID", async t => {
+  const [scope, token, item, highlight, note, unsupported, invalid, wrongFile] = Array.from({length: 8}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const viewer = await library.members.issue({name: "Reader", role: "reader"});
+  const root = await mkdtemp(join(tmpdir(), "metis-zotero-annotations-"));
+  const server = api(library, scope, token, root, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+  const origin = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  const send = (path, method = "GET", body, credential = token, key = randomUUID()) => fetch(origin + path, {method,
+    body: Buffer.isBuffer(body) ? body : JSON.stringify(body),
+    headers: {authorization: "Bearer " + credential, "idempotency-key": key, "content-type": "application/json"}});
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const fake = Buffer.from("This was named a PDF in the source database");
+  const [digest, fakeDigest] = [pdf, fake].map(bytes => createHash("sha256").update(bytes).digest("hex"));
+  for (const [hash, bytes] of [[digest, pdf], [fakeDigest, fake]]) assert.equal((await send("/blobs/" + hash, "PUT", bytes)).status, 200);
+  const position = '{"pageIndex":0,"rects":[[1,2,10,15]]}';
+  const data = {type: "book", title: "Migrated paper", zotero: {origin: randomUUID()}, attachments: [
+    {name: "Paper.pdf", sha256: digest, annotations: [
+      {id: highlight, type: 1, text: "Original quote", comment: "Original comment", position},
+      {id: note, type: 2, comment: "An editor note", position: '{"pageIndex":1}'},
+      {id: unsupported, type: 4, position}, {id: invalid, type: 1, text: "Broken geometry", position: "{malformed"}
+    ]}, {name: "Fake.pdf", sha256: fakeDigest, annotations: [{id: wrongFile, type: 2, comment: "False PDF", position}]}
+  ]};
+  await library.put(item, randomUUID(), 0, data);
+  const path = "/items/" + item + "/annotations";
+  const importPath = path + "/zotero";
+  assert.equal((await send(importPath, "POST", undefined, viewer.token)).status, 403);
+  await assert.rejects(library.annotations.importZotero(item, randomUUID(), undefined, async hash => {
+    if (hash === digest) await library.patch(item, randomUUID(), 1, {title: "Edited during import"});
+    return hash === digest;
+  }), {status: 409});
+  assert.deepEqual((await library.annotations.list(item, {attachment: digest})).annotations, []);
+  const key = randomUUID();
+  const receipt = await (await send(importPath, "POST", undefined, token, key)).json();
+  assert.deepEqual([receipt.kind, receipt.revision, receipt.addedAnnotations, receipt.existingAnnotations, receipt.skippedAnnotations],
+    ["zotero-annotations", 2, 2, 0, 3]);
+  assert.deepEqual(await (await send(importPath, "POST", undefined, token, key)).json(), receipt);
+  assert.equal(await library.changeCursor(), receipt.cursor);
+  assert.equal((await (await send(path + "?attachment=" + fakeDigest)).json()).annotations.length, 0);
+  assert.equal((await send(path + "/" + highlight, "PUT", {kind: "highlight", attachment: digest, page: 1, rects: [[1, 2, 10, 15]],
+    quote: "Original quote", comment: "Changed in Metis", baseRevision: 1})).status, 200);
+  assert.equal((await send(path + "/" + note, "DELETE", {baseRevision: 1})).status, 200);
+  const repeated = await (await send(importPath, "POST")).json();
+  assert.deepEqual([repeated.addedAnnotations, repeated.existingAnnotations, repeated.skippedAnnotations], [0, 2, 3]);
+  const {annotations} = await (await send(path + "?attachment=" + digest, "GET", undefined, viewer.token)).json();
+  assert.deepEqual(annotations.map(({id, comment}) => ({id, comment})), [{id: highlight, comment: "Changed in Metis"}]);
+  assert.deepEqual((await library.get(item)).data.attachments, data.attachments);
+});

@@ -84,11 +84,18 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     page: 1, kind: "page-note", comment: "Portable CLI annotation"}));
   await cli("writeAnnotation", "--path", "id=" + env.METIS_SMOKE_ITEM, "--path", "annotation=" + randomUUID(),
     "--header", "Idempotency-Key=" + randomUUID(), "--json", annotation);
+  const {data: savedReference, revision} = await library.get(env.METIS_SMOKE_ITEM);
+  const archivedAnnotation = {id: randomUUID(), type: 2, comment: "Imported through the CLI", position: '{"pageIndex":0}'};
+  await library.patch(env.METIS_SMOKE_ITEM, randomUUID(), revision, {zotero: {origin: randomUUID()},
+    attachments: savedReference.attachments.map(file => ({...file, annotations: [archivedAnnotation]}))});
+  const shared = await cli("importZoteroAnnotations", "--path", "id=" + env.METIS_SMOKE_ITEM,
+    "--header", "Idempotency-Key=" + randomUUID());
+  assert.equal(JSON.parse(shared.stdout).addedAnnotations, 1);
   const referencePackage = join(consumer, "reference.zip");
   await cli("exportReferencePackage", "--path", "id=" + env.METIS_SMOKE_ITEM, "--query", "annotations=true", "--output", referencePackage);
   const imported = await cli("importReferencePackage", "--header", "Idempotency-Key=" + randomUUID(), "--input", referencePackage);
   const receipt = JSON.parse(imported.stdout);
-  assert.deepEqual([receipt.addedFiles, receipt.addedAnnotations, receipt.existingAnnotations], [0, 0, 1]);
+  assert.deepEqual([receipt.addedFiles, receipt.addedAnnotations, receipt.existingAnnotations], [0, 0, 2]);
   await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
   await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);

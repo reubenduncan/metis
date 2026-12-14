@@ -99,7 +99,10 @@ if __name__ == "__main__":
                 db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(?,2,1,?)", (item, key))
                 db.execute("""INSERT INTO itemAttachments(itemID,parentItemID,linkMode,path,contentType)
                            VALUES(?,1,2,?,'application/pdf')""", (item, location))
-            db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(25,4,1,'MARK0002')")
+            db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(25,4,1,'MARK0002'),(26,4,1,'MARK0003')")
             db.execute("""INSERT INTO itemAnnotations(itemID,parentItemID,type,text,comment,pageLabel,sortIndex,position,isExternal)
                        VALUES(25,10,1,'Windows file evidence','Keep this highlight','1','00000|000001|00000',?,0)""",
                        ('{"pageIndex":0,"rects":[[1,2,10,15]]}',))
+            db.execute("""INSERT INTO itemAnnotations(itemID,parentItemID,type,comment,pageLabel,sortIndex,position,isExternal)
+                       VALUES(26,13,2,'Source note on a late file','1','00000|000002|00000',?,0)""",
+                       ('{"pageIndex":0,"rects":[[5,6,10,15]]}',))

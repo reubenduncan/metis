@@ -1,8 +1,23 @@
 import {Readable} from "node:stream";
+import {buffer} from "node:stream/consumers";
 import {ApiError} from "./errors.mjs";
 
 export const capturePdfLimit = 32 * 1024 * 1024;
 export const attachmentPdfLimit = 64 * 1024 * 1024;
+const pdfHeaderBytes = 1024;
+const hasPdfHeader = prefix => prefix.includes("%PDF-");
+
+export async function storedPdfHeader(blobs, digest) {
+  try {
+    const file = await blobs.describe(digest);
+    if (!file.size) return false;
+    const prefix = await buffer(await file.stream({start: 0, end: Math.min(file.size, pdfHeaderBytes) - 1}));
+    return hasPdfHeader(prefix);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return false;
+    throw error;
+  }
+}
 
 export function pdfUploadName(header, defaultName = "Captured document") {
   if (header === undefined) return defaultName + ".pdf";
@@ -27,8 +42,8 @@ export function checkedPdfBody(input, limit, length, captured = false) {
   async function* verified() {
     let size = 0, pending = [], verifiedHeader = false;
     function checkHeader() {
-      const prefix = Buffer.concat(pending, Math.min(size, 1024));
-      if (!prefix.includes("%PDF-")) throw new ApiError(422, captured ? "Captured file does not have a PDF header" : "The file does not have a PDF header");
+      const prefix = Buffer.concat(pending, Math.min(size, pdfHeaderBytes));
+      if (!hasPdfHeader(prefix)) throw new ApiError(422, captured ? "Captured file does not have a PDF header" : "The file does not have a PDF header");
     }
     for await (const chunk of input) {
       size += chunk.length;
@@ -36,7 +51,7 @@ export function checkedPdfBody(input, limit, length, captured = false) {
       if (verifiedHeader) yield chunk;
       else {
         pending.push(chunk);
-        if (size < 1024) continue;
+        if (size < pdfHeaderBytes) continue;
         checkHeader();
         yield* pending;
         pending = [];

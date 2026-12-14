@@ -14,7 +14,7 @@ import {staticAsset} from "./assets.mjs";
 import {sendBlob} from "./blob-response.mjs";
 import {exportReferencePackage, importReferencePackage} from "./reference-package.mjs";
 import {attachmentDigest, blobUploadLimit} from "./blobs.mjs";
-import {attachmentPdfLimit, capturePdfLimit, pdfUploadBody, pdfUploadName} from "./capture-pdf.mjs";
+import {attachmentPdfLimit, capturePdfLimit, pdfUploadBody, pdfUploadName, storedPdfHeader} from "./capture-pdf.mjs";
 import {homedir} from "node:os";
 import {once} from "node:events";
 import {join} from "node:path";
@@ -336,6 +336,8 @@ export function apiServer(resolveLibrary, {
         const page = url.searchParams.get("page");
         output = await library.annotations.list(id, {attachment: url.searchParams.get("attachment"),
           page: page === null ? null : Number(page), after: url.searchParams.get("after")});
+      } else if (itemAnnotations && rest[1] === "zotero" && method === "POST") {
+        output = await library.annotations.importZotero(id, req.headers["idempotency-key"], actor, digest => storedPdfHeader(blobs, digest));
       } else if (itemAnnotations && rest.length === 2 && (method === "PUT" || method === "DELETE")) {
         const input = await readBody(req);
         output = await library.annotations.write(id, rest[1], req.headers["idempotency-key"], input, actor, {

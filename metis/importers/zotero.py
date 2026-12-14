@@ -365,6 +365,30 @@ def send_item(args, opener, token, data):
                 raise
 
 
+def send_shared_annotations(args, opener, token, data):
+    files = [(file["key"], file.get("sha256"), file["annotations"])
+             for file in data["attachments"] if file.get("annotations")]
+    if not files:
+        return 0
+    version = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    identity = uuid.uuid5(uuid.UUID(data["id"]), "zotero-annotations/" + version)
+    for attempt in range(3):
+        try:
+            receipt = api_json(args, opener, token, f"/items/{data['id']}/annotations/zotero", "POST", identity=identity)
+            return receipt["addedAnnotations"] + receipt["existingAnnotations"]
+        except HTTPError as conflict:
+            if conflict.code == 404:
+                try:
+                    unavailable = json.load(conflict) == {"error": "Unknown route"}
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    unavailable = False
+                if unavailable:
+                    conflict.close()
+                    return None
+            if conflict.code != 409 or attempt == 2:
+                raise
+
+
 FILE_FIELDS = ("status", "name", "sha256", "size")
 
 
@@ -431,6 +455,8 @@ def run(args):
     db = sqlite3.connect(args.profile.resolve().as_uri() + "?mode=ro", uri=True)
     counts = {"accepted": 0, "ready": 0, "skipped": 0, "failed": 0,
               "collections": 0, "memberships": 0, "tags": 0, "notes": 0, "annotations": 0}
+    if not args.dry_run:
+        counts["sharedAnnotations"] = 0
     try:
         db.execute("BEGIN")
         if not db.execute("SELECT 1 FROM libraries WHERE libraryID = ?", (args.library,)).fetchone():
@@ -469,6 +495,12 @@ def run(args):
                 else:
                     if send_item(args, opener, token, data)["id"] != data["id"]:
                         raise ValueError("Unexpected destination item ID")
+                    if "sharedAnnotations" in counts:
+                        shared = send_shared_annotations(args, opener, token, data)
+                        if shared is None:
+                            del counts["sharedAnnotations"]
+                        else:
+                            counts["sharedAnnotations"] += shared
                     counts["accepted"] += 1
                 counts["tags"] += len(data.get("tags", []))
                 counts["notes"] += len(data["zotero"].get("notes", [])) + sum(

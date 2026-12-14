@@ -49,11 +49,18 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await attach(targetId, pdf, "Shared.pdf");
   await attach(sourceId, Buffer.concat([pdf, Buffer.from("\n% Supplement\n")]), "Supplement.pdf");
   const annotationId = randomUUID();
-  await source.annotations.write(id, annotationId, randomUUID(), {baseRevision: 0, attachment: sha256,
-    page: 2, kind: "page-note", comment: "Verify the page evidence"});
+  const original = await source.get(id);
+  await source.patch(id, randomUUID(), original.revision, {zotero: {origin: randomUUID()},
+    attachments: original.data.attachments.map(file => file.sha256 === sha256 ? {...file, annotations: [{id: annotationId,
+      type: 2, comment: "Verify the page evidence", position: '{"pageIndex":1}'}]} : file)});
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
+  const shared = await fetch(origin + "/v1/libraries/" + sourceId + "/items/" + id + "/annotations/zotero", {
+    method: "POST", headers: {authorization: "Bearer " + owner, "idempotency-key": randomUUID()}
+  });
+  assert.equal(shared.status, 200);
+  assert.equal((await shared.json()).addedAnnotations, 1);
   async function open(scope, controlClock = false) {
     const page = await browser.newPage();
     page.setDefaultTimeout(10000);

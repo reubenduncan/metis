@@ -324,6 +324,10 @@ To include linked files, add `--linked-root /path/to/copied-files` for files sto
 
 If files arrive later, run the importer again with the same source profile UUID and library IDs. The importer repairs unresolved attachments in place and keeps the reference's local edits and existing files. Different bytes for an already imported attachment produce a conflict for review. The library's **Attachments** section shows unresolved entries with their Zotero key.
 
+Zotero highlights and notes with compatible page positions become shared PDF annotations when their original PDF is available. They retain their annotation IDs and open in the PDF reader on the original page. Editors can edit them and include them when transferring a reference package. The original Zotero annotation metadata stays on the reference, including other annotation types and annotations whose files are missing. A reimport preserves edits and deletions made in Metis.
+
+To materialize annotations for an existing Zotero import, call `POST /items/{id}/annotations/zotero` with an `Idempotency-Key` UUID. Use an editor or owner credential. The receipt reports added, existing and skipped annotations. Use a new key after repairing a missing PDF. Older gateways still accept the archived annotations. Run the import again with the same source identity after updating the gateway to add the shared annotations. [HTTP contract](openapi.yaml)
+
 ## HTTP contract
 
 Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. JSON requests use `Content-Type: application/json`.

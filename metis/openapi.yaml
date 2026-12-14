@@ -82,6 +82,16 @@ components:
             addedFiles: {type: integer, minimum: 0, maximum: 64}
             addedAnnotations: {type: integer, minimum: 0, maximum: 1000, description: New PDF annotations from a version 2 package.}
             existingAnnotations: {type: integer, minimum: 0, maximum: 1000, description: Annotation IDs that already exist in the receiving library.}
+    ZoteroAnnotationReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/Receipt'}
+        - type: object
+          required: [kind, addedAnnotations, existingAnnotations, skippedAnnotations]
+          properties:
+            kind: {const: zotero-annotations}
+            addedAnnotations: {type: integer, minimum: 0}
+            existingAnnotations: {type: integer, minimum: 0, description: Annotation IDs already present, including deleted annotations.}
+            skippedAnnotations: {type: integer, minimum: 0, description: Archived annotations without a compatible position or an accessible PDF.}
     CapturedPdfReceipt:
       allOf:
         - {$ref: '#/components/schemas/Receipt'}
@@ -2072,6 +2082,20 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/annotations/zotero:
+    parameters:
+      - {$ref: '#/components/parameters/item'}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: importZoteroAnnotations
+      description: Materialize shared highlights and page notes from the reference's archived Zotero annotations. Requires editor or owner access. Existing annotation IDs are preserved. Use a new key after repairing a missing PDF.
+      responses:
+        '200':
+          description: Counts of added, existing and skipped annotations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ZoteroAnnotationReceipt'}
         default: {$ref: '#/components/responses/Error'}
 webhooks:
   researchJobCompleted:

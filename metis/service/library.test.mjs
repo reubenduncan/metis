@@ -27,9 +27,19 @@ test("headless client edits, retries and exports a portable citation across rest
   let library;
   let server;
   let origin;
+  let legacyZoteroGateway = false;
   async function start() {
     library = await openLibrary(connection, scope);
     server = api(library, scope, token, blobRoot);
+    const [handler] = server.listeners("request");
+    server.removeListener("request", handler);
+    server.on("request", (req, res) => {
+      if (legacyZoteroGateway && req.method === "POST" && req.url.endsWith("/annotations/zotero")) {
+        res.writeHead(404, {"content-type": "application/json"}).end(JSON.stringify({error: "Unknown route"}));
+        return;
+      }
+      void handler(req, res);
+    });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     origin = "http://127.0.0.1:" + server.address().port;
@@ -85,9 +95,19 @@ test("headless client edits, retries and exports a portable citation across rest
   const preview = await run(["--dry-run"]);
   assert.deepEqual(preview.at(-1), {accepted: 0, ready: 1, skipped: 1, failed: 0, collections: 2, memberships: 1, tags: 2, notes: 1, annotations: 1});
   assert.equal(preview[0].key, "MISS0001");
-  for (let i = 0; i < 2; i++) assert.equal((await run([])).at(-1).accepted, 1);
+  legacyZoteroGateway = true;
+  const archived = (await run([])).at(-1);
+  assert.equal(archived.accepted, 1);
+  assert.equal(archived.sharedAnnotations, undefined);
+  legacyZoteroGateway = false;
+  for (let i = 0; i < 2; i++) {
+    const report = (await run([])).at(-1);
+    assert.equal(report.accepted, 1);
+    assert.equal(report.sharedAnnotations, 1);
+  }
   const importedChanges = (await (await request("changes?after=2")).json()).changes;
-  assert.equal(importedChanges.length, 4);
+  assert.equal(importedChanges.length, 5);
+  assert.equal(importedChanges.filter(change => change.kind === "zotero-annotations").length, 1);
   const record = (await (await request("items/" + importedChanges.find(entry => !entry.kind).id)).json()).data;
   const {collections} = await (await request("collections")).json();
   assert.equal(collections.length, 2);
@@ -110,6 +130,9 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.equal(annotation.key, "MARK0001");
   assert.equal(annotation.comment, "Field remark");
   assert.deepEqual(JSON.parse(annotation.position), {pageIndex: 0, rects: [[1, 2, 10, 15]]});
+  const {annotations} = await (await request("items/" + record.id + "/annotations?attachment=" + hash)).json();
+  assert.deepEqual(annotations, [{id: annotation.id, item: record.id, attachment: hash, page: 1,
+    revision: 1, kind: "highlight", quote: "Selected passage", comment: "Field remark", rects: [[1, 2, 10, 15]]}]);
   const download = await request("blobs/" + hash);
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), pdf);
@@ -154,6 +177,8 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.deepEqual(migrated.data.tags, ["Local tag", "Field work", "Géologie"]);
   assert.deepEqual(migrated.data.zotero.notes.map(note => note.key), ["NOTE0001"]);
   assert.deepEqual(migrated.data.attachments[0].annotations.map(mark => mark.key), ["MARK0001"]);
+  const {annotations: [legacyMark]} = await (await request("items/" + legacyId + "/annotations?attachment=" + hash)).json();
+  assert.equal(legacyMark.id, migrated.data.attachments[0].annotations[0].id);
 });
 
 test("Zotero import materializes relocated linked files and repairs incomplete imports in place", {timeout: 30000}, async t => {
@@ -196,7 +221,9 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   const map = ["--linked-root", root, "--map-linked-root", "D:\\Lab", broad,
     "--map-linked-root", "D:\\Lab\\Papers", windows, "--map-linked-root", "/OldMac/Papers", mac];
   const request = sha => fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha, {headers: {authorization: "Bearer " + token}});
-  assert.equal((await run([])).at(-1).accepted, 1);
+  const initialImport = (await run([])).at(-1);
+  assert.equal(initialImport.accepted, 1);
+  assert.equal(initialImport.sharedAnnotations, 1);
   const [item] = (await db.list(null, "")).items;
   const original = await db.get(item.id);
   assert.equal(original.data.attachments.find(file => file.key === "ABS00001").status, "requires relink");
@@ -209,6 +236,7 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   assert.equal((await db.get(item.id)).revision, 2);
   const report = await run(map);
   assert.equal(report.at(-1).accepted, 1);
+  assert.equal(report.at(-1).sharedAnnotations, 2);
   const skipped = Object.fromEntries(report.slice(0, -1).map(row => [row.key, row.skipped]));
   assert.deepEqual(skipped, {ESC00001: "invalid linked location", ESC00002: "invalid linked location",
     LATE0001: "missing linked file", LINK0001: "missing linked file", MISS0001: "missing managed file", OUT00001: "requires relink"});
@@ -217,6 +245,9 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   assert.deepEqual(repaired.data.tags, ["Local"]);
   assert.deepEqual(repaired.data.attachments.at(-1), localFile);
   assert.equal(repaired.data.attachments.find(file => file.key === "ABS00001").annotations[0].comment, "Keep this highlight");
+  const shared = await db.annotations.list(item.id, {attachment: digest(linked.ABS00001[1])});
+  assert.equal(shared.annotations[0].comment, "Keep this highlight");
+  assert.equal(await db.annotations.list(item.id, {attachment: digest(linked.LATE0001[1])}).then(result => result.annotations.length), 0);
   assert.ok(repaired.data.attachments.every(file => !Object.hasOwn(file, "path")));
   assert.doesNotMatch(JSON.stringify(repaired), /OldMac|[dD]:\\\\Lab|linked base/);
   assert.equal((await request(digest(outside))).status, 404);
@@ -231,9 +262,12 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   await writeFile(...linked.LATE0001);
   await mkdir(join(dir, "storage", "MISS0001"));
   await writeFile(join(dir, "storage", "MISS0001", "missing.pdf"), pdf);
-  await run(map);
+  assert.equal((await run(map)).at(-1).sharedAnnotations, 3);
   const restoredFiles = await db.get(item.id);
   assert.equal(restoredFiles.data.attachments.find(file => file.key === "LATE0001").sha256, digest(linked.LATE0001[1]));
+  const late = await db.annotations.list(item.id, {attachment: digest(linked.LATE0001[1])});
+  assert.deepEqual(late.annotations.map(({kind, page, comment}) => ({kind, page, comment})),
+    [{kind: "page-note", page: 1, comment: "Source note on a late file"}]);
   assert.equal(restoredFiles.data.attachments.find(file => file.key === "MISS0001").sha256, digest(pdf));
   await writeFile(linked.ABS00001[0], makePdf("Different contents at the same path"));
   await assert.rejects(run(map), error => parse(error.stdout).some(row => row.failed?.includes("different file contents")));
@@ -250,6 +284,7 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
       for (const [, bytes] of Object.values(linked)) {
         assert.deepEqual(await readFile(join(destination, scope, digest(bytes))), bytes);
       }
+      assert.deepEqual(await copy.annotations.list(item.id, {attachment: digest(linked.LATE0001[1])}), late);
     } finally { await copy.close(); }
   }
 });
