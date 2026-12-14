@@ -22,7 +22,7 @@ function metricsKey(token) {
 
 function routeGroup(url) {
   const path = url.split("?", 1)[0];
-  if (path === "/ready") return "ready";
+  if (path === "/ready" || path.startsWith("/ready/shards/")) return "ready";
   if (path.startsWith("/auth/")) return "access";
   if (path === "/" || path.startsWith("/pdfjs/") ||
       ["/library.css", "/library.mjs", "/reader.mjs", "/openapi.yaml", "/events.schema.json"].includes(path)) return "client";

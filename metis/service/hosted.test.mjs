@@ -10,7 +10,7 @@ import {Readable} from "node:stream";
 import {setTimeout as delay} from "node:timers/promises";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
-import {database} from "./database.mjs";
+import {database, databasePoolStats, writerReadiness} from "./database.mjs";
 import {backup, restore} from "./backup.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {openHosted} from "./hosted.mjs";
@@ -63,7 +63,9 @@ async function hostedFixture(t, {west = "west", east = "east", provider = null, 
   async function gateway(admission, live) {
     const runner = await replica();
     const {hosted: frontend} = runner;
-    const server = runner.server = apiServer(frontend.resolveLibrary, {ready: frontend.ready, provider, discover, dailyRequests, targets, admission, live});
+    const server = runner.server = apiServer(frontend.resolveLibrary, {
+      ready: frontend.ready, readyShard: frontend.readyShard, provider, discover, dailyRequests, targets, admission, live
+    });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     return "http://127.0.0.1:" + server.address().port;
@@ -82,6 +84,48 @@ function distinctWorkerShards() {
   const suffix = randomUUID().slice(0, 8);
   return {west: "workers-west-" + suffix, east: "workers-east-" + suffix};
 }
+
+test("shard readiness checks SQL writers and shares concurrent probes", requiresShards, async t => {
+  const {gateway, leftUrl} = await hostedFixture(t);
+  const origin = await gateway();
+  for (const path of ["/ready", "/ready/shards/west", "/ready/shards/east"]) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {ready: true});
+  }
+  assert.equal((await fetch(origin + "/ready/shards/unknown")).status, 404);
+
+  const sql = database(leftUrl, {maxConnections: 1});
+  t.after(() => sql.destroy());
+  const probe = writerReadiness(sql, "metis_libraries");
+  const pg = sql.client.config.client === "pg";
+  let queries = 0;
+  sql.on("query", ({sql}) => { if (sql.includes("schema_check")) queries++; });
+  assert.deepEqual(await Promise.all([probe(), probe(), probe()]), [true, true, true]);
+  assert.equal(queries, 1);
+  await sql.raw(pg ? "set default_transaction_read_only = on" : "set session transaction read only");
+  await delay(550);
+  assert.equal(await probe(), false);
+  await sql.raw(pg ? "set default_transaction_read_only = off" : "set session transaction read write");
+  await delay(550);
+  assert.equal(await probe(), true);
+
+  const held = Promise.withResolvers(), release = Promise.withResolvers();
+  const blocker = sql.transaction(async () => {
+    held.resolve();
+    await release.promise;
+  });
+  try {
+    await held.promise;
+    await delay(550);
+    assert.deepEqual(await Promise.all([probe(), probe()]), [false, false]);
+    assert.equal(await probe(), false);
+    assert.equal(databasePoolStats(sql, "readiness-test").waiting, 1);
+  } finally {
+    release.resolve();
+    await blocker;
+  }
+});
 
 async function runOperator(t, hosted, token) {
   const server = hostedAdminServer(hosted, token);

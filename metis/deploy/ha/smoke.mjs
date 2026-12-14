@@ -22,6 +22,7 @@ const composeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]
 composeEnv.METIS_HA_PORT = "";
 composeEnv.METIS_HA_SECONDARY_PORT = "";
 composeEnv.METIS_HA_EDGE_PORT = "";
+composeEnv.METIS_HA_EAST_EDGE_PORT = "";
 composeEnv.METIS_HA_METRICS_PORT = "9093";
 composeEnv.METIS_HA_METRICS_TOKEN = randomBytes(32).toString("hex");
 composeEnv.METIS_HA_LINK_DELAY_MS = process.env.METIS_HA_LINK_DELAY_MS || "30";
@@ -32,6 +33,11 @@ async function compose(args, env = {}) {
     "-p", project, "--env-file", envFile, "-f", definition, "--profile", "regional", ...args],
   {env: {...composeEnv, ...env}, timeout: 300000, maxBuffer: 4 * 1024 * 1024});
   return stdout.trim();
+}
+
+async function proxyCommand(service, command) {
+  const response = await compose(["exec", "-T", service, "sh", "-c", `printf '%s\n' "$1" | nc -w 3 127.0.0.1 19999`, "sh", command]);
+  assert.equal(response, "", "The proxy rejected a fixture routing change");
 }
 
 async function eventually(name, check, seconds = 55) {
@@ -276,23 +282,105 @@ async function verify({http, west, east}) {
     liveNoteRevisionsPreserved: 2, originalGateway: true}));
 }
 
-async function verifyRegionLoss({http, west}) {
+async function verifyGatewayShardPath({http, edge, eastEdge, west, east}) {
+  const westItem = randomUUID(), eastItem = randomUUID();
+  const request = (library, id, {method = "GET", body} = {}) =>
+    fetch(`${library.id === east.id ? eastEdge : edge}/v1/libraries/${library.id}/items/${id}`, {method, signal: AbortSignal.timeout(8000),
+      headers: {authorization: "Bearer " + library.token,
+        ...(body && {"content-type": "application/json", "idempotency-key": randomUUID()})}, body: JSON.stringify(body)});
+  async function create(library, id, title) {
+    const response = await request(library, id, {method: "PUT", body: {baseRevision: 0, data: {type: "book", title}}});
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("x-metis-gateway-region"), "west");
+    return response.json();
+  }
+  const westReceipt = await create(west, westItem, "Before the shard path broke");
+  const eastReceipt = await create(east, eastItem, "On a separate shard");
+  const westFeed = await connect(edge, west.id, west.token, "/events", westReceipt.cursor);
+  const eastFeed = await connect(eastEdge, east.id, east.token, "/events", eastReceipt.cursor);
+  assert.equal((await westFeed.frame("ready")).cursor, westReceipt.cursor);
+  assert.equal((await eastFeed.frame("ready")).cursor, eastReceipt.cursor);
+
+  const originalWriter = await primary("west"), originalGateway = await compose(["ps", "-q", "api"]);
+  assert.ok(originalWriter && originalGateway);
+  const servers = ["west-a", "west-b", "west-c"].map(name => "west/" + name);
+  const update = {method: "PATCH", body: {baseRevision: 1, fields: {title: "During the shard path outage"}}};
+  const outageStarted = performance.now();
+  let pathRecoveryMs, survivingWrite;
+  try {
+    await proxyCommand("router", [
+      ...servers.map(server => `set server ${server} state maint`),
+      ...servers.map(server => `shutdown sessions server ${server}`)
+    ].join("; "));
+    const health = async path => {
+      const response = await fetch(http + path, {signal: AbortSignal.timeout(2000)});
+      await response.body?.cancel();
+      return response.status;
+    };
+    await eventually("waiting for the west gateway to report its broken shard path", async () => await health("/ready/shards/west") === 503, 10);
+    assert.equal(await health("/ready"), 200);
+    assert.equal(await health("/ready/shards/east"), 200);
+    await eventually("waiting for the edge to move west shard traffic", async () => {
+      const response = await request(west, westItem).catch(() => null);
+      if (response?.status === 200 && response.headers.get("x-metis-gateway-region") === "east") {
+        assert.equal((await response.json()).revision, westReceipt.revision);
+        return true;
+      }
+      await response?.body?.cancel();
+      return false;
+    }, 15);
+    pathRecoveryMs = Math.round(performance.now() - outageStarted);
+    assert.ok([1006, 1011, 1012, 1013].includes((await westFeed.closed)[0]));
+
+    const westWrite = await request(west, westItem, update);
+    assert.equal(westWrite.status, 200);
+    assert.equal(westWrite.headers.get("x-metis-gateway-region"), "east");
+    survivingWrite = await westWrite.json();
+    const westResumed = await connect(edge, west.id, west.token, "/events", westReceipt.cursor);
+    assert.deepEqual((await westResumed.frame("changes")).changes, [survivingWrite]);
+    westResumed.socket.close();
+    const eastWrite = await request(east, eastItem, update);
+    assert.equal(eastWrite.status, 200);
+    assert.equal(eastWrite.headers.get("x-metis-gateway-region"), "west");
+    assert.deepEqual((await eastFeed.frame("changes")).changes, [await eastWrite.json()]);
+    eastFeed.socket.close();
+  } finally {
+    await proxyCommand("router", servers.map(server => `set server ${server} state ready`).join("; "));
+  }
+  await eventually("waiting for west shard traffic to return to the first gateway", async () => {
+    const response = await request(west, westItem).catch(() => null);
+    if (response?.status === 200 && response.headers.get("x-metis-gateway-region") === "west") {
+      const restored = await response.json();
+      assert.equal(restored.revision, survivingWrite.revision);
+      assert.equal(restored.data.title, update.body.fields.title);
+      return true;
+    }
+    await response?.body?.cancel();
+    return false;
+  }, 15);
+  assert.equal(await primary("west"), originalWriter);
+  assert.equal(await compose(["ps", "-q", "api"]), originalGateway);
+  console.log(JSON.stringify({shardPathRecoveryMs: pathRecoveryMs, unaffectedShardFeedPreserved: true,
+    shardWriterPreserved: true, gatewayProcessPreserved: true}));
+}
+
+async function verifyRegionLoss({http, west, east}) {
   await compose(["up", "-d", "--wait", "api-secondary", "edge"]);
   const edge = "http://" + await compose(["port", "edge", "8080"]);
+  const eastEdge = "http://" + await compose(["port", "edge", "8081"]);
   const secondary = "http://" + await compose(["port", "api-secondary", "8091"]);
   await eventually("waiting for the edge to route to the primary", async () => {
     const response = await fetch(edge + "/ready", {signal: AbortSignal.timeout(2000)}).catch(() => null);
     await response?.body?.cancel();
     return response?.ok && response.headers.get("x-metis-gateway-region") === "west";
   });
+  await verifyGatewayShardPath({http, edge, eastEdge, west, east});
   const survivingGateway = await compose(["ps", "-q", "api-secondary"]);
   assert.ok(survivingGateway);
   const [directoryWriter, shardWriter] = await Promise.all([primary("directory"), primary("west")]);
   assert.ok(directoryWriter && shardWriter, "Both PostgreSQL writers must be active before the regional outage");
   async function setPrimaryRouting(state) {
-    const response = await compose(["exec", "-T", "edge", "sh", "-c", `printf '%s\n' "$1" | nc -w 3 127.0.0.1 19999`,
-      "sh", "set server gateways/west state " + state]);
-    assert.equal(response, "", "The edge rejected the routing change");
+    await proxyCommand("edge", "set server gateways/west state " + state);
   }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),

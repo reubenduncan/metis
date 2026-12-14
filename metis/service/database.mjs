@@ -1,5 +1,6 @@
 import knex from "knex";
 import {fileURLToPath} from "node:url";
+import {setTimeout as delay} from "node:timers/promises";
 
 const unavailableCodes = new Set([
   "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "EPIPE",
@@ -17,6 +18,32 @@ export function databasePoolStats(db, pool) {
   const connections = db.client.pool;
   return {pool, used: connections.numUsed(), idle: connections.numFree(), waiting: connections.numPendingAcquires(),
     capacity: connections.max};
+}
+
+export function writerReadiness(db, table) {
+  const writable = db.client.config.client === "pg"
+    ? "not pg_is_in_recovery() and current_setting('transaction_read_only') = 'off'"
+    : "not (@@global.read_only or @@global.super_read_only or @@session.transaction_read_only or @@global.innodb_read_only)";
+  let healthy = false, expires = 0, pending, response;
+
+  return function probe() {
+    if (!pending && performance.now() >= expires) {
+      // Probe the application's connection pool and a schema table. An empty
+      // shard is ready once the schema and SQL writer are available.
+      pending = db.select(db.raw(`(${writable}) as writable`), db(table).select("id").limit(1).as("schema_check"))
+        .first().timeout(1000).then(row => row?.writable === true || Number(row?.writable) === 1, () => false)
+        .then(value => {
+          healthy = value;
+          expires = performance.now() + 500;
+          pending = undefined;
+          return healthy;
+        });
+      // A busy pool can take longer than the edge's health budget. Concurrent
+      // checks share the result and the pending acquire stays bounded to one.
+      response = Promise.race([pending, delay(1000, false, {ref: false})]);
+    }
+    return pending ? response : Promise.resolve(healthy);
+  };
 }
 
 export function databaseEpochMs(db) {

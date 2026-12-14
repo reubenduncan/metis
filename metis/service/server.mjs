@@ -53,7 +53,7 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
 }
 
 export function apiServer(resolveLibrary, {
-  ready, provider = researchProvider(), discover = discoveryCatalog(), pmc = pmcProvider(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
+  ready, readyShard, provider = researchProvider(), discover = discoveryCatalog(), pmc = pmcProvider(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
   targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission, live,
   agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN)
@@ -74,8 +74,9 @@ export function apiServer(resolveLibrary, {
     try {
       const relay = desktopWorkspace?.intercept(req, res);
       if (relay) return await relay;
-      if (req.method === "GET" && req.url === "/ready") {
-        const available = await ready().catch(() => false);
+      const shardReadiness = readyShard && /^\/ready\/shards\/([a-z][a-z0-9-]{0,79})$/.exec(req.url);
+      if (req.method === "GET" && (req.url === "/ready" || shardReadiness)) {
+        const available = shardReadiness ? await readyShard(shardReadiness[1]) : await ready().catch(() => false);
         res.statusCode = available ? 200 : 503;
         res.end(JSON.stringify({ready: available}));
         return;
@@ -415,7 +416,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.env.METIS_TOPOLOGY_FILE) {
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(process.env.METIS_TOPOLOGY_FILE);
-    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, metrics, admission, live});
+    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, readyShard: hosted.readyShard, metrics, admission, live});
     close = hosted.close;
     pools = hosted.poolStats;
   } else {

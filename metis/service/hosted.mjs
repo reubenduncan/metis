@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {isAbsolute} from "node:path";
 import {pathToFileURL} from "node:url";
-import {database, databasePoolStats} from "./database.mjs";
+import {database, databasePoolStats, writerReadiness} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {libraryStore} from "./library.mjs";
 import {libraryContext} from "./context.mjs";
@@ -56,6 +56,7 @@ export async function openHosted(topologyFile, env = process.env) {
   const researchConcurrency = configuredResearchConcurrency(env, true);
   const control = database(directory, {directory: "./directory-migrations/", tableName: "metis_placement_migrations",
     acquireConnectionTimeout: 5000});
+  const directoryWriter = writerReadiness(control, placements);
   const shards = new Map();
   let closing;
   function close() {
@@ -70,7 +71,8 @@ export async function openHosted(topologyFile, env = process.env) {
     for (const shard of config) {
       const db = database(shard.url, {maxConnections: shard.maxConnections, acquireConnectionTimeout: 5000});
       const storage = typeof shard.storageConfig === "string" ? shard.storageConfig : objectStorage(shard.storageConfig);
-      shards.set(shard.id, {...shard, db, storage, signals: postgresNotifications(shard.url, env)});
+      shards.set(shard.id, {...shard, db, storage, signals: postgresNotifications(shard.url, env),
+        writerReady: writerReadiness(db, "metis_libraries")});
     }
   } catch (error) {
     await close();
@@ -263,7 +265,15 @@ export async function openHosted(topologyFile, env = process.env) {
       });
   }
 
-  return {resolveLibrary, researchQueues, webhookQueues, attachmentQueues, close, migrate, provision, getPlacement, listPlacements, listShards, reconcileAttachments,
+  async function readyShard(id) {
+    const shard = shards.get(id);
+    if (!shard) throw new ApiError(404, "Unknown shard");
+    const checks = await Promise.all([directoryWriter(), shard.writerReady()]);
+    return checks.every(Boolean);
+  }
+
+  return {resolveLibrary, researchQueues, webhookQueues, attachmentQueues, close, migrate, provision, getPlacement, listPlacements, listShards,
+    reconcileAttachments, readyShard,
     poolStats: () => [databasePoolStats(control, "directory"), ...[...shards.values()].map(shard => databasePoolStats(shard.db, "shard:" + shard.id))],
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),

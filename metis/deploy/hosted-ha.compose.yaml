@@ -218,7 +218,7 @@ services:
     image: haproxy:3.2-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
     profiles: [regional]
     depends_on: [api, api-secondary]
-    ports: ["127.0.0.1:${METIS_HA_EDGE_PORT-8095}:8080"]
+    ports: ["127.0.0.1:${METIS_HA_EDGE_PORT-8095}:8080", "127.0.0.1:${METIS_HA_EAST_EDGE_PORT-8096}:8081"]
     networks: [regional-ingress]
     volumes: [./ha/edge.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro]
 
