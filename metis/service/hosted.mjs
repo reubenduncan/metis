@@ -58,6 +58,7 @@ export async function openHosted(topologyFile, env = process.env) {
     acquireConnectionTimeout: 5000});
   const directoryWriter = writerReadiness(control, placements);
   const shards = new Map();
+  const placementReads = new Map();
   let closing;
   function close() {
     closing ??= Promise.all([control.destroy(), ...[...shards.values()].map(async shard => {
@@ -81,7 +82,15 @@ export async function openHosted(topologyFile, env = process.env) {
 
   async function resolveLibrary(id) {
     if (typeof id !== "string" || !validId.test(id)) return null;
-    const placement = await control(placements).where({id}).first("shard", "owner_digest", "state");
+    let pending = placementReads.get(id);
+    if (!pending) {
+      // A burst for one library shares a directory read. Later requests still
+      // see a move as soon as its placement changes.
+      pending = control(placements).where({id}).first("shard", "owner_digest", "state")
+        .finally(() => placementReads.delete(id));
+      placementReads.set(id, pending);
+    }
+    const placement = await pending;
     if (!placement || placement.state === "provisioning") return null;
     if (!["active", "copying"].includes(placement.state)) throw new ApiError(503, "Library placement is temporarily unavailable");
     const shard = shards.get(placement.shard);

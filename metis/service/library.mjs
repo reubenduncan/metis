@@ -21,7 +21,7 @@ import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliograp
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {duplicateReview, duplicateTargets} from "./duplicates.mjs";
 import {referencePresence} from "./presence.mjs";
-import {activeEditors, assertEditor, memberships} from "./members.mjs";
+import {activeCredentialRows, actorsWithAccess, assertEditor, memberAccessKey, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
 const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
@@ -80,6 +80,37 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     return previous ? trx("metis_notes").where({library, id}).update(row)
       : trx("metis_notes").insert({library, id, ...row});
   }
+  async function readNoteAccess(connection, notes, actors, role) {
+    if (!actors.length) return {notes: await notes, active: []};
+    const members = activeCredentialRows(connection, library, actors, role)
+      .select(connection.raw("'member' as kind, null as revision, null as snapshot, null as write_fence"));
+    // Both halves see the same statement snapshot, and no note payload is
+    // repeated for each credential.
+    const rows = await connection.unionAll([notes, members]);
+    return {notes: rows.filter(row => row.kind === "note"),
+      active: actorsWithAccess(actors, rows.filter(row => row.kind === "member"))};
+  }
+  async function noteFeed(knownRevisions, actors) {
+    const ids = [...knownRevisions.keys()].map(uuid);
+    const known = [...knownRevisions].filter(([, revision]) => Number.isSafeInteger(revision));
+    const snapshotColumn = known.length ? db.raw(
+      "case when (n.id, n.revision) in (" + known.map(() => "(?, ?)").join(", ") + ") then null else n.snapshot end as snapshot",
+      known.flat()
+    ) : "n.snapshot";
+    const selection = db("metis_libraries as l").where("l.id", library)
+      .leftJoin("metis_notes as n", function () { this.on("n.library", "l.id").onIn("n.id", ids); })
+      .select("n.id", db.raw("null as digest, 'note' as kind"), "n.revision", snapshotColumn, "l.write_fence");
+    const {notes, active} = await readNoteAccess(db, selection, actors);
+    const states = new Map();
+    for (const [id, revision] of knownRevisions) {
+      if (revision !== 0) states.set(id, {revision: 0, snapshot: "AAA="});
+    }
+    for (const {id, revision, snapshot} of notes) {
+      if (id && snapshot === null) states.delete(id);
+      else if (id) states.set(id, {revision, snapshot});
+    }
+    return {writable: notes[0]?.write_fence === null, states, active: new Set(active.map(memberAccessKey))};
+  }
   async function mergeNoteBatch(id, updates) {
     uuid(id);
     const edits = updates.map(({actor, update}) => {
@@ -96,8 +127,11 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     return db.transaction(async trx => {
       const clock = await lockWritableLibrary(trx, library);
       const actors = edits.map(edit => edit.actor).filter(actor => actor && actor.role !== "owner");
-      const allowed = await activeEditors(trx, library, actors);
-      const previous = await trx("metis_notes").where({library, id}).first("revision", "snapshot");
+      // Authorize and load the note after taking the library write lock, so a
+      // queued write sees revocations committed by the previous lock holder.
+      const {notes: [previous], active} = await readNoteAccess(trx, trx("metis_notes").where({library, id})
+        .select("id", trx.raw("null as digest, 'note' as kind"), "revision", "snapshot", trx.raw("null as write_fence")), actors, "editor");
+      const allowed = new Set(active);
       let state = previous;
       const results = edits.map(({actor, update, error}) => {
         if (error) return {error};
@@ -371,10 +405,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       });
     },
     notes: readNotes,
-    async noteRevisions(ids) {
-      const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid)).select("id", "revision");
-      return new Map(rows.map(({id, revision}) => [id, revision]));
-    },
+    noteFeed,
     async note(id) { return (await readNotes([id])).get(id); },
     mergeNoteBatch,
     async mergeNote(id, update, actor) {

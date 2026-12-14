@@ -10,7 +10,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {on, once} from "node:events";
-import {openLibrary} from "./library.mjs";
+import {database} from "./database.mjs";
+import {libraryStore, openLibrary} from "./library.mjs";
 import {api} from "./server.mjs";
 import {backup, restore} from "./backup.mjs";
 
@@ -436,6 +437,50 @@ test("a note batch commits valid offline edits without authorizing other queued 
   const [closed] = await library.mergeNoteBatch(note, [{actor: institutional, update: denied}]);
   assert.equal(closed.error?.status, 403);
   assert.deepEqual(await library.note(note), persisted);
+});
+
+test("note refresh reads changed snapshots, member access and the library fence in one SQL statement", async t => {
+  const [scope, changed, unchanged, empty] = Array.from({length: 4}, randomUUID);
+  const connection = process.env.DATABASE_URL;
+  const provisioned = await openLibrary(connection, scope);
+  await provisioned.close();
+  const sql = database(connection);
+  t.after(() => sql.destroy());
+  const library = libraryStore(sql, scope);
+  const editor = await library.members.issue({name: "Editor", role: "editor"});
+  const revoked = await library.members.issue({name: "Former reader", role: "reader"});
+  await library.members.revoke(revoked.id);
+  const issuer = "https://institution.example";
+  await library.members.issue({name: "Institution reader", role: "reader", subject: "reader"}, issuer);
+  const {token} = await library.members.openInstitution(issuer, "reader", Date.now() + 60_000);
+  const session = createHash("sha256").update(token).digest("hex");
+  const reader = await library.members.authenticateSession(session, issuer);
+  const document = new Y.Doc();
+  t.after(() => document.destroy());
+  document.getText("body").insert(0, "Persisted text");
+  const update = Buffer.from(Y.encodeStateAsUpdate(document));
+  await library.mergeNote(changed, update, editor);
+  await library.mergeNote(unchanged, update, editor);
+
+  const known = new Map([[changed, 0], [unchanged, 1], [empty, undefined]]);
+  const actors = [editor, revoked, reader, {...editor, sessionId: session}];
+  const statements = [];
+  sql.on("query", event => statements.push(event.sql));
+  const feed = await library.noteFeed(known, actors);
+  assert.equal(statements.length, 1);
+  assert.equal(feed.writable, true);
+  assert.deepEqual(feed.active, new Set([editor.id, session]));
+  assert.deepEqual(feed.states, new Map([[changed, {revision: 1, snapshot: update.toString("base64")}],
+    [empty, {revision: 0, snapshot: "AAA="}]]));
+
+  await library.members.closeSession(session);
+  await sql("metis_libraries").where({id: scope}).update({write_fence: randomUUID()});
+  statements.length = 0;
+  const fenced = await library.noteFeed(new Map([[changed, 1], [unchanged, 1], [empty, 0]]), actors);
+  assert.equal(statements.length, 1);
+  assert.equal(fenced.writable, false);
+  assert.deepEqual(fenced.active, new Set([editor.id]));
+  assert.equal(fenced.states.size, 0);
 });
 
 test("independent gateways converge offline note edits and recover the document after restart", {timeout: 20000}, async () => {

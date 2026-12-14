@@ -71,19 +71,18 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
     const clients = [...new Set(batch.flatMap(room => [...room.sockets]))];
     const actors = clients.map(client => client.actor).filter(actor => actor.role !== "owner");
     const ids = new Set(actors.map(memberAccessKey));
+    const known = new Map(batch.map(room => {
+      const revision = room.sockets.values().next().value.revision;
+      const common = [...room.sockets].every(client => client.revision === revision);
+      return [room.id, common ? revision : undefined];
+    }));
     for (const room of batch) room.loading = true;
     try {
-      if (hosted && !await library.writable()) {
+      const {writable, states, active} = await library.noteFeed(known, actors);
+      if (hosted && !writable) {
         for (const client of clients) client.close(1012, "Reconnect to the library");
         return;
       }
-      const [revisions, active] = await Promise.all([
-        library.noteRevisions(batch.map(room => room.id)),
-        library.members.active(actors)
-      ]);
-      const changed = batch.filter(room => [...room.sockets]
-        .some(client => client.revision !== (revisions.get(room.id) ?? 0)));
-      const states = changed.length ? await library.notes(changed.map(room => room.id)) : new Map();
       for (const room of batch) distribute(room, states.get(room.id), ids, active);
     } catch {
       for (const room of batch) for (const client of room.sockets) client.close(1011, "Storage unavailable");
