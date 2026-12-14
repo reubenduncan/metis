@@ -7,6 +7,7 @@ import {pipeline} from "node:stream/promises";
 import yauzl from "yauzl";
 import yazl from "yazl";
 import {bibliographyBatchBytes, bibliographyRecord} from "../citations/bibliography.mjs";
+import {mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
 import {withCheckedUpload} from "./blobs.mjs";
 import {ApiError, isUuid} from "./errors.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
@@ -35,6 +36,11 @@ function portableFile(file, size) {
     info.pmc = {versionedId: pmc.versionedId, checksum: pmc.checksum, license: pmc.license,
       manuscript: pmc.manuscript === true, retracted: pmc.retracted === true,
       articleUrl: "https://pmc.ncbi.nlm.nih.gov/articles/" + pmc.versionedId + "/", ...(doi && {doi})};
+  }
+  const arxivVersions = mergeArxivVersions(undefined, file.arxivVersions);
+  if (arxivVersions) {
+    if (file.source === "arxiv") info.source = file.source;
+    info.arxivVersions = arxivVersions;
   }
   return info;
 }

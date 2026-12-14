@@ -15,9 +15,10 @@ import {resultWindow} from "./results.mjs";
 import {cacheableLibraryRead, hostedCache} from "./hosted-cache.mjs";
 import {desktopResearchControl} from "./desktop-research.mjs";
 import {zoteroImportDialog} from "./zotero-import.mjs";
+import {arxivIdentifier, arxivOrigin, arxivReference} from "../citations/arxiv-identifier.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
-let pmcPdfsEnabled = false;
+let pmcPdfsEnabled = false, arxivPdfsEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
 let selectedEdit, edits, syncTask, saving = false;
 let libraryEvents, listRefresh;
@@ -250,9 +251,22 @@ function sendPdf({item, sha256, name, bytes, key}, signal) {
   }});
 }
 
-function showPmcPdfs() {
-  el("pmcPdfs").hidden = !pmcPdfsEnabled || session?.actor?.role === "reader" || !selected?.revision ||
-    Boolean(selected.trashed) || !selected.data.DOI || Boolean(selectedEdit);
+function showRepositoryPdfs() {
+  const canAttach = session?.actor?.role !== "reader" && selected?.revision && !selected.trashed && !selectedEdit;
+  el("pmcPdfs").hidden = !canAttach || !pmcPdfsEnabled || !selected.data.DOI;
+  el("arxivPdf").hidden = !canAttach || !arxivPdfsEnabled || !arxivReference(selected.data);
+}
+
+function arxivLink({versionedId, license}) {
+  const edition = arxivIdentifier(versionedId);
+  if (!edition?.version) return null;
+  const label = edition.id + "v" + edition.version;
+  const link = document.createElement("a");
+  link.href = arxivOrigin + "/abs/" + label;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = ["arXiv " + label, license].filter(Boolean).join(" · ");
+  return link;
 }
 
 el("lookupPmcPdfs").onclick = async () => {
@@ -299,6 +313,80 @@ el("lookupPmcPdfs").onclick = async () => {
     }
   } catch (error) {
     if (!signal.aborted) showStatus(error.message);
+  } finally { if (!signal.aborted) lookup.disabled = false; }
+};
+
+el("arxivLookup").onsubmit = async event => {
+  event.preventDefault();
+  const active = session;
+  const record = selected;
+  const signal = noteSession.signal;
+  const form = event.currentTarget, lookup = form.querySelector("button");
+  const status = el("arxivPdfStatus"), result = el("arxivPdfResult"), version = el("arxivVersion");
+  const path = "/items/" + record.id + "/arxiv-pdf";
+  const showStatus = message => { status.textContent = message; status.hidden = !message; };
+  const wait = seconds => seconds + (seconds === 1 ? " second." : " seconds.");
+  lookup.disabled = true;
+  result.replaceChildren();
+  showStatus("Checking the arXiv version and license…");
+  try {
+    const source = await json(path + (version.value ? "?version=" + version.valueAsNumber : ""), {signal});
+    if (signal.aborted) return;
+    const row = document.createElement("li"), link = arxivLink(source);
+    if (link) row.append(link);
+    result.append(row);
+    if (!source.offer) {
+      showStatus("This version requires an explicit redistribution license for automatic import.");
+      return;
+    }
+    showStatus("");
+    const key = crypto.randomUUID();
+    const add = document.createElement("button");
+    add.textContent = "Attach " + source.versionedId;
+    row.append(add);
+    add.onclick = async () => {
+      add.disabled = lookup.disabled = true;
+      showStatus("Importing " + source.versionedId + "…");
+      const options = {method: "POST", signal, headers: {"idempotency-key": key}, body: JSON.stringify({offer: source.offer})};
+      try {
+        let receipt;
+        try { receipt = await json(path, options); }
+        catch (error) {
+          const seconds = error.details?.retryAfter;
+          if (error.status !== 429 || error.details.capacity || !Number.isInteger(seconds) || seconds < 1 || seconds > 15 || signal.aborted) throw error;
+          showStatus("arXiv requests are paced. Import resumes in " + wait(seconds));
+          await new Promise(resolve => {
+            const timer = setTimeout(done, seconds * 1000);
+            function done() {
+              clearTimeout(timer);
+              signal.removeEventListener("abort", done);
+              resolve();
+            }
+            signal.addEventListener("abort", done, {once: true});
+          });
+          if (signal.aborted) return;
+          receipt = await json(path, options);
+        }
+        if (signal.aborted) return;
+        await refreshInspectedReference(receipt.id);
+        if (session === active && selected?.id === record.id) {
+          const files = el("researchFile");
+          if ([...files.options].some(option => option.value === receipt.sha256)) files.value = receipt.sha256;
+          showStatus(receipt.attached ? "PDF attached." : "PDF already attached.");
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          const seconds = error.status === 429 && error.details?.retryAfter;
+          showStatus(seconds ? "Try the import again in " + wait(seconds) : error.message);
+          add.disabled = false;
+        }
+      } finally { if (!signal.aborted) lookup.disabled = false; }
+    };
+  } catch (error) {
+    if (!signal.aborted) {
+      const seconds = error.status === 429 && error.details?.retryAfter;
+      showStatus(seconds ? "Try the lookup again in " + wait(seconds) : error.message);
+    }
   } finally { if (!signal.aborted) lookup.disabled = false; }
 };
 
@@ -393,6 +481,10 @@ function inspect(record, pending = null, focus = true) {
   el("pmcPdfVersions").replaceChildren();
   el("pmcPdfStatus").hidden = true;
   el("lookupPmcPdfs").disabled = false;
+  el("arxivLookup").reset();
+  el("arxivLookup").querySelector("button").disabled = false;
+  el("arxivPdfResult").replaceChildren();
+  el("arxivPdfStatus").hidden = true;
   for (const file of objectList(record.data.attachments)) {
     if (!file.sha256) {
       if (typeof file.key === "string" && typeof file.status === "string") {
@@ -411,6 +503,10 @@ function inspect(record, pending = null, focus = true) {
       source.rel = "noopener noreferrer";
       source.textContent = ["PubMed Central", file.pmc.license].filter(Boolean).join(" · ");
       row.append(source);
+    }
+    for (const edition of objectList(file.arxivVersions)) {
+      const source = arxivLink(edition);
+      if (source) row.append(source);
     }
     if (pdfAttachment(file)) {
       const open = document.createElement("button");
@@ -551,7 +647,8 @@ function applyResearchCapabilities(caps, role) {
   el("findSources").hidden = !caps.externalDiscovery;
   el("askSources").hidden = !canWrite || !caps.modes.includes("discover");
   pmcPdfsEnabled = Boolean(caps.pmcPdfs);
-  showPmcPdfs();
+  arxivPdfsEnabled = Boolean(caps.arxivPdfs);
+  showRepositoryPdfs();
   const allowed = caps.modes.filter(mode => mode !== "discover");
   research.configure(canWrite, allowed);
   researchEnabled = allowed.length > 0;
@@ -759,7 +856,7 @@ function showEdit(entry) {
   el("source").hidden = !selected?.revision && !canAttach;
   el("attachPdf").hidden = !canAttach;
   el("exportReferencePackage").hidden = !selected?.revision || Boolean(selected.trashed) || Boolean(entry);
-  showPmcPdfs();
+  showRepositoryPdfs();
   el("cite").hidden = !selected?.revision;
   const body = entry ? JSON.parse(entry.body) : {};
   const values = body.fields ?? body.data ?? {};

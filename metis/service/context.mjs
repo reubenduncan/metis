@@ -1,4 +1,4 @@
-import {timingSafeEqual} from "node:crypto";
+import {createHmac, timingSafeEqual} from "node:crypto";
 import {owner, tokenDigest} from "./members.mjs";
 import {libraryBlobs} from "./blobs.mjs";
 
@@ -22,6 +22,9 @@ export function libraryContext(library, libraryId, ownerDigest, storage) {
   const expected = Buffer.from(ownerDigest, "hex");
   return {
     library, libraryId, blobs: libraryBlobs(storage, libraryId),
+    signArxivOffer(encoded) {
+      return createHmac("sha256", expected).update("metis-arxiv-offer-v1\0").update(encoded).digest("base64url");
+    },
     async authenticate(token) {
       if (!token) return null;
       if (timingSafeEqual(expected, Buffer.from(tokenDigest(token), "hex"))) return owner;

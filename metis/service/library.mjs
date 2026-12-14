@@ -17,6 +17,8 @@ import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
 import {databaseNotifications} from "./notifications.mjs";
 import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
+import {arxivIdentifier, arxivReference, mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
+import {arxivRequestGate} from "./arxiv-requests.mjs";
 
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {duplicateReview, duplicateTargets} from "./duplicates.mjs";
@@ -28,6 +30,7 @@ const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 const bibliographyPageSize = 50;
 
 function pmcPdfCommand(id, {doi, versionedId, checksum}) { return ["pmc-pdf", uuid(id), doi, versionedId, checksum]; }
+const arxivPdfCommand = (id, {versionedId, licenseUrl}) => ["arxiv-pdf", uuid(id), versionedId, licenseUrl];
 const referencePackageCommand = digest => ["reference-package", digest];
 
 function mergeNoteState(row, update) {
@@ -63,7 +66,7 @@ export async function openLibrary(connection, libraryId) {
     await signals?.close();
     await db.destroy();
   }});
-  return {...store, poolStats: () => [databasePoolStats(db, "library")]};
+  return {...store, arxivRequestSlot: arxivRequestGate(db, "metis_arxiv_requests"), poolStats: () => [databasePoolStats(db, "library")]};
 }
 
 export function libraryStore(db, library, {close = async () => {}, signals, researchConcurrency} = {}) {
@@ -219,6 +222,11 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
     const previous = JSON.parse(existing.payload);
     if (file.pmc && normalizedDoi(previous.DOI) !== file.pmc.doi) throw new ApiError(409, "The reference DOI changed. Look up PubMed Central versions again.");
+    const arxiv = file.arxivVersions?.[0];
+    const arxivId = arxiv && arxivIdentifier(arxiv.versionedId)?.id;
+    if (arxiv && (!arxivId || arxivReference(previous)?.id !== arxivId)) {
+      throw new ApiError(409, "The reference arXiv identifier changed. Look up its PDF again.");
+    }
     const files = Array.isArray(previous.attachments) ? previous.attachments : [];
     const added = await commitAttachment(tx, library, file.sha256, publish);
     recordChanged("blobs", file.sha256);
@@ -226,8 +234,16 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       const requeued = await refreshPdfIndexOnUpload(tx, library, file.sha256);
       if (requeued) recordChanged("jobs", requeued);
     }
-    if (files.some(entry => entry?.sha256 === file.sha256)) {
-      return {id, revision: existing.revision, sha256: file.sha256, attached: false};
+    const duplicate = files.findIndex(entry => entry?.sha256 === file.sha256);
+    if (duplicate !== -1) {
+      const prior = files[duplicate];
+      let revision = existing.revision;
+      const versions = arxiv && mergeArxivVersions(prior.arxivVersions, file.arxivVersions);
+      if (versions && versions !== prior.arxivVersions) {
+        const attachments = files.map((entry, index) => index === duplicate ? {...entry, arxivVersions: versions} : entry);
+        revision = await saveItem(tx, id, existing, previous, {...previous, attachments}, fieldState(existing), recordChanged);
+      }
+      return {id, revision, sha256: file.sha256, attached: false};
     }
     const next = {...previous, attachments: [...files, {...file, contentType: "application/pdf", ...(source && {source})}]};
     const revision = await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
@@ -354,6 +370,13 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     attachPmcPdf(id, requestId, selection, file, actor, publish) {
       return libraryChange(db, library, requestId, pmcPdfCommand(id, selection), actor,
         (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged, "pubmed-central"));
+    },
+    priorArxivPdf(id, requestId, selection) {
+      return priorLibraryChange(db, library, requestId, arxivPdfCommand(id, selection));
+    },
+    attachArxivPdf(id, requestId, selection, file, actor, publish) {
+      return libraryChange(db, library, requestId, arxivPdfCommand(id, selection), actor,
+        (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged, "arxiv"));
     },
     attachCapturedPdf(receiptId, requestId, file, actor, publish) {
       return libraryChange(db, library, requestId,
@@ -550,11 +573,21 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         const id = existing?.id ?? reference.id;
         const previous = existing ? JSON.parse(existing.payload) : {};
         const currentFiles = Array.isArray(previous.attachments) ? previous.attachments : [];
-        const currentDigests = new Set(currentFiles.map(file => file?.sha256));
-        const added = files.filter(file => !currentDigests.has(file.sha256));
+        const incoming = new Map(files.map(file => [file.sha256, file]));
+        let changed = false;
+        const retained = currentFiles.map(file => {
+          const imported = incoming.get(file?.sha256);
+          if (!imported) return file;
+          incoming.delete(imported.sha256);
+          const versions = mergeArxivVersions(file.arxivVersions, imported.arxivVersions);
+          if (versions === file.arxivVersions) return file;
+          changed = true;
+          return {...file, arxivVersions: versions};
+        });
+        const added = [...incoming.values()];
         const next = existing ? {...previous} : {...reference};
-        if (added.length) next.attachments = [...currentFiles, ...added];
-        const revision = existing && !added.length ? existing.revision :
+        if (added.length || changed) next.attachments = [...retained, ...added];
+        const revision = existing && !added.length && !changed ? existing.revision :
           await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
         return {id, revision, status: existing ? "present" : "imported", addedFiles: added.length};
       });

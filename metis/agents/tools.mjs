@@ -123,6 +123,17 @@ export function libraryTools(request, actor) {
         {write: true, external: true});
     }
   }
+  if (actor.arxivPdfs) {
+    tool("find_arxiv_pdf", "Check the reuse license for the arXiv version saved on a reference, or specify a version number. An offer enables import.",
+      z.strictObject({itemId: uuid, version: z.number().int().min(1).max(999999).optional()}),
+      ({itemId, version}, call) => call("/items/" + itemId + "/arxiv-pdf", {query: {version}}), {external: true});
+    if (actor.role !== "reader") {
+      tool("import_arxiv_pdf", "Attach the PDF from find_arxiv_pdf. If paced, retry with the same offer and idempotency key after the indicated wait.",
+        z.strictObject({itemId: uuid, offer: z.string().min(1).max(1600), idempotencyKey}),
+        ({itemId, offer, idempotencyKey: key}, call) => call("/items/" + itemId + "/arxiv-pdf",
+          {method: "POST", body: {offer}, key, timeoutMs: 75000}), {write: true, external: true});
+    }
+  }
   tool("read_shared_note", "Read a page of plain text from a reference's collaborative note.",
     z.strictObject({id: uuid, after: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0)}),
     async ({id, after}, call) => {

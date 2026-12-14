@@ -16,6 +16,7 @@ import {libraryContext} from "../service/context.mjs";
 import {openLibrary} from "../service/library.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
+import {ApiError} from "../service/errors.mjs";
 import {oidcSettings} from "../service/oidc.mjs";
 import {testIssuer} from "../fixtures/oidc-provider.mjs";
 
@@ -112,6 +113,56 @@ test("a saved DOI can import a PubMed Central PDF and open it from the reference
   assert.equal(await provenance.getAttribute("href"), source.articleUrl);
   assert.equal(await page.locator("#researchFile").inputValue(), createHash("sha256").update(pdf).digest("hex"));
   await page.getByRole("button", {name: "Read " + name, exact: true}).click();
+  await page.getByRole("button", {name: "Next page", exact: true}).click();
+  assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "2");
+});
+
+test("an editor can choose an arXiv edition and import it after the upstream pacing interval", {timeout: 30000}, async t => {
+  const [scope, owner, item] = Array.from({length: 3}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-arxiv-browser-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(owner), root);
+  const preprint = "2201.04182";
+  const edition = {versionedId: preprint + "v2", license: "CC BY 4.0",
+    articleUrl: "https://arxiv.org/abs/" + preprint + "v2", licenseUrl: "https://creativecommons.org/licenses/by/4.0/"};
+  const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  await library.put(item, randomUUID(), 0, {title: "arXiv paper", type: "article-journal", URL: "https://arxiv.org/abs/" + preprint + "v1"});
+  const editor = await library.members.issue({name: "Editor", role: "editor"});
+  let downloads = 0;
+  const arxiv = {
+    async lookup(id, version) { assert.equal(id, preprint); assert.equal(version, 2); return edition; },
+    async download(source, _cancel, _maxBytes, consume) {
+      assert.equal(source.versionedId, edition.versionedId);
+      if (++downloads === 1) throw new ApiError(429, "arXiv requests are paced", {retryAfter: 1});
+      return consume("arXiv " + source.versionedId + ".pdf", Readable.from([bytes]));
+    }
+  };
+  const server = apiServer(id => id === scope ? context : null, {ready: library.ready, arxiv, provider: null, discover: null});
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    await server.shutdown();
+    await library.close();
+    await rm(root, {recursive: true, force: true});
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(editor.token);
+  await page.getByRole("button", {name: "Open library"}).click();
+  await page.getByRole("button", {name: "arXiv paper", exact: true}).click();
+  await page.getByLabel("arXiv version (optional)").fill("2");
+  await page.getByRole("button", {name: "Find arXiv PDF"}).click();
+  await page.getByRole("button", {name: "Attach " + edition.versionedId}).click();
+  await page.getByText("arXiv requests are paced. Import resumes in 1 second.", {exact: true}).waitFor();
+  const link = page.locator("#files").getByRole("link", {name: "arXiv " + edition.versionedId + " · CC BY 4.0"});
+  await link.waitFor();
+  assert.equal(await link.getAttribute("href"), edition.articleUrl);
+  assert.equal(downloads, 2);
+  await page.getByRole("button", {name: "Read arXiv " + edition.versionedId + ".pdf", exact: true}).click();
   await page.getByRole("button", {name: "Next page", exact: true}).click();
   assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "2");
 });

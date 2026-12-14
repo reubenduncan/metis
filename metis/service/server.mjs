@@ -1,5 +1,7 @@
 import {discoveryCatalog} from "./discovery.mjs";
 import {pmcProvider, pmcSelection} from "./pmc.mjs";
+import {arxivOffer, arxivProvider, arxivSelection, arxivVersion} from "./arxiv.mjs";
+import {arxivReference} from "../citations/arxiv-identifier.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
 import {zoteroTranslator} from "./zotero-translation.mjs";
 import {authenticateBearer, libraryContext} from "./context.mjs";
@@ -44,16 +46,19 @@ export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB
   const context = libraryContext(library, libraryId, tokenDigest(token), blobRoot);
   const ocr = ocrSettings();
   const targets = webhookTargets();
+  const arxiv = arxivProvider(library.arxivRequestSlot);
   const worker = process.env.METIS_AI_WORKER !== "external" ? startWorker(library.jobs, context.blobs, provider, ocr, discover) : null;
   const webhookWorker = process.env.METIS_AI_WORKER !== "external"
     ? startWebhookWorker([webhookQueue(library.webhooks, libraryId, targets)], targets) : null;
   return apiServer(scope => scope === libraryId ? context : null, {
-    ready: () => library.ready(), provider, discover, worker, webhookWorker, targets, ocr, desktopWorkspace, metrics, admission, live, agentOrigin
+    ready: () => library.ready(), provider, discover, arxiv,
+    worker, webhookWorker, targets, ocr, desktopWorkspace, metrics, admission, live, agentOrigin
   });
 }
 
 export function apiServer(resolveLibrary, {
-  ready, readyShard, provider = researchProvider(), discover = discoveryCatalog(), pmc = pmcProvider(), translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
+  ready, readyShard, provider = researchProvider(), discover = discoveryCatalog(), pmc = pmcProvider(), arxiv = null,
+  translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
   targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission, live,
   agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN)
@@ -65,7 +70,7 @@ export function apiServer(resolveLibrary, {
   const mcp = mcpGateway(agentOrigin, () => server.address(), async (scope, token) => {
     const context = await resolveLibrary(scope);
     const actor = await context?.authenticate(token);
-    return actor && {...actor, zoteroTranslation: Boolean(translate), pmcPdfs: Boolean(pmc)};
+    return actor && {...actor, zoteroTranslation: Boolean(translate), pmcPdfs: Boolean(pmc), arxivPdfs: Boolean(arxiv)};
   });
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
@@ -113,10 +118,12 @@ export function apiServer(resolveLibrary, {
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const itemPdf = resource === "items" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const pmcPdfs = resource === "items" && id && rest.length === 1 && rest[0] === "pmc-pdfs" && ["GET", "POST"].includes(req.method);
+      const arxivPdf = resource === "items" && id && rest.length === 1 && rest[0] === "arxiv-pdf" && ["GET", "POST"].includes(req.method);
       const itemPackage = resource === "items" && id && rest.length === 1 && rest[0] === "package" && req.method === "GET";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf && !pmcPdfs && !itemPackage && !bibliographyFormat) {
+          !itemMetadata && !itemAnnotations && !retryJob && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
+          !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -131,7 +138,7 @@ export function apiServer(resolveLibrary, {
       let output;
       if (resource === "session" && !id && method === "GET") {
         output = {id: actor.id, name: actor.name, role: actor.role, ...(translate && {zoteroTranslation: true}),
-          ...(pmc && {pmcPdfs: true}), ...(mcp && {mcpEndpoint: mcp.endpoint(scope)})};
+          ...(pmc && {pmcPdfs: true}), ...(arxiv && {arxivPdfs: true}), ...(mcp && {mcpEndpoint: mcp.endpoint(scope)})};
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
@@ -193,6 +200,45 @@ export function apiServer(resolveLibrary, {
           }
         }
         if (output.attached) res.statusCode = 201;
+      } else if (arxivPdf) {
+        if (!arxiv) throw new ApiError(503, "arXiv PDF import is disabled for this installation");
+        const requestId = method === "POST" ? uuid(req.headers["idempotency-key"]) : null;
+        const selection = requestId && arxivSelection(scope, id, (await readBody(req, 4000))?.offer, context.signArxivOffer);
+        output = requestId && await library.priorArxivPdf(id, requestId, selection);
+        if (!output) {
+          requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
+          const record = await library.get(id);
+          if (record.trashed) throw new ApiError(409, "Restore this reference from Trash before looking up PDFs");
+          const reference = arxivReference(record.data);
+          if (!reference) throw new ApiError(422, "Save a valid arXiv URL or DOI on this reference before looking up PDFs");
+          if (selection && (selection.id !== reference.id || selection.expires <= Date.now())) {
+            throw new ApiError(409, "Look up the arXiv PDF again to get a current offer for this reference");
+          }
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          res.once("close", cancel);
+          if (res.destroyed) cancel();
+          try {
+            if (method === "GET") {
+              const version = arxivVersion(url.searchParams.get("version")) ?? reference.version;
+              const source = await arxiv.lookup(reference.id, version, controller.signal);
+              output = {...source, ...(source.licenseUrl && {offer: arxivOffer(scope, id, source, context.signArxivOffer)})};
+            } else {
+              await admitUpload(scope, undefined, attachmentPdfLimit, maxBytes =>
+                arxiv.download(selection, controller.signal, maxBytes, (name, body) =>
+                  blobs.put(undefined, body, async (publish, size, sha256) => {
+                    const {versionedId, license, licenseUrl, articleUrl} = selection;
+                    output = await library.attachArxivPdf(id, requestId, selection,
+                      {sha256, name, size, arxivVersions: [{versionedId, license, licenseUrl, articleUrl}]}, actor, publish);
+                  }, maxBytes)));
+              worker?.wake();
+            }
+          } finally {
+            res.off("close", cancel);
+            cancel();
+          }
+        }
+        if (output.attached) res.statusCode = 201;
       } else if (resource === "discovery" && !id && method === "GET") {
         if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
         requireExternalDiscovery((await library.jobs.controls.read(dailyRequests)).policy);
@@ -225,7 +271,7 @@ export function apiServer(resolveLibrary, {
         const enabled = allowedResearchProvider(provider, policy);
         const externalDiscovery = Boolean(discover && policy.externalDiscovery);
         output = {enabled, model: enabled ? provider.model : null, externalDiscovery, usage,
-          ...(pmc && {pmcPdfs: policy.externalDiscovery}),
+          ...(pmc && {pmcPdfs: policy.externalDiscovery}), ...(arxiv && {arxivPdfs: policy.externalDiscovery}),
           modes: enabled ? researchModes.filter(mode => mode !== "discover" || externalDiscovery) : ["extract"],
           ocr: {languages: ocr.languages, ...pdfLimits}};
       } else if (resource === "research" && id === "policy" && method === "GET") {
@@ -416,7 +462,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.env.METIS_TOPOLOGY_FILE) {
     const {openHosted} = await import("./hosted.mjs");
     const hosted = await openHosted(process.env.METIS_TOPOLOGY_FILE);
-    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, readyShard: hosted.readyShard, metrics, admission, live});
+    server = apiServer(hosted.resolveLibrary, {ready: hosted.ready, readyShard: hosted.readyShard,
+      arxiv: arxivProvider(hosted.arxivRequestSlot), metrics, admission, live});
     close = hosted.close;
     pools = hosted.poolStats;
   } else {

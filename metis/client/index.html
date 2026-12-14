@@ -421,6 +421,14 @@
               <p id="pmcPdfStatus" role="status" hidden></p>
               <ul id="pmcPdfVersions"></ul>
             </div>
+            <div id="arxivPdf" hidden>
+              <form id="arxivLookup">
+                <label>arXiv version (optional) <input id="arxivVersion" type="number" min="1" max="999999"></label>
+                <button>Find arXiv PDF</button>
+              </form>
+              <p id="arxivPdfStatus" role="status" hidden></p>
+              <ul id="arxivPdfResult"></ul>
+            </div>
             <button id="exportReferencePackage" type="button" hidden>Export reference package</button>
             <button id="cite">Generate APA citation</button><output id="citation"></output>
             <details id="portableCitation" hidden>

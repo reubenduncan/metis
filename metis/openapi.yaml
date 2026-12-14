@@ -59,6 +59,7 @@ components:
         role: {enum: [owner, reader, editor, capture]}
         zoteroTranslation: {type: boolean, description: The installation has configured a Zotero Translation Server.}
         pmcPdfs: {type: boolean, description: The installation has configured PubMed Central PDF lookup.}
+        arxivPdfs: {type: boolean, description: The installation has configured arXiv PDF lookup.}
         mcpEndpoint: {type: string, format: uri, description: The optional Streamable HTTP endpoint for this library.}
     Member:
       type: object
@@ -595,6 +596,25 @@ components:
               type: array
               items: {type: object}
   responses:
+    ArxivRate:
+      description: arXiv requests are paced or the attachment staging capacity is exhausted. Retry with the same offer and idempotency key when importing.
+      headers:
+        Retry-After:
+          description: Time to wait before retrying, in seconds.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, details]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                required: [retryAfter]
+                properties:
+                  capacity: {enum: [library, gateway]}
+                  retryAfter: {type: integer, minimum: 1}
     UploadBusy:
       description: The library or gateway has no attachment staging capacity available. Retry with the same attachment digest and any idempotency key used for the request.
       headers:
@@ -1122,6 +1142,59 @@ paths:
               schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
         '429': {$ref: '#/components/responses/UploadBusy'}
         default: {$ref: '#/components/responses/Error'}
+  /items/{id}/arxiv-pdf:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: findArxivPdf
+      description: Resolve an exact edition of the arXiv reference and check its published license. The library must allow external discovery.
+      parameters:
+        - name: version
+          in: query
+          description: Edition number. Defaults to the version in the stored identifier or the latest version.
+          schema: {type: integer, minimum: 1, maximum: 999999}
+      responses:
+        '200':
+          description: The verified edition, with an import offer when a redistribution license was verified.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versionedId, articleUrl]
+                properties:
+                  versionedId: {type: string, example: 2201.04182v1}
+                  articleUrl: {type: string, format: uri}
+                  license: {type: string, example: CC BY 4.0}
+                  licenseUrl: {type: string, format: uri}
+                  offer: {type: string, description: Opaque import offer valid for this reference for ten minutes.}
+        '429': {$ref: '#/components/responses/ArxivRate'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: importArxivPdf
+      description: Attach the exact PDF edition from an import offer. Requires editor or owner access.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [offer]
+              properties:
+                offer: {type: string, minLength: 1, maxLength: 1600, description: The opaque offer returned by the lookup.}
+      responses:
+        '200':
+          description: The PDF bytes are already attached. The edition is recorded on the existing attachment.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '201':
+          description: Attachment receipt with a SHA-256 for PDF search, reading and research jobs.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/ArxivRate'}
+        default: {$ref: '#/components/responses/Error'}
   /items/{id}/duplicate:
     parameters: [{$ref: '#/components/parameters/item'}]
     put:
@@ -1395,6 +1468,7 @@ paths:
                   model: {type: [string, 'null']}
                   externalDiscovery: {type: boolean}
                   pmcPdfs: {type: boolean, description: Whether the library can look up and import PubMed Central PDFs.}
+                  arxivPdfs: {type: boolean, description: Whether the library can look up and import arXiv PDFs.}
                   usage: {$ref: '#/components/schemas/ResearchUsage'}
                   modes: {type: array, items: {type: string}}
                   ocr:
