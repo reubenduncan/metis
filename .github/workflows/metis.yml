@@ -213,6 +213,7 @@ jobs:
           '
         env:
           METIS_PACKAGED_APP: /opt/metis/Metis
+          METIS_TEST_DESKTOP_ENTRY: /usr/share/applications/metis.desktop
           METIS_TEST_PROTECTED_CREDENTIALS: '1'
           DATABASE_URL: postgresql://metis:test_password@127.0.0.1:5432/metis
   desktop-native:

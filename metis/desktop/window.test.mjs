@@ -6,7 +6,7 @@ import {once} from "node:events";
 import {cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from "node:fs/promises";
 import {createServer} from "node:http";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {_electron} from "playwright";
@@ -122,6 +122,31 @@ async function launchDesktop(profile, executablePath = process.env.METIS_PACKAGE
   return _electron.launch({args, executablePath, env});
 }
 
+async function openPackagedReferenceLink(executable, profile, url) {
+  const env = {...process.env, METIS_DESKTOP_PROFILE: profile};
+  const options = {env, timeout: 10000, windowsHide: true};
+  if (process.platform === "darwin") {
+    const contents = dirname(dirname(executable));
+    const {stdout} = await exec("plutil", ["-extract", "CFBundleURLTypes", "json", "-o", "-", join(contents, "Info.plist")], options);
+    assert.ok(JSON.parse(stdout).some(type => type.CFBundleURLSchemes?.includes("metis")), "The installed bundle must register metis links");
+    return exec("open", ["-a", dirname(contents), url], options);
+  }
+  if (process.platform === "win32") {
+    const scheme = "HKCU\\Software\\Classes\\metis";
+    await exec("reg.exe", ["query", scheme, "/v", "URL Protocol"], options);
+    const {stdout} = await exec("reg.exe", ["query", scheme + "\\shell\\open\\command", "/ve"], options);
+    const command = stdout.match(/\bREG_SZ[^\S\r\n]+([^\r\n]+)/)?.[1].trim();
+    assert.equal(command, `"${resolve(executable)}" -- "%1"`, "The installed handler must open this copy of Metis");
+    return exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference = 'Stop'; Start-Process -FilePath $env:METIS_TEST_REFERENCE_LINK"],
+    {...options, env: {...env, METIS_TEST_REFERENCE_LINK: url}});
+  }
+  const entry = process.env.METIS_TEST_DESKTOP_ENTRY;
+  if (entry) return exec("gio", ["launch", entry, url], options);
+  const flags = process.env.METIS_TEST_NO_SANDBOX === "1" ? ["--no-sandbox"] : [];
+  return exec(executable, [...flags, "--", url], options);
+}
+
 test("packaged desktop opens a PDF link on cold start and in its existing window", {
   skip: !process.env.METIS_PACKAGED_APP && "Requires packaged Metis", timeout: 90000
 }, async t => {
@@ -143,12 +168,7 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
   assert.equal((await send(path, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Linked field notes"}}), "application/json")).status, 200);
   assert.equal((await send(path + "/pdf/" + attachment, bytes, "application/pdf")).status, 201);
   const link = desktopReferenceLinkUrl({library, reference, attachment, page: 2});
-  const invoke = url => {
-    const options = {env: {...process.env, METIS_DESKTOP_PROFILE: profile}, timeout: 10000};
-    const entry = process.env.METIS_TEST_DESKTOP_ENTRY;
-    if (entry) return exec("gio", ["launch", entry, url], options);
-    return exec(executable, [...(process.env.METIS_TEST_NO_SANDBOX === "1" ? ["--no-sandbox"] : []), "--", url], options);
-  };
+  const invoke = url => openPackagedReferenceLink(executable, profile, url);
   await invoke(desktopReferenceLinkUrl({library, reference, origin: "https://elsewhere.invalid"}));
   await page.getByText("Open the linked library from Library connection to view this reference.", {exact: true}).waitFor();
   assert.equal(await page.locator("#readerDialog").isVisible(), false);
@@ -302,6 +322,15 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
       const item = await itemResponse.json();
       assert.ok(item.data.attachments.some(file => file.sha256 === hash));
       assert.deepEqual(Buffer.from(await blobResponse.arrayBuffer()), bytes);
+      const candidate = installed ?? process.env.METIS_PACKAGED_APP;
+      if (candidate) {
+        await openPackagedReferenceLink(candidate, profile,
+          desktopReferenceLinkUrl({library: original.library, reference: originalItem, attachment: hash, page: 2}));
+        await window.getByText("Saved locally on page two", {exact: true}).waitFor();
+        assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "2");
+        assert.equal(app.windows().length, 1);
+        await window.getByRole("button", {name: "Close reader"}).click();
+      }
     }
     await savedButton.click();
     await window.getByLabel("Title", {exact: true}).waitFor({state: "visible"});
@@ -393,7 +422,7 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
       if (upgrade) {
         assert.equal(await app.evaluate(({app}) => app.getVersion()), candidateVersion);
         console.log(JSON.stringify({platform: process.platform, previousVersion: initialVersion, candidateVersion,
-          protectedProfilePreserved: true, originalAttachmentVerified: true}));
+          protectedProfilePreserved: true, originalAttachmentVerified: true, originalPdfPageOpenedFromProtocol: true}));
       }
     }
   } finally {
