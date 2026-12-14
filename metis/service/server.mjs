@@ -70,7 +70,8 @@ export function apiServer(resolveLibrary, {
   const mcp = mcpGateway(agentOrigin, () => server.address(), async (scope, token) => {
     const context = await resolveLibrary(scope);
     const actor = await context?.authenticate(token);
-    return actor && {...actor, zoteroTranslation: Boolean(translate), pmcPdfs: Boolean(pmc), arxivPdfs: Boolean(arxiv)};
+    return actor && {...actor, changeCursor: () => context.library.changeCursor(),
+      zoteroTranslation: Boolean(translate), pmcPdfs: Boolean(pmc), arxivPdfs: Boolean(arxiv)};
   });
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");

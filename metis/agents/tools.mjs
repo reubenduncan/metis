@@ -59,10 +59,18 @@ function researchOverview(job) {
   return {...job, result: {...job.result, sources}};
 }
 
-export function libraryTools(request, actor) {
+export function libraryTools(request, actor, changes) {
   const server = new McpServer({name: "metis", version: "0.1.0"}, {
-    instructions: "These tools use one Metis library. Get the latest revision before editing. Use new UUIDs for new write actions and reuse their keys when retrying. PDF evidence identifies the immutable attachment and its page."
+    instructions: "These tools use one Metis library. Get the latest revision before editing. Use new UUIDs for new write actions and reuse their keys when retrying. PDF evidence identifies the immutable attachment and its page.",
+    ...(changes?.subscribe && {capabilities: {resources: {subscribe: true}}})
   });
+  if (changes && actor.role !== "capture") {
+    server.registerResource("library-changes", changes.uri, {
+      description: "The current library change cursor. Replay receipts with list_library_changes.",
+      mimeType: "application/json"
+    }, async uri => ({contents: [{uri: uri.href, mimeType: "application/json",
+      text: JSON.stringify({cursor: await changes.cursor()})}]}));
+  }
   function tool(name, description, schema, handler, {write = false, destructive = false, external = false, idempotent = true} = {}) {
     server.registerTool(name, {
       description, inputSchema: schema, annotations: {

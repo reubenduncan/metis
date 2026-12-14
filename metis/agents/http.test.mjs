@@ -6,6 +6,7 @@ import {createServer, request} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
+import {setTimeout as delay} from "node:timers/promises";
 import {Client, StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
 import {openHosted} from "../service/hosted.mjs";
 import {apiServer} from "../service/server.mjs";
@@ -24,7 +25,8 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const replicas = [], clients = [];
   let nextReplica = 0;
   const edge = createServer((req, res) => {
-    const {server} = replicas[nextReplica++ % replicas.length];
+    const active = replicas.filter(({server}) => server.listening);
+    const {server} = active[nextReplica++ % active.length];
     const upstream = request({hostname: "127.0.0.1", port: server.address().port, path: req.url,
       method: req.method, headers: req.headers}, reply => {
       res.writeHead(reply.statusCode, reply.headers);
@@ -69,8 +71,10 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const endpoint = scope => new URL("/v1/libraries/" + scope + "/mcp", publicOrigin);
   const receipts = [];
   async function throughEdge(input, init) {
+    const method = new Headers(init?.headers).get("mcp-method");
+    const timeout = AbortSignal.timeout(method === "subscriptions/listen" ? 20_000 : 5000);
     const response = await fetch(input, {...init, signal: init?.signal
-      ? AbortSignal.any([init.signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000)});
+      ? AbortSignal.any([init.signal, timeout]) : timeout});
     assert.equal(response.headers.get("mcp-session-id"), null);
     assert.equal(response.headers.get("cache-control"), "no-store");
     receipts.push(response.headers.get("x-metis-gateway-region"));
@@ -90,17 +94,38 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent;
   }
-  const [writer, viewer, capturer, isolated] = await Promise.all([
+  const [writer, viewer, capturer, isolated, subscriber] = await Promise.all([
     connect(main.id, editor.token, "modern"), connect(main.id, reader.token, "legacy"),
-    connect(main.id, capture.token, "modern"), connect(other.id, other.token, "modern")
+    connect(main.id, capture.token, "modern"), connect(other.id, other.token, "modern"),
+    connect(main.id, reader.token, "modern")
   ]);
   assert.equal((await call(viewer, "library_info")).session.mcpEndpoint, endpoint(main.id).href);
   const readTools = (await viewer.listTools()).tools;
   assert.ok(readTools.some(tool => tool.name === "read_shared_note"));
   assert.ok(readTools.every(tool => tool.annotations.readOnlyHint));
   assert.deepEqual((await capturer.listTools()).tools.map(tool => tool.name), ["capture_reference", "attach_pdf"]);
+  const {resources: [{uri}]} = await subscriber.listResources();
+  const {resources: [{uri: foreignUri}]} = await isolated.listResources();
+  assert.equal(uri, "metis://libraries/" + main.id + "/changes");
+  assert.equal(subscriber.getServerCapabilities().resources.subscribe, true);
+  assert.notEqual(viewer.getServerCapabilities().resources.subscribe, true);
+  assert.equal(capturer.getServerCapabilities().resources, undefined);
+  const head = JSON.parse((await subscriber.readResource({uri})).contents[0].text).cursor;
+  const notification = Promise.withResolvers();
+  subscriber.setNotificationHandler("notifications/resources/updated", message => notification.resolve(message.params.uri));
+  const refused = await isolated.listen({resourceSubscriptions: [uri]});
+  assert.equal(refused.honoredFilter.resourceSubscriptions, undefined);
+  assert.equal(await refused.closed, "graceful");
+  nextReplica = 0;
+  const subscription = await subscriber.listen({resourceSubscriptions: [uri, foreignUri]});
+  assert.deepEqual(subscription.honoredFilter.resourceSubscriptions, [uri]);
   const item = {id: randomUUID(), idempotencyKey: randomUUID(), data: {type: "book", title: "Research through HTTP MCP"}};
+  nextReplica = 1;
   const receipt = await call(writer, "create_reference", item);
+  assert.equal(await Promise.race([notification.promise, delay(5000, null, {ref: false})]), uri);
+  assert.deepEqual((await call(subscriber, "list_library_changes", {after: head})).changes, [receipt]);
+  await subscription.close();
+  assert.equal(await subscription.closed, "local");
   assert.deepEqual(await call(writer, "create_reference", item), receipt);
   const bytes = Buffer.alloc(1536 * 1024);
   bytes.write("%PDF-1.7\n");
@@ -203,6 +228,22 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     req.flushHeaders();
   });
   assert.equal(oversized, 413);
+  const reconnected = await subscriber.listen({resourceSubscriptions: [uri]});
+  const missed = await call(subscriber, "list_library_changes", {after: receipt.cursor});
+  assert.ok(missed.changes.some(change => change.kind === "note-append" && change.id === item.id));
   await library.members.revoke(reader.id);
+  assert.equal(await Promise.race([reconnected.closed, delay(6000, "timeout", {ref: false})]), "graceful");
   await assert.rejects(viewer.listTools(), /401|Unauthorized|credential/);
+
+  const beforeOutage = JSON.parse((await writer.readResource({uri})).contents[0].text).cursor;
+  nextReplica = 0;
+  const beforeDrain = await writer.listen({resourceSubscriptions: [uri]});
+  await replicas[0].server.shutdown();
+  assert.equal(await beforeDrain.closed, "graceful");
+  const duringOutage = await call(writer, "create_reference", {id: randomUUID(), idempotencyKey: randomUUID(),
+    data: {type: "report", title: "Saved on the surviving gateway"}});
+  const afterDrain = await writer.listen({resourceSubscriptions: [uri]});
+  assert.deepEqual(afterDrain.honoredFilter.resourceSubscriptions, [uri]);
+  assert.deepEqual((await call(writer, "list_library_changes", {after: beforeOutage})).changes, [duringOutage]);
+  await afterDrain.close();
 });
