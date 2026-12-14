@@ -289,13 +289,38 @@ async function verifyRegionLoss({http, west}) {
   assert.ok(survivingGateway);
   const [directoryWriter, shardWriter] = await Promise.all([primary("directory"), primary("west")]);
   assert.ok(directoryWriter && shardWriter, "Both PostgreSQL writers must be active before the regional outage");
+  async function setPrimaryRouting(state) {
+    const response = await compose(["exec", "-T", "edge", "sh", "-c", `printf '%s\n' "$1" | nc -w 3 127.0.0.1 19999`,
+      "sh", "set server gateways/west state " + state]);
+    assert.equal(response, "", "The edge rejected the routing change");
+  }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-    failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"])});
+    failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]),
+    async restorePrimary() {
+      const [directoryPromoted, shardPromoted] = await Promise.all([primary("directory", "regional-link"), primary("west", "regional-link")]);
+      assert.ok(directoryPromoted && directoryPromoted !== directoryWriter, "The surviving region did not promote another directory writer");
+      assert.ok(shardPromoted && shardPromoted !== shardWriter, "The surviving region did not promote another shard writer");
+      await setPrimaryRouting("maint");
+      await compose(["start", "witness-a", directoryWriter, shardWriter, "router"]);
+      await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
+      await eventually("waiting for the restored consensus member", async () => {
+        try {
+          await compose(["exec", "-T", "witness-a", "etcdctl", "--command-timeout=2s", "endpoint", "health"]);
+          return true;
+        } catch { return false; }
+      });
+      await eventually("waiting for the former writers to catch up as standbys", async () =>
+        (await Promise.all([directoryWriter, shardWriter].map(name =>
+          patroniStatus(name, "replica?lag=0&check_timeline=true", "regional-link")))).every(status => status === 200));
+      assert.equal(await primary("directory", "regional-link"), directoryPromoted);
+      assert.equal(await primary("west", "regional-link"), shardPromoted);
+      await compose(["start", "api"]);
+      return "http://" + await compose(["port", "api", "8091"]);
+    },
+    routePrimary: () => setPrimaryRouting("ready")});
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
-  const [directoryPromoted, shardPromoted] = await Promise.all([primary("directory", "regional-link"), primary("west", "regional-link")]);
-  assert.ok(directoryPromoted && directoryPromoted !== directoryWriter, "The surviving region did not promote another directory writer");
-  assert.ok(shardPromoted && shardPromoted !== shardWriter, "The surviving region did not promote another shard writer");
+  assert.equal(result.failback.crossGatewayUpdatesVerified, true);
   const simulatedOneWayLinkMs = Number(composeEnv.METIS_HA_LINK_DELAY_MS);
   assert.ok(result.readP95Ms >= simulatedOneWayLinkMs * 2 - 5, "The surviving gateway bypassed the delayed link");
   const survivingMetrics = await scrape("api-secondary");
@@ -305,18 +330,16 @@ async function verifyRegionLoss({http, west}) {
     result.readSamples + result.concurrentReadSamples + reference.survivingGatewayReads);
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);
   console.log(JSON.stringify({...result, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores: 1, metricsVerified: true}));
-  // The following storage-only exercise starts with all attachment replicas available.
-  await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
-  return edge;
+  return secondary;
 }
 
-async function verifyObjectStoreLoss(edge, {id, token}) {
+async function verifyObjectStoreLoss(gateway, {id, token}) {
   const blob = Buffer.from("Verified on independent object stores before loss");
   const during = Buffer.from("Acknowledged with two object stores still online");
   const later = Buffer.from("Uploaded after object store recovery");
   const pdf = await readFile(new URL("../../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const digest = createHash("sha256").update(pdf).digest("hex");
-  const resource = `${edge}/v1/libraries/${id}/items/${randomUUID()}`;
+  const resource = `${gateway}/v1/libraries/${id}/items/${randomUUID()}`;
   const auth = {authorization: "Bearer " + token};
   const created = await fetch(resource, {method: "PUT", signal: AbortSignal.timeout(8000),
     headers: {...auth, "content-type": "application/json", "idempotency-key": randomUUID()},
@@ -333,7 +356,7 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   };
   function request(bytes, method) {
     const digest = createHash("sha256").update(bytes).digest("hex");
-    return fetch(`${edge}/v1/libraries/${id}/blobs/${digest}`, {method, signal: AbortSignal.timeout(8000),
+    return fetch(`${gateway}/v1/libraries/${id}/blobs/${digest}`, {method, signal: AbortSignal.timeout(8000),
       ...(method === "PUT" && {body: bytes}), headers: {authorization: "Bearer " + token}});
   }
   async function verifyRead(bytes) {
@@ -343,7 +366,7 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
   }
   const reservedBytes = 'metis_attachment_upload_staging_reserved_bytes';
   const libraryBudget = 512 * 1024 ** 2;
-  const held = streamRequest(`${edge}/v1/libraries/${id}/blobs/${randomBytes(32).toString("hex")}`, {method: "PUT",
+  const held = streamRequest(`${gateway}/v1/libraries/${id}/blobs/${randomBytes(32).toString("hex")}`, {method: "PUT",
     headers: {...auth, "content-length": libraryBudget}});
   held.on("error", () => {});
   try {
@@ -426,8 +449,8 @@ async function verifyObjectStoreLoss(edge, {id, token}) {
 try {
   const fixture = await init();
   await verify(fixture);
-  const edge = await verifyRegionLoss(fixture);
-  await verifyObjectStoreLoss(edge, fixture.west);
+  const secondary = await verifyRegionLoss(fixture);
+  await verifyObjectStoreLoss(secondary, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.stack);
   if (error.readContinuity) console.error(JSON.stringify({readContinuity: error.readContinuity}));

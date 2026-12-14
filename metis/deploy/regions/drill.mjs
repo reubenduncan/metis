@@ -29,8 +29,8 @@ async function eventually(description, deadline, check) {
   throw new Error("Timed out " + description);
 }
 
-export async function regionalDrill({edge, primary, secondary, library, token, failPrimary, announce = console.log,
-  maxRecoveryMs = 45000, outageWaitMs = 120000, collaborators = 4}) {
+export async function regionalDrill({edge, primary, secondary, library, token, failPrimary, restorePrimary, routePrimary,
+  announce = console.log, maxRecoveryMs = 45000, outageWaitMs = 120000, restoreWaitMs = 180000, collaborators = 4}) {
   edge = gatewayUrl(edge);
   primary = gatewayUrl(primary);
   secondary = gatewayUrl(secondary);
@@ -38,8 +38,11 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(library ?? "") || !/^[0-9a-f]{64}$/.test(token ?? "")) {
     throw new Error("Use three distinct origins and a provisioned drill library with its owner token");
   }
-  if (![maxRecoveryMs, outageWaitMs].every(value => Number.isSafeInteger(value) && value >= 1000 && value <= 600000)) {
+  if (![maxRecoveryMs, outageWaitMs, restoreWaitMs].every(value => Number.isSafeInteger(value) && value >= 1000 && value <= 600000)) {
     throw new Error("Configure failover deadlines between 1 and 600 seconds");
+  }
+  if ((restorePrimary || routePrimary) && (typeof restorePrimary !== "function" || typeof routePrimary !== "function")) {
+    throw new Error("Configure separate restoration and routing steps to verify failback");
   }
   if (!Number.isSafeInteger(collaborators) || collaborators < 2 || collaborators > 20) {
     throw new Error("Configure between 2 and 20 test collaborators");
@@ -55,6 +58,12 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     stopReads.abort();
     await Promise.all(monitoring);
     if (probes) return {reference: probes.reference.report(), attachment: probes.attachment.report()};
+  }
+  async function checkRecoveredReads() {
+    await eventually("waiting for post-recovery canary reads", performance.now() + 8000, () => {
+      if (readFailure) throw readFailure;
+      return probes.reference.healthyAfterWrite() && probes.attachment.healthyAfterWrite();
+    });
   }
   const fetchOptions = {redirect: "error", cache: "no-store"};
   function request(base, path, {method = "GET", body, key, range, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
@@ -108,17 +117,16 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     return document;
   }
 
-  async function enrollEditors(region) {
-    for (let index = 0; index < collaborators; index++) {
-      const response = await request(edge, "/members", {method: "POST", body: {
-        name: "Regional drill editor " + (index + 1), role: "editor", expiresAt: Date.now() + 600_000
-      }});
-      assert.equal(response.status, 201);
-      assert.equal(response.headers.get(regionHeader), region);
-      const {id, token: credential} = await response.json();
-      assert.ok(id && credential);
-      members.push({id, credential});
-    }
+  async function issueEditor(name, region, lifetimeMs = 600_000) {
+    const response = await request(edge, "/members", {method: "POST", body: {
+      name, role: "editor", expiresAt: Date.now() + lifetimeMs
+    }});
+    assert.equal(response.status, 201);
+    assert.equal(response.headers.get(regionHeader), region);
+    const {id, token: credential} = await response.json();
+    assert.ok(id && credential);
+    members.push({id, credential});
+    return credential;
   }
 
   function openEditors(noteRevision, originalText) {
@@ -205,9 +213,87 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const snapshot = await persisted.json();
     assert.equal(snapshot.revision, noteRevision);
     assert.equal(newDocument(snapshot.snapshot).getText("body").toString(), peers[0].text.toString());
-    return {collaborators, offlineEditsReplayed: offline.length, collaborativeEdits: rounds * collaborators,
+    return {snapshot, measurements: {collaborators, offlineEditsReplayed: offline.length, collaborativeEdits: rounds * collaborators,
       httpEdits: rounds * Math.ceil(collaborators / 2), websocketEdits: rounds * Math.floor(collaborators / 2), deltaFrames,
-      concurrentReadP95Ms: p95(readSamples), concurrentReadSamples: readSamples.length, collaborationP95Ms: p95(noteSamples)};
+      concurrentReadP95Ms: p95(readSamples), concurrentReadSamples: readSamples.length, collaborationP95Ms: p95(noteSamples)}};
+  }
+
+  async function verifyFailback({firstRegion, secondRegion, expectedRecord, expectedNote, receipts, duringFile}) {
+    const departedMember = members[0];
+    const revoked = await request(edge, "/members/" + departedMember.id, {method: "DELETE"});
+    assert.equal(revoked.status, 200);
+    assert.equal(revoked.headers.get(regionHeader), secondRegion);
+    await revoked.body?.cancel();
+    const credential = await issueEditor("Regional drill failback editor", secondRegion, 2 * restoreWaitMs + 120_000);
+
+    const restoreStarted = performance.now();
+    const returningOrigin = gatewayUrl(await restorePrimary() ?? primary);
+    assert.ok(returningOrigin !== edge && returningOrigin !== secondary, "Use the returning gateway's direct origin for failback verification");
+    await eventually("waiting for the returning gateway to become ready", restoreStarted + restoreWaitMs, async () => {
+      if (readFailure) throw readFailure;
+      const [returning, routed] = await Promise.all([ready(returningOrigin), ready(edge)]);
+      assert.equal(routed, secondRegion, "The edge must stay on the surviving gateway until the returning gateway is verified");
+      return returning === firstRegion;
+    });
+
+    async function readReturning(path, options) {
+      const response = await request(returningOrigin, path, options);
+      assert.equal(response.status, 200, "The returning gateway could not serve " + path);
+      assert.equal(response.headers.get(regionHeader), firstRegion);
+      return response.json();
+    }
+    assert.deepEqual(await readReturning(itemPath, {credential}), expectedRecord);
+    const denied = await request(returningOrigin, itemPath, {credential: departedMember.credential});
+    assert.equal(denied.status, 401, "The returning gateway accepted a credential revoked during the outage");
+    await denied.body?.cancel();
+    assert.deepEqual(await readReturning(notePath, {credential}), expectedNote);
+    for (const [operation, receipt] of receipts) assert.deepEqual(await readReturning(itemPath, operation), receipt);
+    await checkAttachment(returningOrigin, file, blobPath, fileDigest);
+    await checkAttachment(returningOrigin, duringFile.bytes, duringFile.path, duringFile.hash);
+    assert.equal(await ready(edge), secondRegion, "The edge switched before the returning gateway was verified");
+    const verifiedRestoreMs = Math.round(performance.now() - restoreStarted);
+
+    const [, latestReceipt] = receipts.at(-1);
+    const survivingEvents = await connect(secondary, "/events", {after: latestReceipt.cursor, credential});
+    assert.equal((await survivingEvents.frame("ready")).cursor, latestReceipt.cursor);
+    const survivingNote = await connect(secondary, notePath, {credential});
+    const checkpoint = await survivingNote.frame("snapshot");
+    assert.deepEqual(checkpoint, {type: "snapshot", ...expectedNote});
+    await checkRecoveredReads();
+    await finishReadProbes();
+    if (readFailure) throw readFailure;
+    const routeStarted = performance.now();
+    await routePrimary();
+    await eventually("waiting for the edge to route back to the returning gateway", routeStarted + restoreWaitMs,
+      async () => await ready(edge) === firstRegion);
+    const edgeSwitchMs = Math.round(performance.now() - routeStarted);
+
+    const write = {method: "PATCH", key: randomUUID(), credential, body: {baseRevision: expectedRecord.revision,
+      fields: {title: "Updated after the original gateway returned"}}};
+    const response = await request(edge, itemPath, write);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get(regionHeader), firstRegion);
+    const receipt = await response.json();
+    assert.equal(receipt.revision, expectedRecord.revision + 1);
+    const published = await survivingEvents.frame("changes");
+    assert.equal(published.cursor, receipt.cursor);
+    assert.deepEqual(published.changes, [receipt]);
+    assert.deepEqual(await (await request(secondary, itemPath, write)).json(), receipt);
+
+    const returnedNote = await connect(edge, notePath, {credential});
+    const initialNote = await returnedNote.frame("snapshot");
+    assert.deepEqual(initialNote, {type: "snapshot", ...expectedNote});
+    const document = newDocument(initialNote.snapshot);
+    const note = document.getText("body");
+    note.insert(note.length, "\nContinued after failback");
+    returnedNote.socket.send(JSON.stringify({type: "update", update: Buffer.from(Y.encodeStateAsUpdate(document)).toString("base64")}));
+    const ack = await returnedNote.frame("ack");
+    assert.equal(ack.revision, expectedNote.revision + 1);
+    const propagated = await survivingNote.frame("snapshot");
+    assert.equal(propagated.revision, ack.revision);
+    assert.equal(newDocument(propagated.snapshot).getText("body").toString(), note.toString());
+    return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, attachmentsVerified: 2,
+      credentialChangesVerified: 2, noteRevision: ack.revision, crossGatewayUpdatesVerified: true};
   }
   try {
     const [firstRegion, secondRegion, entryRegion] = await Promise.all([ready(primary), ready(secondary), ready(edge)]);
@@ -233,7 +319,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const noteUpdate = () => Buffer.from(Y.encodeStateAsUpdate(document)).toString("base64");
     notes.socket.send(JSON.stringify({type: "update", update: noteUpdate()}));
     assert.equal((await notes.frame("ack")).revision, 1);
-    await enrollEditors(firstRegion);
+    for (let index = 0; index < collaborators; index++) await issueEditor("Regional drill editor " + (index + 1), firstRegion);
     const primaryEditors = await openEditors(1, body.toString());
 
     const edit = {method: "PATCH", key: randomUUID(), body: {baseRevision: original.revision,
@@ -332,15 +418,15 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     await Promise.all([resumed.closed, resumedNote.closed]);
     const collaboration = await activeCollaboration(secondRegion, changed.revision, updatedNote.revision, body.toString(), offline);
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
-    await eventually("waiting for post-recovery canary reads", performance.now() + 8000, () => {
-      if (readFailure) throw readFailure;
-      return allProbes.every(probe => probe.healthyAfterWrite());
-    });
+    await checkRecoveredReads();
+    const failback = restorePrimary && await verifyFailback({firstRegion, secondRegion, expectedRecord: updatedRecord,
+      expectedNote: collaboration.snapshot, receipts: [[write, original], [edit, changed]],
+      duringFile: {bytes: next, path: nextPath, hash: nextDigest}});
     const readContinuity = await finishReadProbes();
     if (readFailure) throw readFailure;
     return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, readContinuity,
-      readP95Ms: p95(samples), readSamples: samples.length, ...collaboration,
-      acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2};
+      readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
+      acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2, ...(failback && {failback})};
   } catch (error) {
     const readContinuity = await finishReadProbes();
     if (readContinuity && error instanceof Error) error.readContinuity = readContinuity;
@@ -357,11 +443,16 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
+  const verifyReturn = env.METIS_REGION_VERIFY_FAILBACK === "1";
   try {
     const result = await regionalDrill({edge: env.METIS_REGION_EDGE_URL, primary: env.METIS_REGION_PRIMARY_URL,
       secondary: env.METIS_REGION_SECONDARY_URL, library: env.METIS_REGION_LIBRARY_ID, token: env.METIS_REGION_TOKEN,
       maxRecoveryMs: Number(env.METIS_REGION_MAX_RECOVERY_MS ?? 45000), outageWaitMs: Number(env.METIS_REGION_OUTAGE_WAIT_MS ?? 120000),
-      collaborators: Number(env.METIS_REGION_COLLABORATORS ?? 4)});
+      restoreWaitMs: Number(env.METIS_REGION_RESTORE_WAIT_MS ?? 180000), collaborators: Number(env.METIS_REGION_COLLABORATORS ?? 4),
+      ...(verifyReturn && {
+        restorePrimary: () => console.log("Restore the former primary region now. Keep the edge on the surviving region."),
+        routePrimary: () => console.log("The returning gateway verified the outage data. Route the test edge back to it now.")
+      })});
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error("Regional drill failed", error.message);
