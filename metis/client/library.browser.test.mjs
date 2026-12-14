@@ -93,6 +93,8 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await linked.goto(referenceLink);
   assert.equal(await linked.getByLabel("Library ID").inputValue(), sourceId);
   assert.equal(await linked.getByLabel("Access token").inputValue(), "");
+  assert.equal(await linked.getByRole("link", {name: "Open in Metis Desktop"}).getAttribute("href"),
+    "metis://open?" + new URLSearchParams({library: sourceId, reference: id, origin}));
   await linked.getByLabel("Access token").fill(owner);
   await linked.getByRole("button", {name: "Open library"}).click();
   await linked.getByRole("heading", {name: "Source to share", exact: true}).waitFor();
@@ -101,6 +103,9 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await from.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
   const pageLink = await from.evaluate(() => window.metisCopiedLink);
   assert.equal(pageLink, referenceLink + "&attachment=" + sha256 + "&page=2");
+  await linked.goto(pageLink);
+  await linked.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
+  assert.equal(await linked.getByLabel("Page", {exact: true}).inputValue(), "2");
   await from.getByRole("button", {name: "Close reader"}).click();
   const include = from.getByLabel("Include PDF annotations", {exact: true});
   assert.equal(await include.isChecked(), false);

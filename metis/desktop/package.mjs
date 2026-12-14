@@ -45,7 +45,8 @@ try {
   const paths = await packager({dir: app, out: output, name: "Metis", appBundleId: "org.metis.reference-manager",
     electronVersion: metadata.devDependencies.electron, extraResource: [mysql, join(stage, "metis-zotero")], asar: false,
     prune: false, platform: process.platform, arch: process.arch, quiet: true,
-    ...(process.platform === "darwin" && {osxSign: signIdentity ? {identity: signIdentity, continueOnError: false}
+    ...(process.platform === "darwin" && {protocols: [{name: "Metis Reference", schemes: ["metis"]}],
+      osxSign: signIdentity ? {identity: signIdentity, continueOnError: false}
       : {identity: "-", identityValidation: false, preAutoEntitlements: false, continueOnError: false,
         optionsForFile: () => ({hardenedRuntime: false, timestamp: "none"})}})});
   console.log("Desktop bundle:", paths.join(", "));

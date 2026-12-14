@@ -15,7 +15,7 @@ import {resultWindow} from "./results.mjs";
 import {cacheableLibraryRead, hostedCache} from "./hosted-cache.mjs";
 import {desktopResearchControl} from "./desktop-research.mjs";
 import {zoteroImportDialog} from "./zotero-import.mjs";
-import {readReferenceLink, referenceLinkUrl} from "./reference-links.mjs";
+import {desktopReferenceLinkUrl, readDesktopReferenceLink, readReferenceLink, referenceLinkUrl} from "./reference-links.mjs";
 import {arxivIdentifier, arxivOrigin, arxivReference} from "../citations/arxiv-identifier.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
@@ -26,6 +26,8 @@ let libraryEvents, listRefresh;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
 const signInReferenceKey = "metis:reference-before-sign-in";
+const pendingDesktopReferenceKey = "metis:pending-desktop-reference";
+let pendingDesktopReference, linkAttempt = 0;
 if (!window.metisDesktop) {
   try {
     const pending = sessionStorage.getItem(signInReferenceKey);
@@ -249,7 +251,8 @@ function showReferenceLink(value = "", message = "") {
 }
 
 async function copyReferenceLink(reference, status, attachment, page) {
-  const url = referenceLinkUrl(session.origin ?? location.origin, {library: session.library, reference, ...(attachment && {attachment, page})});
+  const link = {library: session.library, reference, ...(attachment && {attachment, page})};
+  const url = window.metisDesktop && !session.origin ? desktopReferenceLinkUrl(link) : referenceLinkUrl(session.origin ?? location.origin, link);
   try {
     await navigator.clipboard.writeText(url);
     status.textContent = attachment ? "PDF page link copied." : "Reference link copied.";
@@ -258,13 +261,14 @@ async function copyReferenceLink(reference, status, attachment, page) {
 
 async function openLinkedReference(link) {
   const active = session, ticket = selection;
+  const attempt = ++linkAttempt;
   const query = link.attachment ? "?" + new URLSearchParams({attachment: link.attachment}) : "";
   const resolved = await json("/items/" + link.reference + "/link" + query);
-  if (session !== active || ticket !== selection) return false;
+  if (session !== active || ticket !== selection || attempt !== linkAttempt) return false;
   if (el("readerDialog").open) el("closeReader").click();
   if (el("readerDialog").open) return false;
   const record = await openReference(resolved.id);
-  if (!record || active !== session) return false;
+  if (!record || active !== session || attempt !== linkAttempt) return false;
   if (link.attachment) {
     const file = objectList(record.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
     if (file) await readPdf(record, file, link.page, true);
@@ -275,6 +279,11 @@ async function openLinkedReference(link) {
 
 async function openAddressReference(active = session) {
   const link = readReferenceLink(location.hash);
+  const desktopLink = !window.metisDesktop && link ? desktopReferenceLinkUrl({...link, origin: location.origin}) : null;
+  const launch = el("desktopReferenceLink");
+  launch.hidden = !readDesktopReferenceLink(desktopLink);
+  if (launch.hidden) launch.removeAttribute("href");
+  else launch.href = desktopLink;
   if (!link) return;
   if (!active?.actor) {
     if (!window.metisDesktop) el("scope").value = link.library;
@@ -284,9 +293,25 @@ async function openAddressReference(active = session) {
   else el("status").textContent = "This link names another library. Use Open reference link to look for it here.";
 }
 
+async function openPendingDesktopReference(active = session) {
+  const link = pendingDesktopReference;
+  if (!link || !active?.actor) return;
+  const matchingOrigin = link.origin ? link.origin === (active.origin ?? location.origin) : !active.origin;
+  if (!matchingOrigin || link.library !== active.library) {
+    el("status").textContent = "Open the linked library from Library connection to view this reference.";
+    return;
+  }
+  await action(async () => {
+    if (await openLinkedReference(link) && pendingDesktopReference === link) {
+      pendingDesktopReference = null;
+      try { sessionStorage.removeItem(pendingDesktopReferenceKey); } catch {}
+    }
+  })();
+}
+
 el("openReferenceLink").onclick = () => {
   const link = readReferenceLink(location.hash);
-  showReferenceLink(link ? referenceLinkUrl(location.origin, link) : "");
+  showReferenceLink(link ? referenceLinkUrl(location.origin, link) : pendingDesktopReference ? desktopReferenceLinkUrl(pendingDesktopReference) : "");
 };
 el("closeReferenceLink").onclick = () => el("referenceLinkDialog").close();
 el("copyReferenceLink").onclick = action(() => copyReferenceLink(selected.id, el("status")));
@@ -303,6 +328,7 @@ el("referenceLinkForm").onsubmit = async event => {
   finally { submit.disabled = false; }
 };
 window.addEventListener("hashchange", () => void openAddressReference());
+void openAddressReference();
 
 function saveResearchEvidence(jobId, selection, key) {
   return json("/jobs/" + jobId + "/annotations", {method: "POST", body: JSON.stringify(selection), headers: {"idempotency-key": key}});
@@ -835,7 +861,10 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     void replayPdfUploads(active).catch(() => {});
     void organization.sync(active)?.catch(() => {});
     await replayEdits();
-    if (session === active) await openAddressReference(active);
+    if (session === active) {
+      await openAddressReference(active);
+      await openPendingDesktopReference(active);
+    }
   } catch (error) {
     if (session !== active) return;
     el("status").textContent = institutional && error.status === 401 ? "Your institutional session ended. Sign in again from Library connection." : error.message;
@@ -1365,6 +1394,15 @@ el("citationTransferForm").onsubmit = async event => {
 
 if (window.metisDesktop) {
   const desktop = window.metisDesktop;
+  try { pendingDesktopReference = readDesktopReferenceLink(sessionStorage.getItem(pendingDesktopReferenceKey)); } catch {}
+  async function receiveDesktopReference() {
+    const link = await desktop.takeReferenceLink();
+    if (!link) return;
+    pendingDesktopReference = link;
+    try { sessionStorage.setItem(pendingDesktopReferenceKey, desktopReferenceLinkUrl(link)); } catch {}
+    if (!el("workspace").hidden) await openPendingDesktopReference();
+  }
+  desktop.onReferenceLink(() => void receiveDesktopReference().catch(error => { el("status").textContent = error.message; }));
   const template = el("desktopWorkspaceTemplate");
   template.replaceWith(template.content);
   const dialog = el("desktopWorkspace"), issue = el("desktopWorkspaceStatus");
@@ -1373,7 +1411,13 @@ if (window.metisDesktop) {
   let signingIn = false;
   el("desktopWorkspaceButton").hidden = false;
   el("connection").hidden = true;
-  el("desktopWorkspaceButton").onclick = () => dialog.showModal();
+  el("desktopWorkspaceButton").onclick = () => {
+    if (pendingDesktopReference?.origin) {
+      el("desktopOrigin").value = pendingDesktopReference.origin;
+      el("desktopLibrary").value = pendingDesktopReference.library;
+    }
+    dialog.showModal();
+  };
   el("closeDesktopWorkspace").onclick = () => dialog.close();
   dialog.onclose = () => {
     if (signingIn) void desktop.cancelInstitution().catch(() => {});
@@ -1401,6 +1445,7 @@ if (window.metisDesktop) {
   });
   useLocal.onclick = switchLibrary(() => desktop.useLocalWorkspace());
   try {
+    await receiveDesktopReference();
     const credentials = await desktop.session();
     if (credentials.origin) {
       el("libraryLocation").textContent = new URL(credentials.origin).host;

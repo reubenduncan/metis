@@ -5,10 +5,19 @@ import {findMysql} from "./mysql-distribution.mjs";
 import {signInWithInstitution} from "./institutional-sign-in.mjs";
 import {startDesktop} from "./runtime.mjs";
 import {systemCredentials} from "./system-credentials.mjs";
+import {readDesktopReferenceLink} from "../client/reference-links.mjs";
 
 app.setName("Metis");
 if (process.env.METIS_DESKTOP_PROFILE) app.setPath("userData", process.env.METIS_DESKTOP_PROFILE);
 let window, runtime, startup, archiveOperation, institutionalSignIn, exiting = false;
+let pendingReferenceLink;
+
+function queueReferenceLink(value) {
+  const link = readDesktopReferenceLink(value);
+  if (!link || exiting) return;
+  pendingReferenceLink = link;
+  if (window && !window.isDestroyed()) window.webContents.send("metis:reference-link");
+}
 
 function runArchiveOperation(work) {
   if (exiting || archiveOperation) return;
@@ -79,6 +88,12 @@ async function openWindow() {
   ipcMain.handle("metis:session", event => {
     verifyFrame(event);
     return runtime.session();
+  });
+  ipcMain.handle("metis:take-reference-link", event => {
+    verifyFrame(event);
+    const link = pendingReferenceLink;
+    pendingReferenceLink = undefined;
+    return link;
   });
   ipcMain.handle("metis:connect-workspace", async (event, input) => {
     verifyFrame(event);
@@ -151,9 +166,15 @@ async function openWindow() {
   window.show();
 }
 
-if (!app.requestSingleInstanceLock()) app.quit();
+const startupLink = process.argv.slice(1).find(value => readDesktopReferenceLink(value));
+app.on("open-url", (event, url) => { event.preventDefault(); queueReferenceLink(url); });
+if (!app.requestSingleInstanceLock({referenceLink: startupLink})) app.quit();
 else {
-  app.on("second-instance", () => { if (window && !window.isDestroyed()) { window.restore(); window.focus(); } });
+  if (startupLink) queueReferenceLink(startupLink);
+  app.on("second-instance", (_event, _argv, _directory, data) => {
+    queueReferenceLink(data?.referenceLink);
+    if (window && !window.isDestroyed()) { window.restore(); window.focus(); }
+  });
   app.on("window-all-closed", () => app.quit());
   app.on("before-quit", event => {
     if (exiting) return;

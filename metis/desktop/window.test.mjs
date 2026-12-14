@@ -11,6 +11,7 @@ import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {_electron} from "playwright";
 import semver from "semver";
+import {desktopReferenceLinkUrl} from "../client/reference-links.mjs";
 import {nativeUpgrade, persistenceTest} from "./native-upgrade.mjs";
 
 const exec = promisify(execFile);
@@ -110,15 +111,71 @@ test("desktop imports a Zotero copy and repairs moved files using the same refer
   }
 });
 
-async function launchDesktop(profile, executablePath = process.env.METIS_PACKAGED_APP) {
+async function launchDesktop(profile, executablePath = process.env.METIS_PACKAGED_APP, launchArguments = []) {
   const args = executablePath ? [] : [fileURLToPath(new URL("./main.mjs", import.meta.url))];
   if (process.env.METIS_TEST_NO_SANDBOX === "1") args.unshift("--no-sandbox");
+  args.push(...launchArguments);
   const env = {...process.env, METIS_DESKTOP_PROFILE: profile};
   if (executablePath) {
     for (const name of ["METIS_MYSQL_HOME", "METIS_MYSQLD", "METIS_MYSQL_MESSAGES"]) delete env[name];
   }
   return _electron.launch({args, executablePath, env});
 }
+
+test("packaged desktop opens a PDF link on cold start and in its existing window", {
+  skip: !process.env.METIS_PACKAGED_APP && "Requires packaged Metis", timeout: 90000
+}, async t => {
+  const profile = await mkdtemp(join(tmpdir(), "metis-desktop-reference-link-"));
+  const executable = process.env.METIS_PACKAGED_APP;
+  let app;
+  t.after(async () => { await app?.close(); await rm(profile, {recursive: true, force: true}); });
+  app = await launchDesktop(profile);
+  let page = await app.firstWindow();
+  await page.getByRole("heading", {name: "Library", exact: true}).waitFor();
+  const {library, token} = await page.evaluate(() => window.metisDesktop.session());
+  const origin = new URL(page.url()).origin;
+  const reference = randomUUID();
+  const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const attachment = createHash("sha256").update(bytes).digest("hex");
+  const path = origin + "/v1/libraries/" + library + "/items/" + reference;
+  const send = (url, body, type) => fetch(url, {method: "PUT", body, headers: {authorization: "Bearer " + token,
+    "content-type": type, "idempotency-key": randomUUID()}});
+  assert.equal((await send(path, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Linked field notes"}}), "application/json")).status, 200);
+  assert.equal((await send(path + "/pdf/" + attachment, bytes, "application/pdf")).status, 201);
+  const link = desktopReferenceLinkUrl({library, reference, attachment, page: 2});
+  const invoke = url => {
+    const options = {env: {...process.env, METIS_DESKTOP_PROFILE: profile}, timeout: 10000};
+    const entry = process.env.METIS_TEST_DESKTOP_ENTRY;
+    if (entry) return exec("gio", ["launch", entry, url], options);
+    return exec(executable, [...(process.env.METIS_TEST_NO_SANDBOX === "1" ? ["--no-sandbox"] : []), "--", url], options);
+  };
+  await invoke(desktopReferenceLinkUrl({library, reference, origin: "https://elsewhere.invalid"}));
+  await page.getByText("Open the linked library from Library connection to view this reference.", {exact: true}).waitFor();
+  assert.equal(await page.locator("#readerDialog").isVisible(), false);
+  await page.getByRole("button", {name: "Library connection", exact: true}).click();
+  const connection = page.getByRole("dialog", {name: "Connect to a shared library"});
+  assert.equal(await connection.getByLabel("Server address").inputValue(), "https://elsewhere.invalid");
+  assert.equal(await connection.getByLabel("Shared library access token").inputValue(), "");
+  await connection.getByRole("button", {name: "Close", exact: true}).click();
+  await invoke(link);
+  const verify = async () => {
+    await page.locator("#readerSheet").waitFor({state: "visible"});
+    assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "2");
+    assert.equal(await page.getByRole("heading", {name: "Linked field notes", exact: true}).count(), 1);
+    assert.equal(new URL(page.url()).origin, origin);
+  };
+  await verify();
+  assert.equal(app.windows().length, 1);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
+    value: {writeText: async value => { globalThis.metisCopiedLink = value; }}}));
+  await page.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
+  assert.equal(await page.evaluate(() => globalThis.metisCopiedLink), link);
+  await app.close();
+  app = null;
+  app = await launchDesktop(profile, executable, ["--", link]);
+  page = await app.firstWindow();
+  await verify();
+});
 
 test("the desktop opens versioned PubMed Central article links in the system browser", {timeout: 60000}, async () => {
   const profile = await mkdtemp(join(tmpdir(), "metis-window-pmc-"));

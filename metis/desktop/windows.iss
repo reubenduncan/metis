@@ -12,6 +12,7 @@ Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
 RestartApplications=no
+ChangesAssociations=yes
 UninstallDisplayIcon={app}\Metis.exe
 OutputBaseFilename=Metis-{#MetisVersion}-x64-setup
 #ifdef MetisSign
@@ -24,6 +25,11 @@ Source: "{#MetisAppDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 
 [Icons]
 Name: "{autoprograms}\Metis"; Filename: "{app}\Metis.exe"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\metis"; ValueType: string; ValueData: "URL:Metis Reference"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\metis"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\metis\shell\open\command"; ValueType: string; ValueData: """{app}\Metis.exe"" -- ""%1"""
 
 [Code]
 const

@@ -1,6 +1,8 @@
 const {contextBridge, ipcRenderer} = require("electron");
 contextBridge.exposeInMainWorld("metisDesktop", {
   session: () => ipcRenderer.invoke("metis:session"),
+  takeReferenceLink: () => ipcRenderer.invoke("metis:take-reference-link"),
+  onReferenceLink: callback => { ipcRenderer.on("metis:reference-link", () => callback()); },
   connectWorkspace: input => ipcRenderer.invoke("metis:connect-workspace", input),
   connectInstitution: input => ipcRenderer.invoke("metis:institutional-workspace", input),
   cancelInstitution: () => ipcRenderer.invoke("metis:cancel-institutional-workspace"),

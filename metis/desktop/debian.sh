@@ -17,9 +17,10 @@ cat > "$stage/usr/share/applications/metis.desktop" <<'ENTRY'
 Type=Application
 Name=Metis
 Comment=Manage a research library
-Exec=/opt/metis/Metis
+Exec=/opt/metis/Metis -- %u
 Terminal=false
 Categories=Office;Education;
+MimeType=x-scheme-handler/metis;
 ENTRY
 version=$(node -p 'require(process.argv[1]).version' "$bundle/resources/app/package.json")
 arch=$(dpkg --print-architecture)
