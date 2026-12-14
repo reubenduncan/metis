@@ -2,13 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {execFile, execFileSync} from "node:child_process";
 import {createHash, randomUUID} from "node:crypto";
-import {once} from "node:events";
+import {EventEmitter, once} from "node:events";
 import {cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from "node:fs/promises";
 import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
+import {Client} from "@modelcontextprotocol/client";
+import {StdioClientTransport} from "@modelcontextprotocol/client/stdio";
 import {_electron} from "playwright";
 import semver from "semver";
 import {desktopReferenceLinkUrl} from "../client/reference-links.mjs";
@@ -365,8 +367,24 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
     assert.equal(listed.id, originalItem);
     const item = ["--path", "id=" + listed.id];
     const record = await runCli("getItem", ...item);
-    await runCli("patchItemFields", ...item, "--header", "Idempotency-Key=" + randomUUID(),
-      ...await jsonRequest("cli-edit", {baseRevision: record.revision, fields: {publisher: "Local library press"}}));
+    const agent = new Client({name: "desktop-upgrade-test", version: "1.0.0"}, {versionNegotiation: {mode: "modern"}});
+    try {
+      await agent.connect(new StdioClientTransport({command: process.execPath, args: [join(dirname(cli), "stdio.mjs")], env}));
+      const {resources: [{uri}]} = await agent.listResources();
+      const {cursor} = JSON.parse((await agent.readResource({uri})).contents[0].text);
+      const updates = new EventEmitter();
+      agent.setNotificationHandler("notifications/resources/updated", ({params}) => updates.emit("update", params.uri));
+      const nextUpdate = () => once(updates, "update", {signal: AbortSignal.timeout(5000)});
+      const [[initial], subscription] = await Promise.all([nextUpdate(), agent.listen({resourceSubscriptions: [uri]})]);
+      assert.equal(initial, uri);
+      const args = await jsonRequest("cli-edit", {baseRevision: record.revision, fields: {publisher: "Local library press"}});
+      const [[updated], edit] = await Promise.all([nextUpdate(),
+        runCli("patchItemFields", ...item, "--header", "Idempotency-Key=" + randomUUID(), ...args)]);
+      assert.equal(updated, uri);
+      const {structuredContent: {changes}} = await agent.callTool({name: "list_library_changes", arguments: {after: cursor}});
+      assert.ok(changes.some(change => change.id === listed.id && change.cursor === edit.cursor));
+      await subscription.close();
+    } finally { await agent.close(); }
     await window.getByRole("button", {name: "Desktop persistence", exact: true}).click();
     await window.getByText("Bibliographic details", {exact: true}).click();
     await window.waitForFunction(() => document.querySelector('[data-field="publisher"]').value === "Local library press");

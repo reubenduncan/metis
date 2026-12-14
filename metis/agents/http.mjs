@@ -3,7 +3,7 @@ import {createMcpHandler} from "@modelcontextprotocol/server";
 import {ApiError} from "../service/errors.mjs";
 import {readBody} from "../service/http-body.mjs";
 import {metisApi} from "./api.mjs";
-import {changeResourceUri, changeSubscriptionBus} from "./live.mjs";
+import {changeResourceUri, changeSubscriptionBus, scopeChangeSubscription} from "./live.mjs";
 import {libraryTools} from "./tools.mjs";
 
 const maxSubscriptions = 1024;
@@ -51,11 +51,7 @@ export function mcpGateway(origin, address, authenticate) {
     const {actor, library} = auth.extra;
     if (actor.role === "capture") throw new ApiError(403, "A library reader credential is required for subscriptions.");
     const body = await readBody(req, options.maxRequestBodySize);
-    const filter = body.method === "subscriptions/listen" && body.params?.notifications;
-    const requested = filter?.resourceSubscriptions;
-    if (!Array.isArray(requested) || !requested.every(uri => typeof uri === "string")) return serve(req, res, body);
-    filter.resourceSubscriptions = requested.filter(uri => uri === changeResourceUri(library)).slice(0, 1);
-    if (!filter.resourceSubscriptions.length) return serve(req, res, body);
+    if (!scopeChangeSubscription(body, library)) return serve(req, res, body);
 
     if (closing) throw new ApiError(503, "The MCP gateway is shutting down.");
     if (subscriptionRequests >= maxSubscriptions) throw new ApiError(429, "MCP subscriptions are busy.", {retryAfter: 1});

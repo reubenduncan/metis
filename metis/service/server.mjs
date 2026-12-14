@@ -393,6 +393,8 @@ export function apiServer(resolveLibrary, {
         output = {changes: await library.changes(url.searchParams.get("after") ?? "0", true)};
       } else if (resource === "changes" && !id && req.method === "GET") {
         output = {changes: await library.changes(url.searchParams.get("after") ?? "0")};
+      } else if (resource === "changes" && id === "head" && method === "GET") {
+        output = {cursor: await library.changeCursor()};
       } else if (resource === "citations" && id === "export" && req.method === "POST") {
         const body = await readBody(req);
         if (!Array.isArray(body.clusters) || body.clusters.length > 1000 ||

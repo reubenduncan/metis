@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
-import {once} from "node:events";
+import {EventEmitter, once} from "node:events";
 import {mkdtemp, readFile, rm} from "node:fs/promises";
 import {createServer} from "node:http";
 import {tmpdir} from "node:os";
@@ -194,6 +194,79 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   const revoked = await reviewer.callTool({name: "get_reference", arguments: {id}});
   assert.equal(revoked.isError, true);
   assert.equal(JSON.parse(revoked.content[0].text).status, 401);
+});
+
+test("stdio subscriptions follow live changes and catch up after the local API restarts", {timeout: 30_000}, async t => {
+  const scope = randomUUID(), owner = randomUUID();
+  const root = await mkdtemp(join(tmpdir(), "metis-agent-live-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await library.members.issue({name: "Live collaborator", role: "reader"});
+  const clients = [], sockets = new Set();
+  const notices = new EventEmitter();
+  let server;
+  t.after(async () => {
+    await Promise.allSettled(clients.map(client => client.close()));
+    await server?.shutdown();
+    await library.close();
+    await rm(root, {recursive: true, force: true});
+  });
+  async function start(port = 0) {
+    server = api(library, scope, owner, root, null, null);
+    server.on("upgrade", (_req, socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    server.listen(port, "127.0.0.1");
+    await once(server, "listening");
+    return server.address().port;
+  }
+  const port = await start();
+  async function connect(mode) {
+    const client = new Client({name: "metis-stdio-subscriptions", version: "1.0.0"}, {versionNegotiation: {mode}});
+    clients.push(client);
+    client.setNotificationHandler("notifications/resources/updated", ({params}) => notices.emit(mode, params.uri));
+    await client.connect(new StdioClientTransport({command: process.execPath, args: [entry], env: {
+      METIS_API_ORIGIN: "http://127.0.0.1:" + port, METIS_LIBRARY_ID: scope, METIS_TOKEN: reader.token
+    }}));
+    return client;
+  }
+  const [modern, legacy] = await Promise.all([connect("modern"), connect("legacy")]);
+  const {resources: [{uri}]} = await modern.listResources();
+  assert.equal(uri, "metis://libraries/" + scope + "/changes");
+  const {cursor} = JSON.parse((await legacy.readResource({uri})).contents[0].text);
+  assert.equal(cursor, await library.changeCursor());
+  const foreign = "metis://libraries/" + randomUUID() + "/changes";
+  await assert.rejects(legacy.subscribeResource({uri: foreign}), /resource.*not found/i);
+  const nextUpdates = () => Promise.all(["modern", "legacy"].map(mode => once(notices, mode, {signal: AbortSignal.timeout(7000)})));
+  let updates = nextUpdates();
+  const subscription = await modern.listen({resourceSubscriptions: [uri, foreign]});
+  assert.deepEqual(subscription.honoredFilter.resourceSubscriptions, [uri]);
+  await legacy.subscribeResource({uri});
+  assert.deepEqual(await updates, [[uri], [uri]]);
+  assert.equal(sockets.size, 2);
+
+  updates = nextUpdates();
+  const first = await library.put(randomUUID(), randomUUID(), 0, {type: "book", title: "While connected"});
+  assert.deepEqual(await updates, [[uri], [uri]]);
+  await server.shutdown();
+  updates = nextUpdates();
+  const second = await library.put(randomUUID(), randomUUID(), 0, {type: "book", title: "During restart"});
+  await start(port);
+  assert.deepEqual(await updates, [[uri], [uri]]);
+  for (const client of clients) {
+    const {structuredContent: {changes}} = await client.callTool({name: "list_library_changes", arguments: {after: cursor}});
+    assert.deepEqual(changes, [first, second]);
+  }
+  await subscription.close();
+  await legacy.unsubscribeResource({uri});
+  const deadline = Date.now() + 5000;
+  while (sockets.size && Date.now() < deadline) await sleep(50);
+  assert.equal(sockets.size, 0);
+
+  const [revoked] = await Promise.all([modern.listen({resourceSubscriptions: [uri]}),
+    once(notices, "modern", {signal: AbortSignal.timeout(7000)})]);
+  await library.members.revoke(reader.id);
+  assert.equal(await Promise.race([revoked.closed, sleep(6000, "timeout", {ref: false})]), "graceful");
 });
 
 test("Metis MCP keeps a bearer credential on the configured origin", async t => {

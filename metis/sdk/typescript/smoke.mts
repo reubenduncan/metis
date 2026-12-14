@@ -8,6 +8,8 @@ const client = createMetisClient({origin, library, token});
 
 const {data: session} = await client.GET("/session");
 if (session?.mcpEndpoint !== process.env.METIS_SMOKE_MCP) throw new Error("The typed client did not get the library MCP endpoint");
+const {data: head} = await client.GET("/changes/head");
+if (!head?.cursor || !/^\d+$/.test(head.cursor)) throw new Error("The typed client did not get a change cursor");
 const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
 const {data: policy} = await client.GET("/research/policy");

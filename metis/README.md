@@ -622,7 +622,7 @@ Set `METIS_MCP_ORIGIN` on each gateway to its public HTTPS origin. An HTTP loopb
 
 In **Agent connection**, copy the MCP endpoint, or read `mcpEndpoint` from `GET /session`. Use that address in a Streamable HTTP client that can send `Authorization: Bearer …` on every request. The endpoint is scoped to the library at `/v1/libraries/{library}/mcp`. Either protocol generation can use any gateway for the next request. [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [MCP protocol versions](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions)
 
-Readers, editors, and owners can find the `metis://libraries/{library}/changes` resource with `resources/list`. Read the resource for the current cursor if starting from the head. An HTTP client using MCP 2026-07-28 can pass that URI in `subscriptions/listen` under `notifications.resourceSubscriptions`. After acknowledgement, call `list_library_changes` from the last applied cursor. Drain any additional pages and repeat on `notifications/resources/updated`. Updates are signals to read the durable feed. If a stream ends, open a new one and catch up from the saved cursor. Each subscription counts as one live connection to the library. The HTTP gateway closes streams when the live feed disconnects or a credential loses access. Older MCP clients can poll `list_library_changes` with the same cursor. [MCP subscriptions](https://ts.sdk.modelcontextprotocol.io/v2/servers/notifications)
+Readers, editors, and owners can find the `metis://libraries/{library}/changes` resource with `resources/list`. Read the resource for the current cursor if starting from the head. A client using MCP 2026-07-28 can pass that URI in `subscriptions/listen` under `notifications.resourceSubscriptions`. After acknowledgement, call `list_library_changes` from the last applied cursor. Drain any additional pages and repeat on `notifications/resources/updated`. Updates are signals to read the durable feed. If an HTTP stream ends, open a new one and catch up from the saved cursor. Each HTTP subscription counts as one live connection to the library. An HTTP client using the 2025 protocol can poll `list_library_changes` with the same cursor. [MCP subscriptions](https://ts.sdk.modelcontextprotocol.io/v2/servers/notifications)
 
 ### Stdio
 
@@ -635,6 +635,8 @@ Set these environment variables for the launched process.
 | `METIS_API_ORIGIN` | The origin shown under **Agent connection**, such as `http://127.0.0.1:8091` or `https://metis.example.org`. |
 | `METIS_LIBRARY_ID` | The UUID of that library. |
 | `METIS_TOKEN` | The issued credential. Supply it through the host's secret or environment configuration. |
+
+Stdio clients using MCP 2026-07-28 can use the same `subscriptions/listen` resource. Clients using the 2025 protocol can use `resources/subscribe` and `resources/unsubscribe` on the same URI. The stdio process shares one live connection across its subscriptions and signals clients to catch up after a temporary API disconnect. Losing library access ends a subscribed stdio connection. [MCP resource subscriptions](https://ts.sdk.modelcontextprotocol.io/v2/servers/resources)
 
 Agents can search references and PDFs, read shared notes and page annotations, render or relink citations, and inspect research history. Editor tools also capture or edit references, add them to collections, append to shared notes, start research and apply reviewed metadata proposals. Tool calls return structured results. Writers reuse the same idempotency key if the same request needs a retry. Use `library_info` to discover which research modes the installation supports.
 
@@ -692,7 +694,7 @@ A rejected draft stays on the device. To recover it after access is revoked, ent
 
 ## Live library changes
 
-Connect to `/v1/libraries/{library}/events` over WebSocket and send one JSON message with type `auth`, a member or owner token, and optional `after`. Streams without `after` start at the current head. A `ready` frame gives the starting cursor. Subsequent `changes` frames carry ordered receipts and the last cursor. Persist the last successfully applied cursor and send it as `after` when reconnecting. Cursors are decimal strings. The HTTP change feed remains available for one-off reads.
+Connect to `/v1/libraries/{library}/events` over WebSocket and send one JSON message with type `auth`, a member or owner token, and optional `after`. Streams without `after` start at the current head. A `ready` frame gives the starting cursor. Subsequent `changes` frames carry ordered receipts and the last cursor. Persist the last successfully applied cursor and send it as `after` when reconnecting. Cursors are decimal strings. Use GET /changes/head to start from the current cursor and GET /changes to replay receipts over HTTP.
 
 The browser uses receipts to refresh the reference list, collections and the open PDF annotation page. An open metadata draft retains its edits and still uses the ordinary conflict workflow. Capture credentials cannot subscribe. Expired and revoked members are disconnected. Use GET /events.schema.json for the frame schema and GET /openapi.yaml for the HTTP contract.
 

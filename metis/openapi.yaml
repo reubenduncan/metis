@@ -1363,6 +1363,21 @@ paths:
                     type: array
                     items: {$ref: '#/components/schemas/ChangeReceipt'}
         default: {$ref: '#/components/responses/Error'}
+  /changes/head:
+    get:
+      operationId: getChangeHead
+      description: Read the latest durable library change cursor when starting to follow new changes.
+      responses:
+        '200':
+          description: Current change cursor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cursor]
+                properties:
+                  cursor: {type: string, pattern: '^[0-9]{1,19}$'}
+        default: {$ref: '#/components/responses/Error'}
   /blobs/{sha256}:
     parameters: [{$ref: '#/components/parameters/digest'}]
     put:
