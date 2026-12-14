@@ -25,7 +25,11 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   let server;
   try {
     process.env.METIS_MCP_ORIGIN = publicOrigin;
-    server = api(library, scope, owner, join(consumer, "blobs"), null, null);
+    server = api(library, scope, owner, join(consumer, "blobs"), null, async params => {
+      const doi = params.get("doi");
+      return {source: "crossref", results: [{data: {type: "book", title: "Found in a catalogue", DOI: doi, publisher: "Catalogue publisher"},
+        evidence: {provider: "Crossref", url: "https://api.crossref.org/works/" + encodeURIComponent(doi)}}]};
+    });
   } finally {
     if (previousOrigin === undefined) delete process.env.METIS_MCP_ORIGIN;
     else process.env.METIS_MCP_ORIGIN = previousOrigin;
@@ -63,6 +67,12 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   await writeFile(data, JSON.stringify({type: "book", title: "SDK contract reference", DOI: "10.5100/sdk"}));
   const capture = await cli("captureReference", "--header", "Idempotency-Key=" + randomUUID(), "--json", data);
   env.METIS_SMOKE_ITEM = JSON.parse(capture.stdout).id;
+  const discovered = await cli("discoverReferences", "--query", "doi=10.5100/sdk");
+  const [candidate] = JSON.parse(discovered.stdout).results;
+  env.METIS_SMOKE_CANDIDATE = JSON.stringify(candidate);
+  await writeFile(data, env.METIS_SMOKE_CANDIDATE);
+  const offerReceipt = await cli("saveDiscoveryResult", "--header", "Idempotency-Key=" + randomUUID(), "--json", data);
+  assert.equal(JSON.parse(offerReceipt.stdout).id, env.METIS_SMOKE_ITEM);
   const ris = join(consumer, "sample.ris");
   await writeFile(ris, "TY  - BOOK\nTI  - CLI bibliography sample\nER  - \n");
   const converted = await cli("parseBibliographyText", "--path", "format=ris", "--input", ris);

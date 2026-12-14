@@ -1,6 +1,7 @@
 import {captureMetadata} from "./capture.mjs";
 import {ApiError} from "./errors.mjs";
 import {normalizedDoi, normalizedUrl} from "./identifiers.mjs";
+import {mergeDiscoveryCandidates} from "./discovery-evidence.mjs";
 
 const crossrefEndpoint = "https://api.crossref.org/works";
 const dataciteEndpoint = "https://api.datacite.org/dois";
@@ -167,10 +168,13 @@ export function discoveryCatalog({crossrefSlot, crossref = crossrefCatalog({requ
       if (unavailable.length === settled.length) throw new ApiError(502, "Source discovery is temporarily unavailable");
       const lists = doi ? [] : settled.map(result => result.value?.results ?? []);
       const results = new Map();
-      for (let rank = 0; rank < 12 && results.size < 12; rank++) {
+      for (let rank = 0; rank < 12; rank++) {
         for (const list of lists) {
           const entry = list[rank];
-          if (entry && !results.has(entry.data.DOI) && results.size < 12) results.set(entry.data.DOI, entry);
+          if (!entry) continue;
+          const key = entry.data.DOI;
+          if (results.has(key)) results.set(key, mergeDiscoveryCandidates(results.get(key), entry));
+          else if (results.size < 12) results.set(key, entry);
         }
       }
       return {source: "combined", results: [...results.values()], ...(unavailable.length && {unavailable})};

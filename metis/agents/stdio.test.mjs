@@ -27,9 +27,10 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const root = await mkdtemp(join(tmpdir(), "metis-agent-"));
   const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const doi = "10.5100/agent";
   const server = api(library, scope, token, root, null, async params => ({
-    source: "crossref", results: [{data: {type: "book", title: "Coastal atlas", DOI: params.get("doi") ?? "10.5100/agent"},
-      evidence: {provider: "Crossref", url: "https://example.org/atlas"}}]
+    source: "crossref", results: [{data: {type: "book", title: "Coastal atlas", DOI: params.get("doi") ?? doi},
+      evidence: {provider: "Crossref", url: "https://api.crossref.org/works/" + encodeURIComponent(params.get("doi") ?? doi)}}]
   }));
   const clients = [];
   t.after(async () => {
@@ -81,6 +82,11 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   const received = await call(capturer, "capture_reference", {data: candidate.data, idempotencyKey: key});
   assert.deepEqual(await call(capturer, "capture_reference", {data: candidate.data, idempotencyKey: key}), received);
   assert.deepEqual((await call(reviewer, "search_references", {q: "Coastal atlas"})).items.map(row => row.id), [received.id]);
+  const save = {candidate, idempotencyKey: randomUUID()};
+  const recorded = await call(writer, "save_discovery_result", save);
+  assert.equal(recorded.id, received.id);
+  assert.deepEqual(await call(writer, "save_discovery_result", save), recorded);
+  assert.deepEqual((await call(reviewer, "get_reference", {id: received.id})).data.catalogueEvidence, {doi, sources: [candidate.evidence]});
 
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const sha256 = createHash("sha256").update(bytes).digest("hex");

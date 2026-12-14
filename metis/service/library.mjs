@@ -10,6 +10,7 @@ import {libraryChange, parseCursor, priorLibraryChange} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
+import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
 import {citationLinks} from "./citation-links.mjs";
 import {identifiers, indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
@@ -297,7 +298,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       throw new ApiError(404, "The linked reference is not in this library");
     }, {isolationLevel: "repeatable read"});
   }
-  async function write(id, requestId, baseRevision, data, actor, mode = "put", removeFields = [], approval) {
+  async function write(id, requestId, baseRevision, data, actor, mode = "put", removeFields = [], {approval, catalogue} = {}) {
     const patch = mode === "patch", capture = mode === "capture";
     uuid(id);
     uuid(requestId);
@@ -308,20 +309,22 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (patch) {
       if (!Array.isArray(removeFields) || new Set(removeFields).size !== removeFields.length ||
           removeFields.some(field => typeof field !== "string" || !field.trim() ||
-            ["id", "title", "type"].includes(field) || Object.hasOwn(data, field))) {
+            ["id", "title", "type", "catalogueEvidence"].includes(field) || Object.hasOwn(data, field))) {
         throw new ApiError(400, "Expected distinct optional fields to remove");
       }
-      if ((!approval && !Object.keys(data).length && !removeFields.length) || Object.hasOwn(data, "id")) {
+      if ((!approval && !Object.keys(data).length && !removeFields.length) || Object.hasOwn(data, "id") || Object.hasOwn(data, "catalogueEvidence")) {
         throw new ApiError(400, "Expected one or more fields other than the item ID");
       }
     }
     if (!patch && data.id !== undefined && data.id !== id) throw new ApiError(400, "Item ID mismatch");
     const removed = new Set(patch ? [...removeFields].sort() : []);
     const command = approval ? ["approve-metadata", id, baseRevision, approval]
-      : capture ? ["capture", data] : patch ? ["patch", id, baseRevision, data, ...(removed.size ? [[...removed]] : [])]
+      : catalogue ? ["save-discovery", data, catalogue.evidence] : capture ? ["capture", data]
+      : patch ? ["patch", id, baseRevision, data, ...(removed.size ? [[...removed]] : [])]
       : [id, baseRevision, JSON.stringify({...data, id})];
     return libraryChange(db, library, requestId, command, actor, async (trx, recordChanged) => {
       if (capture) {
+        if (catalogue && Date.now() >= catalogue.expiresAt) throw new ApiError(410, "This discovery result expired. Reopen the research result or run the catalogue search again");
         const [key, url] = identifiers(data);
         const find = ({kind, digest}, trashed = false) => trx("metis_item_identifiers as identifiers")
           .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
@@ -339,7 +342,18 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
         const matches = await matching(false);
         if (matches.length > 1) throw new ApiError(409, "Multiple references already match this capture");
-        if (matches[0]) return {...matches[0], created: false};
+        if (matches[0]) {
+          const result = {...matches[0], created: false};
+          if (!catalogue) return result;
+          const existing = await trx("metis_items").where({library, id: result.id}).first();
+          const previous = JSON.parse(existing.payload);
+          const evidence = mergeCatalogueEvidence(previous.catalogueEvidence, catalogue.evidence);
+          if (!isDeepStrictEqual(evidence, previous.catalogueEvidence)) {
+            result.revision = await saveItem(trx, result.id, existing, previous, {...previous, catalogueEvidence: evidence},
+              fieldState(existing), recordChanged);
+          }
+          return result;
+        }
         if ((await matching(true)).length) throw new ApiError(409, "Restore the matching reference from Trash before capturing it");
       }
       const existing = await trx("metis_items").where({library, id}).first();
@@ -380,13 +394,16 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       }
       const next = patch ? {...previous, ...fields, id} : {...fields, id};
       for (const field of removed) delete next[field];
+      const evidence = catalogue?.evidence ?? previous.catalogueEvidence;
+      if (evidence) next.catalogueEvidence = evidence;
+      else delete next.catalogueEvidence;
       if (typeof next.type !== "string" || !next.type.trim() ||
           typeof next.title !== "string" || !next.title.trim()) {
         throw new ApiError(400, "Expected bibliographic data with type and title");
       }
       const revision = await saveItem(trx, id, existing, previous, next, state, recordChanged);
       return {id, revision, ...(capture && {created: true}), ...(approval && {metadataApproval: approval})};
-    }, {capture});
+    }, {capture: capture && !catalogue});
   }
   return {
     annotations: annotations(db, library),
@@ -629,6 +646,11 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         const added = [...incoming.values()];
         const next = existing ? {...previous} : {...reference};
         if (added.length || changed) next.attachments = [...retained, ...added];
+        const evidence = reference.catalogueEvidence;
+        if (evidence && (!previous.DOI || normalizedDoi(previous.DOI) === evidence.doi)) {
+          next.catalogueEvidence = mergeCatalogueEvidence(previous.catalogueEvidence, evidence);
+          changed ||= !isDeepStrictEqual(next.catalogueEvidence, previous.catalogueEvidence);
+        }
         const revision = existing && !added.length && !changed ? existing.revision :
           await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
         const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length};
@@ -658,8 +680,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           findings.some(index => !Number.isSafeInteger(index) || index < 0 || index >= 64)) {
         throw new ApiError(400, "Choose distinct metadata findings");
       }
-      return write(id, requestId, baseRevision, {}, actor, "patch", [], {jobId, findings: [...findings].sort((a, b) => a - b)});
+      return write(id, requestId, baseRevision, {}, actor, "patch", [], {approval: {jobId, findings: [...findings].sort((a, b) => a - b)}});
     },
-    capture: (requestId, data, actor) => write(randomUUID(), requestId, 0, captureMetadata(data), actor, "capture")
+    capture: (requestId, data, actor) => write(randomUUID(), requestId, 0, captureMetadata(data), actor, "capture"),
+    saveDiscovery: (requestId, catalogue, actor) => write(randomUUID(), requestId, 0, catalogue.data, actor, "capture", [], {catalogue})
   };
 }

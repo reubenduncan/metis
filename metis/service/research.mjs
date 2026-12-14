@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import {extractPdf, ocrSettings} from "./extract.mjs";
 import {ocrEvidenceRects} from "./pdf-locations.mjs";
+import {mergeDiscoveryCandidates} from "./discovery-evidence.mjs";
 import {proposalField, proposalValue} from "./metadata-proposals.mjs";
 import {retrievePassages} from "./research-retrieval.mjs";
 import {embeddingSimilarity} from "./research-embeddings.mjs";
@@ -105,6 +106,7 @@ export async function runDiscovery(question, catalog, provider, signal, {beforeI
       const {DOI: doi} = candidate.data;
       if (!candidates.has(doi)) candidates.set(doi, {candidate, queries: new Set(), score: 0});
       const entry = candidates.get(doi);
+      if (entry.candidate !== candidate) entry.candidate = mergeDiscoveryCandidates(entry.candidate, candidate);
       if (entry.queries.has(query)) continue;
       entry.queries.add(query);
       entry.score += 1 / (rank + 1);

@@ -1185,6 +1185,8 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("button", {name: "Open reference", exact: true}).click();
     await page.getByRole("dialog", {name: "Discover sources"}).waitFor({state: "hidden"});
     await page.waitForFunction(() => document.querySelector("#title").value === "Discovered publication");
+    await page.locator("#catalogueEvidence").getByRole("link", {name: "Crossref", exact: true}).waitFor();
+    await page.locator("#catalogueEvidence").getByRole("link", {name: "DataCite", exact: true}).waitFor();
     await page.getByLabel("Search titles").fill("Discovered publication");
     const publication = page.getByRole("button", {name: "Discovered publication", exact: true});
     await publication.waitFor();

@@ -180,6 +180,18 @@ async function browse(append = false, quiet = false) {
 function objectList(value) {
   return Array.isArray(value) ? value.filter(entry => entry && typeof entry === "object") : [];
 }
+function appendCatalogueLinks(container, sources, prefix) {
+  for (const {provider, url} of objectList(sources)) {
+    const base = {Crossref: "https://api.crossref.org/works/", DataCite: "https://api.datacite.org/dois/"}[provider];
+    if (typeof base !== "string" || typeof url !== "string" || !url.startsWith(base)) continue;
+    const link = document.createElement("a");
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = provider;
+    container.append(container.childNodes.length ? " · " : prefix, link);
+  }
+}
 function showImportedEvidence(record) {
   const list = el("importedEvidenceList");
   list.replaceChildren();
@@ -591,6 +603,10 @@ function inspect(record, pending = null, focus = true) {
   selectedEdit = null;
   el("inspector").hidden = false;
   el("detail").textContent = record.data.title || "New reference";
+  const catalogue = el("catalogueEvidence");
+  catalogue.replaceChildren();
+  appendCatalogueLinks(catalogue, record.data.catalogueEvidence?.sources, "Catalogue records · ");
+  catalogue.hidden = !catalogue.childNodes.length;
   el("copyReferenceLink").hidden = !record.revision;
   el("openRetainedReference").hidden = !record.duplicateOf;
   metadata.load(record.data);
@@ -1657,7 +1673,7 @@ async function showDiscovery(run) {
       }
       searches.hidden = false;
     }
-    for (const {data, evidence} of response.results) {
+    for (const {data, evidence, sources, offer} of response.results) {
       const row = document.createElement("li");
       const source = document.createElement("a");
       source.href = data.URL;
@@ -1666,12 +1682,8 @@ async function showDiscovery(run) {
       source.textContent = data.title;
       const metadata = document.createElement("p");
       const citation = [data["container-title"], data.issued?.["date-parts"]?.[0]?.[0]].filter(Boolean).join(" · ");
-      const provider = document.createElement("a");
-      provider.href = evidence.url;
-      provider.target = "_blank";
-      provider.rel = "noopener noreferrer";
-      provider.textContent = evidence.provider;
-      metadata.append(citation ? citation + " · " : "", provider);
+      if (citation) metadata.append(citation);
+      appendCatalogueLinks(metadata, sources ?? [evidence], "");
       row.append(source, metadata);
       if (active.actor.role !== "reader") {
         const save = document.createElement("button");
@@ -1681,7 +1693,8 @@ async function showDiscovery(run) {
           if (session !== active) return;
           save.disabled = true;
           try {
-            const result = await json("/capture", {method: "POST", headers: {"idempotency-key": id}, body: JSON.stringify(data)});
+            const result = await json(offer ? "/discovery/save" : "/capture", {method: "POST", headers: {"idempotency-key": id},
+              body: JSON.stringify(offer ? {data, evidence, sources, offer} : data)});
             save.textContent = result.created ? "Saved" : "Already in library";
             const open = document.createElement("button");
             open.textContent = "Open reference";

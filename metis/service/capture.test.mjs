@@ -13,6 +13,7 @@ import {api, apiServer} from "./server.mjs";
 import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {crossrefCatalog, dataciteCatalog, discoveryCatalog} from "./discovery.mjs";
+import {offerDiscoveryResults} from "./discovery-evidence.mjs";
 import {researchProvider, runDiscovery} from "./research.mjs";
 
 const doi = "10.5555/metis.fixture";
@@ -141,6 +142,50 @@ test("Crossref discovery and capture preserve existing references, retries and p
   assert.equal((await request("/capture", {...args, key: randomUUID()})).status, 401);
 });
 
+test("saving a discovery records provenance without refetching or replacing edited metadata", async t => {
+  const scope = randomUUID(), token = randomUUID(), id = randomUUID();
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(db, scope, tokenDigest(token), tmpdir());
+  const reader = await db.members.issue({name: "Catalogue reader", role: "reader"});
+  const capture = await db.members.issue({name: "Browser capture", role: "capture"});
+  await db.put(id, randomUUID(), 0, {title: "Curated atlas", type: "book", DOI: doi.toUpperCase(), publisher: "Local press"});
+  let lookups = 0;
+  const discover = crossrefCatalog({enabled: true, fetcher: async () => {
+    lookups++;
+    return Response.json({message: work});
+  }});
+  const server = apiServer(library => library === scope ? context : null, {ready: db.ready, provider: null, discover});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await db.close(); });
+  const base = `http://127.0.0.1:${server.address().port}/v1/libraries/${scope}`;
+  const lookup = await fetch(base + "/discovery?doi=" + encodeURIComponent(doi), {headers: {authorization: "Bearer " + reader.token}});
+  assert.equal(lookup.status, 200);
+  const {results: [candidate]} = await lookup.json();
+  const key = randomUUID();
+  const save = (body, requestId = randomUUID(), credential = token) => fetch(base + "/discovery/save", {method: "POST",
+    headers: {authorization: "Bearer " + credential, "content-type": "application/json", "idempotency-key": requestId}, body: JSON.stringify(body)});
+  assert.equal((await save(candidate, key, reader.token)).status, 403);
+  assert.equal((await save(candidate, key, capture.token)).status, 403);
+  assert.equal((await save({...candidate, data: {...candidate.data, title: "Unverified"}}, key)).status, 400);
+  const expired = offerDiscoveryResults({results: [candidate]}, scope, context.signDiscoveryOffer, Date.now() - 3601000).results[0];
+  assert.equal((await save(expired, key)).status, 410);
+  const response = await save(candidate, key);
+  assert.equal(response.status, 200);
+  const receipt = await response.json();
+  assert.deepEqual({id: receipt.id, revision: receipt.revision, created: receipt.created}, {id, revision: 2, created: false});
+  assert.deepEqual(await (await save(expired, key)).json(), receipt);
+  const repeated = await (await save(candidate)).json();
+  assert.equal(repeated.revision, receipt.revision);
+  assert.equal(lookups, 1);
+  const evidence = {doi, sources: [candidate.evidence]};
+  const saved = await db.get(id);
+  assert.deepEqual(saved.data, {id, title: "Curated atlas", type: "book", DOI: doi.toUpperCase(), publisher: "Local press", catalogueEvidence: evidence});
+  await assert.rejects(db.patch(id, randomUUID(), 2, {catalogueEvidence: null}), {status: 400});
+  await db.put(id, randomUUID(), 2, {title: "Updated atlas", type: "book", DOI: doi});
+  assert.deepEqual((await db.get(id)).data.catalogueEvidence, evidence);
+});
+
 test("live Crossref resolves a known DOI when enabled for integration testing", {
   skip: process.env.METIS_TEST_LIVE_CROSSREF !== "1" && "Requires network access"
 }, async () => {
@@ -150,7 +195,7 @@ test("live Crossref resolves a known DOI when enabled for integration testing", 
   assert.match(results[0].data.title, /thermometry/i);
 });
 
-test("discovery jobs preserve catalog provenance, retry invalid plans and accept results through capture", {
+test("discovery jobs retry invalid plans and save candidates with catalogue provenance", {
   timeout: 20000
 }, async t => {
   const question = "Which studies validate the field measurements?";
@@ -189,7 +234,7 @@ test("discovery jobs preserve catalog provenance, retry invalid plans and accept
     dataciteQueries.push(query);
     if (query !== '"field" "measurement" "validation"') return new Response(null, {status: 503});
     const attributes = {doi: datasetDoi, titles: [{title: "Field instrument dataset"}], types: {resourceTypeGeneral: "Dataset"}, version: "1.2"};
-    return Response.json({data: [{id: datasetDoi, attributes}]});
+    return Response.json({data: [{id: datasetDoi, attributes}, {id: doi, attributes: {...attributes, doi}}]});
   }});
   const discover = discoveryCatalog({crossref, datacite});
   const scope = randomUUID(), token = randomUUID();
@@ -259,14 +304,17 @@ test("discovery jobs preserve catalog provenance, retry invalid plans and accept
   const [best, , dataset] = result.results;
   assert.deepEqual(best.queries, terms.slice(0, 2));
   assert.equal(best.evidence.url, "https://api.crossref.org/works/" + encodeURIComponent(doi));
+  assert.deepEqual(best.sources.map(item => item.provider), ["Crossref", "DataCite"]);
   assert.equal((await (await request(server, "/items")).json()).items.length, 0);
-  const captured = await request(server, "/capture", "POST", best.data, editor.token, randomUUID());
+  const captured = await request(server, "/discovery/save", "POST", best, editor.token, randomUUID());
   assert.equal(captured.status, 201);
-  assert.equal((await library.get((await captured.json()).id)).data.DOI, doi);
-  const savedData = await request(server, "/capture", "POST", dataset.data, editor.token, randomUUID());
+  assert.deepEqual((await library.get((await captured.json()).id)).data.catalogueEvidence, {doi, sources: best.sources});
+  const savedData = await request(server, "/discovery/save", "POST", dataset, editor.token, randomUUID());
   assert.equal(savedData.status, 201);
   assert.equal(dataset.evidence.provider, "DataCite");
-  assert.equal((await library.get((await savedData.json()).id)).data.version, "1.2");
+  const savedDataset = (await library.get((await savedData.json()).id)).data;
+  assert.equal(savedDataset.version, "1.2");
+  assert.deepEqual(savedDataset.catalogueEvidence, {doi: datasetDoi, sources: [dataset.evidence]});
 });
 
 test("live model discovery returns independently retrievable Crossref metadata", {

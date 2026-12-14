@@ -12,6 +12,9 @@ const {data: head} = await client.GET("/changes/head");
 if (!head?.cursor || !/^\d+$/.test(head.cursor)) throw new Error("The typed client did not get a change cursor");
 const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
+if (record.data.data.catalogueEvidence?.sources[0]?.provider !== "Crossref") {
+  throw new Error("The typed client did not see the catalogue evidence saved by the CLI");
+}
 const {data: policy} = await client.GET("/research/policy");
 if (policy?.policy.inference !== "local" || policy.usage.remaining !== 0) throw new Error("The typed client did not see the CLI research policy");
 const {response: unavailable} = await client.POST("/jobs", {params: {header: {"Idempotency-Key": crypto.randomUUID()}},

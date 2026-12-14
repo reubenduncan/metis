@@ -14,6 +14,7 @@ const metadata = z.looseObject({
   type: z.string().trim().min(1).describe("CSL item type, for example book or article-journal."),
   title: z.string().trim().min(1)
 });
+const catalogueSource = z.object({provider: z.enum(["Crossref", "DataCite"]), url: z.url()});
 const cluster = z.strictObject({
   id: z.string().min(1).max(240),
   noteIndex: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
@@ -134,6 +135,12 @@ export function libraryTools(request, actor, changes) {
     z.strictObject({doi: z.string().trim().min(1).max(500).optional(), q: z.string().trim().min(1).max(300).optional()})
       .refine(input => Boolean(input.doi) !== Boolean(input.q), "Supply a DOI or a search query."),
     (query, call) => call("/discovery", {query}), {external: true});
+  if (actor.role !== "reader") {
+    tool("save_discovery_result", "Save a candidate from find_sources or a completed discovery job with its catalogue evidence. Pass the candidate with its offer.",
+      z.strictObject({candidate: z.object({data: metadata, evidence: catalogueSource, sources: z.array(catalogueSource).max(2).optional(),
+        offer: z.string().max(60)}), idempotencyKey}),
+      ({candidate, idempotencyKey: key}, call) => call("/discovery/save", {method: "POST", body: candidate, key}), {write: true});
+  }
   if (actor.pmcPdfs) {
     tool("find_pmc_pdfs", "Find reusable PDF versions in PubMed Central for the DOI saved on this reference.",
       z.strictObject({itemId: uuid}), ({itemId}, call) => call("/items/" + itemId + "/pmc-pdfs"), {external: true});

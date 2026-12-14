@@ -1,4 +1,5 @@
 import {discoveryCatalog} from "./discovery.mjs";
+import {offerDiscoveryResults, readDiscoveryOffer} from "./discovery-evidence.mjs";
 import {pmcProvider, pmcSelection} from "./pmc.mjs";
 import {arxivOffer, arxivProvider, arxivSelection, arxivVersion} from "./arxiv.mjs";
 import {arxivReference} from "../citations/arxiv-identifier.mjs";
@@ -255,7 +256,11 @@ export function apiServer(resolveLibrary, {
         await beforeRequest();
         const controller = new AbortController();
         res.once("close", () => controller.abort());
-        output = await discover(url.searchParams, {signal: controller.signal, beforeRequest});
+        output = offerDiscoveryResults(await discover(url.searchParams, {signal: controller.signal, beforeRequest}), scope, context.signDiscoveryOffer);
+      } else if (resource === "discovery" && id === "save" && method === "POST") {
+        const candidate = readDiscoveryOffer(await readBody(req), scope, context.signDiscoveryOffer);
+        output = await library.saveDiscovery(req.headers["idempotency-key"], candidate, actor);
+        res.statusCode = output.created ? 201 : 200;
       } else if (appendNote && method === "POST") {
         const {text} = await readBody(req, 400_000);
         output = await library.appendNote(id, req.headers["idempotency-key"], text, actor);
@@ -307,6 +312,9 @@ export function apiServer(resolveLibrary, {
         res.statusCode = 202;
       } else if (resource === "jobs" && id && !rest.length && req.method === "GET") {
         output = await library.jobs.job(id);
+        if (output.state === "succeeded" && output.input.mode === "discover" && output.result) {
+          output = {...output, result: offerDiscoveryResults(output.result, scope, context.signDiscoveryOffer)};
+        }
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
         output = await library.jobs.cancel(id, actor);
       } else if (researchNote && method === "POST") {

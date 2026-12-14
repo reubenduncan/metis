@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from metis_client import DefaultApi, connect
 from metis_client.exceptions import ServiceException
 from metis_client.models import (BibliographyReference, CaptureMetadata, IndexedAnalysisInput, PatchItemFieldsRequest,
-                                 ResearchInput, ResearchJob, ResearchSourceSearch)
+                                 ResearchInput, ResearchJob, ResearchSourceSearch, SaveDiscoveryResultRequest)
 
 
 item = UUID(os.environ["METIS_SMOKE_ITEM"])
@@ -30,6 +30,10 @@ with connect() as api:
         raise AssertionError("The unconfigured provider accepted an indexed analysis request")
     record = api.get_item(item)
     assert record.data.title == "SDK contract reference"
+    assert record.data.catalogue_evidence.sources[0].provider == "Crossref"
+    candidate = SaveDiscoveryResultRequest.from_json(os.environ["METIS_SMOKE_CANDIDATE"])
+    receipt = api.save_discovery_result(idempotency_key=uuid4(), save_discovery_result_request=candidate)
+    assert receipt.id == item and receipt.revision == record.revision and receipt.created is False
     source = CaptureMetadata.from_dict({"title": record.data.title, "type": "book", "DOI": "10.5100/sdk"})
     assert api.capture_reference(idempotency_key=uuid4(), capture_metadata=source).id == item
     key = uuid4()

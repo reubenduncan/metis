@@ -25,6 +25,9 @@ export function libraryContext(library, libraryId, ownerDigest, storage) {
     signArxivOffer(encoded) {
       return createHmac("sha256", expected).update("metis-arxiv-offer-v1\0").update(encoded).digest("base64url");
     },
+    signDiscoveryOffer(encoded) {
+      return createHmac("sha256", expected).update("metis-discovery-offer-v1\0").update(encoded).digest("base64url");
+    },
     async authenticate(token) {
       if (!token) return null;
       if (timingSafeEqual(expected, Buffer.from(tokenDigest(token), "hex"))) return owner;

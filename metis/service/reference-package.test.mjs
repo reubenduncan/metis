@@ -55,8 +55,12 @@ test("portable packages carry verified files and keep citation links and metadat
   const deleteMark = (scope, annotation) => request(scope, paper + "/annotations/" + annotation,
     {method: "DELETE", media: "application/json", body: JSON.stringify({baseRevision: 1})});
   const readMarks = async (scope, attachment) => (await (await request(scope, paper + "/annotations?attachment=" + attachment)).json()).annotations;
-  const original = {id, type: "book", title: "Research atlas", author: [{family: "Ali", given: "Sam"}]};
+  const doi = "10.5555/research-atlas";
+  const original = {id, type: "book", title: "Research atlas", author: [{family: "Ali", given: "Sam"}], DOI: doi};
+  const catalogue = {doi, sources: [{provider: "Crossref", url: "https://api.crossref.org/works/" + encodeURIComponent(doi)}]};
   await source.put(id, randomUUID(), 0, {...original, zotero: {notes: [{text: "Internal note"}], key: "PRIVATE1"}});
+  await source.saveDiscovery(randomUUID(), {data: {title: original.title, type: original.type, DOI: doi},
+    evidence: catalogue, expiresAt: Date.now() + 60000});
   await target.put(id, randomUUID(), 0, {...original, title: "Team's edited atlas"});
   await other.put(randomUUID(), randomUUID(), 0, {type: "book", title: "Existing unrelated reference"});
   const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
@@ -94,6 +98,7 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual([...files.keys()], ["reference.json", "files/" + sha(pdf), "files/" + sha(version)]);
   const manifest = JSON.parse(files.get("reference.json"));
   assert.deepEqual(manifest.reference, original);
+  assert.deepEqual(manifest.catalogueEvidence, catalogue);
   assert.equal(manifest.annotations, undefined);
   assert.equal(manifest.files[1].name, "edited.pdf");
   assert.deepEqual(files.get("files/" + sha(pdf)), pdf);
@@ -141,6 +146,7 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await send(targetId, await zip(corrupted), {key})).status, 409);
   assert.equal((await (await send(targetId, exported)).json()).addedFiles, 0);
   assert.equal((await target.get(id)).data.title, "Team's edited atlas");
+  assert.deepEqual((await target.get(id)).data.catalogueEvidence, catalogue);
   assert.deepEqual(Buffer.from(await (await request(targetId, "/blobs/" + sha(version))).arrayBuffer()), version);
   const before = await target.get(id);
   const existing = before.data.attachments.map(file => file.sha256 === sha(pdf) ?
@@ -166,6 +172,7 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await added.json()).addedAnnotations, 2);
   assert.equal((await other.get(id)).data.attachments.length, 2);
   assert.equal((await other.get(id)).data.zotero, undefined);
+  assert.deepEqual((await other.get(id)).data.catalogueEvidence, catalogue);
   assert.equal((await deleteMark(otherId, noteId)).status, 200);
   const repeated = await (await send(otherId, annotatedZip)).json();
   assert.deepEqual([repeated.addedAnnotations, repeated.existingAnnotations], [0, 2]);

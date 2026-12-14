@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import {createHmac, randomBytes, randomUUID} from "node:crypto";
 import test from "node:test";
 import {dataciteCatalog, discoveryCatalog} from "./discovery.mjs";
+import {offerDiscoveryResults, readDiscoveryOffer} from "./discovery-evidence.mjs";
 
 const doi = "10.5281/zenodo.12345";
 const dataset = {id: doi, attributes: {doi, types: {resourceTypeGeneral: "Dataset"},
@@ -64,7 +66,24 @@ test("combined catalogue search deduplicates ranked results and reports a partia
   const result = await discoveryCatalog({crossref, datacite})(query);
   assert.deepEqual(result.results.map(({data}) => data.DOI), ids);
   assert.equal(result.results[1].evidence.provider, "DataCite");
+  assert.deepEqual(result.results[1].sources.map(item => item.provider), ["DataCite", "Crossref"]);
   const partial = await discoveryCatalog({crossref, datacite: missing})(query);
   assert.deepEqual(partial, {source: "combined", ...await crossref(), unavailable: ["datacite"]});
   await assert.rejects(discoveryCatalog({crossref: missing, datacite: missing})(query), {status: 502});
+});
+
+test("a discovery offer binds catalogue sources and metadata to one library", () => {
+  const library = randomUUID(), secret = randomBytes(32);
+  const sign = text => createHmac("sha256", secret).update(text).digest("base64url");
+  const crossref = {provider: "Crossref", url: "https://api.crossref.org/works/" + encodeURIComponent(doi)};
+  const datacite = {provider: "DataCite", url: "https://api.datacite.org/dois/" + encodeURIComponent(doi)};
+  const data = {title: "Coastal observations", type: "dataset", DOI: doi};
+  const {results: [candidate]} = offerDiscoveryResults({results: [{data, evidence: datacite, sources: [datacite, crossref]}]}, library, sign, 1000);
+  assert.deepEqual(readDiscoveryOffer(candidate, library, sign), {data, evidence: {doi, sources: [crossref, datacite]}, expiresAt: 3601000});
+  assert.throws(() => readDiscoveryOffer(candidate, randomUUID(), sign), {status: 400});
+  for (const input of [{...candidate, data: {...data, title: "Edited title"}}, {...candidate, sources: [datacite]},
+    {...candidate, evidence: {...datacite, url: "https://other.example/"}},
+    {...candidate, sources: [crossref, {...datacite, url: "https://other.example/"}]}, {...candidate, offer: "0." + candidate.offer.split(".")[1]}]) {
+    assert.throws(() => readDiscoveryOffer(input, library, sign), {status: 400});
+  }
 });

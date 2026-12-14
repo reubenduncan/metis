@@ -14,6 +14,7 @@ import {checkedPdfBody} from "./capture-pdf.mjs";
 import {ApiError, isUuid} from "./errors.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
 import {managedPdfDigests} from "./pdf-search.mjs";
+import {catalogueEvidence} from "./discovery-evidence.mjs";
 
 const archiveLimit = 128 * 1024 * 1024;
 const zipDirectoryAllowance = 64_000;
@@ -75,7 +76,8 @@ export async function exportReferencePackage(library, blobs, id, res, {includeAn
     metadata.push(entry);
     sources.push(source);
   }
-  const contents = {version: includeAnnotations ? 2 : 1, reference, files: metadata};
+  const evidence = catalogueEvidence(record.data.catalogueEvidence);
+  const contents = {version: includeAnnotations ? 2 : 1, reference, files: metadata, ...(evidence && {catalogueEvidence: evidence})};
   if (includeAnnotations) {
     const metadataBudget = Math.min(bibliographyBatchBytes, archiveLimit - zipDirectoryAllowance - total);
     const available = metadataBudget - Buffer.byteLength(JSON.stringify(contents, null, 2));
@@ -139,6 +141,8 @@ async function openPackage(path, budget) {
     const parsed = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(Buffer.concat(chunks)));
     if (![1, 2].includes(parsed?.version) || !Array.isArray(parsed.files) || parsed.files.length !== entries.size) throw invalidZip();
     const reference = readReference(parsed.reference);
+    const evidence = catalogueEvidence(parsed.catalogueEvidence);
+    if (evidence) reference.catalogueEvidence = evidence;
     const files = new Map();
     for (const file of parsed.files) {
       const entry = entries.get(file?.sha256);
