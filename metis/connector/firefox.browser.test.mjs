@@ -3,22 +3,34 @@ import assert from "node:assert/strict";
 import {execFile, spawn} from "node:child_process";
 import {createHash, randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, rename, rm} from "node:fs/promises";
 import https from "node:https";
+import {createServer} from "node:net";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join, resolve} from "node:path";
 import {createInterface} from "node:readline";
 import {setTimeout as delay} from "node:timers/promises";
 import {promisify} from "node:util";
 import {openLibrary} from "../service/library.mjs";
 import {api} from "../service/server.mjs";
-import {buildFirefoxConnector} from "./build-firefox.mjs";
+import {firefoxConnector} from "./build-firefox.mjs";
+import {packageFirefoxConnector, verifyFirefoxPackage} from "./package-firefox.mjs";
 
-async function firefox(t, root, extension) {
+async function marionettePort() {
+  const socket = createServer();
+  socket.listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const {port} = socket.address();
+  await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function firefox(t, root, {id, profile}) {
   const executable = process.env.METIS_GECKODRIVER ??
     (process.env.GECKOWEBDRIVER ? join(process.env.GECKOWEBDRIVER, "geckodriver") : "geckodriver");
-  const driver = spawn(executable, ["--host", "127.0.0.1", "--port", "0", "--allow-system-access", "--profile-root", root],
-    {stdio: ["ignore", "pipe", "pipe"]});
+  const port = profile && await marionettePort();
+  const driver = spawn(executable, ["--host", "127.0.0.1", "--port", "0", "--allow-system-access", "--profile-root", root,
+    ...(port ? ["--marionette-port", String(port)] : [])], {stdio: ["ignore", "pipe", "pipe"]});
   const lines = createInterface({input: driver.stdout});
   let logs = "", endpoint, session;
   const record = message => { logs = (logs + message + "\n").slice(-4000); };
@@ -32,14 +44,16 @@ async function firefox(t, root, extension) {
     assert.ok(response.ok, value?.message);
     return value;
   }
-  t.after(async () => {
+  let closing;
+  const close = () => closing ??= (async () => {
     try { if (session) await command("", undefined, "DELETE"); }
     finally {
       driver.kill();
       await closed;
       lines.close();
     }
-  });
+  })();
+  t.after(close);
   endpoint = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("Geckodriver did not start\n" + logs)), 10000);
     lines.on("line", line => {
@@ -52,17 +66,17 @@ async function firefox(t, root, extension) {
     driver.once("error", error => { clearTimeout(timeout); reject(error); });
     driver.once("exit", () => { clearTimeout(timeout); reject(new Error("Geckodriver exited\n" + logs)); });
   });
-  const manifest = await buildFirefoxConnector(extension);
-  const id = manifest.browser_specific_settings.gecko.id;
-  const uuid = randomUUID();
   const {sessionId} = await command("/session", {capabilities: {alwaysMatch: {
     browserName: "firefox", acceptInsecureCerts: true, "moz:firefoxOptions": {
-      args: ["-headless"], prefs: {"extensions.webextensions.uuids": JSON.stringify({[id]: uuid})},
+      args: ["-headless", ...(profile ? ["-profile", profile] : [])],
+      prefs: {"xpinstall.signatures.required": true, "extensions.update.enabled": false},
       ...(process.env.METIS_FIREFOX && {binary: process.env.METIS_FIREFOX})
     }
   }}});
   session = "/session/" + sessionId;
-  assert.equal(await command("/moz/addon/install", {path: extension, temporary: true}), id);
+  async function install(path, temporary) {
+    assert.equal(await command("/moz/addon/install", {path, temporary}), id);
+  }
   const run = (script, ...args) => command("/execute/sync", {script, args});
   const context = context => command("/moz/context", {context});
   const element = async selector => (await command("/element", {using: "css selector", value: selector}))
@@ -70,15 +84,41 @@ async function firefox(t, root, extension) {
   const click = async selector => command("/element/" + await element(selector) + "/click", {});
   const navigate = url => command("/url", {url});
   const button = "#" + id.replace(/[^a-z0-9_-]/g, "_") + "-browser-action";
-  await context("chrome");
-  assert.equal(await run(`
-    const ui = window.CustomizableUI;
-    ui.addWidgetToArea(arguments[0].slice(1), ui.AREA_NAVBAR);
-    return Boolean(document.querySelector(arguments[0]));
-  `, button), true);
-  await context("content");
-  return {run, click, context, navigate, button: button + " .unified-extensions-item-action-button",
-    settings: "moz-extension://" + uuid + "/settings.html"};
+  async function pin() {
+    await context("chrome");
+    try {
+      assert.equal(await run(`
+        const ui = window.CustomizableUI;
+        ui.addWidgetToArea(arguments[0].slice(1), ui.AREA_NAVBAR);
+        return Boolean(document.querySelector(arguments[0]));
+      `, button), true);
+    } finally { await context("content"); }
+  }
+  async function installedAddon() {
+    await context("chrome");
+    try {
+      const addon = await command("/execute/async", {script: `
+        const {AddonManager} = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+        const [id, done] = arguments;
+        AddonManager.getAddonByID(id).then(addon => done(addon && {
+          version: addon.version, settings: addon.optionsURL,
+          signed: Services.prefs.getBoolPref("xpinstall.signatures.required") &&
+            addon.signedState >= AddonManager.SIGNEDSTATE_SIGNED,
+          active: addon.isActive,
+          temporary: addon.temporarilyInstalled
+        }));
+      `, args: [id]});
+      assert.ok(addon, "Firefox did not retain the installed connector");
+      return addon;
+    } finally { await context("content"); }
+  }
+  async function signedVersion() {
+    const {version, signed, active, temporary} = await installedAddon();
+    assert.deepEqual({signed, active, temporary}, {signed: true, active: true, temporary: false});
+    return version;
+  }
+  return {run, click, context, navigate, close, install, pin, installedAddon, signedVersion,
+    button: button + " .unified-extensions-item-action-button"};
 }
 
 async function eventually(read, expected) {
@@ -92,7 +132,11 @@ async function eventually(read, expected) {
   assert.equal(value, expected);
 }
 
-test("Firefox toolbar captures publisher metadata and PDF bytes without publisher credentials", {timeout: 45000}, async t => {
+const signedCandidate = process.env.METIS_FIREFOX_SIGNED_XPI && resolve(process.env.METIS_FIREFOX_SIGNED_XPI);
+const signedPrevious = process.env.METIS_FIREFOX_PREVIOUS_XPI && resolve(process.env.METIS_FIREFOX_PREVIOUS_XPI);
+const firefoxTest = signedCandidate ? "signed Firefox connector retains access and queued captures after restart"
+  : "Firefox toolbar captures publisher metadata and PDF bytes without publisher credentials";
+test(firefoxTest, {timeout: 90000}, async t => {
   const root = await mkdtemp(join(process.env.METIS_FIREFOX_TEST_ROOT ?? tmpdir(), "metis-firefox-"));
   const scope = randomUUID(), owner = randomUUID();
   let db, server, publisher;
@@ -103,7 +147,32 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
     await rm(root, {recursive: true, force: true});
   };
   try {
-    const {run, click, context, navigate, button, settings} = await firefox(t, root, join(root, "extension"));
+    assert.ok(!signedPrevious || signedCandidate, "Supply a signed candidate XPI when testing a previous release");
+    const connector = await firefoxConnector({release: true});
+    const id = connector.manifest.browser_specific_settings.gecko.id;
+    let profile;
+    if (signedCandidate) {
+      await verifyFirefoxPackage(signedCandidate, connector);
+      profile = join(root, "profile");
+      await mkdir(profile);
+    }
+    let browser = await firefox(t, root, {id, profile});
+    let initialVersion;
+    if (signedCandidate) {
+      await browser.install(signedPrevious || signedCandidate, false);
+      initialVersion = await browser.signedVersion();
+    } else {
+      const archive = await packageFirefoxConnector(root);
+      await verifyFirefoxPackage(archive, connector);
+      const unsignedXpi = join(root, "candidate.xpi");
+      await rename(archive, unsignedXpi);
+      await assert.rejects(browser.install(unsignedXpi, false), /ERROR_SIGNEDSTATE_REQUIRED|require.+sign|missing.+sign|not signed|signature/i);
+      await browser.install(unsignedXpi, true);
+    }
+    await browser.pin();
+    const {run, click, navigate} = browser;
+    const {settings} = await browser.installedAddon();
+    assert.match(settings, /^moz-extension:\/\/[^/]+\/settings\.html$/);
     db = await openLibrary(process.env.DATABASE_URL, scope);
     const member = await db.members.issue({name: "Firefox", role: "capture"});
     server = api(db, scope, owner, join(root, "blobs"), null, null);
@@ -125,13 +194,15 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
       "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert, "-days", "1"]);
     const bytes = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
     const digest = createHash("sha256").update(bytes).digest("hex");
+    const queuedPdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+    const queuedDigest = createHash("sha256").update(queuedPdf).digest("hex");
     const downloads = [];
     publisher = https.createServer({key: await readFile(key), cert: await readFile(cert)}, (req, res) => {
       if (["/article.pdf", "/direct.pdf", "/restricted.pdf", "/offline.pdf"].includes(req.url)) {
         res.setHeader("content-type", "application/pdf");
         if (req.url === "/article.pdf") downloads.push({cookie: req.headers.cookie, authorization: req.headers.authorization});
         if (req.url === "/direct.pdf") res.setHeader("access-control-allow-origin", "*");
-        return res.end(bytes);
+        return res.end(req.url === "/offline.pdf" ? queuedPdf : bytes);
       }
       const queued = req.url === "/offline";
       res.writeHead(200, {"content-type": "text/html", "set-cookie": "publisher_session=example; Path=/; SameSite=Lax"});
@@ -158,6 +229,7 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
     await navigate(publisherOrigin + "/article?campaign=1");
     assert.match(await run("return document.cookie"), /publisher_session=example/);
     const capture = async (hint, badge = "OK") => {
+      const {context, click, run, button} = browser;
       await context("chrome");
       try {
         await click(button);
@@ -196,15 +268,46 @@ test("Firefox toolbar captures publisher metadata and PDF bytes without publishe
     await navigate(publisherOrigin + "/offline");
     await capture("Reference and PDF queued for Metis", "...");
     assert.equal((await db.list(null, "")).items.length, 3);
+    const queuedBlob = () => fetch(origin + "/v1/libraries/" + scope + "/blobs/" + queuedDigest,
+      {headers: {authorization: "Bearer " + owner}});
+    assert.equal((await queuedBlob()).status, 404);
     await navigate(settings);
     await eventually(() => run('return document.querySelector("#captures li")?.textContent.includes("Reference and PDF queued")'), true);
+    if (signedCandidate) {
+      if (signedPrevious) {
+        await browser.context("chrome");
+        try {
+          assert.equal(await browser.run("return Services.vc.compare(arguments[0], arguments[1]) > 0",
+            connector.manifest.version, initialVersion), true, "The candidate must be newer than the previous XPI");
+        } finally { await browser.context("content"); }
+        await browser.install(signedCandidate, false);
+      }
+      assert.equal(await browser.signedVersion(), connector.manifest.version);
+      await browser.close();
+      browser = await firefox(t, root, {id, profile});
+      assert.equal(await browser.signedVersion(), connector.manifest.version);
+      assert.equal((await browser.installedAddon()).settings, settings);
+      await browser.pin();
+      await browser.navigate(settings);
+      await eventually(() => browser.run('return document.querySelector("#origin").value'), origin);
+      assert.equal(await browser.run('return document.querySelector("#library").value'), scope);
+      await eventually(() => browser.run('return document.querySelector("#captures li")?.textContent.includes("Reference and PDF queued")'), true);
+    }
     offline = false;
-    await click("#retry");
-    await eventually(() => run('return document.querySelector("#capture-status").textContent'), "Pending captures synced.");
+    await browser.click("#retry");
+    await eventually(() => browser.run('return document.querySelector("#capture-status").textContent'), "Pending captures synced.");
     const updated = await db.list(null, "");
     assert.equal(updated.items.length, 4);
     const records = await Promise.all(updated.items.map(({id}) => db.get(id)));
     assert.deepEqual(records.find(({data}) => data.DOI === "10.5555/ff002").data.attachments,
-      [{name: "offline.pdf", sha256: digest, size: bytes.length, contentType: "application/pdf", source: "browser-capture"}]);
+      [{name: "offline.pdf", sha256: queuedDigest, size: queuedPdf.length, contentType: "application/pdf", source: "browser-capture"}]);
+    const syncedPdf = await queuedBlob();
+    assert.equal(syncedPdf.status, 200);
+    assert.deepEqual(Buffer.from(await syncedPdf.arrayBuffer()), queuedPdf);
+    if (signedCandidate) {
+      await browser.navigate(publisherOrigin + "/offline");
+      await capture("Reference and PDF are in Metis");
+      assert.equal((await db.list(null, "")).items.length, 4);
+    }
   } finally { t.after(cleanup); }
 });

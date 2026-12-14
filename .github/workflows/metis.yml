@@ -116,6 +116,14 @@ jobs:
         working-directory: metis
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
+      - name: Package the Firefox signing input
+        run: npm run package:connector:firefox
+        working-directory: metis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metis-firefox-signing-input
+          path: metis/build/connector-firefox-release/*.zip
+          if-no-files-found: error
   hosted-failover:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
