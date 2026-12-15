@@ -918,6 +918,8 @@ Choose **PDF text** from **Search in**. All query words must occur on the same p
 
 New managed PDF attachments are queued for local indexing. The worker uses embedded text and OCR with the same page and byte limits as extraction jobs. Extracting a specific page range can add further pages to the index. Existing extraction results are indexed during upgrade. To queue older attachments, call POST /search/index with an editor credential and follow its `next` cursor through the library. The API returns job IDs for newly queued work.
 
+PDF research can reuse text and OCR locations from a completed extraction when the library, file digest, starting page, covered pages, and extraction settings match. The worker checks that the attachment remains available before sending the passages to a model. An old or incompatible extraction falls back to reading the PDF. New extraction jobs and automatic indexing record the information needed for reuse, which travels with the library's job history in backups and shard moves.
+
 Agents can call GET /search with `q`, `collection`, `tag`, and `after`. Results include the item ID, attachment digest, page, and extraction method. A `pdf-index` change signals that the result set may have changed. Backups and shard moves rebuild search data from stored extraction results. Removing a PDF from a reference hides its matches for that reference.
 
 ## Live notes

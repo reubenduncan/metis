@@ -88,7 +88,7 @@ function pollClaims(claimNext, configuredProvider, ocr, discover, dailyRequests 
         ? await runDiscovery(claim.input.question, discover, provider, attempt.signal,
           {beforeInference, beforeCatalog: gate("checkCatalog")})
         : await runResearch(claim.input, blobs, provider, attempt.signal, ocr, {beforeInference,
-          beforeEmbedding: () => beforeInference({optionalProvider: provider.embedding})});
+          beforeEmbedding: () => beforeInference({optionalProvider: provider.embedding}), reusableExtraction: jobs.reusableExtraction});
       if (!attempt.signal.aborted) await jobs.finish(claim, output);
     } catch (error) {
       if (!attempt.signal.aborted) {

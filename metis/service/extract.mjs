@@ -1,14 +1,18 @@
 import {createRequire} from "node:module";
-import {accessSync, constants} from "node:fs";
+import {accessSync, constants, createReadStream} from "node:fs";
+import {stat} from "node:fs/promises";
+import {createHash} from "node:crypto";
 import {dirname, isAbsolute, join} from "node:path";
 import {addAbortSignal} from "node:stream";
 import {Worker} from "node:worker_threads";
 
 export const pdfLimits = Object.freeze({maxBytes: 32 * 1024 * 1024, maxPages: 200,
   maxOcrPages: 12, maxPageCharacters: 32768, maxCharacters: 512000});
+const require = createRequire(import.meta.url);
+const extractionVersion = 1;
+const modelDigests = new Map();
 
 export function ocrSettings(env = process.env) {
-  const require = createRequire(import.meta.url);
   const languages = (env.METIS_OCR_LANGUAGES ?? "eng").split(",").map(value => value.trim());
   const custom = env.METIS_OCR_DATA_DIR;
   if (languages.length > 3 || new Set(languages).size !== languages.length ||
@@ -22,6 +26,29 @@ export function ocrSettings(env = process.env) {
     catch { throw new Error("Local OCR data is missing for " + language); }
   }
   return {languages, dataDir};
+}
+
+async function trainedDataDigest(path) {
+  const {size, ino, mtimeMs, ctimeMs} = await stat(path);
+  const identity = [size, ino, mtimeMs, ctimeMs].join(":");
+  let entry = modelDigests.get(path);
+  if (entry?.identity !== identity) {
+    const digest = (async () => {
+      const hash = createHash("sha256");
+      for await (const bytes of createReadStream(path)) hash.update(bytes);
+      return hash.digest("hex");
+    })();
+    entry = {identity, digest};
+    modelDigests.set(path, entry);
+    digest.catch(() => { if (modelDigests.get(path) === entry) modelDigests.delete(path); });
+  }
+  return entry.digest;
+}
+
+export async function pdfExtractionProfile({languages, dataDir}) {
+  const trainedData = await Promise.all(languages.map(language => trainedDataDigest(join(dataDir, language + ".traineddata.gz"))));
+  return createHash("sha256").update(JSON.stringify([extractionVersion, pdfLimits, languages, trainedData,
+    require("pdfjs-dist/package.json").version, require("tesseract.js/package.json").version])).digest("hex");
 }
 
 export async function extractPdf(blobs, digest, signal, ocr, pageRange, {locateOcr = false} = {}) {

@@ -1,19 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
 import http from "node:http";
+import {Readable} from "node:stream";
 import {setTimeout as sleep} from "node:timers/promises";
 import {openLibrary} from "./library.mjs";
 import {database} from "./database.mjs";
+import {backup, restore} from "./backup.mjs";
 import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {api, apiServer} from "./server.mjs";
+import {ApiError} from "./errors.mjs";
 import {researchProvider, runDiscovery} from "./research.mjs";
-import {ocrSettings} from "./extract.mjs";
+import {ocrSettings, pdfExtractionProfile} from "./extract.mjs";
+import {startWorker} from "./worker.mjs";
 import {textPdf} from "../fixtures/text-pdf.mjs";
 
 const mixedScan = new URL("../fixtures/mixed-scan.pdf", import.meta.url);
@@ -564,6 +568,18 @@ test("local extraction works without a chat model and preserves native and scann
   assert.match((await finish(outside)).error, /outside this document/);
 });
 
+test("PDF extraction profiles follow OCR data contents across worker installations", async t => {
+  const roots = await Promise.all([0, 1].map(() => mkdtemp(join(tmpdir(), "metis-ocr-profile-"))));
+  t.after(() => Promise.all(roots.map(root => rm(root, {recursive: true, force: true}))));
+  const files = roots.map(root => join(root, "eng.traineddata.gz"));
+  await Promise.all(files.map(file => writeFile(file, "test trained data")));
+  const settings = dataDir => ({dataDir, languages: ["eng"]});
+  const first = await pdfExtractionProfile(settings(roots[0]));
+  assert.equal(await pdfExtractionProfile(settings(roots[1])), first);
+  await writeFile(files[1], "changed trained data");
+  assert.notEqual(await pdfExtractionProfile(settings(roots[1])), first);
+});
+
 test("research API verifies page quotes and allows a failed job to be retried", async t => {
   let inventQuote = true, calls = 0;
   const provider = http.createServer(async (req, res) => {
@@ -695,6 +711,132 @@ test("metadata extraction proposes specialist fields from pinned film credits an
     assert.equal(found.status, 200);
     assert.deepEqual((await found.json()).items.map(item => item.id), [id]);
   }
+});
+
+test("research reuses indexed OCR across references to the same PDF and keeps exact page evidence", {timeout: 30000}, async t => {
+  const scope = randomUUID(), owner = randomUUID(), original = randomUUID(), copy = randomUUID();
+  const root = await mkdtemp(join(tmpdir(), "metis-reused-extraction-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const sql = database(process.env.DATABASE_URL);
+  const context = libraryContext(library, scope, tokenDigest(owner), root);
+  const quote = "the archive opened in 1974";
+  const seen = [];
+  const endpoint = http.createServer(async (req, res) => {
+    const {messages} = JSON.parse(Buffer.concat(await req.toArray()));
+    const {passages} = JSON.parse(messages[1].content);
+    seen.push(passages);
+    const passage = passages.find(value => value.text.includes(quote));
+    const findings = [{claim: "The archive opened in 1974.", evidence: [{passage: passage?.id, quote}]}];
+    res.end(JSON.stringify({choices: [{message: {content: JSON.stringify({findings})}}]}));
+  });
+  endpoint.listen(0, "127.0.0.1");
+  await once(endpoint, "listening");
+  const opens = [];
+  let available = true;
+  const blobs = {...context.blobs, open(digest) {
+    opens.push(digest);
+    return context.blobs.open(digest);
+  }, describe(digest) {
+    if (!available) throw new ApiError(404, "Attachment not found");
+    return context.blobs.describe(digest);
+  }};
+  const provider = {url: new URL("http://127.0.0.1:" + endpoint.address().port), model: "cache-fixture"};
+  const worker = startWorker(library.jobs, blobs, provider, ocrSettings(), null);
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider, worker, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await server.shutdown();
+    await Promise.all([library.close(), sql.destroy(), new Promise(resolve => endpoint.close(resolve))]);
+    await rm(root, {recursive: true, force: true});
+  });
+  const bytes = await readFile(mixedScan);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  await blobs.put(sha256, Readable.from([bytes]));
+  const item = {type: "report", title: "Archive survey", attachments: [{name: "Survey.pdf", sha256}]};
+  await library.put(original, randomUUID(), 0, item);
+  await library.put(copy, randomUUID(), 0, {...item, title: "Copy with a separate reference ID"});
+  const wait = async read => {
+    for (let count = 0; count < 120; count++) {
+      const job = await read();
+      if (job && !["queued", "running"].includes(job.state)) return job;
+      await sleep(50);
+    }
+    assert.fail("Research worker did not finish");
+  };
+  worker.wake();
+  const indexed = await wait(() => sql("metis_jobs").where({library: scope, index_sha: sha256}).first("id", "state", "output"));
+  assert.equal(indexed.state, "succeeded");
+  assert.deepEqual(opens, [sha256]);
+  const request = (path, method = "GET", body) => fetch(`http://127.0.0.1:${server.address().port}/v1/libraries/${scope}${path}`,
+    {method, body: JSON.stringify(body), headers: {authorization: "Bearer " + owner, "content-type": "application/json", "idempotency-key": randomUUID()}});
+  async function run(mode, pageRange) {
+    const response = await request("/jobs", "POST", {mode, question: "When did the archive open?",
+      sources: [{itemId: copy, sha256, ...(pageRange && {pageRange})}]});
+    assert.equal(response.status, 202);
+    const {id} = await response.json();
+    return wait(() => library.jobs.job(id));
+  }
+
+  const result = await run("analyse");
+  assert.equal(result.state, "succeeded", result.error);
+  assert.deepEqual(opens, [sha256]);
+  const [evidence] = result.result.findings[0].evidence;
+  assert.deepEqual([evidence.itemId, evidence.sha256, evidence.page, evidence.quote, evidence.method], [copy, sha256, 2, quote, "ocr"]);
+  assert.equal(evidence.ocrRects.length, 1);
+  const indexedPublic = await (await request("/jobs/" + indexed.id)).json();
+  assert.deepEqual(Object.keys(indexedPublic.result).sort(), ["coverage", "ocrLanguages", "sources"]);
+  assert.equal(indexedPublic.result.sources[0].pages[1].ocrWords, undefined);
+
+  const lastPage = {from: 2, to: 2};
+  const explicit = await run("extract", lastPage);
+  assert.equal(explicit.state, "succeeded", explicit.error);
+  assert.deepEqual(opens, [sha256, sha256]);
+  const ranged = await run("analyse", lastPage);
+  assert.equal(ranged.state, "succeeded", ranged.error);
+  assert.deepEqual(ranged.result.findings[0].evidence, [evidence]);
+  assert.deepEqual(opens, [sha256, sha256]);
+  assert.ok(seen[1].every(passage => passage.id.startsWith("s0p2")));
+
+  const destination = process.env.RESTORE_DATABASE_URL;
+  await t.test("a cross-engine archive keeps reusable OCR evidence", {skip: !destination || destination === process.env.DATABASE_URL}, async () => {
+    const archive = join(root, "archive"), restoredFiles = join(root, "restored");
+    const restored = await openLibrary(destination, scope);
+    try {
+      await backup(process.env.DATABASE_URL, scope, root, archive);
+      await restore(destination, scope, restoredFiles, archive);
+      const profile = await pdfExtractionProfile(ocrSettings());
+      const extracted = await restored.jobs.reusableExtraction({itemId: copy, sha256, pageRange: lastPage}, profile);
+      assert.equal(extracted.totalPages, 2);
+      assert.equal(extracted.pages[0].page, 2);
+      assert.match(extracted.pages[0].text, /archive opened in 1974/);
+      assert.ok(extracted.pages[0].ocrWords.some(word => word.rect));
+      assert.equal((await restored.jobs.job(explicit.id)).result.pdfExtraction, undefined);
+    } finally { await restored.close(); }
+  });
+
+  available = false;
+  const missing = await run("analyse");
+  assert.equal(missing.state, "failed");
+  assert.match(missing.error, /Attachment not found/);
+  assert.equal(seen.length, 2);
+
+  available = true;
+  const earlierOutput = JSON.parse(indexed.output);
+  earlierOutput.pdfExtraction.profile = "0".repeat(64);
+  const indexJob = sql("metis_jobs").where({library: scope, id: indexed.id});
+  await indexJob.clone().update({output: JSON.stringify(earlierOutput)});
+  const changedProfile = await run("analyse");
+  assert.equal(changedProfile.state, "succeeded", changedProfile.error);
+  assert.deepEqual(changedProfile.result.findings[0].evidence, [evidence]);
+  assert.deepEqual(opens, [sha256, sha256, sha256]);
+
+  delete earlierOutput.pdfExtraction;
+  await indexJob.update({output: JSON.stringify(earlierOutput)});
+  const legacyIndex = await run("analyse");
+  assert.equal(legacyIndex.state, "succeeded", legacyIndex.error);
+  assert.equal(legacyIndex.result.inputHash, result.result.inputHash);
+  assert.deepEqual(opens, [sha256, sha256, sha256, sha256]);
 });
 
 test("research retries an incomplete final answer once and never uses provider reasoning as evidence", {timeout: 20000}, async t => {

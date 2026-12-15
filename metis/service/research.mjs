@@ -1,10 +1,11 @@
 import {createHash} from "node:crypto";
-import {extractPdf, ocrSettings} from "./extract.mjs";
+import {extractPdf, ocrSettings, pdfExtractionProfile, pdfLimits} from "./extract.mjs";
 import {ocrEvidenceRects} from "./pdf-locations.mjs";
 import {mergeDiscoveryCandidates} from "./discovery-evidence.mjs";
 import {metadataProposalFields, proposalField, proposalValue} from "./metadata-proposals.mjs";
 import {retrievePassages} from "./research-retrieval.mjs";
 import {embeddingSimilarity} from "./research-embeddings.mjs";
+import {packOcrLocations} from "./research-pages.mjs";
 
 const promptVersion = "research-evidence-v5";
 const metadataPromptVersion = "research-metadata-v4";
@@ -235,15 +236,27 @@ function verifiedFindings(output, passages, input) {
   });
 }
 
-export async function runResearch(input, blobs, provider, signal, ocr = ocrSettings(), {beforeInference, beforeEmbedding} = {}) {
+export async function runResearch(input, blobs, provider, signal, ocr = ocrSettings(),
+  {beforeInference, beforeEmbedding, reusableExtraction} = {}) {
   const extractOnly = input.mode === "extract";
   if (!extractOnly && !provider) throw new Error("Research provider is unavailable");
+  const profile = reusableExtraction && await pdfExtractionProfile(ocr).catch(() => undefined);
   const coverage = [], sources = [], extracted = new Map();
+  const locations = [];
   for (const source of input.sources) {
+    signal.throwIfAborted();
     const {sha256, pageRange} = source;
     const extractionKey = JSON.stringify([sha256, pageRange]);
     if (!extracted.has(extractionKey)) {
-      extracted.set(extractionKey, await extractPdf(blobs, sha256, signal, ocr, pageRange, {locateOcr: !extractOnly}));
+      const saved = !extractOnly && profile && await reusableExtraction(source, profile);
+      if (saved) {
+        // The text belongs to this immutable digest. Require the PDF to
+        // remain available so readers can still open the cited evidence.
+        const {size} = await blobs.describe(sha256);
+        if (size > pdfLimits.maxBytes) throw new Error("PDF exceeds the research worker limit");
+      }
+      const snapshot = saved || await extractPdf(blobs, sha256, signal, ocr, pageRange, {locateOcr: !extractOnly || Boolean(profile)});
+      extracted.set(extractionKey, snapshot);
     }
     const {pages, totalPages} = extracted.get(extractionKey);
     const identity = {itemId: source.itemId, sha256: source.sha256};
@@ -254,9 +267,12 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
       ocrSkippedPages: pages.filter(p => p.ocrSkipped).map(p => p.page),
       ocrFailedPages: pages.filter(p => p.ocrFailed).map(p => p.page),
       unreadablePages: pages.filter(p => !p.text).map(p => p.page)});
-    sources.push({...identity, pages});
+    if (extractOnly && profile) {
+      locations.push(await packOcrLocations(pages));
+      sources.push({...identity, pages: pages.map(({ocrWords, ...page}) => page)});
+    } else sources.push({...identity, pages});
   }
-  if (extractOnly) return {sources, coverage, ocrLanguages: ocr.languages};
+  if (extractOnly) return {sources, coverage, ocrLanguages: ocr.languages, ...(profile && {pdfExtraction: {profile, locations}})};
   const embed = provider.embedding && beforeEmbedding ? async (question, passages) => {
     signal.throwIfAborted();
     if (!await beforeEmbedding()) return null;

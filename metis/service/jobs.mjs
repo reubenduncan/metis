@@ -9,7 +9,7 @@ import {tagLabel} from "./tags.mjs";
 import {appendReceipt, priorLibraryChange} from "./changes.mjs";
 import {metadataProposals} from "./metadata-proposals.mjs";
 import {researchControls} from "./research-controls.mjs";
-import {extractedJobPages, extractedSourceSummaries} from "./research-pages.mjs";
+import {extractedJobPages, extractedSourceSummaries, reusablePdfExtraction} from "./research-pages.mjs";
 
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
@@ -103,6 +103,7 @@ function jobSummary(row) {
 function publicJob(row) {
   const summary = jobSummary(row);
   const result = row.output ? JSON.parse(row.output) : null;
+  if (result?.pdfExtraction !== undefined) delete result.pdfExtraction;
   const proposals = metadataProposals(summary.input, result);
   if (proposals.length) result.metadataProposals = proposals;
   else if (result?.metadataProposals !== undefined) delete result.metadataProposals;
@@ -201,6 +202,7 @@ export function researchJobs(db, library, maxActive) {
   return {
     job, controls,
     pages: (id, options) => extractedJobPages(db, library, id, options),
+    reusableExtraction: (source, profile) => reusablePdfExtraction(db, library, source, profile),
     async list(after) {
       const query = rows().whereNull("index_sha").orderBy([{column: "created_ms", order: "desc"}, {column: "id", order: "desc"}])
         .limit(historyPageSize + 1);
