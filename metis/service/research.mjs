@@ -2,12 +2,12 @@ import {createHash} from "node:crypto";
 import {extractPdf, ocrSettings} from "./extract.mjs";
 import {ocrEvidenceRects} from "./pdf-locations.mjs";
 import {mergeDiscoveryCandidates} from "./discovery-evidence.mjs";
-import {proposalField, proposalValue} from "./metadata-proposals.mjs";
+import {metadataProposalFields, proposalField, proposalValue} from "./metadata-proposals.mjs";
 import {retrievePassages} from "./research-retrieval.mjs";
 import {embeddingSimilarity} from "./research-embeddings.mjs";
 
 const promptVersion = "research-evidence-v4";
-const metadataPromptVersion = "research-metadata-v3";
+const metadataPromptVersion = "research-metadata-v4";
 const discoveryPromptVersion = "discovery-queries-v2";
 const inferenceTimeoutMs = 120_000;
 const retryableProviderStatus = new Set([408, 429, 502, 503, 504]);
@@ -27,9 +27,12 @@ const instructions = {
   summarise: "Summarise the source material in concise factual claims.",
   analyse: "Compare the sources, including agreements, differences and limitations.",
   find: "Identify passages relevant to the research question and explain their relevance.",
-  parse: "Extract bibliographic fields. Propose only fields shown in the supplied passages. " +
+  parse: "Extract bibliographic fields for the work represented by each supplied PDF. Propose only fields shown in its passages. " +
     'For each finding include a CSL field name in "field" and its value in "value". ' +
-    'Use a CSL name array for authors, editors or translators, such as [{"given":"Jane","family":"Smith"}]. ' +
+    `Use a supported CSL field (${metadataProposalFields.join(", ")}). ` +
+    'Use an ordered CSL name array for each creator role, such as [{"given":"Jane","family":"Smith"}]. ' +
+    'Quote the role together with the credited names when the source prints it, such as a director credit. ' +
+    'Use authority for a court or issuing body, jurisdiction for a legal jurisdiction, event-place for an event venue, and medium for a format. ' +
     'Use an ISO date string or CSL date-parts for dates. Include a short readable description in "claim". ' +
     'Use this structure and replace every example value with information from the input. ' +
     '{"findings":[{"field":"title","value":"Sample book","claim":"Title of the work",' +

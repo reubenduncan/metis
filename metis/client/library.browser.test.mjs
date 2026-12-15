@@ -23,6 +23,7 @@ import {ApiError} from "../service/errors.mjs";
 import {oidcSettings} from "../service/oidc.mjs";
 import {testIssuer} from "../fixtures/oidc-provider.mjs";
 import {rangedPdf, secondPageRange} from "../fixtures/ranged-pdf.mjs";
+import {textPdf} from "../fixtures/text-pdf.mjs";
 
 test("the browser transfers a reference with its PDFs and updates annotations in an open reader", {timeout: 30000}, async t => {
   const [sourceId, targetId, id, owner] = Array.from({length: 4}, randomUUID);
@@ -683,14 +684,17 @@ test("metadata review keeps unselected fields and checks edits made while the ev
   const scope = randomUUID(), owner = randomUUID(), id = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-metadata-review-"));
   const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const director = [{given: "Akira", family: "Mori"}];
+  const printedCredit = "Directed by Akira Mori";
   const model = createServer(async (req, res) => {
     const prompt = JSON.parse(Buffer.concat(await req.toArray()));
     const {passages} = JSON.parse(prompt.messages.at(-1).content);
     const passage = passages.find(({text}) => text.includes("Zotero"));
-    const evidence = [{passage: passage.id, quote: "Zotero"}];
     const content = JSON.stringify({findings: [
       {field: "title", claim: "Tool name", value: "Zotero"},
-      {field: "publisher", claim: "Publisher candidate", value: "Candidate Press", evidence}
+      {field: "publisher", claim: "Publisher candidate", value: "Candidate Press",
+        evidence: [{passage: passage.id, quote: "Candidate Press"}]},
+      {field: "director", claim: "Director credit", value: director, evidence: [{passage: passage.id, quote: printedCredit}]}
     ]});
     res.end(JSON.stringify({choices: [{message: {content}}], model: "metadata-fixture"}));
   });
@@ -707,13 +711,14 @@ test("metadata review keeps unselected fields and checks edits made while the ev
     await rm(files, {recursive: true, force: true});
   });
   const origin = "http://127.0.0.1:" + server.address().port;
-  const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const bytes = textPdf(["Zotero. " + printedCredit + ". Published by Candidate Press."]);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const upload = await fetch(origin + "/v1/libraries/" + scope + "/blobs/" + sha256, {
     method: "PUT", headers: {authorization: "Bearer " + owner, "content-type": "application/octet-stream"}, body: bytes
   });
   assert.equal(upload.status, 200);
-  await db.put(id, randomUUID(), 0, {type: "report", title: "Captured reference", publisher: "Current Press",
+  await db.put(id, randomUUID(), 0, {type: "motion_picture", title: "Captured reference", publisher: "Current Press",
+    director: [{literal: "Current director"}],
     attachments: [{sha256, name: "source.pdf", contentType: "application/pdf"}]});
   const browser = await chromium.launch();
   try {
@@ -743,8 +748,14 @@ test("metadata review keeps unselected fields and checks edits made while the ev
     assert.equal(submissions[0], submissions[1]);
     const dialog = page.getByRole("dialog", {name: "Review extracted fields"});
     const suggested = dialog.getByRole("radio", {name: "Zotero", exact: true});
+    const directorGroup = dialog.getByRole("group", {name: "Directors", exact: true});
+    const suggestedDirector = directorGroup.getByRole("radio", {name: "Akira Mori", exact: true});
     await suggested.check();
+    assert.equal(await directorGroup.getByText(printedCredit, {exact: true}).isVisible(), true);
+    assert.equal(await directorGroup.getByRole("radio", {name: "Keep current · Current director"}).isChecked(), true);
+    await suggestedDirector.check();
     assert.equal((await db.get(id)).data.title, "Captured reference");
+    assert.deepEqual((await db.get(id)).data.director, [{literal: "Current director"}]);
     await dialog.getByText("Exact text match", {exact: true}).waitFor();
     assert.equal(await dialog.getByRole("radio", {name: "Keep current · Current Press"}).isChecked(), true);
     await dialog.getByRole("group", {name: "Title", exact: true}).getByRole("button", {name: "Read page 1"}).click();
@@ -758,10 +769,12 @@ test("metadata review keeps unselected fields and checks edits made while the ev
     assert.equal(await dialog.getByRole("radio", {name: "Keep current · Coauthor correction"}).isChecked(), true);
     assert.equal(await approve.isDisabled(), true);
     await suggested.check();
+    await suggestedDirector.check();
     await approve.click();
-    await dialog.getByText("Field approved.", {exact: true}).waitFor();
+    await dialog.getByText("Fields approved.", {exact: true}).waitFor();
     assert.equal((await db.get(id)).data.title, "Zotero");
     assert.equal((await db.get(id)).data.publisher, "Current Press");
+    assert.deepEqual((await db.get(id)).data.director, director);
     await dialog.getByRole("button", {name: "Close", exact: true}).click();
     assert.equal(await url.inputValue(), draft);
     await page.getByRole("button", {name: "Save reference", exact: true}).click();
@@ -770,6 +783,7 @@ test("metadata review keeps unselected fields and checks edits made while the ev
     assert.equal(final.revision, 4);
     assert.equal(final.data.URL, draft);
     assert.equal(final.data.title, "Zotero");
+    assert.deepEqual(final.data.director, director);
   } finally {
     await browser.close();
   }

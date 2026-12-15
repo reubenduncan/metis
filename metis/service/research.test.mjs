@@ -14,6 +14,7 @@ import {tokenDigest} from "./members.mjs";
 import {api, apiServer} from "./server.mjs";
 import {researchProvider, runDiscovery} from "./research.mjs";
 import {ocrSettings} from "./extract.mjs";
+import {textPdf} from "../fixtures/text-pdf.mjs";
 
 const mixedScan = new URL("../fixtures/mixed-scan.pdf", import.meta.url);
 
@@ -318,24 +319,6 @@ test("chat requests use reasoning effort when configured", async t => {
   ]);
 });
 
-function textPdf(lines) {
-  const objects = ["<< /Type /Catalog /Pages 2 0 R >>",
-    `<< /Type /Pages /Count ${lines.length} /Kids [${lines.map((_, index) => `${4 + 2 * index} 0 R`).join(" ")}] >>`,
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"];
-  for (const [index, line] of lines.entries()) {
-    const text = `BT /F1 10 Tf 20 750 Td (${line}) Tj ET`;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * index} 0 R >>`,
-      `<< /Length ${text.length} >>\nstream\n${text}\nendstream`);
-  }
-  let pdf = "%PDF-1.4\n";
-  const records = objects.map((object, index) => {
-    const offset = pdf.length;
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return `${String(offset).padStart(10, "0")} 00000 n \n`;
-  });
-  return Buffer.from(pdf + `xref\n0 ${records.length + 1}\n0000000000 65535 f \n${records.join("")}trailer\n<< /Size ${records.length + 1} /Root 1 0 R >>\nstartxref\n${pdf.length}\n%%EOF\n`);
-}
-
 test("indexed analysis selects distinct PDF versions with filters and replays the original sources after index changes", {timeout: 60000}, async t => {
   const quote = "Seagrass stabilised sediment in the brackish estuary following the restoration project.";
   const pages = Array.from({length: 207}, (_, n) => "Administrative notes for the survey appendix on page " + (n + 1));
@@ -617,6 +600,67 @@ test("metadata extraction anchors exact text for one reference and rejects ambig
   const second = randomUUID();
   await db.put(second, randomUUID(), 0, {type: "book", title: "A different reference", attachments: [{sha256}]});
   assert.match((await run({...parse, sources: [...parse.sources, {itemId: second, sha256}]})).error, /without evidence/);
+});
+
+test("metadata extraction proposes specialist fields from pinned film credits and court records", {timeout: 15000}, async t => {
+  const director = [{given: "Akira", family: "Mori"}], writer = [{given: "Eva", family: "Voss"}];
+  const film = "Director: Akira Mori. Script writer: Eva Voss. Medium: Celluloid. Premiere: Bristol.";
+  const ruling = "Regional Court. Docket 42-R. Jurisdiction: South District.";
+  const printed = [
+    ["director", director, "Director: Akira Mori"], ["script-writer", writer, "Script writer: Eva Voss"],
+    ["authority", "Regional Court", "Regional Court"], ["jurisdiction", "South District", "Jurisdiction: South District"],
+    ["event-place", "Bristol", "Premiere: Bristol"], ["medium", "Celluloid", "Medium: Celluloid"]
+  ];
+  let system;
+  const model = http.createServer(async (req, res) => {
+    const prompt = JSON.parse(Buffer.concat(await req.toArray()));
+    system = prompt.messages[0].content;
+    const {passages} = JSON.parse(prompt.messages.at(-1).content);
+    const evidence = quote => ({passage: passages.find(passage => passage.text.includes(quote))?.id, quote});
+    const findings = printed.map(([field, value, quote]) => ({field, value, claim: quote, evidence: [evidence(quote)]}));
+    findings.push(
+      {field: "authority", claim: "Regional Court", evidence: [evidence("Regional Court")]},
+      {field: "director", claim: "Director", value: "Akira Mori", evidence: [evidence("Director: Akira Mori")]},
+      {field: "authority", claim: "Court", value: "Regional Court", evidence: [evidence(film), evidence(ruling)]}
+    );
+    res.end(JSON.stringify({choices: [{message: {content: JSON.stringify({findings})}}]}));
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  t.after(() => new Promise(resolve => model.close(resolve)));
+  const {request, input, finish, itemId, sha256, db} = await researchLibrary(t,
+    {url: new URL("http://127.0.0.1:" + model.address().port), model: "specialist-fixture"}, textPdf([film]));
+  const courtId = randomUUID(), courtPdf = textPdf([ruling]);
+  const courtDigest = createHash("sha256").update(courtPdf).digest("hex");
+  assert.equal((await request("/blobs/" + courtDigest, "PUT", courtPdf)).status, 200);
+  await db.put(courtId, randomUUID(), 0, {type: "legal_case", title: "River Watch v. Land Office", attachments: [{sha256: courtDigest}]});
+  const sources = [...input.sources, {itemId: courtId, sha256: courtDigest}];
+  const submitted = await request("/jobs", "POST", {mode: "parse", sources});
+  assert.equal(submitted.status, 202);
+  const job = await finish((await submitted.json()).id);
+  assert.equal(job.state, "succeeded", job.error);
+  assert.deepEqual(job.result.metadataProposals, printed.map(([field, value], index) =>
+    ({field, value, index, itemId: index === 2 || index === 3 ? courtId : itemId})));
+  assert.match(system, /script-writer/);
+  assert.match(system, /jurisdiction/);
+  assert.equal(job.result.promptVersion, "research-metadata-v4");
+  for (const {index, itemId: reference} of job.result.metadataProposals) {
+    assert.deepEqual(job.result.findings[index].evidence.map(ref => [ref.itemId, ref.sha256, ref.page, ref.quote]),
+      [[reference, reference === courtId ? courtDigest : sha256, 1, printed[index][2]]]);
+  }
+  assert.equal((await db.get(itemId)).data.director, undefined);
+  assert.equal((await db.get(courtId)).data.authority, undefined);
+  const approve = (id, findings) => request("/items/" + id + "/metadata-approval", "POST", {jobId: job.id, baseRevision: 1, findings});
+  assert.equal((await approve(itemId, [2])).status, 422);
+  assert.equal((await approve(courtId, [6])).status, 422);
+  assert.equal((await approve(itemId, [0, 4, 5])).status, 200);
+  assert.equal((await approve(courtId, [2, 3])).status, 200);
+  assert.equal((await db.get(itemId)).data["script-writer"], undefined);
+  for (const [q, id] of [["Akira Mori Bristol Celluloid", itemId], ["Regional Court South District", courtId]]) {
+    const found = await request("/items?" + new URLSearchParams({mode: "metadata", q}));
+    assert.equal(found.status, 200);
+    assert.deepEqual((await found.json()).items.map(item => item.id), [id]);
+  }
 });
 
 test("one correction can recover an exact OCR quote and counts against the research budget", {timeout: 20000}, async t => {

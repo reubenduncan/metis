@@ -371,7 +371,9 @@ components:
                         ocrRects: {$ref: '#/components/schemas/OcrEvidenceRectangles'}
             metadataProposals:
               type: array
-              description: Supported, typed proposals from a completed parse job. Each proposal uses evidence from one reference.
+              description: >-
+                Typed proposals from a completed parse job. Each proposal uses evidence from one reference.
+                Supported fields include CSL creator roles, authority, jurisdiction, event venue, and medium.
               items:
                 type: object
                 required: [index, itemId, field, value]

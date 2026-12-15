@@ -235,12 +235,13 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.equal((await call(viewer, "get_reference", {id: item.id})).data.attachments[0].size, bytes.length);
   const extraction = await library.jobs.claim({localOnly: true});
   assert.equal(extraction.input.sources[0].sha256, sha256);
+  const curatorCredit = "Curator: Ana Perez";
+  const extractedText = "Tidal flood measurements from the coastal station. " + curatorCredit;
   await library.jobs.finish(extraction, {sources: [{itemId: item.id, sha256,
-    pages: [{page: 1, text: "Tidal flood measurements from the coastal station.", method: "text", truncated: false}]}]});
+    pages: [{page: 1, text: extractedText, method: "text", truncated: false}]}]});
   assert.deepEqual((await call(viewer, "get_research_job", {id: extraction.id})).result.sources,
     [{itemId: item.id, sha256, sourceIndex: 0, pages: 1, firstPage: 1, lastPage: 1}]);
-  assert.equal((await call(viewer, "read_extracted_pages", {id: extraction.id})).pages[0].text,
-    "Tidal flood measurements from the coastal station.");
+  assert.equal((await call(viewer, "read_extracted_pages", {id: extraction.id})).pages[0].text, extractedText);
   const indexed = {mode: "analyse", question: "What did the station measure?", sourceSearch: {query: "tidal coastal"}, idempotencyKey: randomUUID()};
   const analysis = await call(writer, "start_research", indexed);
   assert.deepEqual(analysis.input.sources.map(({itemId, sha256, matchedPage}) => ({itemId, sha256, matchedPage})),
@@ -298,6 +299,25 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const {annotations: [researchPageNote]} = await call(viewer, "list_page_annotations", anchor);
   assert.equal(researchPageNote.id, savedNote.id);
   assert.equal(researchPageNote.researchEvidence.quote, quote);
+  const parse = await call(writer, "start_research", {mode: "parse", sources: [{itemId: item.id, sha256}], idempotencyKey: randomUUID()});
+  const parsing = await library.jobs.claim();
+  assert.equal(parsing.id, parse.id);
+  const curator = [{given: "Ana", family: "Perez"}];
+  const start = extractedText.indexOf(curatorCredit);
+  const citationEvidence = [{itemId: item.id, sha256, page: 1, method: "pdf-text", start,
+    end: start + curatorCredit.length, quote: curatorCredit}];
+  await library.jobs.finish(parsing, {model: "mcp-fixture", findings: [{field: "curator", claim: "Curator credit", value: curator,
+    evidence: citationEvidence}]});
+  const reviewed = await call(viewer, "get_research_job", {id: parse.id});
+  assert.deepEqual(reviewed.result.metadataProposals, [{itemId: item.id, index: 0, field: "curator", value: curator}]);
+  assert.deepEqual(reviewed.result.findings[0].evidence, citationEvidence);
+  const reference = await call(viewer, "get_reference", {id: item.id});
+  assert.equal(reference.data.curator, undefined);
+  const approval = {id: item.id, jobId: parse.id, baseRevision: reference.revision, findings: [0], idempotencyKey: randomUUID()};
+  await assert.rejects(viewer.callTool({name: "approve_metadata", arguments: approval}), /Tool approve_metadata not found/);
+  const approvalReceipt = await call(writer, "approve_metadata", approval);
+  assert.deepEqual(await call(writer, "approve_metadata", approval), approvalReceipt);
+  assert.deepEqual((await call(viewer, "get_reference", {id: item.id})).data.curator, curator);
   await call(writer, "append_shared_note", {id: item.id, text: "A finding from the HTTP agent.", idempotencyKey: randomUUID()});
   assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
 

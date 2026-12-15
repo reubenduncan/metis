@@ -1,13 +1,16 @@
-import {cslName, cslDate, isCslType} from "../citations/bibliography.mjs";
+import {cslCreatorFields, cslName, cslDate, isCslType} from "../citations/bibliography.mjs";
 import {readDate, validDateParts} from "../citations/dates.mjs";
 import {normalizedDoi, normalizedUrl} from "./identifiers.mjs";
 import {isbns} from "./isbns.mjs";
 
-const names = new Set(["author", "editor", "translator"]);
+const names = new Set(cslCreatorFields);
 const dates = new Set(["issued", "original-date"]);
 const acronyms = new Set(["DOI", "ISBN", "ISSN", "URL"]);
+const specialistTextFields = ["authority", "jurisdiction", "event-place", "medium"];
 const texts = new Set(["title", "container-title", "collection-title", "publisher", "publisher-place",
-  "edition", "volume", "issue", "page", "chapter-number", "event-title", "language", "number", "version", "genre", "ISSN"]);
+  "edition", "volume", "issue", "page", "chapter-number", "event-title", "language", "number", "version", "genre", "ISSN",
+  ...specialistTextFields]);
+export const metadataProposalFields = Object.freeze(["type", ...texts, ...dates, ...names, "DOI", "ISBN", "URL"]);
 
 function text(value) {
   const candidate = typeof value === "string" ? value.trim() : Number.isFinite(value) ? String(value) : "";
@@ -48,7 +51,10 @@ export function metadataProposals(input, result) {
     const first = Array.isArray(finding?.evidence) && finding.evidence[0];
     if (!first || !finding.evidence.every(ref => ref?.itemId === first.itemId && sources.has(ref.itemId + "/" + ref.sha256))) return [];
     const field = proposalField(finding.field);
-    const value = proposalValue(field, Object.hasOwn(finding, "value") ? finding.value : finding.claim);
+    const hasValue = Object.hasOwn(finding, "value");
+    // Older jobs may contain prose alone for fields that previously had no proposal support.
+    if (!hasValue && specialistTextFields.includes(field)) return [];
+    const value = proposalValue(field, hasValue ? finding.value : finding.claim);
     return value === undefined ? [] : [{index, itemId: first.itemId, field, value}];
   });
 }

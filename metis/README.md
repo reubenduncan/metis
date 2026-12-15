@@ -741,7 +741,7 @@ For optional semantic reranking, set `METIS_AI_EMBEDDINGS_URL` to an OpenAI-comp
 
 An embedding request counts toward the daily inference limit. The worker skips reranking when the policy bars the provider or only one inference request remains, and uses lexical selection if the endpoint fails. Completed PDF inference jobs report the actual selection method in `result.retrieval.method` and include `embeddingModel` when reranking was applied.
 
-After **Extract fields**, choose **Review extracted fields** to compare proposals with the current reference, read their evidence, and approve individual fields. Metis checks for concurrent edits to the chosen fields before saving and records the job and approved findings in the edit history. Agents can read `result.metadataProposals` on completed parse jobs and use the metadata approval endpoint with the reference revision they reviewed.
+After **Extract fields**, choose **Review extracted fields** to compare proposals with the current reference, read their evidence, and approve individual fields. Proposals can include credited roles such as director and script writer, court and jurisdiction, event venue, and medium when the PDF gives those details. Metis checks for concurrent edits to the chosen fields before saving and records the job and approved findings in the edit history. Agents can read `result.metadataProposals` on completed parse jobs and use the metadata approval endpoint with the reference revision they reviewed.
 
 When a model omits its quote for a title, publisher or identifier, Metis can link an exact text match in the supplied passages of a single reference. The review labels these matches so you can check the field against the page.
 
