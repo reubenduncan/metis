@@ -195,9 +195,9 @@ async function deliverStagedCapture(scope, id, force) {
   return queued(draft);
 }
 
-export async function retryCaptures(force = false) {
+export async function retryCaptures(force = false, scope) {
   const target = await connectedDestination();
-  if (!target) return;
+  if (!target || (scope !== undefined && target.scope !== scope)) return;
   const drafts = await pendingCaptures();
   const captures = drafts.filter(draft => draft.scope === target.scope)
     .sort((a, b) => a.createdAt - b.createdAt);

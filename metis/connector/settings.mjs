@@ -6,7 +6,11 @@ import {captureChanges, listCaptures, needsPdf, pendingCaptures} from "./capture
 const el = id => document.getElementById(id);
 const status = el("status");
 const form = document.querySelector("form");
-let {connection} = await extension.storage.local.get("connection");
+const submit = form.querySelector("button");
+const disconnect = el("disconnect");
+const connectionLock = "metis-connector-connection";
+const connectionChanged = "The active connection changed in another settings tab.";
+let connection, editing = false, connectionVersion = 0;
 const captureStatus = el("capture-status");
 const retry = el("retry");
 let rendering = 0, retrying = false;
@@ -112,18 +116,26 @@ function refreshCaptures() {
 const changes = new BroadcastChannel(captureChanges);
 changes.onmessage = refreshCaptures;
 extension.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.connection) refreshCaptures();
+  if (area === "local" && changes.connection) {
+    connectionVersion++;
+    showConnection(changes.connection.newValue);
+    refreshCaptures();
+  }
 });
 retry.onclick = async () => {
+  const expected = connection;
+  if (!expected || retrying) return;
   retrying = true;
   retry.disabled = true;
   captureStatus.textContent = "Retrying pending captures…";
   try {
-    await captureCommand({type: "retry-captures"});
+    const {scope} = await captureDestination(expected);
+    await captureCommand({type: "retry-captures", scope});
     const {connection: selected} = await extension.storage.local.get("connection");
-    const target = selected && await captureDestination(selected);
-    const pending = (await pendingCaptures()).some(draft => draft.scope === target?.scope);
-    captureStatus.textContent = pending ? "This connection still has pending captures." : "Pending captures synced.";
+    if (sameConnection(expected, selected)) {
+      const pending = (await pendingCaptures()).some(draft => draft.scope === scope);
+      captureStatus.textContent = pending ? "This connection still has pending captures." : "Pending captures synced.";
+    } else captureStatus.textContent = "The active library changed during retry.";
   } catch (error) {
     captureStatus.textContent = error.message;
   } finally {
@@ -131,54 +143,105 @@ retry.onclick = async () => {
     refreshCaptures();
   }
 };
-refreshCaptures();
-
 function hostPermission(config) {
   const url = config && new URL(config.origin);
   return url?.protocol === "https:" ? "https://" + url.hostname + "/*" : null;
 }
-if (connection) {
-  el("origin").value = connection.origin;
-  el("library").value = connection.library;
-  el("disconnect").hidden = false;
-  status.textContent = "Connected. Use the toolbar button on a web page to capture it.";
+
+function describeConnection() {
+  const description = el("active-connection");
+  const differs = editing && connection && (el("origin").value !== connection.origin || el("library").value !== connection.library);
+  description.hidden = !differs;
+  description.textContent = differs ? "Active library " + connection.library + " at " + connection.origin : "";
 }
+
+function showConnection(next) {
+  connection = next;
+  if (!editing && connection) {
+    el("origin").value = connection.origin;
+    el("library").value = connection.library;
+  }
+  disconnect.hidden = !connection;
+  describeConnection();
+  status.textContent = connection ? "Connected. Use the toolbar button on a web page to capture it." : "Disconnected";
+}
+
+async function refreshConnection() {
+  const observed = connectionVersion;
+  const {connection: selected} = await extension.storage.local.get("connection");
+  showConnection(connectionVersion === observed ? selected : connection);
+}
+
+function sameConnection(left, right) {
+  if (left?.generation || right?.generation) return left?.generation === right?.generation;
+  // Connections saved by an older connector have no generation.
+  return left?.origin === right?.origin && left?.library === right?.library && left?.token === right?.token;
+}
+
+function changeConnection(expected, next) {
+  return navigator.locks.request(connectionLock, async () => {
+    const {connection: current} = await extension.storage.local.get("connection");
+    if (!sameConnection(expected, current)) throw new Error(connectionChanged);
+    const host = hostPermission(next), previous = hostPermission(current);
+    if (host && !await extension.permissions.contains({origins: [host]})) {
+      throw new Error("Connect again to grant browser permission for the selected origin.");
+    }
+    if (next) await extension.storage.local.set({connection: next});
+    else await extension.storage.local.remove("connection");
+    if (previous && previous !== host) await extension.permissions.remove({origins: [previous]}).catch(() => {});
+  });
+}
+
+function releaseUnusedPermission(host) {
+  return navigator.locks.request(connectionLock, async () => {
+    const {connection: current} = await extension.storage.local.get("connection");
+    if (host !== hostPermission(current)) await extension.permissions.remove({origins: [host]});
+  });
+}
+
+function setBusy(busy) {
+  submit.disabled = disconnect.disabled = busy;
+}
+
+form.addEventListener("input", () => { editing = true; describeConnection(); });
+await refreshConnection();
+refreshCaptures();
 
 form.onsubmit = async event => {
   event.preventDefault();
-  const submit = form.querySelector("button");
-  submit.disabled = true;
-  let proposedHost;
+  if (submit.disabled) return;
+  const expected = connection;
+  setBusy(true);
+  let grantedHost;
   try {
     const config = destination({origin: el("origin").value, library: el("library").value, token: el("token").value});
-    proposedHost = hostPermission(config);
-    if (proposedHost && !await extension.permissions.request({origins: [proposedHost]})) {
-      throw new Error("Browser permission for the selected origin was declined.");
+    const host = hostPermission(config);
+    if (host) {
+      if (!await extension.permissions.request({origins: [host]})) throw new Error("Browser permission for the selected origin was declined.");
+      grantedHost = host;
     }
     const actor = await request(config, "/session");
     if (actor.role !== "capture") throw new Error("Use a Browser capture credential from Team access.");
-    config.zoteroTranslation = actor.zoteroTranslation === true;
-    await extension.storage.local.set({connection: config});
-    const oldHost = hostPermission(connection);
-    connection = config;
-    if (oldHost && oldHost !== proposedHost) await extension.permissions.remove({origins: [oldHost]});
+    await changeConnection(expected, {...config, zoteroTranslation: actor.zoteroTranslation === true, generation: crypto.randomUUID()});
+    editing = false;
     el("token").value = "";
-    el("disconnect").hidden = false;
-    status.textContent = "Connected. Use the toolbar button on a web page to capture it.";
+    await refreshConnection();
   } catch (error) {
-    if (proposedHost && proposedHost !== hostPermission(connection)) {
-      await extension.permissions.remove({origins: [proposedHost]}).catch(() => {});
-    }
+    if (grantedHost) await releaseUnusedPermission(grantedHost).catch(() => {});
     status.textContent = error.message;
+  } finally {
+    setBusy(false);
   }
-  finally { submit.disabled = false; }
 };
-el("disconnect").onclick = async () => {
-  await extension.storage.local.remove("connection");
-  const oldHost = hostPermission(connection);
-  if (oldHost) await extension.permissions.remove({origins: [oldHost]});
-  connection = null;
-  el("token").value = "";
-  el("disconnect").hidden = true;
-  status.textContent = "Disconnected";
+disconnect.onclick = async () => {
+  const expected = connection;
+  if (!expected || disconnect.disabled) return;
+  setBusy(true);
+  try {
+    await changeConnection(expected);
+    editing = false;
+    el("token").value = "";
+    await refreshConnection();
+  } catch (error) { status.textContent = error.message; }
+  finally { setBusy(false); }
 };

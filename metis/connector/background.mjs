@@ -18,7 +18,13 @@ extension.storage.onChanged.addListener((changes, area) => {
 extension.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== extension.runtime.getURL("settings.html")) return;
   let operation;
-  if (message.type === "retry-captures") operation = retryCaptures(true);
+  if (message.type === "retry-captures") {
+    if (typeof message.scope !== "string" || !message.scope) {
+      respond({error: "Reopen the connector settings before retrying."});
+      return;
+    }
+    operation = retryCaptures(true, message.scope);
+  }
   else if (message.type === "deliver-capture") operation = deliverCapture(message.scope, message.id, {force: true});
   else if (message.type === "discard-capture") operation = discardCapture(message.scope, message.id);
   else return;

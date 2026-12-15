@@ -304,6 +304,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     assert.equal(data.URL, slowPage);
     assert.deepEqual(translations, [external + "/translated", external + "/unavailable", slowPage]);
     await settings.getByRole("button", {name: "Disconnect"}).click();
+    await settings.getByText("Disconnected", {exact: true}).waitFor();
     assert.equal(await settings.evaluate(() => chrome.storage.local.get("connection").then(value => Object.hasOwn(value, "connection"))), false);
   } finally { await context?.close(); }
 });
@@ -669,4 +670,97 @@ test("a capture retry delay survives switching libraries and restarting Chromium
   const afterDiscard = firstAttempts().length;
   assert.equal((await queue("Saved while the library is paced")).queued, true);
   assert.equal(firstAttempts().length, afterDiscard);
+});
+
+test("a slow connector sign-in in one tab preserves the connection saved in another tab", {timeout: 30000}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "metis-connector-settings-"));
+  const [first, second, owner] = Array.from({length: 3}, randomUUID);
+  const before = await openLibrary(process.env.DATABASE_URL, first);
+  const after = await openLibrary(process.env.DATABASE_URL, second);
+  const original = await before.members.issue({name: "Initial connector", role: "capture"});
+  const slow = await before.members.issue({name: "Slow connector", role: "capture"});
+  const alternate = await after.members.issue({name: "Alternate connector", role: "capture"});
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const libraries = new Map([[first, before], [second, after]].map(([scope, library]) => [scope, libraryContext(library, scope, tokenDigest(owner), root)]));
+  const server = apiServer(scope => libraries.get(scope), {ready: async () => true, provider: null, discover: null});
+  const [serve] = server.listeners("request");
+  server.removeListener("request", serve);
+  server.on("request", async (req, res) => {
+    if (req.url === `/v1/libraries/${first}/session` && req.headers.authorization === "Bearer " + slow.token) {
+      entered.resolve();
+      await release.promise;
+    }
+    if (!res.destroyed) serve(req, res);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  let context;
+  t.after(async () => {
+    release.resolve();
+    await context?.close();
+    await server.shutdown();
+    await Promise.all([before.close(), after.close()]);
+    await rm(root, {recursive: true, force: true});
+  });
+  const extension = fileURLToPath(new URL("./", import.meta.url));
+  context = await chromium.launchPersistentContext(join(root, "profile"), {channel: "chromium",
+    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]});
+  const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker", {timeout: 10000});
+  const url = "chrome-extension://" + new URL(worker.url()).hostname + "/settings.html";
+  const left = context.pages()[0], right = await context.newPage();
+  left.setDefaultTimeout(5500);
+  right.setDefaultTimeout(5500);
+  async function connect(page, scope, token) {
+    await page.getByLabel("Server origin").fill(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Browser capture token").fill(token);
+    await page.getByRole("button", {name: "Connect library"}).click();
+  }
+  await left.goto(url);
+  await connect(left, first, original.token);
+  await left.getByText("Connected.", {exact: false}).waitFor();
+  await left.evaluate(async () => {
+    const {connection} = await chrome.storage.local.get("connection");
+    delete connection.generation;
+    await chrome.storage.local.set({connection});
+  });
+  await right.goto(url);
+
+  await connect(left, first, slow.token);
+  await entered.promise;
+  await connect(right, second, alternate.token);
+  await right.waitForFunction(() => document.getElementById("token").value === "");
+  release.resolve();
+  await left.waitForFunction(() => !document.querySelector("form button").disabled);
+  assert.equal(await left.evaluate(async () => (await chrome.storage.local.get("connection")).connection.library), second);
+  assert.equal(await left.getByLabel("Library ID").inputValue(), first);
+  assert.equal(await left.getByLabel("Browser capture token").inputValue(), slow.token);
+  await left.getByText("The active connection changed in another settings tab.", {exact: true}).waitFor();
+  await left.getByText("Active library " + second + " at " + origin, {exact: true}).waitFor();
+
+  await right.getByRole("button", {name: "Disconnect", exact: true}).click();
+  await left.getByRole("button", {name: "Disconnect", exact: true}).waitFor({state: "hidden"});
+  await left.getByText("Disconnected", {exact: true}).waitFor();
+  await connect(right, second, alternate.token);
+  await right.getByText("Connected.", {exact: false}).waitFor();
+  const parked = await left.evaluate(async original => {
+    const {captureDestination} = await import("./capture-queue.mjs");
+    const {getCapture, stageCapture} = await import("./capture-store.mjs");
+    const {connection} = await chrome.storage.local.get("connection");
+    const {scope} = await captureDestination(connection);
+    const draft = {scope, id: crypto.randomUUID(), createdAt: Date.now(), retryAt: Date.now() + 60_000,
+      reference: {title: "Captured after a library switch", type: "report", URL: "https://example.org/report"}};
+    await stageCapture(draft);
+    const stale = await captureDestination(original);
+    const legacyRetry = await chrome.runtime.sendMessage({type: "retry-captures"});
+    if (!legacyRetry?.error) throw new Error("An unscoped retry was accepted");
+    await chrome.runtime.sendMessage({type: "retry-captures", scope: stale.scope});
+    return Boolean(await getCapture(scope, draft.id));
+  }, {origin, library: first, token: original.token});
+  assert.equal(parked, true);
+  await right.getByRole("button", {name: "Retry connected library"}).click();
+  await right.getByText("Pending captures synced.", {exact: true}).waitFor();
+  assert.deepEqual((await before.list(null, "")).items, []);
+  assert.deepEqual((await after.list(null, "")).items.map(({title}) => title), ["Captured after a library switch"]);
 });
