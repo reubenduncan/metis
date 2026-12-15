@@ -8,6 +8,10 @@ const pdfView = new RegExp(`^/items/${uuid}/(annotations|link)$`);
 const annotationLink = new RegExp(`^/annotation-links/([a-f0-9]{64})/(${uuid})$`);
 const viewLimits = {reference: 8, link: 8, focusedPage: 8, page: 16};
 
+function validCursor(cursor) {
+  return typeof cursor === "string" && /^(?:0|[1-9]\d{0,18})$/.test(cursor) && BigInt(cursor) <= 9223372036854775807n;
+}
+
 export function cacheableLibraryRead(path, method) {
   return (!method || method === "GET") && cachedPath.test(path);
 }
@@ -66,8 +70,10 @@ export function hostedCache(scope) {
   const metadata = "metis-shared-metadata-" + scope;
   const files = "metis-shared-files-" + scope;
   const views = "metis-shared-pdf-views-" + scope + "-";
+  const events = "metis-shared-events-" + scope;
   const annotationWrites = "metis-shared-annotation-writes-" + scope;
   const key = path => new URL("/_offline" + path, location.origin).href;
+  const cursorKey = key("/changes/head");
   const fileKey = digest => key("/pdf/" + digest);
   const viewName = digest => views + digest;
   let invalidated = false;
@@ -171,6 +177,22 @@ export function hostedCache(scope) {
     }
   }
 
+  async function savedCursor() {
+    if (invalidated || !await caches.has(events)) return;
+    const response = await (await caches.open(events)).match(cursorKey);
+    const cursor = await response?.text();
+    if (!invalidated && validCursor(cursor)) return cursor;
+  }
+
+  async function hasAnnotationViews() {
+    for (const name of await caches.keys()) {
+      if (name !== metadata && !name.startsWith(views)) continue;
+      const requests = await (await caches.open(name)).keys();
+      if (requests.some(entry => keptView(cachedRequestPath(entry))?.annotations)) return true;
+    }
+    return false;
+  }
+
   async function keepRecords(cache, recent, records) {
     for (const record of records) {
       const path = "/items/" + record.id;
@@ -219,8 +241,30 @@ export function hostedCache(scope) {
         return withoutDeletedAnnotations(value, deleted);
       } finally { annotationReads.delete(deleted); }
     },
-    async removeDeletedAnnotations(changes) {
-      if (invalidated) return;
+    async resumeCursor(readHead) {
+      const {previous, legacy} = await navigator.locks.request(annotationWrites, async () => {
+        const previous = await savedCursor();
+        return {previous, legacy: !invalidated && previous === undefined && await hasAnnotationViews()};
+      });
+      if (previous !== undefined) return previous;
+      // Existing offline views can predate the first recorded cursor.
+      const head = legacy || invalidated ? "0" : await readHead().catch(() => "0");
+      const initial = validCursor(head) ? head : "0";
+      return navigator.locks.request(annotationWrites, async () => {
+        const current = await savedCursor();
+        if (current !== undefined) return current;
+        if (!invalidated) await (await caches.open(events)).put(cursorKey, new Response(initial));
+        return initial;
+      });
+    },
+    async restartReplay(after) {
+      await navigator.locks.request(annotationWrites, async () => {
+        const current = await savedCursor();
+        if (!invalidated && current === after) await (await caches.open(events)).put(cursorKey, new Response("0"));
+      });
+    },
+    async applyChanges(changes, after, cursor) {
+      if (invalidated || !validCursor(after) || !validCursor(cursor)) return;
       const byDigest = new Map();
       for (const change of changes) {
         if (change.kind !== "annotation" || !change.deleted) continue;
@@ -228,13 +272,19 @@ export function hostedCache(scope) {
         byDigest.get(change.attachment).add(change.id);
         for (const read of annotationReads) read.add(change.id);
       }
-      if (!byDigest.size) return;
       await navigator.locks.request(annotationWrites, async () => {
-        try { await navigator.locks.request(metadata, () => removeDeletedFromViews(metadata, byDigest)); }
-        finally {
-          await navigator.locks.request(files, async () => {
-            for (const digest of byDigest.keys()) await removeDeletedFromViews(viewName(digest), byDigest);
-          });
+        if (byDigest.size) {
+          try { await navigator.locks.request(metadata, () => removeDeletedFromViews(metadata, byDigest)); }
+          finally {
+            await navigator.locks.request(files, async () => {
+              for (const digest of byDigest.keys()) await removeDeletedFromViews(viewName(digest), byDigest);
+            });
+          }
+        }
+        const current = await savedCursor();
+        // Keep the previous cursor when an earlier batch failed to update the cache.
+        if (!invalidated && current !== undefined && BigInt(after) <= BigInt(current) && BigInt(current) < BigInt(cursor)) {
+          await (await caches.open(events)).put(cursorKey, new Response(cursor));
         }
       });
     },
@@ -303,13 +353,14 @@ export function hostedCache(scope) {
     },
     async invalidate() {
       invalidated = true;
-      await Promise.all([
+      await navigator.locks.request(annotationWrites, () => Promise.all([
+        caches.delete(events),
         navigator.locks.request(metadata, () => caches.delete(metadata)),
         navigator.locks.request(files, async () => {
           const names = (await caches.keys()).filter(name => name === files || name.startsWith(views));
           await Promise.all(names.map(name => caches.delete(name)));
         })
-      ]);
+      ]));
     }
   };
 }

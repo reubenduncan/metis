@@ -887,7 +887,7 @@ async function refreshInspectedReference(id) {
   } catch {}
 }
 
-function trackLibrary(active) {
+function trackLibrary(active, after) {
   let refreshCollections = false, refreshTrash = false;
   const schedule = (collections, trash = false) => {
     refreshCollections ||= collections;
@@ -912,7 +912,9 @@ function trackLibrary(active) {
       }
     }, 100);
   };
-  return watchLibrary({...active, ready: () => schedule(true), denied() {
+  return watchLibrary({...active, after, ready: () => schedule(true), restartReplay(cursor) {
+    void active.cache?.restartReplay(cursor).catch(() => {});
+  }, denied() {
     if (session !== active || !active.cache) return;
     void active.cache.invalidate().catch(() => {});
     active.actor = null;
@@ -947,14 +949,12 @@ function trackLibrary(active) {
     void replayPdfUploads(active).catch(() => {});
     void organization.sync(active)?.catch(() => {});
     retryPendingDesktopReference();
-  }, receive(changes) {
+  }, receive(changes, after, cursor) {
     if (session !== active) return;
+    void active.cache?.applyChanges(changes, after, cursor).catch(() => {});
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
     const annotations = changes.filter(change => change.kind === "annotation" || change.addedAnnotations > 0);
-    if (annotations.length) {
-      void active.cache?.removeDeletedAnnotations(annotations).catch(() => {});
-      window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
-    }
+    if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
     if (changes.some(change => change.kind === "research-job")) research.refresh(changes);
     if (changes.some(change => change.kind === "research-policy")) void refreshResearchCapabilities(active).catch(() => {});
@@ -1064,6 +1064,10 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
         Math.min(wait, 2_147_483_647));
       return;
     }
+    const after = await active.cache?.resumeCursor(async () => {
+      const {cursor} = await json("/changes/head", {signal: AbortSignal.any([signal, AbortSignal.timeout(2500)])});
+      return cursor;
+    }).catch(() => "0");
     if (signal.aborted) return;
     el("new").hidden = actor.role === "reader";
     bibliography.setWritable(["owner", "editor"].includes(actor.role));
@@ -1075,7 +1079,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     el("workspace").hidden = false;
     el("disconnect").hidden = Boolean(window.metisDesktop);
     el("search").focus();
-    libraryEvents = trackLibrary(active);
+    libraryEvents = trackLibrary(active, after);
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
     void replayPdfUploads(active).catch(() => {});

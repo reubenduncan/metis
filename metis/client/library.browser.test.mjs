@@ -2359,12 +2359,13 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   const cacheSource = await readFile(new URL("./hosted-cache.mjs", import.meta.url), "utf8");
   await context.route(cacheModule, route => route.fulfill({body: cacheSource, contentType: "text/javascript"}));
   const originalLink = origin + "/#" + new URLSearchParams({library: sourceScope, reference: sourceItem, attachment, page: 2, annotation});
+  const neighborLink = origin + "/#" + new URLSearchParams({library: sourceScope, reference: sourceItem, attachment, page: 2, annotation: neighbor});
   const form = page.getByRole("dialog", {name: "Reference link", exact: true});
   const reader = page.getByRole("dialog", {name: "Shared.pdf", exact: true});
   const focused = reader.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true});
-  async function openLink() {
+  async function openLink(link = originalLink) {
     await page.getByRole("button", {name: "Open reference link", exact: true}).click();
-    await form.getByLabel("Link").fill(originalLink);
+    await form.getByLabel("Link").fill(link);
     await form.getByRole("button", {name: "Open in this library"}).click();
   }
   async function evictRecentViews() {
@@ -2481,6 +2482,59 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   await form.getByRole("button", {name: "Close", exact: true}).click();
 
   offline = false;
+  await openLink(neighborLink);
+  await reader.locator("#annotationList [aria-current='true']").getByText("Another note on page two", {exact: true}).waitFor();
+  await reader.getByRole("button", {name: "Close reader"}).click();
+  await evictRecentViews();
+  const eventCache = "metis-shared-events-" + draftKey;
+  async function waitForSavedCursor(cursor) {
+    await page.waitForFunction(async ({eventCache, cursor}) => {
+      if (!await caches.has(eventCache)) return false;
+      const saved = await (await caches.open(eventCache)).match("/_offline/changes/head");
+      return await saved?.text() === cursor;
+    }, {eventCache, cursor});
+  }
+  const resumeAt = await target.changeCursor();
+  await waitForSavedCursor(resumeAt);
+  await page.goto("about:blank");
+  for (let index = 0; index < 105; index++) {
+    await target.put(randomUUID(), randomUUID(), 0, {type: "book", title: `Received during downtime ${index}`});
+  }
+  const deletion = await target.annotations.write(retained, neighbor, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+  await page.addInitScript(annotation => {
+    window.addEventListener("metis-annotation-changes", ({detail}) => {
+      if (detail.some(change => change.id === annotation && change.deleted)) window.metisReplayedDeletion = true;
+    });
+    window.metisRequestedCursors = [];
+    const originalSend = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (payload) {
+      if (new URL(this.url).pathname.endsWith("/events")) {
+        const message = JSON.parse(payload);
+        if (message.type === "auth") window.metisRequestedCursors.push(message.after);
+      }
+      return originalSend.call(this, payload);
+    };
+  }, neighbor);
+  await page.goto(origin);
+  await page.waitForFunction(() => window.metisReplayedDeletion);
+  assert.deepEqual(await page.evaluate(() => window.metisRequestedCursors), [resumeAt]);
+  await waitForSavedCursor(deletion.cursor);
+  offline = true;
+  await openLink(neighborLink);
+  await missing.waitFor();
+  assert.equal(await reader.isVisible(), false);
+  await form.getByRole("button", {name: "Close", exact: true}).click();
+
+  offline = false;
+  const ahead = String(BigInt(deletion.cursor) + 1n);
+  await page.evaluate(async ({eventCache, ahead}) => {
+    await (await caches.open(eventCache)).put("/_offline/changes/head", new Response(ahead));
+  }, {eventCache, ahead});
+  await waitForSavedCursor(ahead);
+  await page.reload();
+  await page.waitForFunction(() => window.metisReplayedDeletion);
+  await waitForSavedCursor(deletion.cursor);
+  assert.deepEqual(await page.evaluate(() => window.metisRequestedCursors), [ahead, "0"]);
   await context.route(linkPath,
     route => route.fulfill({status: 401, json: {error: "Shared library access ended"}}));
   await openLink();
@@ -2488,7 +2542,7 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   assert.deepEqual(await page.evaluate(async ({draftKey, attachment}) => {
     const names = await caches.keys();
     return names.filter(name => ["metis-shared-metadata-" + draftKey, "metis-shared-files-" + draftKey,
-      "metis-shared-pdf-views-" + draftKey + "-" + attachment].includes(name));
+      "metis-shared-events-" + draftKey, "metis-shared-pdf-views-" + draftKey + "-" + attachment].includes(name));
   }, {draftKey, attachment}), []);
 });
 

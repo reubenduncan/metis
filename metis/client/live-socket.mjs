@@ -42,7 +42,7 @@ export function liveSocket({url, initialRetryMs, authenticate, handlers, disconn
     const socket = new WebSocket(url);
     const peer = active = {socket};
     let readyAt, silenceMs, lastFrame;
-    function lost(code) {
+    function lost(code, reason) {
       if (active !== peer) return;
       dispose(peer);
       if (code === 1008) {
@@ -51,7 +51,7 @@ export function liveSocket({url, initialRetryMs, authenticate, handlers, disconn
         return;
       }
       if (readyAt !== undefined && performance.now() - readyAt >= stableConnectionMs) retryWindow = initialWindow;
-      disconnected?.();
+      disconnected?.(code, reason);
       schedule(code);
     }
     function checkSilence() {
@@ -70,7 +70,7 @@ export function liveSocket({url, initialRetryMs, authenticate, handlers, disconn
     });
     peer.guard = setTimeout(lost, initialTimeout);
     socket.onopen = () => socket.send(JSON.stringify({type: "auth", ...authenticate(), heartbeat: true}));
-    socket.onclose = event => lost(event.code);
+    socket.onclose = event => lost(event.code, event.reason);
     socket.onmessage = event => {
       let frame;
       try { frame = JSON.parse(event.data); } catch { lost(); return; }
