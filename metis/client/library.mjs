@@ -1012,7 +1012,8 @@ function trackLibrary(active, after) {
     }
     queueRefresh();
   }
-  const stream = watchLibrary({...active, after, ready: () => schedule(true), disconnected() {
+  const stream = watchLibrary({...active, after, read: (path, signal) => json(path, {signal, redirect: "error"}),
+    ready: () => schedule(true), disconnected() {
     active.changeFeedConnected = false;
   }, restartReplay(cursor) {
     void active.cache?.restartReplay(cursor).catch(() => {});

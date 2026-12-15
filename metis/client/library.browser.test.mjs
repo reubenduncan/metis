@@ -14,6 +14,7 @@ import {StdioClientTransport} from "@modelcontextprotocol/client/stdio";
 import {chromium} from "playwright";
 import * as Y from "yjs";
 import {decodeTransfer} from "../citations/manifest.mjs";
+import {hostedWorkspace} from "../desktop/hosted-workspace.mjs";
 import {libraryContext} from "../service/context.mjs";
 import {extractPdf, ocrSettings} from "../service/extract.mjs";
 import {openLibrary} from "../service/library.mjs";
@@ -2369,6 +2370,128 @@ test("silent live connections resume missed changes and sync a queued note", {ti
   assert.deepEqual([connections.events.length, connections.notes.length], previousCounts.map(count => count + 1));
   assert.equal(await note.inputValue(), "Local introduction\nShared note\nPeer conclusion\n");
 });
+
+for (const desktop of [false, true]) test(`${desktop ? "shared desktop" : "browser"} follows changes over HTTP and resumes its WebSocket without duplicates`,
+  {timeout: 35000}, async t => {
+    const [scope, owner, item, annotation] = Array.from({length: 4}, randomUUID);
+    const root = await mkdtemp(join(tmpdir(), "metis-change-fallback-"));
+    const db = await openLibrary(process.env.DATABASE_URL, scope);
+    const sha256 = "e".repeat(64);
+    const initial = await db.put(item, randomUUID(), 0, {type: "report", title: "Survey", attachments: [{sha256}]});
+    const reader = await db.members.issue({role: "reader", name: "Remote investigator"});
+    const upstream = apiServer(id => id === scope ? libraryContext(db, scope, tokenDigest(owner), root) : null,
+      {ready: async () => true, provider: null, discover: null});
+    const browser = await chromium.launch();
+    let relay, local;
+    t.after(async () => {
+      await browser.close();
+      await local?.shutdown();
+      relay?.close();
+      await upstream.shutdown();
+      await db.close();
+      await rm(root, {recursive: true, force: true});
+    });
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const origin = "http://127.0.0.1:" + upstream.address().port;
+    const held = new Map();
+    const requested = [];
+    function waitAt(cursor) {
+      if (!held.has(cursor)) held.set(cursor, Promise.withResolvers());
+      return held.get(cursor);
+    }
+    upstream.prependListener("request", (request, response) => {
+      const url = new URL(request.url, origin);
+      if (url.pathname !== `/v1/libraries/${scope}/changes`) return;
+      const after = url.searchParams.get("after");
+      requested.push(after);
+      if (url.searchParams.has("wait")) waitAt(after).resolve({response, closed: once(response, "close")});
+    });
+
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6500);
+    await page.addInitScript(() => {
+      window.receivedMarks = [];
+      window.addEventListener("metis-annotation-changes", ({detail}) => window.receivedMarks.push(...detail.map(change => change.id)));
+    });
+    let workspaceOrigin = origin;
+    const staleCursor = String(BigInt(initial.cursor) + 30n);
+    if (desktop) {
+      relay = hostedWorkspace(root);
+      await relay.connect({origin, library: scope, token: reader.token});
+      local = apiServer(() => null, {desktopWorkspace: relay, ready: async () => true, provider: null, discover: null});
+      local.listen(0, "127.0.0.1");
+      await once(local, "listening");
+      workspaceOrigin = "http://127.0.0.1:" + local.address().port;
+      await page.addInitScript(credentials => {
+        window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+      }, relay.session);
+      await page.goto(workspaceOrigin + "/ready");
+      await page.evaluate(async ({draftKey, cursor}) => {
+        const cache = await caches.open("metis-shared-events-" + draftKey);
+        await cache.put("/_offline/changes/head", new Response(cursor));
+      }, {draftKey: relay.session.draftKey, cursor: staleCursor});
+    }
+
+    const socketAuth = Promise.withResolvers(), socketReplay = Promise.withResolvers();
+    let allowSocket = false;
+    await page.routeWebSocket(url => url.pathname.endsWith(`/libraries/${scope}/events`), client => {
+      if (!allowSocket) return client.close();
+      const server = client.connectToServer();
+      client.onMessage(data => {
+        const auth = JSON.parse(data.toString());
+        if (auth.type === "auth") socketAuth.resolve({cursor: auth.after, forward: () => server.send(data), client});
+        else server.send(data);
+      });
+      server.onMessage(data => {
+        const message = JSON.parse(data.toString());
+        client.send(data);
+        if (message.type === "changes") socketReplay.resolve(message);
+      });
+    });
+    await page.goto(workspaceOrigin);
+    if (!desktop) {
+      await page.getByLabel("Library ID").fill(scope);
+      await page.getByLabel("Access token").fill(reader.token);
+      await page.getByRole("button", {name: "Open library"}).click();
+    }
+    await page.getByRole("button", {name: "Survey", exact: true}).click();
+    const first = await waitAt(initial.cursor).promise;
+    if (desktop) {
+      assert.deepEqual(requested.slice(0, 2), [staleCursor, "0"]);
+      // Ordinary desktop reads time out after eight seconds.
+      await delay(8300);
+      assert.equal(first.response.destroyed, false);
+      assert.equal(first.response.writableEnded, false);
+    }
+    const updated = await db.patch(item, randomUUID(), initial.revision, {title: "Updated through the HTTP feed"});
+    await page.getByRole("button", {name: "Updated through the HTTP feed", exact: true}).waitFor();
+    await waitAt(updated.cursor).promise;
+
+    allowSocket = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    const auth = await socketAuth.promise;
+    assert.equal(auth.cursor, updated.cursor);
+    const marked = await db.annotations.write(item, annotation, randomUUID(), {kind: "page-note", comment: "Follow-up",
+      page: 1, attachment: sha256, baseRevision: 0});
+    await page.waitForFunction(id => window.receivedMarks.includes(id), annotation);
+    const pending = await waitAt(marked.cursor).promise;
+    auth.forward();
+    assert.deepEqual((await socketReplay.promise).changes, [marked]);
+    await pending.closed;
+    assert.equal(pending.response.writableEnded, false, "The WebSocket should cancel the held HTTP request");
+    const resumed = await db.patch(item, randomUUID(), updated.revision, {title: "Updated through the restored socket"});
+    await page.getByRole("button", {name: "Updated through the restored socket", exact: true}).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.receivedMarks), [annotation]);
+
+    if (desktop) {
+      allowSocket = false;
+      await auth.client.close();
+      await waitAt(resumed.cursor).promise;
+      await db.members.revoke(reader.id);
+      await page.getByText("This shared library credential no longer has access.", {exact: true}).waitFor();
+    }
+  });
 
 test("shared notes survive a device storage failure while switching references", {timeout: 30000}, async t => {
   const [scope, owner, item, other] = Array.from({length: 4}, randomUUID);

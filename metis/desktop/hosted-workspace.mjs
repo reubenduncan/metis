@@ -5,6 +5,7 @@ import {Readable} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {WebSocket, WebSocketServer} from "ws";
 import {libraryConnection} from "../agents/connection.mjs";
+import {maxChangeWaitSeconds} from "../service/changes.mjs";
 import {isUuid} from "../service/errors.mjs";
 import {desktopSessionToken} from "../service/members.mjs";
 import {replaceProfileFile} from "./profile.mjs";
@@ -83,7 +84,10 @@ export function hostedWorkspace(home, credentialStore) {
     const closed = new AbortController();
     res.once("close", () => closed.abort());
     const read = req.method === "GET" || req.method === "HEAD";
-    const timeout = read && !path.startsWith(target.path + "/blobs/") && !url.pathname.endsWith("/package") ? 8000 : 120000;
+    const requestedWait = req.method === "GET" && url.pathname === prefix + target.path + "/changes" && url.searchParams.get("wait");
+    const wait = /^\d{1,2}$/.test(requestedWait) ? Number(requestedWait) : 0;
+    const readTimeout = 8000 + Math.min(wait, maxChangeWaitSeconds) * 1000;
+    const timeout = read && !path.startsWith(target.path + "/blobs/") && !url.pathname.endsWith("/package") ? readTimeout : 120000;
     try {
       const upstream = await fetch(target.origin + path, {method: req.method, headers, redirect: "manual",
         signal: AbortSignal.any([target.abort.signal, closed.signal, AbortSignal.timeout(timeout)]),
