@@ -41,9 +41,8 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
   if (snapshot || updates.length) editor.disabled = !editable;
   const url = new URL(base + "/notes/" + itemId, location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  let retrySave, collecting, saving = false, reconnecting = false;
+  let collecting, reconnecting = false;
   let composing = false, compositionTimer, deferredCheckpoint;
-  const unsaved = [];
 
   function message(text) { if (!signal.aborted) status.textContent = text; }
   function apply(update) {
@@ -59,38 +58,21 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
   }
 
   doc.on("update", (update, origin) => { if (origin === "edit") collecting.push(update); });
-  function persist() {
-    if (saving || !unsaved.length) return;
-    clearTimeout(retrySave);
-    saving = true;
-    const batch = unsaved.slice();
-    void outbox.stage(itemId, title, batch).then(() => {
-      unsaved.splice(0, batch.length);
-      saving = false;
-      if (!unsaved.length && !signal.aborted) {
-        delete status.dataset.saving;
-        message("Saved on this device");
-      }
-      changed();
-      persist();
-    }, () => {
-      saving = false;
-      message("Device storage unavailable. Keep this note open.");
-      if (!signal.aborted) retrySave = setTimeout(persist, 2000);
-    });
+  function showStorage(state) {
+    if (state) status.dataset.saving = "true";
+    else delete status.dataset.saving;
+    message(state === "failed" ? "Device storage unavailable. Retrying local save." :
+      state ? "Saving on this device…" : "Saved on this device");
   }
+  outbox.watchStorage(({itemId: changedItem, state}) => { if (changedItem === itemId) showStorage(state); }, signal);
+
   function stageEditorText() {
+    const value = editor.value;
     collecting = [];
-    editText(doc, body, editor.value);
+    editText(doc, body, value);
     const updates = collecting;
     collecting = null;
-    if (!updates.length) return;
-    unsaved.push(...updates);
-    if (!signal.aborted) {
-      status.dataset.saving = "true";
-      message("Saving on this device…");
-    }
-    persist();
+    if (updates.length) outbox.stage(itemId, title, updates, value);
   }
   function finishComposition() {
     clearTimeout(compositionTimer);
@@ -137,25 +119,28 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
       if (firstSnapshot) {
         firstSnapshot = false;
         channel.ready();
-        if (!unsaved.length) message("Connected");
+        if (!outbox.storageState(itemId)) message("Connected");
         if (reconnecting) {
           reconnecting = false;
           changed();
         }
       }
-      void outbox.saveSnapshot(itemId, checkpoint, revision).catch(() => message("Device storage unavailable. Keep this note open."));
+      void outbox.saveSnapshot(itemId, checkpoint, revision).catch(() => {
+        if (!outbox.storageState(itemId)) message("Device storage unavailable.");
+      });
     };
   }
   message("Connecting…");
+  const initialStorage = outbox.storageState(itemId);
+  if (initialStorage) showStorage(initialStorage);
   const live = liveSocket({url, initialRetryMs: 1200, authenticate: () => ({token, sessionId, deltas: true}), handlers,
     denied: () => message("Sync rejected. Local edits are retained."),
     disconnected() {
       reconnecting = true;
-      message("Offline · saved edits stay on this device");
+      if (!outbox.storageState(itemId)) message("Offline · saved edits stay on this device");
     }});
   signal.addEventListener("abort", () => {
     live.close();
-    clearTimeout(retrySave);
     if (compositionTimer !== undefined) finishComposition();
     doc.destroy();
   }, {once: true});

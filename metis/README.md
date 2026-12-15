@@ -887,6 +887,8 @@ The browser saves each shared note edit in IndexedDB before sending it. It retri
 
 When you use an input method editor, Metis waits for you to finish composing before saving the text and merging incoming edits.
 
+If device storage temporarily fails, you can switch references and reopen the note while Metis retries in the same window. If storage remains unavailable, use **Download note** in **Pending shared notes** before reloading or closing the window.
+
 Agents can read a snapshot with GET /notes/{id} and merge a base64-encoded Yjs v1 update with PUT /notes/{id}. A successful merge returns the durable revision. Resending the same bytes after a lost response is safe. A single update can contain up to 256 KiB of decoded data. [Yjs document updates](https://docs.yjs.dev/api/document-updates)
 
 To append plain text, POST `{"text":"\nA finding to review."}` to /notes/{id}/append with an Idempotency-Key UUID and an editor credential. Metis adds the text through Yjs, so concurrent and offline edits can merge. The receipt identifies the note revision and appears in the library change feed with kind `note-append`.

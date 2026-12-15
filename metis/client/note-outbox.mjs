@@ -9,6 +9,9 @@ export const decodeNoteUpdate = text => Uint8Array.from(atob(text), c => c.charC
 const updateLimit = 256 * 1024;
 
 let database;
+const staging = new Map();
+const storageEvents = new EventTarget();
+
 function openDatabase() {
   database ??= new Promise((resolve, reject) => {
     const request = indexedDB.open("metis-shared-notes", 2);
@@ -37,9 +40,10 @@ function openDatabase() {
 export async function noteOutbox(base, token) {
   const digest = encodeNoteUpdate(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
   const scope = base + "/" + digest;
-  const db = await openDatabase();
+  await openDatabase();
   const key = itemId => base + "/notes/" + itemId + "/" + digest;
-  function transaction(mode, run) {
+  async function transaction(mode, run) {
+    const db = await openDatabase();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(["notes", "pending"], mode, mode === "readwrite" ? {durability: "strict"} : undefined);
       const result = run(tx.objectStore("notes"), tx.objectStore("pending"));
@@ -48,15 +52,72 @@ export async function noteOutbox(base, token) {
     });
   }
   async function load(itemId) {
+    // A write can commit while this read waits. Yjs can apply the same update twice.
+    const buffered = staging.get(key(itemId))?.updates.slice() ?? [];
     return transaction("readonly", (notes, pending) => {
       const cached = notes.get(key(itemId));
       const entries = pending.index("note").getAll([scope, itemId]);
       return () => ({snapshot: cached.result instanceof Uint8Array ? cached.result : cached.result?.snapshot,
-        updates: entries.result.map(entry => entry.update)});
+        updates: [...entries.result.map(entry => entry.update), ...buffered]});
     });
+  }
+  function pending() {
+    return transaction("readonly", (_notes, pending) => {
+      const drafts = [];
+      const request = pending.index("note").openCursor(IDBKeyRange.bound([scope], [scope, []]), "nextunique");
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const {itemId, title} = cursor.value;
+        drafts.push({itemId, title});
+        cursor.continue();
+      };
+      return () => drafts;
+    });
+  }
+  function storageState(itemId) {
+    const buffer = staging.get(key(itemId));
+    return buffer && (buffer.failed ? "failed" : "saving");
+  }
+  function notifyStorage(itemId, persisted = false) {
+    storageEvents.dispatchEvent(new CustomEvent("change", {detail: {scope, itemId, state: storageState(itemId), persisted}}));
+  }
+  function persist(buffer) {
+    if (buffer.saving || buffer.timer !== undefined) return;
+    buffer.saving = true;
+    const {itemId, title} = buffer;
+    const batch = buffer.updates.slice();
+    void transaction("readwrite", (_notes, queued) => {
+      for (const update of batch) queued.add({scope, itemId, title, update});
+    }).then(() => {
+      buffer.updates.splice(0, batch.length);
+      buffer.saving = false;
+      buffer.failed = false;
+      if (buffer.updates.length) persist(buffer);
+      else staging.delete(key(itemId));
+      notifyStorage(itemId, true);
+    }, () => {
+      const firstFailure = !buffer.failed;
+      buffer.saving = false;
+      buffer.failed = true;
+      buffer.timer = setTimeout(() => {
+        buffer.timer = undefined;
+        persist(buffer);
+      }, 2000);
+      if (firstFailure) notifyStorage(itemId);
+    });
+  }
+  function failedDrafts() {
+    return Array.from(staging.values()).filter(buffer => buffer.scope === scope && buffer.failed);
   }
   return {
     load,
+    storageState,
+    watchStorage(receive, signal) {
+      storageEvents.addEventListener("change", ({detail}) => {
+        if (detail.scope === scope) receive(detail);
+      }, {signal});
+    },
     async migrate(itemId, title) {
       return transaction("readwrite", (notes, pending) => {
         const request = notes.get(key(itemId));
@@ -70,10 +131,16 @@ export async function noteOutbox(base, token) {
         return () => staged;
       });
     },
-    async stage(itemId, title, updates) {
-      return transaction("readwrite", (_notes, pending) => {
-        for (const update of updates) pending.add({scope, itemId, title, update});
-      });
+    stage(itemId, title, updates, text) {
+      const address = key(itemId);
+      const existing = staging.get(address);
+      const buffer = existing ?? {scope, itemId, updates: []};
+      buffer.title = title;
+      buffer.text = text;
+      buffer.updates.push(...updates);
+      staging.set(address, buffer);
+      if (!existing) notifyStorage(itemId);
+      persist(buffer);
     },
     async saveSnapshot(itemId, snapshot, revision) {
       return transaction("readwrite", notes => {
@@ -100,19 +167,15 @@ export async function noteOutbox(base, token) {
         };
       });
     },
-    async pending() {
-      return transaction("readonly", (_notes, pending) => {
-        const drafts = [];
-        const request = pending.index("note").openCursor(IDBKeyRange.bound([scope], [scope, []]), "nextunique");
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) return;
-          const {itemId, title} = cursor.value;
-          drafts.push({itemId, title});
-          cursor.continue();
-        };
-        return () => drafts;
+    pending,
+    async drafts() {
+      const saved = await pending().catch(error => {
+        if (failedDrafts().length) return [];
+        throw error;
       });
+      const drafts = new Map(saved.map(draft => [draft.itemId, draft]));
+      for (const {itemId, title} of failedDrafts()) drafts.set(itemId, {itemId, title, waitingForStorage: true});
+      return Array.from(drafts.values());
     },
     async batch(itemId) {
       return transaction("readonly", (_notes, pending) => {
@@ -132,7 +195,13 @@ export async function noteOutbox(base, token) {
       });
     },
     async text(itemId) {
-      const {snapshot, updates} = await load(itemId);
+      const buffered = staging.get(key(itemId));
+      const state = await load(itemId).catch(error => {
+        if (buffered) return null;
+        throw error;
+      });
+      if (!state || (buffered && !state.snapshot)) return buffered.text;
+      const {snapshot, updates} = state;
       const doc = new Y.Doc();
       try {
         for (const update of [snapshot, ...updates]) if (update) Y.applyUpdate(doc, update);

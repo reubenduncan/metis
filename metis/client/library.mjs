@@ -1116,6 +1116,10 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     if (session !== active) return;
     edits = queue;
     active.notes = notes;
+    notes?.watchStorage(({persisted, state}) => {
+      if (persisted && active.actor) void replayNotes(active).catch(() => {});
+      else if (persisted || state === "failed") void renderNotes(active).catch(() => {});
+    }, signal);
     active.annotations = annotations;
     if (origin) await organization.prepare(active, draftIdentity, queue);
     if (origin) active.uploads = await pdfUploads(active.base, draftIdentity, {signal: active.notesController.signal,
@@ -1350,16 +1354,17 @@ async function replayPdfUploads(active = session) {
 el("syncUploads").onclick = action(() => replayPdfUploads());
 
 async function renderNotes(active, notice) {
-  const drafts = await active.notes.pending();
+  const drafts = await active.notes.drafts();
   if (active !== session) return;
   el("queuedNotes").hidden = !drafts.length;
   el("syncNotes").hidden = !active.actor || active.actor.role === "reader" || Boolean(active.noteDenied);
-  el("noteQueueStatus").textContent = notice;
+  el("noteQueueStatus").textContent = drafts.some(draft => draft.waitingForStorage)
+    ? "Some edits are waiting for device storage. Keep this window open or download your draft." : notice;
   const list = el("noteQueue");
   list.replaceChildren();
-  for (const {itemId, title} of drafts) {
+  for (const {itemId, title, waitingForStorage} of drafts) {
     const row = document.createElement("li"), label = document.createElement("span");
-    label.textContent = title;
+    label.textContent = waitingForStorage ? title + " · Waiting for device storage" : title;
     const download = document.createElement("button");
     download.textContent = "Download note";
     download.onclick = action(async () => {

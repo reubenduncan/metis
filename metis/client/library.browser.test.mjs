@@ -1993,6 +1993,87 @@ test("silent live connections resume missed changes and sync a queued note", {ti
   assert.equal(await note.inputValue(), "Local introduction\nShared note\nPeer conclusion\n");
 });
 
+test("shared notes survive a device storage failure while switching references", {timeout: 30000}, async t => {
+  const [scope, owner, item, other] = Array.from({length: 4}, randomUUID);
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  let server, browser;
+  t.after(async () => {
+    await browser?.close();
+    if (server?.listening) await server.shutdown();
+    await db.close();
+  });
+  await db.put(item, randomUUID(), 0, {type: "book", title: "Research notes"});
+  await db.put(other, randomUUID(), 0, {type: "book", title: "Another reference"});
+  const introduction = "Previous measurements\n";
+  const initial = new Y.Doc();
+  initial.getText("body").insert(0, introduction);
+  await db.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(initial)));
+  initial.destroy();
+  server = api(db, scope, owner, undefined, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  browser = await chromium.launch();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto("http://127.0.0.1:" + server.address().port);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(owner);
+  await page.getByRole("button", {name: "Open library"}).click();
+  const original = page.getByRole("button", {name: "Research notes", exact: true});
+  const alternate = page.getByRole("button", {name: "Another reference", exact: true});
+  const note = page.getByLabel("Shared note", {exact: true});
+  await original.click();
+  await page.getByText("Connected", {exact: true}).waitFor();
+  assert.equal(await note.inputValue(), introduction);
+  await page.evaluate(() => {
+    const add = IDBObjectStore.prototype.add;
+    window.metisNoteStorageBlocked = true;
+    IDBObjectStore.prototype.add = function (...args) {
+      if (window.metisNoteStorageBlocked && this.name === "pending") this.transaction.abort();
+      else return add.apply(this, args);
+    };
+  });
+  const draft = introduction + "Measurements from the archive";
+  await note.fill(draft);
+  await page.getByText(/Device storage unavailable/).waitFor();
+  await alternate.click();
+  await page.getByRole("heading", {name: "Another reference", exact: true}).waitFor();
+  assert.equal(await note.inputValue(), "");
+  await page.evaluate(() => {
+    const transaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (stores, mode, options) {
+      if (this.name === "metis-shared-notes" && mode === "readonly") {
+        IDBDatabase.prototype.transaction = transaction;
+        window.metisNoteReadBlocked = true;
+        throw new DOMException("Test device storage failure", "InvalidStateError");
+      }
+      return transaction.call(this, stores, mode, options);
+    };
+  });
+  const savedDraft = page.waitForEvent("download");
+  await page.getByRole("button", {name: "Download note"}).click();
+  assert.equal(await readFile(await (await savedDraft).path(), "utf8"), draft);
+  assert.equal(await page.evaluate(() => window.metisNoteReadBlocked), true);
+
+  await original.click();
+  await page.waitForFunction(text => document.getElementById("note").value === text, draft);
+  const final = draft + " and an additional observation";
+  await note.fill(final);
+  await alternate.click();
+  await page.getByRole("heading", {name: "Another reference", exact: true}).waitFor();
+  const synced = page.waitForResponse(response => response.request().method() === "PUT" &&
+    new URL(response.url()).pathname === `/v1/libraries/${scope}/notes/${item}` && response.ok());
+  await page.evaluate(() => { window.metisNoteStorageBlocked = false; });
+  await synced;
+  await page.getByRole("heading", {name: "Pending shared notes"}).waitFor({state: "hidden"});
+  const merged = new Y.Doc();
+  try {
+    Y.applyUpdate(merged, Buffer.from((await db.note(item)).snapshot, "base64"));
+    assert.equal(merged.getText("body").toString(), final);
+  } finally { merged.destroy(); }
+  assert.equal(await note.inputValue(), "");
+});
+
 test("queued shared notes replay after restart, keep Unicode intact and can be recovered after revocation", {timeout: 90000}, async t => {
   const profile = await mkdtemp(join(tmpdir(), "metis-note-outbox-"));
   const scope = randomUUID(), owner = randomUUID(), id = randomUUID();
@@ -2067,10 +2148,11 @@ test("queued shared notes replay after restart, keep Unicode intact and can be r
     };
   });
   await note(first).fill("Original 😁\nLegacy offline note\n");
-  await first.getByText("Device storage unavailable. Keep this note open.").waitFor();
+  await first.getByText("Device storage unavailable. Retrying local save.").waitFor();
   const pasted = "🧪".repeat(75000);
   const local = "Original 😁" + pasted + "\nLegacy offline note\n";
   await note(first).fill(local);
+  await first.getByText("Saved on this device", {exact: true}).waitFor();
   await pending(first).waitFor();
   assert.equal(await note(first).inputValue(), local);
   await context.close();
