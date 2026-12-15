@@ -1,6 +1,6 @@
 import {liveSocket} from "./live-socket.mjs";
 
-export function watchLibrary({base, token, sessionId, after, receive, ready, connected, denied, restartReplay, presence}) {
+export function watchLibrary({base, token, sessionId, after, receive, ready, connected, disconnected, denied, restartReplay, presence}) {
   const url = new URL(base + "/events", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   let cursor = after, started = false;
@@ -23,6 +23,7 @@ export function watchLibrary({base, token, sessionId, after, receive, ready, con
     authenticate: () => ({token, sessionId, after: cursor, ...(presence && {presence: true})}),
     disconnected(code, reason) {
       clearPresence();
+      disconnected?.();
       if (code === 1012 && reason === "Change cursor is ahead of this library") {
         restartReplay?.(cursor);
         cursor = "0";

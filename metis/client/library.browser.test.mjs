@@ -145,9 +145,10 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await viewer.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   await to.getByText("Reference already present · 1 file added · 1 PDF annotation added", {exact: true}).waitFor();
   await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
-  for (let n = 0; n < 100; n++) {
-    const earlier = "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
-    await target.annotations.write(id, earlier, randomUUID(), {baseRevision: 0, attachment: sha256, page: 2, kind: "page-note", comment: "Field note " + n});
+  const fieldNoteId = index => "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
+  const fieldNote = {attachment: sha256, page: 2, kind: "page-note"};
+  for (let n = 0; n < 102; n++) {
+    await target.annotations.write(id, fieldNoteId(n), randomUUID(), {baseRevision: 0, ...fieldNote, comment: "Field note " + n});
   }
   await to.getByRole("button", {name: "Open reference link", exact: true}).click();
   const linkDialog = to.getByRole("dialog", {name: "Reference link", exact: true});
@@ -157,8 +158,48 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await linkDialog.getByLabel("Link").fill(noteLink.replace(origin, "https://another-library.invalid"));
   await linkDialog.getByRole("button", {name: "Open in this library"}).click();
   await to.locator("#annotationList [aria-current='true']").getByText("Verify the page evidence", {exact: true}).waitFor();
-  await to.getByRole("button", {name: "Load more annotations"}).click();
-  await to.getByRole("button", {name: "Load more annotations"}).waitFor({state: "hidden"});
+  const annotationList = to.locator("#annotationList");
+  const moreAnnotations = to.getByRole("button", {name: "Load more annotations"});
+  await moreAnnotations.waitFor();
+  const capturedPage = Promise.withResolvers(), releasePage = Promise.withResolvers();
+  await to.route(url => url.pathname === `/v1/libraries/${targetId}/items/${id}/annotations` &&
+    url.searchParams.get("page") === "2" && !url.searchParams.has("after"), async route => {
+    try {
+      const response = await route.fetch();
+      capturedPage.resolve(await response.json());
+      await releasePage.promise;
+      await route.fulfill({response});
+    } catch (error) { capturedPage.reject(error); throw error; }
+  }, {times: 1});
+  try {
+    await target.annotations.write(id, fieldNoteId(1), randomUUID(), {baseRevision: 1, ...fieldNote, comment: "Edited first batch note"});
+    const delayed = await capturedPage.promise;
+    assert.ok(delayed.annotations.some(mark => mark.id === fieldNoteId(2)));
+    await target.annotations.write(id, fieldNoteId(2), randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+    await annotationList.getByText("Field note 2", {exact: true}).waitFor({state: "hidden"});
+    await annotationList.evaluate(list => {
+      window.metisRestoredDeletedNote = false;
+      new MutationObserver(() => {
+        if (Array.from(list.querySelectorAll("p")).some(note => note.textContent === "Field note 2")) {
+          window.metisRestoredDeletedNote = true;
+        }
+      }).observe(list, {childList: true});
+    });
+  } finally { releasePage.resolve(); }
+  await annotationList.getByText("Edited first batch note", {exact: true}).waitFor();
+  for (const suffix of ["a", "b"]) {
+    const inserted = "00000000-0000-4000-8000-00000000000" + suffix;
+    await target.annotations.write(id, inserted, randomUUID(), {baseRevision: 0, ...fieldNote, comment: "New field note " + suffix});
+  }
+  await annotationList.getByText("New field note b", {exact: true}).waitFor();
+  assert.equal(await annotationList.getByText("Field note 101", {exact: true}).isVisible(), false);
+  await moreAnnotations.click();
+  await moreAnnotations.waitFor({state: "hidden"});
+  await annotationList.getByText("Field note 101", {exact: true}).waitFor();
+  await target.annotations.write(id, fieldNoteId(101), randomUUID(), {baseRevision: 1, ...fieldNote, comment: "Edited later batch note"});
+  await annotationList.getByText("Edited later batch note", {exact: true}).waitFor();
+  assert.equal(await moreAnnotations.isVisible(), false);
+  assert.equal(await to.evaluate(() => window.metisRestoredDeletedNote), false);
   assert.equal(await to.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).count(), 1);
   assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
   assert.equal(new URL(to.url()).origin, origin);

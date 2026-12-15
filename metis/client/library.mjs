@@ -912,9 +912,12 @@ function trackLibrary(active, after) {
       }
     }, 100);
   };
-  return watchLibrary({...active, after, ready: () => schedule(true), restartReplay(cursor) {
+  return watchLibrary({...active, after, ready: () => schedule(true), disconnected() {
+    active.changeFeedConnected = false;
+  }, restartReplay(cursor) {
     void active.cache?.restartReplay(cursor).catch(() => {});
   }, denied() {
+    active.changeFeedConnected = false;
     if (session !== active || !active.cache) return;
     void active.cache.invalidate().catch(() => {});
     active.actor = null;
@@ -936,6 +939,7 @@ function trackLibrary(active, after) {
     status.hidden = !names.length;
     status.textContent = names.length ? "Viewing with " + names.join(", ") + (frame.more || frame.viewers.length > 3 ? " and others" : "") : "";
   }, connected: () => {
+    active.changeFeedConnected = true;
     if (active.origin && !el("hostedOffline").hidden) {
       el("hostedOffline").hidden = true;
       schedule(true);

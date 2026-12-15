@@ -77,6 +77,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
   const highlights = el("readerHighlights");
   const evidenceMarks = el("readerEvidenceMarks");
   const evidencePanel = el("readerEvidence");
+  const annotationPanel = el("readerAnnotations");
   const list = el("annotationList");
   const status = el("readerStatus");
   const form = el("annotationForm");
@@ -84,7 +85,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
   const {signal} = abort;
   let task, ranges, doc, viewport, page = 1, selected, draft, painting = false, writing = false, next;
   let renderTask, textLayer, interval, visible = [], rendered, citation = evidence?.quote ? evidence : null;
-  let focusedAnnotation, jumpToAnnotation, focusOnce = Boolean(linkedId);
+  let annotationPage, focusedAnnotation, jumpToAnnotation, focusOnce = Boolean(linkedId);
   const linkedPage = () => linkedId && page === startPage;
 
   el("readerTitle").textContent = file.name ?? record.data.title;
@@ -233,6 +234,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
     const signature = JSON.stringify(rows);
     if (signature === rendered) return;
     rendered = signature;
+    const scrollTop = annotationPanel.scrollTop;
+    let jumped = false;
     list.replaceChildren();
     highlights.replaceChildren();
     for (const {annotation, current, draft: pending} of rows) {
@@ -316,43 +319,75 @@ export async function openReader({record, file, session, json, startPage = 1, re
       list.append(row);
       if (linked && jumpToAnnotation) {
         jumpToAnnotation = false;
+        jumped = true;
         if (focusOnce) {
           focusOnce = false;
           row.tabIndex = -1;
           row.focus({preventScroll: true});
         }
-        el("readerAnnotations").scrollTop = 0;
+        annotationPanel.scrollTop = 0;
         if (research && !pending) {
           citation = {...research, page: shownPage, annotation: linkedId};
           revealCitation();
         } else if (projected.length) scrollToRect(projected[0]);
       }
     }
+    if (!jumped) annotationPanel.scrollTop = scrollTop;
   }
 
-  let annotationRequest = 0;
-  async function refresh(append = false) {
-    const request = ++annotationRequest;
-    let response;
+  function announceMissingAnnotation() {
+    if (citation?.annotation === linkedId) { citation = null; revealCitation(); }
+    announce("The linked annotation is unavailable on this page.");
+  }
+
+  async function loadAnnotations(view, append) {
+    // Inserts can shift the batch boundaries, so refresh through the last loaded ID.
+    const partial = !append && Boolean(next);
+    const through = next ?? visible.at(-1)?.id;
+    const annotations = [];
+    let after = append ? next : null;
+    let batches = 0, focused;
     try {
-      response = await json(path + "?" + new URLSearchParams({attachment: file.sha256, page,
-        ...(append && next && {after: next}), ...(!append && linkedPage() && {focus: linkedId})}), {signal});
+      do {
+        const focus = !append && !batches && linkedPage();
+        const response = await json(path + "?" + new URLSearchParams({attachment: file.sha256, page,
+          ...(after && {after}), ...(focus && {focus: linkedId})}), {signal});
+        if (signal.aborted || view !== annotationPage) return;
+        if (after && response.next && response.next <= after) throw new Error("Could not continue loading annotations.");
+        annotations.push(...response.annotations);
+        if (focus) focused = response.focusedAnnotation;
+        after = response.next;
+        batches++;
+      } while (!append && after && ((!partial && batches < view.batches) || (through && after < through)));
     } catch (error) {
-      if (!append && outbox?.temporary(error) && !signal.aborted && request === annotationRequest) return updateList();
+      if (signal.aborted || view !== annotationPage) return;
+      if (!append && outbox?.temporary(error)) return updateList();
       throw error;
     }
-    if (signal.aborted || request !== annotationRequest) return;
-    visible = append ? visible.concat(response.annotations) : response.annotations;
+    const available = annotations.filter(mark => !view.deleted.has(mark.id));
+    const hasMore = Boolean(after) || (partial && available.at(-1)?.id > through);
+    const current = partial ? available.filter(mark => mark.id <= through) : available;
+    visible = append ? visible.concat(current) : current;
+    view.batches = append ? view.batches + batches : batches;
     if (!append && linkedPage()) {
-      focusedAnnotation = response.focusedAnnotation ?? visible.find(mark => mark.id === linkedId);
-      if (!focusedAnnotation) {
-        if (citation?.annotation === linkedId) { citation = null; revealCitation(); }
-        announce("The linked annotation is unavailable on this page.");
-      }
+      focusedAnnotation = view.deleted.has(linkedId) ? undefined : focused ?? visible.find(mark => mark.id === linkedId);
+      if (!focusedAnnotation) announceMissingAnnotation();
     }
-    next = response.next;
+    next = hasMore ? (partial ? through : after) : null;
     el("moreAnnotations").hidden = !next;
     await updateList();
+  }
+
+  function refresh(append = false, coalesce = false) {
+    const view = annotationPage;
+    if (coalesce && view.refreshQueued) return view.work;
+    if (coalesce) view.refreshQueued = true;
+    const work = view.work.then(() => {
+      if (coalesce) view.refreshQueued = false;
+      if (!signal.aborted && view === annotationPage && (!append || next)) return loadAnnotations(view, append);
+    });
+    view.work = work.catch(() => {});
+    return work;
   }
 
   function updateControls() {
@@ -379,7 +414,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
     jumpToAnnotation = linkedPage();
     el("readerPage").value = page;
     updateControls();
-    ++annotationRequest;
+    annotationPage = {work: Promise.resolve(), batches: 0, refreshQueued: false, deleted: new Set()};
     ++displayRequest;
     renderTask?.cancel();
     textLayer?.cancel();
@@ -451,16 +486,32 @@ export async function openReader({record, file, session, json, startPage = 1, re
   dialog.addEventListener("cancel", event => { event.preventDefault(); requestClose(); }, {signal});
   document.addEventListener("selectionchange", selectionChanged, {signal});
   window.addEventListener("metis-annotation-changes", event => {
-    const linkedChange = linkedPage() && event.detail.some(change => change.id === linkedId);
-    if (viewport && !writing && !painting && (!next || linkedChange) && event.detail.some(change =>
+    if (!viewport) return;
+    const changes = event.detail.filter(change =>
       (change.addedAnnotations > 0 && change.id === record.id) ||
-      (change.item === record.id && change.attachment === file.sha256 && change.page === page))) {
-      void refresh().catch(error => announce(error.message));
+      (change.item === record.id && change.attachment === file.sha256 && change.page === page));
+    const deleted = annotationPage.deleted;
+    for (const change of changes) if (change.deleted) deleted.add(change.id);
+    if (changes.some(change => change.deleted)) {
+      const current = visible.filter(mark => !deleted.has(mark.id));
+      const lostFocus = focusedAnnotation && deleted.has(focusedAnnotation.id);
+      if (lostFocus) {
+        focusedAnnotation = undefined;
+        announceMissingAnnotation();
+      }
+      if (lostFocus || current.length !== visible.length) {
+        visible = current;
+        void updateList().catch(error => announce(error.message));
+      }
+    }
+    if (changes.some(change => change.deleted || change.addedAnnotations > 0 || !next || change.id <= next ||
+      (linkedPage() && change.id === linkedId))) {
+      void refresh(false, true).catch(error => announce(error.message));
     }
   }, {signal});
   window.addEventListener("metis-annotation-draft", ({detail: {entry, refresh: reload}}) => {
     if (entry.item !== record.id || entry.attachment !== file.sha256 || entry.page !== page || !viewport) return;
-    void (reload && !painting ? refresh() : updateList()).catch(error => announce(error.message));
+    void (reload && !painting ? refresh(false, true) : updateList()).catch(error => announce(error.message));
   }, {signal});
   text.addEventListener("pointerdown", clearSelection, {signal});
   el("previousPage").onclick = () => renderPage(page - 1);
@@ -532,8 +583,9 @@ export async function openReader({record, file, session, json, startPage = 1, re
     await renderPage(startPage);
     if (signal.aborted || !doc) return;
     interval = setInterval(() => {
-      if (!painting && !writing && !next && !signal.aborted && viewport) {
-        void refresh().catch(error => { if (error.status === 401 || error.status === 403) announce(error.message); });
+      if (!painting && !writing && !next && !signal.aborted && viewport &&
+        (annotationPage.batches <= 1 || !session.changeFeedConnected)) {
+        void refresh(false, true).catch(error => { if (error.status === 401 || error.status === 403) announce(error.message); });
       }
     }, 2000);
   } catch (error) {
