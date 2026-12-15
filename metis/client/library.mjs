@@ -12,7 +12,7 @@ import {followResearchJob, renderResearchResult, requestResearch, researchJobSta
   researchWorkspace} from "./research.mjs";
 import {metadataReview} from "./metadata-review.mjs";
 import {duplicateDialog} from "./duplicates.mjs";
-import {resultWindow} from "./results.mjs";
+import {readResultPages, resultWindow} from "./results.mjs";
 import {cacheableLibraryRead, hostedCache, libraryReadUnavailable} from "./hosted-cache.mjs";
 import {desktopResearchControl} from "./desktop-research.mjs";
 import {zoteroImportDialog} from "./zotero-import.mjs";
@@ -24,8 +24,9 @@ const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let pmcPdfsEnabled = false, arxivPdfsEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
+let displayedPages = [], displayedDepth = 1;
 let openingReference, selectedEdit, edits, saving = false;
-let libraryEvents, listRefresh;
+let libraryEvents;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
 const offlinePdfChanges = new EventTarget();
@@ -148,7 +149,12 @@ async function openReference(id) {
   }
 }
 
-async function browse(append = false, quiet = false) {
+async function browse(append = false, quiet = false, changedItems) {
+  const active = session;
+  while (quiet && pageRequest) {
+    await pageRequest.finished;
+    if (active !== session) return;
+  }
   const mode = el("searchMode").value;
   const pdf = mode === "pdf";
   const params = new URLSearchParams({q: el("search").value,
@@ -157,35 +163,50 @@ async function browse(append = false, quiet = false) {
   if (viewingTrash) params.set("view", "trash");
   const route = pdf ? "/search?" : "/items?";
   const query = route + params;
-  if ((append && (!nextPage || displayedQuery !== query || pageRequest)) || (quiet && pageRequest)) return;
-  if (append) params.set("after", nextPage);
-  pageRequest?.abort();
-  const request = pageRequest = new AbortController();
+  if (append && (!nextPage || displayedQuery !== query || pageRequest)) return;
+  const preserve = displayedQuery === query;
+  const previous = preserve ? displayedPages : [];
+  const depth = (preserve ? displayedDepth : 1) + Number(append);
+  pageRequest?.controller.abort();
+  const controller = new AbortController();
+  const {promise: finished, resolve} = Promise.withResolvers();
+  const request = pageRequest = {controller, finished};
+  const {signal} = controller;
   const more = el("more");
   more.setAttribute("aria-disabled", "true");
   try {
     const collection = params.get("collection");
     const project = !pdf && !viewingTrash && collection && session.collections;
     const plain = !params.get("q") && !params.get("tag");
-    let payload;
-    try { payload = await json(route + params, {signal: request.signal}); }
-    catch (error) {
-      if (request.signal.aborted || !project || append || !temporaryDraftError(error)) throw error;
-      payload = organization.browseChanges(collection, plain);
-      if (!payload) throw error;
-      el("hostedOffline").hidden = false;
-    }
-    if (project) payload = organization.browseChanges(collection, plain, payload, append);
-    if (request.signal.aborted) return;
-    const rows = pdf ? payload.hits.map(hit => ({id: hit.itemId, key: [hit.itemId, hit.sha256, hit.page].join("/"),
-      page: hit.page, sha256: hit.sha256, title: hit.title + " · page " + hit.page,
-      excerpt: (hit.method === "ocr" ? "OCR · " : "") + hit.snippet})) : payload.items.map(item => ({id: item.id,
-      key: item.id, title: item.title + (item.duplicateOf ? " · Duplicate" : "")}));
+    const pages = await readResultPages(async after => {
+      const queryParams = new URLSearchParams(params);
+      if (after) queryParams.set("after", after);
+      try { return await json(route + queryParams, {signal}); }
+      catch (error) {
+        if (signal.aborted || !project || after || !temporaryDraftError(error)) throw error;
+        const pending = organization.browseChanges(collection, plain);
+        if (!pending) throw error;
+        el("hostedOffline").hidden = false;
+        return pending;
+      }
+    }, previous, {append, depth, pdf, changedItems, signal});
+    if (signal.aborted) return;
+    const payload = pages.at(-1);
+    const visible = append ? [payload] : pages;
+    const rows = visible.flatMap((page, index) => {
+      if (pdf) return page.hits.map(hit => ({id: hit.itemId, key: [hit.itemId, hit.sha256, hit.page].join("/"),
+        page: hit.page, sha256: hit.sha256, title: hit.title + " · page " + hit.page,
+        excerpt: (hit.method === "ocr" ? "OCR · " : "") + hit.snippet}));
+      const display = project ? organization.browseChanges(collection, plain, page, append || index > 0) : page;
+      return display.items.map(item => ({id: item.id, key: item.id, title: item.title + (item.duplicateOf ? " · Duplicate" : "")}));
+    });
     const reveal = document.activeElement === more;
-    const focusLost = results.set(rows, {append, preserve: displayedQuery === query, pdf, next: Boolean(payload.next), reveal}) === false;
+    const focusLost = results.set(rows, {append, preserve, pdf, next: Boolean(payload.next), reveal}) === false;
     if (focusLost) el("search").focus();
     if (reveal && !payload.next && document.activeElement === more && !results.restoreFocus()) el("search").focus();
     displayedQuery = query;
+    displayedPages = pages;
+    displayedDepth = depth;
     nextPage = payload.next;
     more.hidden = !nextPage;
     const status = el("status");
@@ -195,8 +216,9 @@ async function browse(append = false, quiet = false) {
         : results.count ? "" : pdf ? "No matching PDF text." : "No matching references.";
     }
   } catch (error) {
-    if (!request.signal.aborted) throw error;
+    if (!signal.aborted) throw error;
   } finally {
+    resolve();
     if (pageRequest === request) {
       pageRequest = null;
       more.removeAttribute("aria-disabled");
@@ -937,7 +959,8 @@ async function refreshInspectedReference(id, {live = false} = {}) {
 }
 
 function trackLibrary(active, after) {
-  let refreshCollections = false, refreshTrash = false;
+  let refreshCollections = false, refreshAll = false, refreshing = false, refreshFailed = false;
+  let refreshTimer, changedItems = new Set();
   let referenceWaiting, readingReference = false;
   function refreshOpenReference() {
     if (!selected?.revision || session !== active || !active.actor || el("inspector").hidden) return;
@@ -954,33 +977,46 @@ function trackLibrary(active, after) {
       } finally { readingReference = false; }
     })();
   }
-  const schedule = (collections, trash = false) => {
-    refreshCollections ||= collections;
-    refreshTrash ||= trash;
-    clearTimeout(listRefresh);
-    listRefresh = setTimeout(async () => {
+  function queueRefresh() {
+    if (refreshTimer || refreshing || session !== active) return;
+    refreshTimer = setTimeout(async () => {
+      refreshTimer = undefined;
       if (session !== active) return;
+      refreshing = true;
       const reloadCollections = refreshCollections;
-      const reloadTrash = refreshTrash;
-      refreshCollections = false;
-      refreshTrash = false;
+      const ids = refreshFailed || refreshAll ? undefined : [...changedItems];
+      refreshCollections = refreshAll = false;
+      changedItems.clear();
       try {
         if (reloadCollections) {
           await organization.load();
+          if (session !== active) return;
           await organization.memberships(selected);
         }
-        // Keep pages a reader has already expanded. The next explicit search
-        // or page request will obtain the updated results.
-        if (reloadTrash || results.count <= 50) await browse(false, true);
-      } catch {
-        // The change socket can reconnect and the library remains usable.
+        if (session === active) {
+          await browse(false, true, ids);
+          refreshFailed = false;
+        }
+      } catch { refreshFailed = true; }
+      finally {
+        refreshing = false;
+        if (refreshCollections || refreshAll || changedItems.size) queueRefresh();
       }
     }, 100);
-  };
+  }
+  function schedule(collections, ids) {
+    refreshCollections ||= collections;
+    refreshAll ||= !ids || refreshFailed;
+    if (!refreshAll) {
+      for (const id of ids) changedItems.add(id);
+    }
+    queueRefresh();
+  }
   const stream = watchLibrary({...active, after, ready: () => schedule(true), disconnected() {
     active.changeFeedConnected = false;
   }, restartReplay(cursor) {
     void active.cache?.restartReplay(cursor).catch(() => {});
+    schedule(true);
   }, denied() {
     active.changeFeedConnected = false;
     if (session !== active || !active.cache) return;
@@ -1005,6 +1041,7 @@ function trackLibrary(active, after) {
     status.textContent = names.length ? "Viewing with " + names.join(", ") + (frame.more || frame.viewers.length > 3 ? " and others" : "") : "";
   }, connected: () => {
     active.changeFeedConnected = true;
+    if (refreshFailed) schedule(true);
     if (active.origin && !el("hostedOffline").hidden) {
       el("hostedOffline").hidden = true;
       schedule(true);
@@ -1028,12 +1065,16 @@ function trackLibrary(active, after) {
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
     if (annotations.length || changes.some(change => change.kind === "research-job")) research.refresh(changes);
     if (changes.some(change => change.kind === "research-policy")) void refreshResearchCapabilities(active).catch(() => {});
-    const imported = changes.some(change => change.kind === "bibliography-import" &&
-      change.items.some(item => item.status === "imported"));
+    const imported = changes.flatMap(change => change.kind === "bibliography-import"
+      ? change.items.filter(item => item.status === "imported").map(item => item.id) : []);
     const references = changes.filter(change => !change.kind);
-    if (imported || references.length) duplicates.refresh();
-    if (collectionChanged || indexChanged || imported || references.length) {
-      schedule(collectionChanged, changes.some(change => typeof change.trashed === "boolean"));
+    if (imported.length || references.length) duplicates.refresh();
+    if (collectionChanged || indexChanged || imported.length || references.length) {
+      const collection = el("collectionFilter").value;
+      const memberships = changes.filter(change => change.kind === "collection-membership" && change.id === collection);
+      // Indexed text is shared by all references linking the same PDF digest.
+      schedule(collectionChanged, indexChanged ? undefined : [...references.map(change => change.id), ...imported,
+        ...memberships.map(change => change.item)]);
     }
     if (openingReference) {
       for (const change of references) {
@@ -1049,7 +1090,7 @@ function trackLibrary(active, after) {
       el("status").textContent = "The reference changed Trash state. Reopen it to see the current state.";
     }
   }});
-  return {...stream, refreshOpenReference};
+  return {...stream, refreshOpenReference, close() { clearTimeout(refreshTimer); stream.close(); }};
 }
 
 function applyResearchCapabilities(caps, role) {
@@ -1103,8 +1144,10 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   el("referencePresence").hidden = true;
   noteSession?.abort();
   session?.notesController?.abort();
-  pageRequest?.abort();
+  pageRequest?.controller.abort();
   displayedQuery = nextPage = null;
+  displayedPages = [];
+  displayedDepth = 1;
   el("hostedOffline").hidden = true;
   results.set([]);
   session = active;
@@ -1251,7 +1294,7 @@ el("institutionSignIn").onclick = action(async () => {
   } finally { control.disabled = false; }
 });
 el("search").oninput = el("tagFilter").oninput = () => {
-  pageRequest?.abort();
+  pageRequest?.controller.abort();
   clearTimeout(debounce);
   debounce = setTimeout(action(() => browse()), 100);
 };

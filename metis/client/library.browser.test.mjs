@@ -1317,6 +1317,7 @@ test("large result sets keep a bounded grid, keyboard position and accessible na
   const browser = await chromium.launch();
   t.after(async () => { await browser.close(); await server.shutdown(); await library.close(); });
   const page = await browser.newPage({viewport: {width: 1200, height: 800}});
+  const events = page.waitForEvent("websocket", socket => socket.url().endsWith("/events"));
   await page.goto("http://127.0.0.1:" + server.address().port);
   await page.getByLabel("Library ID").fill(scope);
   await page.getByLabel("Access token").fill(owner);
@@ -1343,17 +1344,54 @@ test("large result sets keep a bounded grid, keyboard position and accessible na
   assert.equal(await focused(), "Reference 50");
   await page.keyboard.press("Tab");
   assert.equal(await more.evaluate(button => button === document.activeElement), true);
-  for (let first = 51; first <= 301; first += 50) {
+  const pageInFlight = Promise.withResolvers(), releasePage = Promise.withResolvers();
+  t.after(releasePage.resolve);
+  await page.route("**/items?*after=" + items[49].id, async route => {
+    const response = await route.fetch();
+    pageInFlight.resolve();
+    await releasePage.promise;
+    await route.fulfill({response});
+  }, {times: 1});
+  await more.press("Enter");
+  await pageInFlight.promise;
+  try {
+    const delivered = (await events).waitForEvent("framereceived", ({payload}) => {
+      const frame = JSON.parse(payload);
+      return frame.type === "changes" && frame.changes.some(change => change.id === items[50].id);
+    });
+    await library.patch(items[50].id, randomUUID(), 1, {title: "Reference 51 edited during pagination"});
+    await delivered;
+  } finally { releasePage.resolve(); }
+  await grid.locator("button:focus").filter({hasText: "Reference 51 edited during pagination"}).waitFor({timeout: 5000});
+  for (let first = 101; first <= 301; first += 50) {
     await more.press("Enter");
     await grid.locator("button:focus").filter({hasText: new RegExp("^Reference " + first + "$")}).waitFor();
     assert.ok(await rows.count() <= 20);
   }
   assert.equal(await grid.getAttribute("aria-rowcount"), "301");
   assert.equal(await grid.locator('li:has(button:focus)').getAttribute("aria-rowindex"), "301");
+  const refreshed = [];
+  function captureListRequest(request) {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith("/items")) refreshed.push(url.searchParams.get("after"));
+  }
+  page.on("request", captureListRequest);
+  await library.patch(items[300].id, randomUUID(), 1, {title: "Reference 301 edited live"});
+  await grid.getByRole("button", {name: "Reference 301 edited live", exact: true}).waitFor({timeout: 5000});
+  page.off("request", captureListRequest);
+  assert.deepEqual(refreshed, [items[299].id]);
+  assert.equal(await focused(), "Reference 301 edited live");
+  await library.setTrash(items[1].id, randomUUID(), {baseRevision: 2, trashed: true});
+  await page.waitForFunction(() => document.getElementById("items").getAttribute("aria-rowcount") === "300");
+  assert.equal(await grid.locator('li:has(button:focus)').getAttribute("aria-rowindex"), "300");
+  assert.equal(await focused(), "Reference 301 edited live");
+  await library.put("00000000-0000-4000-8000-000000000450", randomUUID(), 0, {type: "book", title: "Added after pagination"});
+  await page.waitForFunction(() => document.getElementById("items").getAttribute("aria-rowcount") === "301");
+  assert.equal(await focused(), "Reference 301 edited live");
   await page.keyboard.press("Enter");
-  await page.getByRole("heading", {name: "Reference 301", exact: true}).waitFor();
+  await page.getByRole("heading", {name: "Reference 301 edited live", exact: true}).waitFor();
   await page.getByRole("button", {name: "Back to results", exact: true}).click();
-  assert.equal(await focused(), "Reference 301");
+  assert.equal(await focused(), "Reference 301 edited live");
   await page.keyboard.press("Control+Home");
   assert.equal(await focused(), "Reference 1");
 
@@ -1394,6 +1432,58 @@ test("large result sets keep a bounded grid, keyboard position and accessible na
   const reflow = await page.evaluate(() => ({page: document.documentElement.scrollWidth, viewport: window.innerWidth,
     result: document.getElementById("items").scrollWidth}));
   assert.ok(reflow.page <= reflow.viewport && reflow.result <= reflow.viewport, JSON.stringify(reflow));
+});
+
+test("expanded PDF search stays live across pages of the same reference", {timeout: 30000}, async t => {
+  const [scope, owner] = Array.from({length: 2}, randomUUID);
+  const earlier = "00000000-0000-4000-8000-000000000001", original = "00000000-0000-4000-8000-000000000002";
+  const root = await mkdtemp(join(tmpdir(), "metis-live-pdf-search-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const server = api(library, scope, owner, root, null, null);
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+  const origin = "http://127.0.0.1:" + server.address().port;
+  async function upload(id, count) {
+    const description = "Hydrology research documents the condition of the estuary and surrounding land.";
+    const pdf = textPdf(Array.from({length: count}, () => description));
+    const digest = createHash("sha256").update(pdf).digest("hex");
+    const response = await fetch(`${origin}/v1/libraries/${scope}/items/${id}/pdf/${digest}`, {method: "PUT", body: pdf,
+      headers: {authorization: "Bearer " + owner, "content-type": "application/pdf", "idempotency-key": randomUUID()}});
+    assert.equal(response.status, 201);
+    await response.body.cancel();
+  }
+  await library.put(original, randomUUID(), 0, {title: "Estuary survey", type: "report"});
+  await upload(original, 51);
+
+  const page = await browser.newPage();
+  await page.goto(origin);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(owner);
+  await page.getByRole("button", {name: "Open library"}).click();
+  await page.getByLabel("Search in").selectOption("pdf");
+  await page.getByLabel("Search PDF text").fill("hydrology");
+  const grid = page.getByRole("grid", {name: "Search results"});
+  const more = page.getByRole("button", {name: "Load more", exact: true});
+  const activeResult = grid.locator("button:focus");
+  await more.waitFor();
+  await more.press("Enter");
+  await activeResult.filter({hasText: "Estuary survey · page 51"}).waitFor();
+  assert.equal(await grid.getAttribute("aria-rowcount"), "51");
+
+  await library.patch(original, randomUUID(), 2, {title: "Estuary survey revised"});
+  await activeResult.filter({hasText: "Estuary survey revised · page 51"}).waitFor();
+  await page.keyboard.press("Home");
+  assert.equal(await activeResult.textContent(), "Estuary survey revised · page 1");
+  await library.put(earlier, randomUUID(), 0, {title: "Earlier field notes", type: "report"});
+  await upload(earlier, 1);
+  await page.waitForFunction(() => document.getElementById("items").getAttribute("aria-rowcount") === "52");
+  assert.equal(await grid.getByRole("button", {name: "Earlier field notes · page 1", exact: true}).isVisible(), true);
+  assert.equal(await activeResult.textContent(), "Estuary survey revised · page 1");
+  await page.keyboard.press("Home");
+  assert.equal(await activeResult.textContent(), "Earlier field notes · page 1");
+  await page.keyboard.press("End");
+  assert.equal(await activeResult.textContent(), "Estuary survey revised · page 51");
 });
 
 test("researcher can create, search, edit and cite through the web client", {timeout: 60000}, async t => {

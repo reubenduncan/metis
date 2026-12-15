@@ -1,5 +1,31 @@
 const overscan = 4;
 
+function finalItem(page, pdf) {
+  return pdf ? page?.hits.at(-1)?.itemId : page?.items.at(-1)?.id;
+}
+
+export async function readResultPages(read, previous, {append, depth, pdf, changedItems, signal}) {
+  const pages = append ? [...previous] : [];
+  while (pages.length < depth) {
+    signal.throwIfAborted();
+    const index = pages.length;
+    const prior = previous[index - 1];
+    const after = pages.at(-1)?.next ?? null;
+    let value = previous[index];
+    const lower = finalItem(prior, pdf);
+    const upper = index < previous.length - 1 ? finalItem(value, pdf) : undefined;
+    // A PDF can have hits on both sides of a page boundary for the same item.
+    const changed = !changedItems || changedItems.some(id =>
+      (!lower || id > lower || (pdf && id === lower)) && (!upper || id <= upper));
+    // An insertion or removal can shift the next cursor. Read subsequent
+    // pages until their starting cursor agrees with the previously loaded one.
+    if (!value || changed || after !== (prior?.next ?? null)) value = await read(after);
+    pages.push(value);
+    if (!value.next) break;
+  }
+  return pages;
+}
+
 export function resultWindow({viewport, list, measure, activate}) {
   let entries = [], selected, cursor = 0;
   const mounted = new Map();
@@ -141,6 +167,9 @@ export function resultWindow({viewport, list, measure, activate}) {
       const focusKey = preserve && focused !== null ? entries[focused]?.key : undefined;
       const oldCursor = preserve ? entries[cursor]?.key : undefined;
       const oldScroll = preserve ? viewport.scrollTop : 0;
+      const oldHeight = preserve ? rowHeight() : 0;
+      const topIndex = oldHeight ? Math.floor(oldScroll / oldHeight) : 0;
+      const topKey = oldScroll > 0 ? entries[topIndex]?.key : undefined;
       for (const [index, node] of mounted) {
         const before = entries[index], after = rows[index];
         if (preserve && before.key === after?.key && Boolean(before.excerpt) === Boolean(after.excerpt)) {
@@ -155,17 +184,19 @@ export function resultWindow({viewport, list, measure, activate}) {
       updateTotal(next ? -1 : entries.length);
       viewport.toggleAttribute("data-pdf", pdf);
       viewport.hidden = !rows.length;
-      viewport.scrollTop = oldScroll;
+      const height = rowHeight();
+      list.style.blockSize = entries.length * height + "px";
+      const newTop = topKey === undefined ? -1 : entries.findIndex(entry => entry.key === topKey);
+      viewport.scrollTop = newTop < 0 ? oldScroll : newTop * height + oldScroll - topIndex * oldHeight;
       cursor = Math.max(0, entries.findIndex(entry => entry.key === oldCursor));
-      const retained = focusKey !== undefined && entries[focused]?.key === focusKey ? focused : null;
-      render(retained);
+      const retained = focusKey === undefined ? -1 : entries.findIndex(entry => entry.key === focusKey);
+      render(retained < 0 ? null : retained);
       if (focused !== null && focusedIndex() === null) {
-        if (retained !== null) {
+        if (retained >= 0) {
           mounted.get(retained)?.button.focus({preventScroll: true});
           return;
         }
-        const replacement = focusKey ? entries.findIndex(entry => entry.key === focusKey) : 0;
-        if (!focus(replacement < 0 ? focused : replacement)) return false;
+        if (!focus(focusKey ? focused : 0)) return false;
       }
     },
     select(id) { selected = id; render(); },
