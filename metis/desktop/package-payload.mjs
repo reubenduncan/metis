@@ -8,7 +8,7 @@ const source = fileURLToPath(new URL("../", import.meta.url));
 const root = join(source, "..");
 const entries = ["package.json", "openapi.yaml", "events.schema.json", "agents", "client", "citations", "service", "desktop"];
 const buildFiles = new Set(["build", "package.mjs", "package-payload.mjs", "fetch-mysql.mjs", "installer.mjs",
-  "native-upgrade.mjs", "windows.iss", "freeze-zotero.py"]);
+  "native-upgrade.mjs", "windows.iss", "freeze-zotero.py", "linux-package.mjs"]);
 const renderer = "client/build/library.mjs";
 const citations = [
   {directory: "styles", required: "apa.csl", matches: name => name.endsWith(".csl")},

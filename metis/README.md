@@ -37,6 +37,8 @@ desktop/debian.sh "build/desktop/Metis-linux-$(node -p 'process.arch')" build/me
 
 The staging script uses Docker at build time to extract the MySQL Community Server files and licenses. METIS_MYSQL_IMAGE can pin the official image by digest. A clean MySQL distribution with its server binary, shared libraries, message resources and licenses can also be supplied through METIS_MYSQL_HOME. Install the resulting Debian package to register Metis in the application menu and install its Chromium sandbox helper. Development launches can use `METIS_MYSQL_HOME=/path/to/mysql npm run desktop`. METIS_DESKTOP_PROFILE selects a separate profile for testing.
 
+The Debian builder sets the package architecture from the bundled Linux executable and checks that the sandbox, Chromium crash handler, MySQL server, and bundled Zotero importer match. Package inspection can run on either host architecture. Run the installed desktop tests on the architecture being released.
+
 On an Apple Silicon Mac, stage the pinned MySQL distribution, build the `.app` and create a disk image with an Applications shortcut. Run these commands from `metis` after setting up its npm dependencies, `uv` and the CSL submodules above.
 
 ```sh

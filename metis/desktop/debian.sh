@@ -5,8 +5,12 @@ output=$(realpath -m "${2:?Pass the output .deb path}")
 test -x "$bundle/Metis"
 test -x "$bundle/chrome-sandbox"
 test ! -e "$output"
+script_dir=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")
+arch=$(node "$script_dir/linux-package.mjs" "$bundle")
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+archive_dir=
+trap 'rm -rf -- "$stage"; if [[ -n $archive_dir ]]; then rm -rf -- "$archive_dir"; fi' EXIT
+archive_dir=$(mktemp -d "$(dirname "$output")/.metis-deb.XXXXXX")
 mkdir -p "$stage"/{DEBIAN,opt/metis,usr/bin,usr/share/applications}
 cp -a "$bundle/." "$stage/opt/metis/"
 # dpkg installs this distribution-owned Chromium sandbox helper as root.
@@ -23,7 +27,6 @@ Categories=Office;Education;
 MimeType=x-scheme-handler/metis;
 ENTRY
 version=$(node -p 'require(process.argv[1]).version' "$bundle/resources/app/package.json")
-arch=$(dpkg --print-architecture)
 cat > "$stage/DEBIAN/control" <<CONTROL
 Package: metis-reference-manager
 Version: $version
@@ -35,4 +38,11 @@ Depends: libasound2t64 | libasound2, libatk-bridge2.0-0t64 | libatk-bridge2.0-0,
 Description: Local-first reference manager with a private MySQL library
  Metis provides reference capture, citation rendering and collaborative notes.
 CONTROL
-dpkg-deb --root-owner-group -Zgzip -z3 --build "$stage" "$output"
+archive="$archive_dir/Metis.deb"
+dpkg-deb --root-owner-group -Zgzip -z3 --build "$stage" "$archive"
+mv --no-clobber -T -- "$archive" "$output"
+if [[ -e $archive ]]; then
+  echo "A package already exists at $output" >&2
+  exit 1
+fi
+printf '%s\n' "$output"

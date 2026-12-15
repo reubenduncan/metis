@@ -5,12 +5,14 @@ import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {packager} from "@electron/packager";
 import {findMysql} from "./mysql-distribution.mjs";
+import {requireLinuxArchitecture} from "./linux-package.mjs";
 import {bundleDesktopRenderer, copyDesktopPayload, desktopManifest} from "./package-payload.mjs";
 
 const source = fileURLToPath(new URL("../", import.meta.url));
 const runtime = process.env.METIS_MYSQL_HOME;
 if (!runtime) throw new Error("Set METIS_MYSQL_HOME to an unpacked, clean MySQL distribution for this platform");
-await findMysql(runtime);
+const {binary} = await findMysql(runtime);
+if (process.platform === "linux" && ["x64", "arm64"].includes(process.arch)) await requireLinuxArchitecture(binary, process.arch);
 const contents = await readdir(runtime);
 if (contents.includes("data") || contents.includes("var")) throw new Error("Expected a pristine MySQL distribution without instance data");
 const stage = await mkdtemp(join(tmpdir(), "metis-package-"));
