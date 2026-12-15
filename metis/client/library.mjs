@@ -1015,7 +1015,9 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
 
   try {
     const [queue, notes, annotations] = await Promise.all([
-      editQueue(active.base, draftIdentity), noteOutbox(active.base, draftIdentity).catch(() => null),
+      editQueue(active.base, draftIdentity, {signal, onRemoteChange: notice => {
+        void refreshRemoteEdit(active, notice).catch(() => {});
+      }}), noteOutbox(active.base, draftIdentity).catch(() => null),
       origin && annotationDrafts(active.base, draftIdentity, {signal: active.notesController.signal,
         send: entry => {
           active.notesController.signal.throwIfAborted();
@@ -1383,6 +1385,42 @@ async function renderQueue(message) {
     list.append(row);
   }
   return entries;
+}
+
+async function refreshRemoteEdit(active, {id, synced}) {
+  if (active !== session || !edits) return;
+  const shown = selectedEdit;
+  const entries = await renderQueue();
+  if (synced && active === session) {
+    void replayPdfUploads(active).catch(() => {});
+    void organization.sync(active)?.catch(() => {});
+  }
+  function stillShowingDraft() {
+    return active === session && active.actor && shown?.id === id && selectedEdit === shown && !saving;
+  }
+  if (!stillShowingDraft()) return;
+  const pending = entries.find(entry => entry.id === id);
+  const reopen = "This draft changed in another window. Reopen it to see the latest version.";
+  if (shown.conflict) {
+    if (pending?.key !== shown.key) el("editStatus").textContent = reopen;
+    return;
+  }
+  if (pending) {
+    showEdit(pending);
+    return;
+  }
+  const record = synced ? await json("/items/" + id, {
+    signal: AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)])
+  }).catch(() => null) : shown.original;
+  if (!stillShowingDraft()) return;
+  if (el("noteStatus").dataset.saving || el("pdfFile").files.length ||
+    document.activeElement?.closest("#notes, #attachPdf, #research")) {
+    el("editStatus").textContent = reopen;
+    return;
+  }
+  if (record?.revision) inspect(record, null, false);
+  else if (!synced) closeInspector();
+  else el("editStatus").textContent = reopen;
 }
 
 function replayEdits(retryBlocked = false) {

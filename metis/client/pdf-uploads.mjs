@@ -2,7 +2,7 @@ import {draftReplay} from "./draft-replay.mjs";
 import {editQueue} from "./edit-queue.mjs";
 
 export async function pdfUploads(base, identity, {send, changed, signal}) {
-  const queue = await editQueue(base + "/pdf-uploads", identity);
+  const queue = await editQueue(base + "/pdf-uploads", identity, {signal, onRemoteChange: notice => changed(notice, notice.synced)});
   const runner = draftReplay(queue, {send, changed, signal});
   return {
     list: queue.list,

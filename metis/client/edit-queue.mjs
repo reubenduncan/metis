@@ -15,12 +15,23 @@ function openDatabase() {
   return database;
 }
 
-export async function editQueue(base, token) {
+export async function editQueue(base, token, {signal, onRemoteChange} = {}) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   const scope = base + "/" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
   const db = await openDatabase();
+  let channel;
+  if (onRemoteChange && !signal?.aborted && typeof BroadcastChannel === "function") {
+    channel = new BroadcastChannel("metis-edit-queue:" + scope);
+    channel.onmessage = ({data}) => {
+      if (typeof data?.id === "string" && typeof data.synced === "boolean") onRemoteChange(data);
+    };
+    signal?.addEventListener("abort", () => {
+      channel.close();
+      channel = undefined;
+    }, {once: true});
+  }
 
-  async function change(id, expected, edit) {
+  async function change(id, expected, edit, {synced = false, notify = true} = {}) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction("edits", "readwrite", {durability: "strict"});
       const store = tx.objectStore("edits");
@@ -38,7 +49,13 @@ export async function editQueue(base, token) {
         }
         updated = true;
       };
-      tx.oncomplete = () => resolve(updated);
+      tx.oncomplete = () => {
+        resolve(updated);
+        if (!updated || !notify || !channel) return;
+        // Other windows read the committed queue. Draft content and files stay in IndexedDB.
+        const {item, attachment, page, collection} = edit ?? request.result ?? {};
+        channel.postMessage({id, item, attachment, page, collection, synced});
+      };
       tx.onabort = () => reject(tx.error);
     });
   }
@@ -73,8 +90,8 @@ export async function editQueue(base, token) {
         if (pending?.key !== edit.key || pending.conflict || (pending.error && !retryBlocked)) return;
         return run({
           retryAt: pending.retryAt,
-          deferUntil: retryAt => change(edit.id, edit.key, {...pending, retryAt}),
-          acknowledge: () => change(edit.id, edit.key, null),
+          deferUntil: retryAt => change(edit.id, edit.key, {...pending, retryAt}, {notify: false}),
+          acknowledge: () => change(edit.id, edit.key, null, {synced: true}),
           block: (error, conflict) => change(edit.id, edit.key, {...pending, error, conflict})
         });
       });

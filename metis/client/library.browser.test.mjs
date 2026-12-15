@@ -1611,6 +1611,51 @@ test("metadata staged offline survives a browser restart, an ambiguous response 
   assert.equal(JSON.parse(Buffer.concat(chunks)).fields.title, "Draft after access was revoked");
 });
 
+test("offline reference drafts update another tab without replacing its unsaved fields", {timeout: 20000}, async t => {
+  const [scope, token, item] = Array.from({length: 3}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const title = "Shared reference in two tabs";
+  await library.put(item, randomUUID(), 0, {type: "book", title});
+  const other = await library.members.issue({name: "Separate credential", role: "editor"});
+  const server = api(library, scope, token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await server.shutdown(); await library.close(); });
+  const context = await browser.newContext();
+  async function open(credential) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(4000);
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(credential);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("button", {name: title, exact: true}).click();
+    await page.getByLabel("Title", {exact: true}).waitFor();
+    return page;
+  }
+  const [first, peer, isolated] = await Promise.all([open(token), open(token), open(other.token)]);
+  const label = page => page.getByLabel("Title", {exact: true});
+  const pending = page => page.getByRole("heading", {name: "Pending reference edits", exact: true});
+  await context.setOffline(true);
+  await label(peer).fill("Unsaved second-tab title");
+  const draftTitle = "First tab's staged title";
+  await label(first).fill(draftTitle);
+  await first.getByRole("button", {name: "Save reference", exact: true}).click();
+  await peer.getByText(draftTitle + " · Waiting to sync", {exact: true}).waitFor();
+  assert.equal(await label(peer).inputValue(), "Unsaved second-tab title");
+  assert.equal(await pending(isolated).isVisible(), false);
+
+  await peer.getByRole("button", {name: "Open draft", exact: true}).click();
+  assert.equal(await label(peer).inputValue(), draftTitle);
+  first.once("dialog", dialog => dialog.accept());
+  await first.getByRole("button", {name: "Discard", exact: true}).click();
+  await pending(peer).waitFor({state: "hidden"});
+  await peer.waitForFunction(expected => document.getElementById("title").value === expected, title);
+  assert.equal((await library.get(item)).revision, 1);
+});
+
 test("silent live connections resume missed changes and sync a queued note", {timeout: 35000}, async t => {
   const [scope, owner, id] = Array.from({length: 3}, randomUUID);
   const db = await openLibrary(process.env.DATABASE_URL, scope);
@@ -2011,13 +2056,14 @@ test("saved annotation links and offline drafts survive edits and deletions from
   t.after(async () => {
     await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
   });
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   page.setDefaultTimeout(5000);
-  await page.addInitScript(credentials => {
+  await context.addInitScript(credentials => {
     window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
   }, {library: scope, token: owner, origin, draftKey});
   let offline = false;
-  await page.route(`${base}/**`, route => offline
+  await context.route(`${base}/**`, route => offline
     ? route.fulfill({status: 503, json: {error: "Gateway unavailable"}}) : route.continue());
   const oldLink = origin + "/#" + new URLSearchParams({library: scope, reference: earlier, attachment, page: 1, annotation: mark});
   const directLink = origin + "/#" + new URLSearchParams({library: scope, reference: item, attachment, page: 1, annotation: mark});
@@ -2074,7 +2120,15 @@ test("saved annotation links and offline drafts survive edits and deletions from
     offline = false;
     await page.evaluate(() => window.dispatchEvent(new Event("online")));
   }
+  const mirror = await context.newPage();
+  mirror.setDefaultTimeout(5000);
+  await mirror.goto(origin);
+  await mirror.getByRole("button", {name: title, exact: true}).click();
+  await mirror.getByRole("button", {name: "Read Saved.pdf", exact: true}).click();
+  await mirror.locator("#readerSheet").waitFor({state: "visible"});
   await queueComment("My first offline correction");
+  const mirrored = mirror.locator("#annotationList").getByText("My first offline correction", {exact: true});
+  await mirrored.waitFor();
   const remoteComment = "Correction saved by another editor";
   await db.annotations.write(item, mark, randomUUID(), {baseRevision: 1, attachment, page: 1, kind: "page-note", comment: remoteComment});
   await reconnect();
@@ -2082,6 +2136,8 @@ test("saved annotation links and offline drafts survive edits and deletions from
   assert.equal((await db.annotations.list(item, {attachment, page: 1, focus: mark})).focusedAnnotation.comment, remoteComment);
   await focusedRow.getByRole("button", {name: "Keep server version", exact: true}).click();
   await focusedRow.getByText(remoteComment, {exact: true}).waitFor();
+  await mirrored.waitFor({state: "hidden"});
+  await mirror.close();
 
   offline = true;
   const recoveredComment = "My comment from before the deletion";

@@ -18,7 +18,7 @@ function sameAnchor(entry, annotation) {
 }
 
 export async function annotationDrafts(base, identity, {send, changed, signal}) {
-  const queue = await editQueue(base + "/annotation-drafts", identity);
+  const queue = await editQueue(base + "/annotation-drafts", identity, {signal, onRemoteChange: notice => changed(notice, notice.synced)});
   const runner = draftReplay(queue, {changed, signal,
     async send(entry) {
       try { return await send(entry); }

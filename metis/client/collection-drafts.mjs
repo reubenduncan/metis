@@ -2,7 +2,7 @@ import {draftReplay} from "./draft-replay.mjs";
 import {editQueue} from "./edit-queue.mjs";
 
 export async function collectionDrafts(base, identity, {references, send, changed, signal}) {
-  const queue = await editQueue(base + "/collection-drafts", identity);
+  const queue = await editQueue(base + "/collection-drafts", identity, {signal, onRemoteChange: changed});
   const runner = draftReplay(queue, {signal,
     async send(entry) {
       const {collection, item, body, method} = entry;
