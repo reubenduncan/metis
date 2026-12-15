@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {execFile} from "node:child_process";
-import {access, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
+import {access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import test from "node:test";
@@ -34,6 +34,7 @@ async function bundleFixture(t, machine) {
   }
   await writeFile(manifest, JSON.stringify({version: "0.1.0"}));
   await writeFile(messages, "");
+  await Promise.all([chmod(bundle, 0o700), chmod(mysql, 0o700), chmod(binary, 0o2700), chmod(messages, 0o600)]);
   return {root, bundle, binary, importer, output: join(root, "Metis installer.deb")};
 }
 
@@ -44,7 +45,12 @@ test("Debian packages use the architecture in the bundle, even on a different bu
     const {stdout: architecture} = await exec("dpkg-deb", ["--field", output, "Architecture"]);
     assert.equal(architecture.trim(), arch);
     const {stdout: contents} = await exec("dpkg-deb", ["--contents", output]);
+    assert.match(contents, /^drwxr-xr-x\s+root\/root.* \.[/]$/m);
     assert.match(contents, /-rwsr-xr-x\s+root\/root.*\.\/opt\/metis\/chrome-sandbox/);
+    assert.match(contents, /^drwxr-xr-x\s+root\/root.*\.\/opt\/metis\/$/m);
+    assert.match(contents, /^drwxr-xr-x\s+root\/root.*\.\/opt\/metis\/resources\/mysql\/$/m);
+    assert.match(contents, /^-rwxr-xr-x\s+root\/root.*\/mysql\/sbin\/mysqld$/m);
+    assert.match(contents, /^-rw-r--r--\s+root\/root.*\/mysql\/share\/english\/errmsg\.sys$/m);
     assert.deepEqual((await readdir(root)).sort(), ["Metis bundle", "Metis installer.deb"]);
   }
 });

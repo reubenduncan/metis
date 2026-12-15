@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 bundle=$(realpath "${1:?Pass the packaged Linux Metis directory}")
 output=$(realpath -m "${2:?Pass the output .deb path}")
 test -x "$bundle/Metis"
@@ -7,12 +8,15 @@ test -x "$bundle/chrome-sandbox"
 test ! -e "$output"
 script_dir=$(dirname "$(realpath -- "${BASH_SOURCE[0]}")")
 arch=$(node "$script_dir/linux-package.mjs" "$bundle")
-stage=$(mktemp -d)
+work=$(mktemp -d)
+stage="$work/payload"
 archive_dir=
-trap 'rm -rf -- "$stage"; if [[ -n $archive_dir ]]; then rm -rf -- "$archive_dir"; fi' EXIT
+trap 'rm -rf -- "$work"; if [[ -n $archive_dir ]]; then rm -rf -- "$archive_dir"; fi' EXIT
 archive_dir=$(mktemp -d "$(dirname "$output")/.metis-deb.XXXXXX")
 mkdir -p "$stage"/{DEBIAN,opt/metis,usr/bin,usr/share/applications}
 cp -a "$bundle/." "$stage/opt/metis/"
+# Electron and MySQL staging can be private. Installed files belong to root and run as the user.
+chmod -R a+rX,go-w,a-s,a-t "$stage/opt/metis"
 # dpkg installs this distribution-owned Chromium sandbox helper as root.
 chmod 4755 "$stage/opt/metis/chrome-sandbox"
 ln -s /opt/metis/Metis "$stage/usr/bin/metis"
