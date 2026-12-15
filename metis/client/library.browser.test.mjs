@@ -4,7 +4,8 @@ import {createHash, randomUUID} from "node:crypto";
 import {createServer} from "node:http";
 import {fileURLToPath} from "node:url";
 import {Readable} from "node:stream";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {buffer} from "node:stream/consumers";
+import {mkdtemp, readFile, rm, unlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
@@ -13,6 +14,7 @@ import {Client} from "@modelcontextprotocol/client";
 import {StdioClientTransport} from "@modelcontextprotocol/client/stdio";
 import {chromium} from "playwright";
 import * as Y from "yjs";
+import yazl from "yazl";
 import {decodeTransfer} from "../citations/manifest.mjs";
 import {hostedWorkspace} from "../desktop/hosted-workspace.mjs";
 import {libraryContext} from "../service/context.mjs";
@@ -149,23 +151,23 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   });
   await to.route(`**/v1/libraries/${targetId}/reference-packages`, async route => {
     uploads.push(route.request().headers()["idempotency-key"]);
-    if (uploads.length === 1) return route.fulfill({status: 500, headers: {"x-metis-error-id": transferError},
+    if (uploads.length === 1) return route.fulfill({status: 500, headers: {"x-metis-error-id": transferError, "retry-after": "2"},
       json: {error: "Internal service error"}});
     const committed = await route.fetch();
     assert.equal(committed.status(), 200);
     await route.fulfill({status: 502, json: {error: "The upload response was lost."}});
   });
+  const updated = viewer.waitForResponse(pageAnnotations);
   await to.getByRole("button", {name: "Import reference package"}).click();
   await to.getByText(`Internal service error (error ID ${transferError})`, {exact: true}).waitFor();
-  const [updatedPage] = await Promise.all([viewer.waitForResponse(pageAnnotations),
-    to.getByRole("button", {name: "Import reference package"}).click()]);
+  const updatedPage = await updated;
   assert.deepEqual((await updatedPage.json()).annotations.map(mark => mark.id), [annotationId]);
   await viewer.clock.resume();
   await viewer.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   await to.getByText("Reference already present · 1 file added · 1 PDF annotation added", {exact: true}).waitFor();
   assert.match(uploads[0], /^[0-9a-f-]{36}$/);
   assert.deepEqual(uploads, [uploads[0], uploads[0]]);
-  assert.deepEqual(receipts, [404, 404, 200].map(status => ({key: uploads[0], status})));
+  assert.deepEqual(receipts, [404, 404, 404, 200].map(status => ({key: uploads[0], status})));
   await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
   const fieldNoteId = index => "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
   const fieldNote = {attachment: sha256, page: 2, kind: "page-note"};
@@ -2842,6 +2844,115 @@ test("queued shared notes replay after restart, keep Unicode intact and can be r
   const unchanged = await serverDoc();
   assert.equal(unchanged.revision, merged.revision);
   unchanged.doc.destroy();
+});
+
+test("an offline reference package stays with its credential and recovers its original receipt after restart", {timeout: 45000}, async t => {
+  const profile = await mkdtemp(join(tmpdir(), "metis-package-outbox-"));
+  const [scope, owner, item, annotation] = Array.from({length: 4}, randomUUID);
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const other = await db.members.issue({name: "Separate package editor", role: "editor"});
+  const server = api(db, scope, owner, profile, null, null);
+  let context;
+  t.after(async () => {
+    await context?.close();
+    await server.shutdown();
+    await db.close();
+    await rm(profile, {recursive: true, force: true});
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port, base = origin + "/v1/libraries/" + scope;
+  const pdf = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(pdf).digest("hex");
+  const title = "Package staged while offline", name = "Offline source.zip";
+  const mark = {id: annotation, attachment: sha256, page: 1, kind: "page-note", comment: "Bring this observation along"};
+  const archive = new yazl.ZipFile();
+  archive.addBuffer(Buffer.from(JSON.stringify({version: 2, reference: {id: item, title, type: "book"}, annotations: [mark],
+    files: [{sha256, size: pdf.length, name: "Evidence.pdf", contentType: "application/pdf"}]})), "reference.json");
+  archive.addBuffer(pdf, "files/" + sha256);
+  archive.end();
+  const zip = await buffer(archive.outputStream);
+  const zipPath = join(profile, name);
+  await writeFile(zipPath, zip);
+  let attempts = 0, key, committed;
+  async function restart() {
+    await context?.close();
+    context = await chromium.launchPersistentContext(profile);
+    const page = context.pages()[0];
+    page.setDefaultTimeout(7000);
+    await page.route(base + "/reference-packages", async route => {
+      attempts++;
+      assert.equal(attempts, 1);
+      key = route.request().headers()["idempotency-key"];
+      assert.deepEqual(route.request().postDataBuffer(), zip);
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      committed = await response.json();
+      await route.abort("connectionreset");
+    });
+    return page;
+  }
+  async function connect(page, credential) {
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(credential);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("heading", {name: "Library", exact: true}).waitFor();
+  }
+  const pending = page => page.getByRole("region", {name: "Pending reference packages"});
+  const first = await restart();
+  await connect(first, owner);
+  const peer = await context.newPage();
+  await connect(peer, owner);
+  await context.setOffline(true);
+  await first.getByRole("button", {name: "Bibliography", exact: true}).click();
+  const dialog = first.getByRole("dialog", {name: "Bibliography"});
+  await dialog.getByLabel("Reference package ZIP").setInputFiles(zipPath);
+  await dialog.getByRole("button", {name: "Import reference package"}).click();
+  await dialog.getByText("Reference package queued for import.", {exact: true}).waitFor();
+  await dialog.getByRole("button", {name: "Close", exact: true}).click();
+  await pending(first).getByText(`${name} · Waiting to import`, {exact: true}).waitFor();
+  await pending(peer).getByText(`${name} · Waiting to import`, {exact: true}).waitFor();
+  const downloaded = first.waitForEvent("download");
+  await pending(first).getByRole("button", {name: "Download queued ZIP"}).click();
+  assert.deepEqual(await readFile(await (await downloaded).path()), zip);
+  assert.equal(attempts, 0);
+  await unlink(zipPath);
+
+  const otherSession = await restart();
+  const otherLookups = [];
+  otherSession.on("request", request => {
+    if (request.url().startsWith(base + "/receipts/")) otherLookups.push(request.url());
+  });
+  await connect(otherSession, other.token);
+  await otherSession.getByRole("button", {name: "Bibliography", exact: true}).click();
+  await otherSession.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close", exact: true}).click();
+  assert.equal(await pending(otherSession).count(), 0);
+  assert.deepEqual(otherLookups, []);
+  assert.equal(attempts, 0);
+
+  const resumed = await restart();
+  await resumed.route(base + "/receipts/*", route => committed
+    ? route.fulfill({status: 503, json: {error: "Gateway restarting"}}) : route.continue());
+  const lookupFailed = resumed.waitForResponse(response => response.url() === base + "/receipts/" + key && response.status() === 503);
+  await connect(resumed, owner);
+  await lookupFailed;
+  await pending(resumed).getByText(`${name} · Waiting to import`, {exact: true}).waitFor();
+  assert.equal(attempts, 1);
+  assert.match(key, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await db.receipt(key), committed);
+
+  const final = await restart();
+  const recovered = final.waitForResponse(response => response.url() === base + "/receipts/" + key && response.ok());
+  await connect(final, owner);
+  assert.deepEqual(await (await recovered).json(), committed);
+  await final.getByText("Reference imported · 1 file added · 1 PDF annotation added", {exact: true}).waitFor();
+  await pending(final).waitFor({state: "hidden"});
+  await final.getByRole("button", {name: title, exact: true}).click();
+  await final.getByRole("button", {name: "Read Evidence.pdf", exact: true}).click();
+  await final.locator("#annotationList").getByText(mark.comment, {exact: true}).waitFor();
+  assert.equal(attempts, 1);
+  assert.equal((await db.get(item)).revision, 1);
 });
 
 test("importing a PDF opens a new reference and persists a shared desktop upload across a restart", {timeout: 30000}, async t => {

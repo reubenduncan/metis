@@ -133,11 +133,11 @@ ul {padding:0;list-style:none}
 #memberList {padding:0;list-style:none}
 #memberList li {display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.5rem 0;border-bottom:1px solid #d2dcd3}
 
-:is(#queuedEdits,#queuedNotes,#queuedCollections) {margin-block:1rem;padding:1rem;border:1px solid #c3cec3;border-radius:.6rem}
-:is(#queuedEdits,#queuedNotes,#queuedCollections) h2 {font-size:1.1rem;margin:0}
-:is(#editQueue,#noteQueue,#annotationQueue,#uploadQueue,#collectionQueue) {margin:0}
-:is(#editQueue,#noteQueue,#annotationQueue,#uploadQueue,#collectionQueue) li {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;padding-block:.35rem}
-:is(#editQueue,#noteQueue,#annotationQueue,#uploadQueue,#collectionQueue) li span {flex:1;min-width:12rem;overflow-wrap:anywhere}
+:is(#queuedEdits,#queuedNotes,#queuedPackages,#queuedCollections) {margin-block:1rem;padding:1rem;border:1px solid #c3cec3;border-radius:.6rem}
+:is(#queuedEdits,#queuedNotes,#queuedPackages,#queuedCollections) h2 {font-size:1.1rem;margin:0}
+:is(#editQueue,#noteQueue,#annotationQueue,#uploadQueue,#packageQueue,#collectionQueue) {margin:0}
+:is(#editQueue,#noteQueue,#annotationQueue,#uploadQueue,#packageQueue,#collectionQueue) li {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;padding-block:.35rem}
+:is(#editQueue,#noteQueue,#annotationQueue,#uploadQueue,#packageQueue,#collectionQueue) li span {flex:1;min-width:12rem;overflow-wrap:anywhere}
 #collectionQueue p {flex-basis:100%;margin:0;overflow-wrap:anywhere}
 #editStatus {margin:0}
 #editConflict {padding:1rem;border:1px solid #b4a47d;background:#fff9e9;border-radius:.4rem}

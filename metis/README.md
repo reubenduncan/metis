@@ -547,7 +547,7 @@ Metis keeps UUIDs from the file so portable citation markers relink by ID in the
 
 Open a saved reference and choose **Export reference package**. In the receiving library, open **Bibliography → Import reference package** and select the downloaded ZIP. The package carries the reference UUID, earlier UUIDs, CSL metadata, catalogue links, and up to 64 managed attachments in 128 MiB. Metis verifies each file's SHA-256 before importing the reference. Use a library backup to transfer the complete collection and collaboration history.
 
-If the upload response is interrupted, the import dialog looks up the original receipt. A saved receipt confirms the import without another ZIP upload. Keep the file selected to retry an unconfirmed import with the same request key.
+Metis queues the ZIP on this device before uploading it. **Pending reference packages** shows imports waiting to sync and lets you retry, download, or discard the ZIP. Reconnect or reopen the library with the same credential to resume the upload after a browser restart. Metis keeps the original request key and checks for its receipt before sending the ZIP again. If the server already committed the import, Metis uses that receipt to confirm it.
 
 Metis first looks for a saved UUID or an earlier UUID from a transfer. When those IDs are missing, it can reuse a unique active reference by DOI, book ISBN, or normalized URL and item type. If only one reference has a DOI, a shared normalized URL and verified PDF digest can also connect an earlier generic capture with its more specific citation. The receiving record keeps its metadata, and the package adds distinct files and compatible catalogue links. Conflicting matches require duplicate review. If only a trashed matching reference exists, restore it before importing. Earlier UUIDs resolve in reference links and portable citation markers. They travel in later packages, library archive version 13, and shard moves.
 
@@ -914,7 +914,7 @@ In the reference inspector, open **Creators** to add or reorder names. Existing 
 
 **Save to library** in source discovery adds the save to **Pending reference edits**. If the save response is lost, Metis can recover a committed save with its original key after a restart. An unsent catalogue save still needs a valid offer. If the offer expired, the save stays in the pending list for download or discard. Run the catalogue search again or reopen the research result for a fresh offer.
 
-Open windows using the same browser profile, library, and credential share pending references, collections, PDF uploads, and annotation drafts. Saving or discarding a draft updates the other windows even during an outage. Fields you are editing in another window keep their unsaved values.
+Open windows using the same browser profile, library, and credential share pending references, collections, reference packages, PDF uploads, and annotation drafts. Saving or discarding a draft updates the other windows even during an outage. Fields you are editing in another window keep their unsaved values.
 
 A rejected draft stays on the device. To recover it after access is revoked, enter the original library ID and credential and download the draft from the sign-in screen. The browser stores the edit and a credential digest for lookup. It keeps the bearer token in memory. Opening the web library after a restart requires reaching the server. Offline editing of an already open reference, and restoring its queued changes after a restart, are covered by the browser tests.
 

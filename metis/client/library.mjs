@@ -54,7 +54,7 @@ const results = resultWindow({viewport: el("itemsViewport"), list: el("items"), 
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected,
   pendingReference: id => selectedEdit?.id === id && selectedEdit, download: downloadLocal});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
-const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true), session: () => session});
+const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true), session: () => session, action});
 const duplicates = duplicateDialog({json, openReference: id => action(() => openReference(id))(), refresh: () => browse(false, true)});
 const reviewMetadata = metadataReview({json, label: metadata.label, describe: metadata.describe,
   openEvidence: readResearchEvidence, saved: receipt => { void refreshInspectedReference(receipt.id); }});
@@ -1103,6 +1103,7 @@ function trackLibrary(active, after) {
     if (active.notes) void renderNotes(active, "You can download the notes saved on this device.").catch(() => {});
     if (active.annotations) void renderAnnotationDrafts(active).catch(() => {});
     if (active.uploads) void renderPdfUploads(active).catch(() => {});
+    void bibliography.render(active).catch(() => {});
     if (active.collections) void organization.project(active).catch(() => {});
   }, presence(frame) {
     if (session !== active) return;
@@ -1125,6 +1126,7 @@ function trackLibrary(active, after) {
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
     void replayPdfUploads(active).catch(() => {});
+    void bibliography.replay(active).catch(() => {});
     void organization.sync(active)?.catch(() => {});
     retryPendingDesktopReference();
   }, receive(changes, after, cursor) {
@@ -1195,6 +1197,7 @@ async function showOpenLibraryError(active, error, retrying = false) {
   if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
   if (active.annotations) await renderAnnotationDrafts(active).catch(() => {});
   if (active.uploads) await renderPdfUploads(active).catch(() => {});
+  await bibliography.render(active).catch(() => {});
   if (active.collections) await organization.project(active).catch(() => {});
 }
 
@@ -1231,6 +1234,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   if (el("pdfImportDialog").open) el("pdfImportDialog").close();
   resetPdfImport();
   organization.reset();
+  bibliography.reset();
 
   function canRetryOpen(error) {
     return error instanceof TypeError || error.name === "TimeoutError" || (error.status && temporaryDraftError(error));
@@ -1282,6 +1286,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
     void replayPdfUploads(active).catch(() => {});
+    void bibliography.replay(active).catch(() => {});
     void organization.sync(active)?.catch(() => {});
     await replayEdits();
     if (session === active) {
@@ -1308,7 +1313,8 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
           window.dispatchEvent(new CustomEvent("metis-annotation-draft", {detail: {entry, refresh}}));
           void renderAnnotationDrafts(active).catch(() => {});
         }
-      }).catch(() => null)
+      }).catch(() => null),
+      bibliography.prepare(active, draftIdentity).catch(() => {})
     ]);
     if (session !== active) return;
     edits = queue;
@@ -1887,6 +1893,7 @@ window.addEventListener("online", action(() => replayEdits()));
 window.addEventListener("online", action(() => replayNotes()));
 window.addEventListener("online", action(() => replayAnnotationDrafts()));
 window.addEventListener("online", action(() => replayPdfUploads()));
+window.addEventListener("online", action(() => bibliography.replay()));
 window.addEventListener("online", action(() => organization.sync()));
 setInterval(() => {
   if (!navigator.onLine) return;

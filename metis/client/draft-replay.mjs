@@ -2,7 +2,7 @@ export function temporaryDraftError(error) {
   return !error.status || error.status >= 500 || [408, 425, 429].includes(error.status);
 }
 
-export function draftReplay(queue, {send, changed, conflict, signal}) {
+export function draftReplay(queue, {send, changed, conflict, receipt, signal}) {
   let replaying, again = false, timer, backoff = 1000;
   signal.addEventListener("abort", () => clearTimeout(timer), {once: true});
 
@@ -13,9 +13,11 @@ export function draftReplay(queue, {send, changed, conflict, signal}) {
         if (signal.aborted) return;
         const pause = await queue.withPending(entry, false, async ({retryAt, deferUntil, acknowledge, block}) => {
           if (retryAt > Date.now()) return retryAt;
+          let result;
           try {
             signal.throwIfAborted();
-            if (await send(entry) === false) return null;
+            result = await send(entry);
+            if (result === false) return null;
           } catch (error) {
             if (signal.aborted) return "stop";
             if (temporaryDraftError(error)) {
@@ -28,7 +30,8 @@ export function draftReplay(queue, {send, changed, conflict, signal}) {
             if (await block(error.message, conflict?.(entry, error) ?? null)) changed(entry);
             return [401, 403].includes(error.status) ? "stop" : null;
           }
-          if (await acknowledge()) changed(entry, true);
+          const saved = receipt?.(result);
+          if (await acknowledge(saved)) changed(entry, true, saved);
           backoff = 1000;
           return null;
         });

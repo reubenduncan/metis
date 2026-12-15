@@ -1,5 +1,6 @@
 import {bibliographyBatchBytes, bibliographyBatchSize, bibliographyRecord, bibliographyTextBytes} from "../citations/bibliography.mjs";
 import {temporaryDraftError} from "./draft-replay.mjs";
+import {packageDrafts, uploadReferencePackage} from "./package-drafts.mjs";
 
 const utf8 = new TextEncoder();
 const emptyBatchBytes = utf8.encode('{"items":[]}').length;
@@ -47,7 +48,16 @@ function importBatches(file) {
   return batches;
 }
 
-export function bibliographyDialog({json, download, refresh, session}) {
+function describePackageReceipt({status, matchedBy, addedFiles, addedAnnotations, existingAnnotations}) {
+  const title = status === "imported" ? "Reference imported" : matchedBy ? "Matched an existing reference" : "Reference already present";
+  const results = [title, addedFiles + (addedFiles === 1 ? " file added" : " files added")];
+  if (addedAnnotations !== undefined) results.push(addedAnnotations + (addedAnnotations === 1 ? " PDF annotation added" : " PDF annotations added"));
+  if (existingAnnotations) results.push(existingAnnotations + (existingAnnotations === 1 ?
+    " existing annotation kept" : " existing annotations kept"));
+  return results.join(" · ");
+}
+
+export function bibliographyDialog({json, download, refresh, session, action}) {
   const el = id => document.getElementById(id);
   const dialog = el("bibliographyDialog"), form = el("bibliographyImport");
   const status = el("bibliographyStatus"), field = el("bibliographyFile");
@@ -56,17 +66,83 @@ export function bibliographyDialog({json, download, refresh, session}) {
   const formatField = el("bibliographyFormat"), details = el("bibliographyReport");
   const packageAttempts = new WeakMap();
   const summary = counts => "Imported " + counts.imported + " · Already present " + counts.present + " · In Trash " + counts.trashed;
+  let working;
+
+  function setBusy(busy) {
+    importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = packageButton.disabled = packageFile.disabled = busy;
+  }
 
   async function transfer(progress, task) {
     const active = session();
-    importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = packageButton.disabled = packageFile.disabled = true;
+    const ticket = working = {};
+    delete active.packageFeedback;
+    setBusy(true);
     status.textContent = progress;
     details.hidden = true;
     details.open = false;
     try { await task(active); }
     catch (error) { if (session() === active) status.textContent = error.message; }
-    finally { importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = packageButton.disabled = packageFile.disabled = false; }
+    finally { if (working === ticket) { working = null; setBusy(false); } }
   }
+
+  function writable(active) {
+    return ["owner", "editor"].includes(active.actor?.role) && !active.notesController.signal.aborted;
+  }
+
+  async function render(active) {
+    if (!active.packages || active !== session()) return;
+    const entries = await active.packages.list();
+    if (active !== session()) return;
+    const canWrite = writable(active);
+    el("queuedPackages").hidden = !entries.length;
+    el("syncPackages").hidden = !canWrite || entries.every(entry => entry.error);
+    el("packageQueue").replaceChildren(...entries.map(entry => {
+      const row = document.createElement("li"), label = document.createElement("span");
+      label.textContent = `${entry.file.name} · ${entry.error ? "Import blocked: " + entry.error : "Waiting to import"}`;
+      row.append(label);
+      function button(text, run) {
+        const control = document.createElement("button");
+        control.textContent = text;
+        control.onclick = action(run);
+        row.append(control);
+      }
+      button("Download queued ZIP", () => download(entry.file, "application/zip", entry.file.name));
+      if (canWrite && entry.error) button("Retry this package", () => active.packages.retry(entry));
+      button("Discard package", () => { if (confirm("Discard this queued reference package?")) return active.packages.discard(entry); });
+      return row;
+    }));
+  }
+
+  async function prepare(active, identity) {
+    const signal = active.notesController.signal;
+    active.packages = await packageDrafts(active.base, identity, {signal,
+      async send(entry) {
+        if (active !== session() || !writable(active)) return false;
+        try { return await uploadReferencePackage(json, entry, signal, true); }
+        catch (error) {
+          if (active === session() && dialog.open && active.packageFeedback === entry.id) status.textContent = error.message;
+          throw error;
+        }
+      },
+      changed(entry, synced, receipt) {
+        if (active !== session()) return;
+        void render(active).catch(() => {});
+        if (!synced || !receipt) return;
+        const message = describePackageReceipt(receipt);
+        if (dialog.open && active.packageFeedback === entry.id) status.textContent = message;
+        else el("status").textContent = message;
+        void refresh().catch(() => {});
+      }
+    });
+  }
+
+  async function replay(active = session()) {
+    if (!active?.packages || active !== session()) return;
+    await render(active);
+    if (active === session() && writable(active)) await active.packages.replay();
+  }
+
+  el("syncPackages").onclick = action(() => replay());
 
   function showReport(report) {
     if (!report?.issueCount) return;
@@ -152,40 +228,47 @@ export function bibliographyDialog({json, download, refresh, session}) {
     if (!file) return;
     void transfer("Verifying and importing the reference package…", async active => {
       if (file.size > 128 * 1024 * 1024) throw new Error("Choose a reference package ZIP up to 128 MiB.");
+      const signal = active.notesController.signal;
       let attempt = packageAttempts.get(file);
       if (attempt?.active !== active) {
-        attempt = {active, key: crypto.randomUUID(), interrupted: false};
+        const key = crypto.randomUUID();
+        attempt = {active, draft: {key, id: key, file, created: Date.now()}, interrupted: false};
         packageAttempts.set(file, attempt);
       }
-      const signal = active.notesController.signal;
-      const findReceipt = () => json("/receipts/" + attempt.key,
-        {signal: AbortSignal.any([signal, AbortSignal.timeout(5000)])}).catch(() => null);
-      let receipt = attempt.interrupted ? await findReceipt() : null;
-      signal.throwIfAborted();
-      if (!receipt) {
+      if (active.packages && !attempt.interrupted) {
+        active.packageFeedback = attempt.draft.id;
         try {
-          receipt = await json("/reference-packages", {method: "POST", body: file, signal,
-            headers: {"content-type": "application/zip", "idempotency-key": attempt.key}});
-        } catch (error) {
+          await active.packages.stage(attempt.draft);
           signal.throwIfAborted();
-          if (!temporaryDraftError(error)) throw error;
-          attempt.interrupted = true;
-          receipt = await findReceipt();
-          if (!receipt) throw error;
+          status.textContent = "Reference package queued for import.";
+          packageAttempts.delete(file);
+          packageForm.reset();
+          return;
+        } catch (error) {
+          if (error.name !== "QuotaExceededError") throw error;
         }
       }
-      signal.throwIfAborted();
-      const {status: outcome, matchedBy, addedFiles, addedAnnotations, existingAnnotations} = receipt;
-      const title = outcome === "imported" ? "Reference imported" : matchedBy ? "Matched an existing reference" : "Reference already present";
-      const results = [title, addedFiles + (addedFiles === 1 ? " file added" : " files added")];
-      if (addedAnnotations !== undefined) results.push(addedAnnotations + (addedAnnotations === 1 ? " PDF annotation added" : " PDF annotations added"));
-      if (existingAnnotations) results.push(existingAnnotations + (existingAnnotations === 1 ?
-        " existing annotation kept" : " existing annotations kept"));
-      status.textContent = results.join(" · ");
+      try {
+        const receipt = await uploadReferencePackage(json, attempt.draft, signal, attempt.interrupted);
+        signal.throwIfAborted();
+        status.textContent = describePackageReceipt(receipt);
+      } catch (error) {
+        attempt.interrupted ||= temporaryDraftError(error);
+        throw error;
+      }
       packageAttempts.delete(file);
       packageForm.reset();
       void refresh().catch(() => {});
     });
   };
-  return {setWritable(writable) { form.hidden = packageForm.hidden = !writable; }};
+  return {prepare, render, replay, reset() {
+    working = null;
+    setBusy(false);
+    if (dialog.open) dialog.close();
+    packageForm.reset();
+    status.textContent = "";
+    details.hidden = true;
+    el("queuedPackages").hidden = true;
+    el("packageQueue").replaceChildren();
+  }, setWritable(writable) { form.hidden = packageForm.hidden = !writable; }};
 }
