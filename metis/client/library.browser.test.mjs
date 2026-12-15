@@ -2695,6 +2695,9 @@ test("saved annotation links and offline drafts survive edits and deletions from
   await closeReader.click();
   await page.getByRole("button", {name: "Keep Saved.pdf offline", exact: true}).click();
   await page.getByRole("button", {name: "Remove offline copy of Saved.pdf", exact: true}).waitFor();
+  const publisher = "Updated by the research team";
+  await db.patch(item, randomUUID(), (await db.get(item)).revision, {publisher});
+  await page.waitForFunction(expected => document.querySelector('[data-field="publisher"]').value === expected, publisher);
 
   offline = true;
   await page.reload();
@@ -2711,6 +2714,7 @@ test("saved annotation links and offline drafts survive edits and deletions from
   await selected.waitFor();
   assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "1");
   await closeReader.click();
+  assert.equal(await page.locator('[data-field="publisher"]').inputValue(), publisher);
 
   offline = false;
   await openLink(oldLink);
@@ -3299,16 +3303,41 @@ test("committed remote edits update the library list without replacing an open d
   const browser = await chromium.launch();
   t.after(async () => { await browser.close(); await server.shutdown(); await database.close(); });
   const page = await browser.newPage();
+  const noteSockets = [];
+  page.on("websocket", socket => { if (socket.url().includes("/notes/")) noteSockets.push(socket); });
   const stream = page.waitForEvent("websocket", socket => socket.url().endsWith("/events"));
   await page.goto("http://127.0.0.1:" + server.address().port);
   await page.getByLabel("Library ID").fill(scope);
   await page.getByLabel("Access token").fill(token);
   await page.getByRole("button", {name: "Open library"}).click();
   await stream;
-  await page.getByRole("button", {name: "Original reference", exact: true}).click();
+  const initialRead = Promise.withResolvers(), releaseRead = Promise.withResolvers();
+  let delayFirstRead = true;
+  await page.route("**/items/" + item, async route => {
+    if (route.request().method() !== "GET" || !delayFirstRead) return route.continue();
+    delayFirstRead = false;
+    const response = await route.fetch();
+    initialRead.resolve();
+    await releaseRead.promise;
+    await route.fulfill({response});
+  });
+  try {
+    await page.getByRole("button", {name: "Original reference", exact: true}).click();
+    await initialRead.promise;
+    await database.patch(item, randomUUID(), 1, {title: "Changed while opening"});
+    await page.getByRole("button", {name: "Changed while opening", exact: true}).waitFor();
+  } finally { releaseRead.resolve(); }
   const input = page.getByLabel("Title", {exact: true});
+  const note = page.getByLabel("Shared note", {exact: true});
+  await page.waitForFunction(() => document.getElementById("title").value === "Changed while opening", undefined, {timeout: 5000});
+  await page.getByText("Connected", {exact: true}).waitFor();
+  await note.focus();
+  await database.patch(item, randomUUID(), 2, {title: "Live title from a collaborator"});
+  await page.waitForFunction(() => document.getElementById("title").value === "Live title from a collaborator", undefined, {timeout: 5000});
+  assert.equal(await note.evaluate(editor => editor === document.activeElement), true);
+  assert.equal(noteSockets.length, 1);
   await input.fill("Local unsaved draft");
-  await database.patch(item, randomUUID(), 1, {title: "Edited by a collaborator"});
+  await database.patch(item, randomUUID(), 3, {title: "Edited by a collaborator"});
   await page.getByRole("button", {name: "Edited by a collaborator", exact: true}).waitFor();
   assert.equal(await input.inputValue(), "Local unsaved draft");
   await page.getByRole("button", {name: "Save reference", exact: true}).click();

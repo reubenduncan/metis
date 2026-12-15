@@ -232,6 +232,9 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Close reader"}).click();
   await window.getByRole("button", {name: "Remove offline copy of Wonderland.pdf", exact: true}).waitFor();
   await window.getByRole("button", {name: "Remove from Old shelf"}).waitFor();
+  const publisher = "Updated before disconnecting";
+  const revisedReference = await library.patch(item, randomUUID(), 1, {publisher});
+  await window.waitForFunction(expected => document.querySelector('[data-field="publisher"]').value === expected, publisher);
 
   const researchJob = randomUUID(), question = "Who is introduced?", claim = "The text introduces Alice.";
   const researchSource = {itemId: item, sha256};
@@ -372,6 +375,7 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Remove from " + offlineChild}).waitFor();
   assert.equal(await window.getByRole("button", {name: "Remove from Old shelf"}).count(), 0);
   await window.waitForFunction(() => document.getElementById("title").value === "Desktop title draft");
+  assert.equal(await window.locator('[data-field="publisher"]').inputValue(), publisher);
   await window.waitForFunction(() => document.getElementById("note").value === "Shared library note with an offline edit");
   await readPdf();
   await annotation("Desktop comment").getByText("Annotation pending sync.", {exact: true}).waitFor();
@@ -379,7 +383,7 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await annotation("Offline highlight").getByText("Annotation pending sync.", {exact: true}).waitFor();
   await window.getByRole("button", {name: "Close reader"}).click();
 
-  await library.patch(item, randomUUID(), 1, {publisher: "Remote editor"});
+  await library.patch(item, randomUUID(), revisedReference.revision, {publisher: "Remote editor"});
   await saveCollection(review, "Review shelf", remoteParent, 1);
   await saveCollection(keepCollection, "Renamed remotely", null, 1);
   const remoteUpdate = Y.encodeStateVector(document);

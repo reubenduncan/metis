@@ -103,8 +103,10 @@ export function referenceEditor(form, template) {
     else creators.get(key)?.write(value);
   }
   return {
-    load(data) {
-      for (const key of keys) writeField(key, data[key]);
+    load(data, previous) {
+      for (const key of keys) {
+        if (!previous || !same(previous[key], data[key])) writeField(key, data[key]);
+      }
     },
     apply(values, removed) {
       for (const [key, value] of Object.entries(values)) writeField(key, value);

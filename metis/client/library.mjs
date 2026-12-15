@@ -24,7 +24,7 @@ const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let pmcPdfsEnabled = false, arxivPdfsEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
-let selectedEdit, edits, saving = false;
+let openingReference, selectedEdit, edits, saving = false;
 let libraryEvents, listRefresh;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
@@ -126,15 +126,23 @@ function button(label, handler) {
 }
 async function openReference(id) {
   const ticket = ++selection;
+  const active = session;
+  const opening = openingReference = {id, revision: 0};
   stopInlineResearch();
   libraryEvents?.focus(null);
   el("inspector").hidden = true;
   noteSession?.abort();
-  const pending = !viewingTrash && await edits.get(id);
-  const record = pending?.original ?? await json("/items/" + id);
-  if (ticket !== selection) return;
-  inspect(record, pending);
-  return record;
+  try {
+    const pending = !viewingTrash && await edits.get(id);
+    if (ticket !== selection || active !== session) return;
+    const record = pending?.original ?? await json("/items/" + id);
+    if (ticket !== selection || active !== session) return;
+    inspect(record, pending);
+    if (opening.revision > record.revision) libraryEvents?.refreshOpenReference();
+    return record;
+  } finally {
+    if (openingReference === opening) openingReference = undefined;
+  }
 }
 
 async function browse(append = false, quiet = false) {
@@ -781,6 +789,19 @@ el("attachPdf").onsubmit = action(async event => {
     }
   } finally { submit.disabled = false; }
 });
+function showReferenceMetadata(record, previous) {
+  el("detail").textContent = record.data.title || "New reference";
+  const catalogue = el("catalogueEvidence");
+  catalogue.replaceChildren();
+  appendCatalogueLinks(catalogue, record.data.catalogueEvidence?.sources, "Catalogue records · ");
+  catalogue.hidden = !catalogue.childNodes.length;
+  metadata.load(record.data, previous);
+  el("citation").textContent = "";
+  el("portableCitation").hidden = true;
+  el("portableCitation").open = false;
+  el("citationMarker").value = "";
+}
+
 function inspect(record, pending = null, focus = true) {
   noteSession?.abort();
   noteSession = new AbortController();
@@ -819,18 +840,9 @@ function inspect(record, pending = null, focus = true) {
   el("findings").replaceChildren();
   selectedEdit = null;
   el("inspector").hidden = false;
-  el("detail").textContent = record.data.title || "New reference";
-  const catalogue = el("catalogueEvidence");
-  catalogue.replaceChildren();
-  appendCatalogueLinks(catalogue, record.data.catalogueEvidence?.sources, "Catalogue records · ");
-  catalogue.hidden = !catalogue.childNodes.length;
+  showReferenceMetadata(record);
   el("copyReferenceLink").hidden = !record.revision;
   el("openRetainedReference").hidden = !record.duplicateOf;
-  metadata.load(record.data);
-  el("citation").textContent = "";
-  el("portableCitation").hidden = true;
-  el("portableCitation").open = false;
-  el("citationMarker").value = "";
   el("files").replaceChildren();
   el("exportPackageArchivedPdfs").checked = false;
   el("exportPackageAnnotations").checked = false;
@@ -886,24 +898,59 @@ function inspect(record, pending = null, focus = true) {
   if (focus) el("title").focus();
 }
 
-async function refreshInspectedReference(id) {
-  void browse(false, true).catch(() => {});
+async function refreshInspectedReference(id, {live = false} = {}) {
+  if (!live) void browse(false, true).catch(() => {});
+  const active = session;
   const record = selected;
-  if (record?.id !== id) return;
+  if (record?.id !== id || el("inspector").hidden) return;
   function unchanged() {
-    if (selected !== record || selectedEdit || saving) return false;
+    if (session !== active || !active.actor || selected !== record || el("inspector").hidden || selectedEdit || saving || el("setTrash").disabled) return false;
     const {fields, removeFields} = metadata.read(record.data, null);
     return !Object.keys(fields).length && !removeFields.length;
   }
   try {
+    if (!live && !unchanged()) return;
+    const updated = await json("/items/" + id, {signal: AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)])});
     if (!unchanged()) return;
-    const updated = await json("/items/" + id);
-    if (unchanged()) inspect(updated, null, false);
+    if (!live) { inspect(updated, null, false); return; }
+    if (updated.revision <= record.revision) return;
+    const attachmentsChanged = JSON.stringify(updated.data.attachments) !== JSON.stringify(record.data.attachments);
+    const identifiersChanged = updated.data.DOI !== record.data.DOI || updated.data.URL !== record.data.URL;
+    if (attachmentsChanged || identifiersChanged || Boolean(updated.trashed) !== Boolean(record.trashed) || updated.duplicateOf !== record.duplicateOf) {
+      if (el("readerDialog").open || researchJob || el("noteStatus").dataset.saving || el("pdfFile").files.length ||
+          document.activeElement?.closest("#notes, #attachPdf, #research")) {
+        el("status").textContent = "Reference updated. Reopen it to see its latest files and details.";
+      } else inspect(updated, null, false);
+      return;
+    }
+    const previous = record.data;
+    const importedNotesChanged = JSON.stringify(updated.data.zotero?.notes) !== JSON.stringify(previous.zotero?.notes);
+    record.data = updated.data;
+    record.revision = updated.revision;
+    showReferenceMetadata(record, previous);
+    showEdit(null);
+    if (importedNotesChanged) showImportedEvidence(record);
   } catch {}
 }
 
 function trackLibrary(active, after) {
   let refreshCollections = false, refreshTrash = false;
+  let referenceWaiting, readingReference = false;
+  function refreshOpenReference() {
+    if (!selected?.revision || session !== active || !active.actor || el("inspector").hidden) return;
+    referenceWaiting = selected;
+    if (readingReference) return;
+    readingReference = true;
+    void (async () => {
+      try {
+        while (referenceWaiting && session === active) {
+          const record = referenceWaiting;
+          referenceWaiting = undefined;
+          if (record === selected) await refreshInspectedReference(record.id, {live: true});
+        }
+      } finally { readingReference = false; }
+    })();
+  }
   const schedule = (collections, trash = false) => {
     refreshCollections ||= collections;
     refreshTrash ||= trash;
@@ -927,7 +974,7 @@ function trackLibrary(active, after) {
       }
     }, 100);
   };
-  return watchLibrary({...active, after, ready: () => schedule(true), disconnected() {
+  const stream = watchLibrary({...active, after, ready: () => schedule(true), disconnected() {
     active.changeFeedConnected = false;
   }, restartReplay(cursor) {
     void active.cache?.restartReplay(cursor).catch(() => {});
@@ -962,6 +1009,7 @@ function trackLibrary(active, after) {
     }
     research.refresh();
     duplicates.refresh();
+    refreshOpenReference();
     void replayEdits().catch(() => {});
     void replayNotes(active).catch(() => {});
     void replayAnnotationDrafts(active).catch(() => {});
@@ -979,15 +1027,26 @@ function trackLibrary(active, after) {
     if (changes.some(change => change.kind === "research-policy")) void refreshResearchCapabilities(active).catch(() => {});
     const imported = changes.some(change => change.kind === "bibliography-import" &&
       change.items.some(item => item.status === "imported"));
-    if (imported || changes.some(change => !change.kind)) duplicates.refresh();
-    if (collectionChanged || indexChanged || imported || changes.some(change => !change.kind)) {
+    const references = changes.filter(change => !change.kind);
+    if (imported || references.length) duplicates.refresh();
+    if (collectionChanged || indexChanged || imported || references.length) {
       schedule(collectionChanged, changes.some(change => typeof change.trashed === "boolean"));
+    }
+    if (openingReference) {
+      for (const change of references) {
+        if (change.id === openingReference.id && change.revision > openingReference.revision) openingReference.revision = change.revision;
+      }
+    }
+    const record = selected;
+    if (record?.revision && references.some(change => change.id === record.id && change.revision > record.revision)) {
+      refreshOpenReference();
     }
     if (changes.some(change => change.id === selected?.id && typeof change.trashed === "boolean" &&
       change.trashed !== Boolean(selected?.trashed))) {
       el("status").textContent = "The reference changed Trash state. Reopen it to see the current state.";
     }
   }});
+  return {...stream, refreshOpenReference};
 }
 
 function applyResearchCapabilities(caps, role) {
@@ -1208,6 +1267,7 @@ el("backToResults").onclick = () => { if (!results.restoreFocus()) el("search").
 el("openRetainedReference").onclick = action(() => openReference(selected.duplicateOf));
 function closeInspector() {
   ++selection;
+  openingReference = undefined;
   stopInlineResearch();
   noteSession?.abort();
   selected = null;
