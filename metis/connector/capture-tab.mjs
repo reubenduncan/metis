@@ -1,8 +1,7 @@
 import {pageReference} from "./extract.mjs";
 import {request} from "./connection.mjs";
 import {extension} from "./browser-api.mjs";
-import {captureDestination, deliverCapture, scheduleCaptureRetry} from "./capture-queue.mjs";
-import {stageCapture} from "./capture-store.mjs";
+import {captureDestination, queueCapture} from "./capture-queue.mjs";
 import {maxPdfBytes, pdfFilename, preparePdfAttachment} from "./pdf-file.mjs";
 
 // The browser serializes this function when it runs in the tab. That context can
@@ -67,13 +66,6 @@ function pdfName(url, title) {
 
 export async function captureTab(tab, config) {
   const target = await captureDestination(config);
-  const draft = await prepareCapture(tab, target, config.zoteroTranslation === true);
-  await scheduleCaptureRetry(Date.now() + 60_000);
-  await stageCapture(draft);
-  return deliverCapture(draft.scope, draft.id);
-}
-
-async function prepareCapture(tab, target, translate) {
   if (!tab?.id || !/^https?:\/\//.test(tab.url ?? "")) throw new Error("Open a web page to save a reference.");
   const page = new URL(tab.url);
   const direct = /\.pdf$/i.test(page.pathname);
@@ -87,7 +79,7 @@ async function prepareCapture(tab, target, translate) {
     extracted = frame?.result;
   }
   if (!extracted?.reference?.title || extracted.origin !== page.origin) throw new Error("No reference metadata was found on this page.");
-  if (translate && !direct && page.protocol === "https:" && extracted.extractor !== "arxiv") {
+  if (config.zoteroTranslation === true && !direct && page.protocol === "https:" && extracted.extractor !== "arxiv") {
     try {
       const {result: translation} = await request(target, "/capture/translate", {method: "POST",
         headers: {"content-type": "application/json"}, body: JSON.stringify({url: page.origin + page.pathname + page.search})}, 7000);
@@ -101,17 +93,14 @@ async function prepareCapture(tab, target, translate) {
   }
   const draft = {scope: target.scope, id: crypto.randomUUID(), reference: extracted.reference, createdAt: Date.now(),
     pdfUnavailable: Boolean(extracted.pdf || extracted.pdfAdvertised)};
-  if (!extracted.pdf) return draft;
-  try {
-    const pdf = new URL(extracted.pdf);
-    draft.pdfNameHint = pdfFilename(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title));
-    if (pdf.origin !== page.origin || pdf.username || pdf.password ||
-        !(pdf.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(pdf.hostname))) {
-      return draft;
-    }
-    const bytes = await downloadPdf(tab, pdf, direct);
-    draft.pdf = await preparePdfAttachment(bytes, draft.pdfNameHint);
-    draft.pdfUnavailable = false;
-  } catch { /* A blocked publisher download still leaves a usable reference. */ }
-  return draft;
+  if (!extracted.pdf) return queueCapture(draft);
+  let pdf;
+  try { pdf = new URL(extracted.pdf); }
+  catch { return queueCapture(draft); }
+  draft.pdfNameHint = pdfFilename(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title));
+  if (pdf.origin !== page.origin || pdf.username || pdf.password ||
+      !(pdf.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(pdf.hostname))) {
+    return queueCapture(draft);
+  }
+  return queueCapture(draft, async () => preparePdfAttachment(await downloadPdf(tab, pdf, direct), draft.pdfNameHint));
 }

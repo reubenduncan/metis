@@ -1,6 +1,6 @@
 import {extension} from "./browser-api.mjs";
 import {destination, request} from "./connection.mjs";
-import {getCapture, needsPdf, pendingCaptures, rememberPdfRecovery, removeCapture, storeCapturePdf, updateCapture} from "./capture-store.mjs";
+import {getCapture, needsPdf, pendingCaptures, rememberPdfRecovery, removeCapture, stageCapture, storeCapturePdf, updateCapture} from "./capture-store.mjs";
 import {preparePdfAttachment} from "./pdf-file.mjs";
 
 export const captureAlarm = "retry-metis-captures";
@@ -19,7 +19,7 @@ async function connectedDestination() {
   return connection ? captureDestination(connection) : null;
 }
 
-export async function scheduleCaptureRetry(when) {
+async function scheduleCaptureRetry(when) {
   if (!Number.isFinite(when)) return;
   await navigator.locks.request(captureAlarm, async () => {
     const alarm = await extension.alarms.get(captureAlarm);
@@ -68,6 +68,18 @@ function queued(draft) {
   return {queued: true, blocked: draft.blocked === true, pdf: draft.pdf ? "queued" : draft.pdfUnavailable ? "unavailable" : undefined};
 }
 
+export function queueCapture(draft, downloadPdf) {
+  const {scope, id} = draft;
+  return captureLock(scope, id, async () => {
+    await scheduleCaptureRetry(Date.now() + 60_000);
+    await stageCapture(draft);
+    // A restart can resume this reference even if the publisher never finishes sending the PDF.
+    const pdf = downloadPdf && await downloadPdf().catch(() => null);
+    if (pdf) await storeCapturePdf(scope, id, pdf, {keepReferenceOnFullQueue: true});
+    return deliverStagedCapture(scope, id, false);
+  });
+}
+
 export async function stagePdfForCapture(scope, id, file) {
   const pdf = await preparePdfAttachment(file);
   return captureLock(scope, id, async () => {
@@ -78,56 +90,58 @@ export async function stagePdfForCapture(scope, id, file) {
 }
 
 export function deliverCapture(scope, id, {force = false} = {}) {
-  return captureLock(scope, id, async () => {
-    const draft = await getCapture(scope, id);
-    if (!draft) return {};
-    if (draft.receipt && needsPdf(draft)) return {...draft.receipt, pdf: "unavailable"};
-    if ((draft.serverRetryAt ?? 0) > Date.now() || (!force && (draft.blocked || (draft.retryAt ?? 0) > Date.now()))) return queued(draft);
-    await scheduleCaptureRetry(Date.now() + 60_000);
-    let target = await connectedDestination();
+  return captureLock(scope, id, () => deliverStagedCapture(scope, id, force));
+}
+
+async function deliverStagedCapture(scope, id, force) {
+  const draft = await getCapture(scope, id);
+  if (!draft) return {};
+  if (draft.receipt && needsPdf(draft)) return {...draft.receipt, pdf: "unavailable"};
+  if ((draft.serverRetryAt ?? 0) > Date.now() || (!force && (draft.blocked || (draft.retryAt ?? 0) > Date.now()))) return queued(draft);
+  await scheduleCaptureRetry(Date.now() + 60_000);
+  let target = await connectedDestination();
+  if (target?.scope !== scope) return queued(draft);
+  let result = draft.receipt;
+  let failure;
+  if (!result) {
+    try {
+      result = await send(target, "/capture", {method: "POST", headers: {
+        "content-type": "application/json", "idempotency-key": id
+      }, body: JSON.stringify(draft.reference)}, receipt => typeof receipt?.id === "string" && typeof receipt.created === "boolean");
+    } catch (error) { failure = error; }
+    if (result) {
+      Object.assign(draft, {receipt: result, attempts: 0, retryAt: 0, serverRetryAt: 0, blocked: false, error: undefined});
+      if (draft.pdf) await updateCapture(draft);
+    }
+  }
+  if (result && draft.pdf) {
+    target = await connectedDestination();
     if (target?.scope !== scope) return queued(draft);
-    let result = draft.receipt;
-    let failure;
-    if (!result) {
-      try {
-        result = await send(target, "/capture", {method: "POST", headers: {
-          "content-type": "application/json", "idempotency-key": id
-        }, body: JSON.stringify(draft.reference)}, receipt => typeof receipt?.id === "string" && typeof receipt.created === "boolean");
-      } catch (error) { failure = error; }
-      if (result) {
-        Object.assign(draft, {receipt: result, attempts: 0, retryAt: 0, serverRetryAt: 0, blocked: false, error: undefined});
-        if (draft.pdf) await updateCapture(draft);
-      }
+    const {key, sha256, name, data} = draft.pdf;
+    try {
+      const attached = await send(target, "/capture/" + id + "/pdf/" + sha256, {method: "PUT", headers: {
+        "content-type": "application/pdf", "x-metis-filename": encodeURIComponent(name), "idempotency-key": key
+      }, body: data}, receipt => receipt?.id === result.id && receipt.sha256 === sha256 && typeof receipt.attached === "boolean", 25_000);
+      result = {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing", sha256};
+    } catch (error) { failure = error; }
+  }
+  if (!failure) {
+    if (needsPdf(draft)) {
+      await rememberPdfRecovery(draft);
+      return {...result, pdf: "unavailable"};
     }
-    if (result && draft.pdf) {
-      target = await connectedDestination();
-      if (target?.scope !== scope) return queued(draft);
-      const {key, sha256, name, data} = draft.pdf;
-      try {
-        const attached = await send(target, "/capture/" + id + "/pdf/" + sha256, {method: "PUT", headers: {
-          "content-type": "application/pdf", "x-metis-filename": encodeURIComponent(name), "idempotency-key": key
-        }, body: data}, receipt => receipt?.id === result.id && receipt.sha256 === sha256 && typeof receipt.attached === "boolean", 25_000);
-        result = {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing", sha256};
-      } catch (error) { failure = error; }
-    }
-    if (!failure) {
-      if (needsPdf(draft)) {
-        await rememberPdfRecovery(draft);
-        return {...result, pdf: "unavailable"};
-      }
-      await removeCapture(scope, id);
-      return result;
-    }
-    draft.error = failure.status ? failure.message : "Metis could not be reached. Waiting to retry.";
-    draft.blocked = !retryable(failure);
-    draft.attempts = (draft.attempts ?? 0) + 1;
-    const now = Date.now();
-    draft.serverRetryAt = now + retryAfter(failure);
-    draft.retryAt = Math.max(draft.serverRetryAt, now + Math.min(maxRetryMs, minRetryMs * 2 ** (draft.attempts - 1)));
-    await updateCapture(draft);
-    if (!draft.blocked) await scheduleCaptureRetry(draft.retryAt);
-    return queued(draft);
-  });
+    await removeCapture(scope, id);
+    return result;
+  }
+  draft.error = failure.status ? failure.message : "Metis could not be reached. Waiting to retry.";
+  draft.blocked = !retryable(failure);
+  draft.attempts = (draft.attempts ?? 0) + 1;
+  const now = Date.now();
+  draft.serverRetryAt = now + retryAfter(failure);
+  draft.retryAt = Math.max(draft.serverRetryAt, now + Math.min(maxRetryMs, minRetryMs * 2 ** (draft.attempts - 1)));
+  await updateCapture(draft);
+  if (!draft.blocked) await scheduleCaptureRetry(draft.retryAt);
+  return queued(draft);
 }
 
 export async function retryCaptures(force = false) {

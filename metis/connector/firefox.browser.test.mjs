@@ -84,6 +84,11 @@ async function firefox(t, root, {id, profile}) {
   const click = async selector => command("/element/" + await element(selector) + "/click", {});
   const chooseFile = async (selector, path) => command("/element/" + await element(selector) + "/value", {text: path});
   const navigate = url => command("/url", {url});
+  async function openTab(url) {
+    const {handle} = await command("/window/new", {type: "tab"});
+    await command("/window", {handle});
+    await navigate(url);
+  }
   const button = "#" + id.replace(/[^a-z0-9_-]/g, "_") + "-browser-action";
   async function pin() {
     await context("chrome");
@@ -118,7 +123,7 @@ async function firefox(t, root, {id, profile}) {
     assert.deepEqual({signed, active, temporary}, {signed: true, active: true, temporary: false});
     return version;
   }
-  return {run, click, chooseFile, context, navigate, close, install, pin, installedAddon, signedVersion,
+  return {run, click, chooseFile, context, navigate, openTab, close, install, pin, installedAddon, signedVersion,
     button: button + " .unified-extensions-item-action-button"};
 }
 
@@ -140,8 +145,9 @@ const firefoxTest = signedCandidate ? "signed Firefox connector retains access a
 test(firefoxTest, {timeout: 90000}, async t => {
   const root = await mkdtemp(join(process.env.METIS_FIREFOX_TEST_ROOT ?? tmpdir(), "metis-firefox-"));
   const scope = randomUUID(), owner = randomUUID();
-  let db, server, publisher;
+  let db, server, publisher, incompleteDownload;
   const cleanup = async () => {
+    incompleteDownload?.destroy();
     if (server) await server.shutdown();
     if (publisher?.listening) await new Promise(resolve => publisher.close(resolve));
     await db?.close();
@@ -198,7 +204,14 @@ test(firefoxTest, {timeout: 90000}, async t => {
     const queuedPdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
     const queuedDigest = createHash("sha256").update(queuedPdf).digest("hex");
     const downloads = [];
+    const downloadStarted = Promise.withResolvers();
     publisher = https.createServer({key: await readFile(key), cert: await readFile(cert)}, (req, res) => {
+      if (req.url === "/interrupted.pdf") {
+        incompleteDownload = res;
+        res.writeHead(200, {"content-type": "application/pdf", "content-length": bytes.length});
+        res.write(bytes.subarray(0, 32), () => downloadStarted.resolve());
+        return;
+      }
       if (["/article.pdf", "/direct.pdf", "/restricted.pdf", "/offline.pdf"].includes(req.url)) {
         res.setHeader("content-type", "application/pdf");
         if (req.url === "/article.pdf") downloads.push({cookie: req.headers.cookie, authorization: req.headers.authorization});
@@ -206,14 +219,15 @@ test(firefoxTest, {timeout: 90000}, async t => {
         return res.end(req.url === "/offline.pdf" ? queuedPdf : bytes);
       }
       const queued = req.url === "/offline";
+      const interrupted = req.url === "/interrupted";
       res.writeHead(200, {"content-type": "text/html", "set-cookie": "publisher_session=example; Path=/; SameSite=Lax"});
       res.end(`<!doctype html><title>Publisher</title>
-        <link rel="canonical" href="${queued ? "/offline" : "/article"}">
-        <meta name="citation_title" content="${queued ? "Firefox queued measurements" : "Firefox field measurements"}">
+        <link rel="canonical" href="${queued ? "/offline" : interrupted ? "/interrupted" : "/article"}">
+        <meta name="citation_title" content="${queued ? "Firefox queued measurements" : interrupted ? "Firefox interrupted measurements" : "Firefox field measurements"}">
         <meta name="citation_journal_title" content="Example Journal">
         <meta name="citation_author" content="A. First">
-        <meta name="citation_doi" content="10.5555/${queued ? "FF002" : "FF001"}">
-        <meta name="citation_pdf_url" content="${queued ? "/offline.pdf" : "/article.pdf"}">`);
+        <meta name="citation_doi" content="10.5555/${queued ? "FF002" : interrupted ? "FF003" : "FF001"}">
+        <meta name="citation_pdf_url" content="${queued ? "/offline.pdf" : interrupted ? "/interrupted.pdf" : "/article.pdf"}">`);
     });
     publisher.listen(0, "127.0.0.1");
     await once(publisher, "listening");
@@ -350,5 +364,21 @@ test(firefoxTest, {timeout: 90000}, async t => {
     const transferredPdf = await fetch(receivingBase + "/blobs/" + savedDigest, {headers: {authorization: "Bearer " + receivingOwner}});
     assert.equal(transferredPdf.status, 200);
     assert.deepEqual(Buffer.from(await transferredPdf.arrayBuffer()), savedBytes);
+
+    await browser.navigate(publisherOrigin + "/interrupted");
+    await browser.context("chrome");
+    try { await browser.click(browser.button); }
+    finally { await browser.context("content"); }
+    await Promise.race([downloadStarted.promise, delay(7000, null, {ref: false}).then(() => {
+      throw new Error("The publisher did not begin the PDF download");
+    })]);
+    await browser.openTab(settings);
+    await eventually(() => browser.run('return document.querySelector("#captures li")?.textContent.includes("Firefox interrupted measurements")'), true);
+    assert.equal((await db.list(null, "")).items.length, 4);
+    incompleteDownload.destroy();
+    await eventually(() => browser.run('return document.querySelector("#pdf-recoveries li")?.textContent.includes("Firefox interrupted measurements")'), true);
+    const interrupted = (await db.list(null, "Firefox interrupted measurements")).items[0];
+    assert.equal((await db.get(interrupted.id)).data.DOI, "10.5555/ff003");
+    assert.equal((await db.get(interrupted.id)).data.attachments, undefined);
   } finally { t.after(cleanup); }
 });

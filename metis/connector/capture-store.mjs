@@ -97,8 +97,8 @@ export async function rememberPdfRecovery(draft) {
   notify();
 }
 
-export async function storeCapturePdf(scope, id, pdf) {
-  let error;
+export async function storeCapturePdf(scope, id, pdf, {keepReferenceOnFullQueue = false} = {}) {
+  let error, saved = false;
   await transaction("readwrite", store => {
     const captures = store.getAll();
     captures.onsuccess = () => {
@@ -106,14 +106,15 @@ export async function storeCapturePdf(scope, id, pdf) {
       if (!draft || !needsPdf(draft)) error = "This capture no longer needs a PDF.";
       else {
         const ready = {...draft, pdf, pdfUnavailable: false};
-        if (!fitsQueue(captures.result, ready)) error = fullQueue;
-        else store.put(ready);
+        saved = fitsQueue(captures.result, ready);
+        if (saved) store.put(ready);
+        else if (!keepReferenceOnFullQueue) error = fullQueue;
       }
     };
     return captures;
   });
   if (error) throw new Error(error);
-  notify();
+  if (saved) notify();
 }
 
 export async function updateCapture(draft) {

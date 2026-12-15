@@ -264,6 +264,8 @@ test("Chromium replays a queued capture across restarts using its original conne
   const bytes = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
   const digest = createHash("sha256").update(bytes).digest("hex");
   let mode = "offline", publisherAvailable = true, downloads = 0;
+  const downloadStarted = Promise.withResolvers();
+  let incompleteDownload;
   const attempts = [];
   const proxy = http.createServer(async (req, res) => {
     try {
@@ -307,11 +309,18 @@ test("Chromium replays a queued capture across restarts using its original conne
       res.writeHead(403);
       return res.end();
     }
+    if (req.url === "/interrupted.pdf") {
+      incompleteDownload = res;
+      res.writeHead(200, {"content-type": "application/pdf", "content-length": bytes.length});
+      res.write(bytes.subarray(0, 32), () => downloadStarted.resolve());
+      return;
+    }
     const manual = req.url === "/manual";
+    const interrupted = req.url === "/interrupted";
     res.writeHead(200, {"content-type": "text/html"});
-    res.end(`<!doctype html><title>${manual ? "Restricted field report" : "Queued field report"}</title>
-      <meta name="citation_doi" content="10.5555/${manual ? "restricted" : "queued"}">
-      <meta name="citation_pdf_url" content="${manual ? "/private-version.pdf" : "/version.pdf"}">`);
+    res.end(`<!doctype html><title>${manual ? "Restricted field report" : interrupted ? "Interrupted field report" : "Queued field report"}</title>
+      <meta name="citation_doi" content="10.5555/${manual ? "restricted" : interrupted ? "interrupted" : "queued"}">
+      <meta name="citation_pdf_url" content="${manual ? "/private-version.pdf" : interrupted ? "/interrupted.pdf" : "/version.pdf"}">`);
   });
   const servers = [apiServer, proxy, publisher];
   await Promise.all(servers.map(server => once(server.listen(0, "127.0.0.1"), "listening")));
@@ -460,5 +469,40 @@ test("Chromium replays a queued capture across restarts using its original conne
       key: attempts.at(-1).key, bodyHash: digest, original: true}]);
     assert.equal((await db.get(manual.id)).data.attachments[0].name, "Manual report.pdf");
     assert.equal((await db.list(null, "")).items.length, 2);
-  } finally { await context?.close(); }
+
+    const interruptedUrl = new URL("/interrupted", article).href;
+    const interruptedPage = await context.newPage();
+    await interruptedPage.goto(interruptedUrl);
+    mode = "offline";
+    const captureInProgress = capture(interruptedUrl).catch(error => error);
+    await Promise.race([downloadStarted.promise, captureInProgress.then(result => {
+      throw new Error("Capture ended before the publisher started sending the PDF", {cause: result});
+    })]);
+    await pending().getByText("Interrupted field report", {exact: false}).waitFor({timeout: 4000});
+    const queuedId = await settings.evaluate(async () => {
+      const {pendingCaptures} = await import("./capture-store.mjs");
+      const [draft] = await pendingCaptures();
+      return draft.id;
+    });
+    assert.equal((await db.list(null, "")).items.length, 2);
+    assert.ok(attempts.every(attempt => attempt.key !== queuedId));
+    await context.close();
+    await captureInProgress;
+    const attemptsBeforeRestart = attempts.length;
+    publisherAvailable = false;
+    mode = "online";
+    await openProfile();
+    const recovery = settings.locator("#pdf-recoveries").getByRole("listitem").filter({hasText: "Interrupted field report"});
+    await recovery.waitFor({timeout: 45000});
+    assert.deepEqual(attempts.slice(attemptsBeforeRestart).filter(attempt => attempt.key === queuedId).map(({method}) => method), ["POST"]);
+    const before = (await db.list(null, "Interrupted field report")).items[0];
+    assert.equal((await db.get(before.id)).data.attachments, undefined);
+    await recovery.locator('input[type="file"]').setInputFiles({name: "Recovered field report.pdf", mimeType: "application/pdf", buffer: bytes});
+    await settings.getByText("PDF attached in Metis.", {exact: true}).waitFor();
+    assert.equal((await db.get(before.id)).data.attachments[0].sha256, digest);
+    assert.equal((await db.list(null, "")).items.length, 3);
+  } finally {
+    incompleteDownload?.destroy();
+    await context?.close();
+  }
 });
