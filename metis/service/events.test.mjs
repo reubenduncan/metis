@@ -4,6 +4,7 @@ import {randomUUID} from "node:crypto";
 import {once, on} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
 import {WebSocket} from "ws";
+import * as Y from "yjs";
 import {api, apiServer} from "./server.mjs";
 import {database} from "./database.mjs";
 import {openLibrary} from "./library.mjs";
@@ -259,6 +260,97 @@ test("HTTP change waits wake across gateways and release capacity on timeout, re
   const third = await writer.patch(item, randomUUID(), second.revision, {title: "Committed during gateway drain"});
   const resumed = await fetch(base(replica) + `/changes?after=${second.cursor}&wait=10`, {headers: {authorization: "Bearer " + token}});
   assert.deepEqual(await resumed.json(), {changes: [third]});
+});
+
+test("held HTTP notes share live capacity, deliver CRDT deltas across gateways and stop after revocation", {timeout: 20000}, async t => {
+  const [scope, owner, id] = Array.from({length: 3}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const writer = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await library.members.issue({name: "Note reader", role: "reader"});
+  const capture = await library.members.issue({name: "Connector", role: "capture"});
+  const admission = liveAdmission({gateway: 2, pending: 1, library: 1});
+  const server = api(library, scope, owner, undefined, null, null, undefined, undefined, undefined, admission);
+  const replica = api(writer, scope, owner, undefined, null, null);
+  const text = new Y.Doc(), other = new Y.Doc();
+  t.after(async () => {
+    text.destroy();
+    other.destroy();
+    await Promise.all([server.shutdown(), replica.shutdown()]);
+    await Promise.all([library.close(), writer.close()]);
+  });
+  for (const listener of [server, replica]) {
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+  }
+  const base = listener => `http://127.0.0.1:${listener.address().port}/v1/libraries/${scope}`;
+  const path = "/notes/" + id;
+  const read = (query = "", {credential = reader.token, signal} = {}) => fetch(base(server) + path + "/changes?" + query,
+    {headers: {authorization: "Bearer " + credential}, signal});
+  async function activeWaits(expected) {
+    const deadline = performance.now() + 3000;
+    while (admission.snapshot().noteWaits.open !== expected) {
+      assert.ok(performance.now() < deadline, `Expected ${expected} active HTTP note waits`);
+      await delay(15);
+    }
+  }
+  const body = text.getText("body");
+  body.insert(0, "Original archive text. ".repeat(2000));
+  await library.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(text)));
+  const first = await (await read()).json();
+  assert.equal(first.type, "snapshot");
+  assert.equal(first.revision, 1);
+  Y.applyUpdate(other, Buffer.from(first.snapshot, "base64"));
+  const vector = Buffer.from(Y.encodeStateVector(other)).toString("base64url");
+  for (const query of ["after=1&after=2", "after=9007199254740992", "vector=" + vector, "after=1&vector=abc!", "wait=26"]) {
+    const invalid = await read(query);
+    assert.equal(invalid.status, 400, query);
+    await invalid.body.cancel();
+  }
+  const denied = await read("wait=10", {credential: capture.token});
+  assert.equal(denied.status, 403);
+  await denied.body.cancel();
+
+  const pending = read(`after=1&vector=${vector}&wait=10`);
+  await activeWaits(1);
+  const blocked = await fetch(base(server) + "/changes?after=0&wait=10", {headers: {authorization: "Bearer " + reader.token}});
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get("retry-after"), "1");
+  assert.equal((await blocked.json()).details.capacity, "library");
+  assert.equal((await read("after=1")).status, 204);
+  const before = Y.encodeStateVector(text);
+  body.delete(0, 9);
+  const update = Buffer.from(Y.encodeStateAsUpdate(text, before)).toString("base64");
+  const written = await fetch(base(replica) + path, {method: "PUT", headers: {authorization: "Bearer " + owner, "content-type": "application/json"},
+    body: JSON.stringify({update})});
+  assert.deepEqual(await written.json(), {revision: 2});
+  const delta = await (await pending).json();
+  assert.deepEqual(delta, {type: "delta", baseRevision: 1, revision: 2, update});
+  Y.applyUpdate(other, Buffer.from(delta.update, "base64"));
+  assert.equal(other.getText("body").toString(), body.toString());
+  await activeWaits(0);
+  const reset = await (await read("after=3")).json();
+  assert.deepEqual(reset, {type: "snapshot", ...await library.note(id)});
+
+  const expiry = performance.now();
+  assert.equal((await read("after=2&wait=1")).status, 204);
+  assert.ok(performance.now() - expiry >= 900);
+  await activeWaits(0);
+  const revoked = read("after=2&wait=10");
+  await activeWaits(1);
+  await writer.members.revoke(reader.id);
+  const rejected = await revoked;
+  assert.equal(rejected.status, 401);
+  await rejected.body.cancel();
+  await activeWaits(0);
+  const draining = read("after=2&wait=10", {credential: owner});
+  await activeWaits(1);
+  const stopped = server.shutdown();
+  const unavailable = await draining;
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.headers.get("retry-after"), "1");
+  await unavailable.body.cancel();
+  await stopped;
+  await activeWaits(0);
 });
 
 test("overlapping reconnect cursors share a change page and each feed receives its own suffix", {timeout: 12000}, async t => {

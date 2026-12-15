@@ -24,7 +24,7 @@ export function liveAdmission(limits) {
   if (!limits) return null;
   const libraries = new Map();
   const counts = () => ({open: 0, pending: 0, rejected: {gateway: 0, pending: 0, library: 0}});
-  const total = counts(), websocket = counts(), mcp = counts(), changes = counts();
+  const total = counts(), websocket = counts(), mcp = counts(), changes = counts(), noteWaits = counts();
 
   function reserve(connection, transport, refuse) {
     const tally = (key, step) => { total[key] += step; transport[key] += step; };
@@ -87,8 +87,9 @@ export function liveAdmission(limits) {
     },
     reserveHttp: response => reserveResponse(response, mcp),
     reserveChangeWait: response => reserveResponse(response, changes),
+    reserveNoteWait: response => reserveResponse(response, noteWaits),
     snapshot: () => ({...total, rejected: {...total.rejected}, capacity: limits,
       websocket: {...websocket, rejected: {...websocket.rejected}}, mcp: {...mcp, rejected: {...mcp.rejected}},
-      changes: {...changes, rejected: {...changes.rejected}}})
+      changes: {...changes, rejected: {...changes.rejected}}, noteWaits: {...noteWaits, rejected: {...noteWaits.rejected}}})
   };
 }

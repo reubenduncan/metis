@@ -1,4 +1,5 @@
 import {changePages, validChangeCursor} from "./change-pages.mjs";
+import {httpFallback} from "./live-http.mjs";
 import {liveSocket} from "./live-socket.mjs";
 
 export function watchLibrary({base, token, sessionId, after, read, receive, ready, connected, disconnected, denied, restartReplay, presence}) {
@@ -6,7 +7,8 @@ export function watchLibrary({base, token, sessionId, after, read, receive, read
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   let cursor = after, started = false;
   let focused = null, sentFocus, supportsPresence = false;
-  let http, fallbackTimer, online = false, closed = false;
+  let online = false;
+  const fallback = httpFallback(followHttp, disconnectedFeed);
 
   function activate() {
     if (!started) { started = true; ready(); }
@@ -21,15 +23,8 @@ export function watchLibrary({base, token, sessionId, after, read, receive, read
     restartReplay?.(cursor);
     cursor = "0";
   }
-  function stopHttp() {
-    clearTimeout(fallbackTimer);
-    fallbackTimer = undefined;
-    http?.abort();
-    http = undefined;
-  }
   function close() {
-    closed = true;
-    stopHttp();
+    fallback.stop();
     document.removeEventListener("visibilitychange", announceFocus);
     stream.close();
     clearPresence();
@@ -37,18 +32,6 @@ export function watchLibrary({base, token, sessionId, after, read, receive, read
   function accessEnded() {
     close();
     denied?.();
-  }
-  function scheduleHttp() {
-    if (closed || http || fallbackTimer !== undefined) return;
-    fallbackTimer = setTimeout(() => {
-      fallbackTimer = undefined;
-      const controller = http = new AbortController();
-      void followHttp(controller.signal).finally(() => {
-        if (http !== controller) return;
-        http = undefined;
-        disconnectedFeed();
-      });
-    }, 1000 + Math.random() * 1000);
   }
 
   async function followHttp(signal) {
@@ -99,11 +82,11 @@ export function watchLibrary({base, token, sessionId, after, read, receive, read
     authenticate: () => ({token, sessionId, after: cursor, ...(presence && {presence: true})}),
     disconnected(code, reason) {
       clearPresence();
-      if (!http) {
+      if (!fallback.active) {
         disconnectedFeed();
         if (code === 1012 && reason === "Change cursor is ahead of this library") rewind();
       }
-      scheduleHttp();
+      fallback.schedule();
     },
     denied: accessEnded,
     handlers: channel => {
@@ -117,7 +100,7 @@ export function watchLibrary({base, token, sessionId, after, read, receive, read
           cursor ??= message.cursor;
           accepted = true;
           channel.ready();
-          stopHttp();
+          fallback.stop();
           activate();
           supportsPresence = Boolean(presence && message.presence);
           sentFocus = null;
@@ -142,7 +125,7 @@ export function watchLibrary({base, token, sessionId, after, read, receive, read
       };
     }
   });
-  scheduleHttp();
+  fallback.schedule();
 
   return {
     focus(item) {

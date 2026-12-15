@@ -69,6 +69,9 @@ with connect() as api:
     followed = api.list_changes(after=str(int(edited.cursor) - 1), wait=1)
     assert any(change.actual_instance.cursor == edited.cursor for change in followed.changes)
     assert int(api.get_change_head().cursor) >= int(edited.cursor)
+    live_note = api.follow_shared_note(item).actual_instance
+    assert live_note.type == "snapshot"
+    assert api.follow_shared_note_with_http_info(item, after=live_note.revision).status_code == 204
     bibliography = api.parse_bibliography_text("bibtex", "@book{sdk, title={Python bibliography sample}}")
     assert bibliography.items[0].title == "Python bibliography sample"
     exported = api.export_formatted_bibliography("bibtex")

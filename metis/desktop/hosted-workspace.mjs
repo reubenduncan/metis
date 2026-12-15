@@ -84,7 +84,9 @@ export function hostedWorkspace(home, credentialStore) {
     const closed = new AbortController();
     res.once("close", () => closed.abort());
     const read = req.method === "GET" || req.method === "HEAD";
-    const requestedWait = req.method === "GET" && url.pathname === prefix + target.path + "/changes" && url.searchParams.get("wait");
+    const resource = url.pathname.slice(prefix.length + target.path.length);
+    const heldRead = resource === "/changes" || /^\/notes\/[a-f0-9-]{36}\/changes$/.test(resource);
+    const requestedWait = req.method === "GET" && heldRead && url.searchParams.get("wait");
     const wait = /^\d{1,2}$/.test(requestedWait) ? Number(requestedWait) : 0;
     const readTimeout = 8000 + Math.min(wait, maxChangeWaitSeconds) * 1000;
     const timeout = read && !path.startsWith(target.path + "/blobs/") && !url.pathname.endsWith("/package") ? readTimeout : 120000;

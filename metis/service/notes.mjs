@@ -1,6 +1,7 @@
 import {WebSocketServer, WebSocket} from "ws";
 import * as Y from "yjs";
 import {ApiError, uuid} from "./errors.mjs";
+import {maxChangeWaitSeconds} from "./changes.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
 import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
@@ -9,10 +10,43 @@ import {heartbeatFrame, monitorLiveConnections} from "./live-heartbeat.mjs";
 const maximumWriteBatch = 32;
 const maximumPendingUpdates = 128;
 const heartbeatMessage = JSON.stringify(heartbeatFrame);
+const unavailable = () => new ApiError(503, "The shared note is temporarily unavailable", {retryAfter: 1});
+
+export function noteWaitOptions(query) {
+  for (const key of ["after", "wait", "vector"]) {
+    if (query.getAll(key).length > 1) throw new ApiError(400, "Supply each note change parameter once");
+  }
+  const after = query.get("after"), wait = query.get("wait"), vector = query.get("vector");
+  const revision = after === null ? undefined : Number(after);
+  const seconds = wait === null ? 0 : Number(wait);
+  if (after !== null && (!/^\d{1,16}$/.test(after) || !Number.isSafeInteger(revision))) throw new ApiError(400, "Invalid note revision");
+  if (wait !== null && (!/^\d{1,2}$/.test(wait) || seconds < 1 || seconds > maxChangeWaitSeconds)) {
+    throw new ApiError(400, `Supply a note wait between 1 and ${maxChangeWaitSeconds} seconds`);
+  }
+  let checkpoint;
+  if (vector !== null) {
+    if (revision === undefined || !/^[A-Za-z0-9_-]{1,4096}$/.test(vector)) throw new ApiError(400, "Invalid note state vector");
+    const bytes = Buffer.from(vector, "base64url");
+    try {
+      if (bytes.toString("base64url") !== vector) throw new Error("Invalid encoding");
+      Y.decodeStateVector(bytes);
+    } catch { throw new ApiError(400, "Invalid note state vector"); }
+    checkpoint = {revision, vector: bytes, key: revision + ":" + vector};
+  }
+  return {revision, seconds, checkpoint};
+}
+
+function snapshotFrame(state) { return JSON.stringify({type: "snapshot", ...state}); }
+
+function deltaFrame(state, base, bytes) {
+  const update = Buffer.from(Y.diffUpdate(bytes, base.vector)).toString("base64");
+  const frame = JSON.stringify({type: "delta", baseRevision: base.revision, revision: state.revision, update});
+  return frame.length < state.snapshot.length ? frame : null;
+}
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
-export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade, metrics, live, upgradeHeaders) {
+export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade, metrics, live, waitAdmission, upgradeHeaders) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   sockets.on("headers", headers => headers.push(...upgradeHeaders));
   const groups = new Map();
@@ -29,8 +63,20 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
     return true;
   }
   function distribute(room, state, ids, active) {
-    let snapshotFrame, bytes;
+    let snapshot, bytes;
     const deltas = new Map();
+    function frameFrom(base) {
+      if (!state) return;
+      if (base && base.revision < state.revision) {
+        const key = base.key ?? base;
+        if (!deltas.has(key)) {
+          bytes ??= Buffer.from(state.snapshot, "base64");
+          deltas.set(key, deltaFrame(state, base, bytes));
+        }
+        if (deltas.get(key)) return deltas.get(key);
+      }
+      return snapshot ??= snapshotFrame(state);
+    }
     for (const client of room.sockets) {
       if (client.actor.role !== "owner" && !active.has(memberAccessKey(client.actor))) {
         // A new socket may have joined after the membership query began.
@@ -38,59 +84,55 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
         continue;
       }
       if (!state || client.revision === state.revision) continue;
-      let frame;
       if (client.acceptsDeltas) {
-        const base = client.checkpoint;
         if (room.checkpoint?.revision !== state.revision) {
           bytes ??= Buffer.from(state.snapshot, "base64");
           room.checkpoint = {revision: state.revision, vector: Y.encodeStateVectorFromUpdate(bytes)};
         }
-        if (base && base.revision < state.revision) {
-          if (!deltas.has(base)) {
-            bytes ??= Buffer.from(state.snapshot, "base64");
-            const update = Buffer.from(Y.diffUpdate(bytes, base.vector)).toString("base64");
-            const delta = JSON.stringify({type: "delta", baseRevision: base.revision, revision: state.revision, update});
-            deltas.set(base, delta.length < state.snapshot.length ? delta : null);
-          }
-          frame = deltas.get(base);
-        }
       }
-      if (!frame) {
-        snapshotFrame ??= JSON.stringify({type: "snapshot", ...state});
-        frame = snapshotFrame;
-      }
-      if (send(client, frame)) {
+      if (send(client, frameFrom(client.checkpoint))) {
         client.revision = state.revision;
         if (client.acceptsDeltas) client.checkpoint = room.checkpoint;
       }
     }
+    for (const waiter of room.waiters) {
+      if (waiter.actor.role !== "owner" && !active.has(memberAccessKey(waiter.actor))) {
+        if (ids.has(memberAccessKey(waiter.actor))) waiter.reject(new ApiError(401, "Library access has ended"));
+      } else if (state && waiter.revision !== state.revision) waiter.resolve(frameFrom(waiter.checkpoint));
+    }
+  }
+  function interrupt(room, code, reason) {
+    for (const client of room.sockets) client.close(code, reason);
+    for (const waiter of room.waiters) waiter.reject(unavailable());
   }
   async function refresh({library, hosted}, roomsToRefresh) {
     const batch = [];
     for (const room of roomsToRefresh) {
-      if (!room.sockets.size) continue;
+      if (!room.sockets.size && !room.waiters.size) continue;
       if (room.loading) room.pending = true;
       else batch.push(room);
     }
     if (!batch.length) return;
-    const clients = [...new Set(batch.flatMap(room => [...room.sockets]))];
+    const viewers = batch.map(room => [...room.sockets, ...room.waiters]);
+    const clients = viewers.flat();
     const actors = clients.map(client => client.actor).filter(actor => actor.role !== "owner");
     const ids = new Set(actors.map(memberAccessKey));
-    const known = new Map(batch.map(room => {
-      const revision = room.sockets.values().next().value.revision;
-      const common = [...room.sockets].every(client => client.revision === revision);
+    const known = new Map(batch.map((room, index) => {
+      const [first, ...others] = viewers[index];
+      const revision = first.revision;
+      const common = others.every(client => client.revision === revision);
       return [room.id, common ? revision : undefined];
     }));
     for (const room of batch) room.loading = true;
     try {
       const {writable, states, active} = await library.noteFeed(known, actors);
       if (hosted && !writable) {
-        for (const client of clients) client.close(1012, "Reconnect to the library");
+        for (const room of batch) interrupt(room, 1012, "Reconnect to the library");
         return;
       }
       for (const room of batch) distribute(room, states.get(room.id), ids, active);
     } catch {
-      for (const room of batch) for (const client of room.sockets) client.close(1011, "Storage unavailable");
+      for (const room of batch) interrupt(room, 1011, "Storage unavailable");
     } finally {
       const pending = [];
       for (const room of batch) {
@@ -105,6 +147,64 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
     group.checkedAt = performance.now();
     const active = [...group.rooms.values()];
     for (let i = 0; i < active.length; i += 200) void refresh(group, active.slice(i, i + 200));
+  }
+  function roomFor(context, libraryId, noteId) {
+    const key = (context.shard ?? "") + "/" + libraryId;
+    let group = groups.get(key);
+    if (!group) {
+      const created = {key, library: context.library, shard: context.shard, hosted: Boolean(context.shard),
+        rooms: new Map(), checkedAt: performance.now()};
+      created.observer = context.library.observe?.((kind, id) => {
+        if (kind === "access" || kind === "resync" || (kind === "notes" && !id)) refreshAll(created);
+        else if (kind === "notes") {
+          const room = created.rooms.get(id);
+          if (room) void refresh(created, [room]);
+        }
+      });
+      group = created;
+      groups.set(key, group);
+    }
+    const room = group.rooms.get(noteId) ?? {id: noteId, sockets: new Set(), waiters: new Set(), loading: false};
+    group.rooms.set(noteId, room);
+    return {group, room};
+  }
+  function closeIdle(group, room) {
+    if (room.sockets.size || room.waiters.size || group.rooms.get(room.id) !== room) return;
+    group.rooms.delete(room.id);
+    if (group.rooms.size) return;
+    group.observer?.close();
+    groups.delete(group.key);
+  }
+  async function follow(context, libraryId, noteId, actor, response, {revision, seconds, checkpoint}) {
+    const {writable, states, active} = await context.library.noteFeed(new Map([[noteId, revision]]), actor.role === "owner" ? [] : [actor]);
+    if (context.shard && !writable) throw unavailable();
+    if (actor.role !== "owner" && !active.has(memberAccessKey(actor))) throw new ApiError(401, "Library access has ended");
+    const state = states.get(noteId);
+    if (state) {
+      const delta = checkpoint && checkpoint.revision < state.revision && deltaFrame(state, checkpoint, Buffer.from(state.snapshot, "base64"));
+      return delta || snapshotFrame(state);
+    }
+    if (!seconds || response.destroyed) return null;
+    if (draining) throw unavailable();
+    if (!waitAdmission.reserveNoteWait(response).accept(libraryId)) {
+      throw new ApiError(429, "Library live connections are busy", {retryAfter: 1, capacity: "library"});
+    }
+    const {group, room} = roomFor(context, libraryId, noteId);
+    const {promise, resolve, reject} = Promise.withResolvers();
+    const waiter = {actor, revision, checkpoint, resolve, reject};
+    const finish = () => resolve(null);
+    room.waiters.add(waiter);
+    response.once("close", finish);
+    const timer = setTimeout(finish, seconds * 1000);
+    // Recheck after joining so a write between the lookup and registration wakes this request.
+    queueMicrotask(() => void refresh(group, [room]));
+    try { return await promise; }
+    finally {
+      clearTimeout(timer);
+      response.off("close", finish);
+      room.waiters.delete(waiter);
+      closeIdle(group, room);
+    }
   }
   function changed(libraryId, noteId, shard) {
     const group = groups.get((shard ?? "") + "/" + libraryId);
@@ -154,7 +254,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
     if (live && !slot) return;
     sockets.handleUpgrade(req, stream, head, socket => {
       const authenticated = metrics?.socket("notes", socket);
-      let room, group, key;
+      let room, group;
       let writing = false, authenticating = false;
       socket.alive = true;
       const timeout = setTimeout(() => {
@@ -165,12 +265,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
       socket.on("pong", () => { socket.alive = true; });
       socket.on("close", () => {
         clearTimeout(timeout);
-        room?.sockets.delete(socket);
-        if (room && !room.sockets.size) group.rooms.delete(room.id);
-        if (group && !group.rooms.size) {
-          group.observer?.close();
-          groups.delete(key);
-        }
+        if (room?.sockets.delete(socket)) closeIdle(group, room);
       });
       socket.on("message", async bytes => {
         if (draining) return;
@@ -195,23 +290,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
             socket.acceptsDeltas = msg.deltas === true;
             socket.acceptsHeartbeat = msg.heartbeat === true;
             clearTimeout(timeout);
-            key = (context.shard ?? "") + "/" + libraryId;
-            group = groups.get(key);
-            if (!group) {
-              const created = {library: context.library, shard: context.shard, hosted: Boolean(context.shard),
-                rooms: new Map(), checkedAt: performance.now()};
-              created.observer = context.library.observe?.((kind, id) => {
-                if (kind === "access" || kind === "resync" || (kind === "notes" && !id)) refreshAll(created);
-                else if (kind === "notes") {
-                  const changed = created.rooms.get(id);
-                  if (changed) void refresh(created, [changed]);
-                }
-              });
-              group = created;
-              groups.set(key, group);
-            }
-            room = group.rooms.get(noteId) ?? {id: noteId, sockets: new Set(), loading: false};
-            group.rooms.set(noteId, room);
+            ({group, room} = roomFor(context, libraryId, noteId));
             room.sockets.add(socket);
             authenticated?.();
             if (socket.acceptsHeartbeat) send(socket, heartbeatMessage);
@@ -250,8 +329,11 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
   const heartbeat = monitorLiveConnections(sockets, socket => send(socket, heartbeatMessage));
   poll.unref();
   server.on("close", () => { clearInterval(poll); clearInterval(heartbeat); sockets.close(); });
-  return {changed, mergeUpdate, async drain() {
+  return {changed, mergeUpdate, follow, async drain() {
     draining = true;
+    for (const group of groups.values()) for (const room of group.rooms.values()) {
+      for (const waiter of room.waiters) waiter.reject(unavailable());
+    }
     await Promise.allSettled(pendingEdits);
     for (const client of sockets.clients) client.close(1012, "Reconnect to the library");
   }};

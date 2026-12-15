@@ -2292,6 +2292,8 @@ test("silent live connections resume missed changes and sync a queued note", {ti
   await page.clock.install();
   const connections = {events: [], notes: []};
   let blockFirstConnections = false, rejectWrites = false, blockedNoteWrites = 0, supportsHeartbeat = true;
+  // Exercise heartbeat recovery through the socket when the HTTP feeds are also unreachable.
+  await page.route(url => [path + "/changes", path + "/notes/" + id + "/changes"].includes(url.pathname), route => route.abort());
   await page.routeWebSocket(url => [path + "/events", path + "/notes/" + id].includes(url.pathname), client => {
     const channel = client.url().endsWith("/events") ? "events" : "notes";
     const entry = {initial: connections[channel].length === 0};
@@ -2492,6 +2494,110 @@ for (const desktop of [false, true]) test(`${desktop ? "shared desktop" : "brows
       await page.getByText("This shared library credential no longer has access.", {exact: true}).waitFor();
     }
   });
+
+test("browser and shared desktop notes merge concurrent edits over HTTP and hand back to a socket", {timeout: 35000}, async t => {
+  const [scope, owner, item] = Array.from({length: 3}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-note-fallback-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const replica = await openLibrary(process.env.DATABASE_URL, scope);
+  const editor = await db.members.issue({role: "editor", name: "Desktop collaborator"});
+  const [first, second] = [api(db, scope, owner, root, null, null), api(replica, scope, owner, root, null, null)];
+  const relay = hostedWorkspace(root);
+  const local = apiServer(() => null, {desktopWorkspace: relay, ready: async () => true, provider: null, discover: null});
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close();
+    relay.close();
+    await Promise.all([first.shutdown(), second.shutdown(), local.shutdown()]);
+    await Promise.all([db.close(), replica.close()]);
+    await rm(root, {recursive: true, force: true});
+  });
+  const [origin, otherOrigin, desktopOrigin] = await Promise.all([first, second, local].map(async server => {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return "http://127.0.0.1:" + server.address().port;
+  }));
+  const waits = new Map();
+  function waitAt(revision) {
+    if (!waits.has(revision)) waits.set(revision, Promise.withResolvers());
+    return waits.get(revision);
+  }
+  const path = `/v1/libraries/${scope}/notes/${item}`;
+  second.prependListener("request", (request, response) => {
+    const url = new URL(request.url, otherOrigin);
+    if (url.pathname === path + "/changes" && url.searchParams.has("wait")) {
+      waitAt(Number(url.searchParams.get("after"))).resolve({response, closed: once(response, "close")});
+    }
+  });
+  await db.put(item, randomUUID(), 0, {type: "report", title: "Collaborative survey"});
+  const original = new Y.Doc();
+  const saved = "Measurements from the survey.\n".repeat(256);
+  original.getText("body").insert(0, saved);
+  await db.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(original)));
+  original.destroy();
+  await relay.connect({origin: otherOrigin, library: scope, token: editor.token});
+  const desktop = await browser.newPage(), web = await browser.newPage();
+  await desktop.addInitScript(credentials => {
+    window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+  }, relay.session);
+
+  const editedTogether = Promise.withResolvers(), receivedDelta = Promise.withResolvers();
+  let arrived = 0, allowDesktopSocket = false;
+  for (const page of [web, desktop]) {
+    page.setDefaultTimeout(8000);
+    await page.routeWebSocket(url => url.pathname.endsWith(path), socket => {
+      if (page === desktop && allowDesktopSocket) socket.connectToServer();
+      else return socket.close();
+    });
+    await page.route(url => url.pathname.endsWith(path), async route => {
+      if (route.request().method() === "PUT" && arrived < 2) {
+        if (++arrived === 2) editedTogether.resolve();
+        await editedTogether.promise;
+      }
+      await route.continue();
+    });
+    page.on("response", response => {
+      if (response.status() !== 200 || !new URL(response.url()).pathname.endsWith(path + "/changes")) return;
+      void response.json().then(frame => {
+        if (frame.type === "delta") receivedDelta.resolve(frame);
+      }).catch(() => {});
+    });
+  }
+  await Promise.all([web.goto(origin), desktop.goto(desktopOrigin)]);
+  await web.getByLabel("Library ID").fill(scope);
+  await web.getByLabel("Access token").fill(owner);
+  await web.getByRole("button", {name: "Open library"}).click();
+  async function value(page, expected) {
+    await page.waitForFunction(text => document.querySelector("#note").value === text, expected);
+  }
+  await Promise.all([web, desktop].map(async page => {
+    await page.getByRole("button", {name: "Collaborative survey", exact: true}).click();
+    await value(page, saved);
+  }));
+
+  const opening = "Methods.\n", closing = "Conclusions.\n";
+  await Promise.all([web.getByLabel("Shared note", {exact: true}).fill(opening + saved),
+    desktop.getByLabel("Shared note", {exact: true}).fill(saved + closing)]);
+  const final = opening + saved + closing;
+  await Promise.all([value(web, final), value(desktop, final)]);
+  assert.equal(arrived, 2);
+  assert.ok((await receivedDelta.promise).update.length < Buffer.byteLength(saved));
+  const {revision} = await db.note(item);
+  // Wait for the desktop to start its next hold at the merged revision.
+  const held = await waitAt(revision).promise;
+  allowDesktopSocket = true;
+  await desktop.evaluate(() => window.dispatchEvent(new Event("online")));
+  await held.closed;
+  assert.equal(held.response.writableEnded, false);
+  const next = "Further observation.\n";
+  await web.getByLabel("Shared note", {exact: true}).fill(final + next);
+  await value(desktop, final + next);
+  const reconstructed = new Y.Doc();
+  try {
+    Y.applyUpdate(reconstructed, Buffer.from((await replica.note(item)).snapshot, "base64"));
+    assert.equal(reconstructed.getText("body").toString(), final + next);
+  } finally { reconstructed.destroy(); }
+});
 
 test("shared notes survive a device storage failure while switching references", {timeout: 30000}, async t => {
   const [scope, owner, item, other] = Array.from({length: 4}, randomUUID);

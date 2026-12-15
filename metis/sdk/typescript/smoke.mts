@@ -118,3 +118,8 @@ for await (const receipt of watchChanges({origin: process.env.METIS_SMOKE_WATCH_
   if (watched.length === expected.length) stop.abort();
 }
 if (JSON.stringify(watched) !== JSON.stringify(expected)) throw new Error("The typed follower lost receipts while recovering");
+
+const {data: note} = await client.GET("/notes/{id}/changes", {params: {path: {id}}});
+if (note?.type !== "snapshot") throw new Error("The typed client could not read the note snapshot frame");
+const {response: unchangedNote} = await client.GET("/notes/{id}/changes", {params: {path: {id}, query: {after: note.revision}}});
+if (unchangedNote.status !== 204) throw new Error("The typed client did not recognize an unchanged note revision");

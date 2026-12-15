@@ -23,7 +23,7 @@ import {assembleOccurrences, documentSources, readDocumentMarkers, relinkOccurre
 import {catalog, render} from "../citations/render.mjs";
 import {serveEvents} from "./events.mjs";
 import {maxChangeWaitSeconds} from "./changes.mjs";
-import {serveNotes} from "./notes.mjs";
+import {noteWaitOptions, serveNotes} from "./notes.mjs";
 import http from "node:http";
 import {pathToFileURL} from "node:url";
 import {ApiError, openLibrary, uuid} from "./library.mjs";
@@ -77,7 +77,7 @@ export function apiServer(resolveLibrary, {
   const identity = institutionalAccess(identitySettings, resolveLibrary);
   const readProvider = typeof provider === "function" ? provider : () => provider;
   const admitUpload = admission?.admit ?? ((_scope, _length, _limit, upload) => upload());
-  const changeWaitAdmission = live ?? liveAdmission(liveAdmissionSettings({}, true));
+  const waitAdmission = live ?? liveAdmission(liveAdmissionSettings({}, true));
   const mcp = mcpGateway(agentOrigin, () => server.address(), async (scope, token) => {
     const context = await resolveLibrary(scope);
     const actor = await context?.authenticate(token);
@@ -134,6 +134,7 @@ export function apiServer(resolveLibrary, {
       const researchPages = resource === "jobs" && id && rest.length === 1 && rest[0] === "pages";
       const retryWebhook = resource === "webhooks" && id && rest.length === 1 && rest[0] === "retry";
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
+      const noteChanges = resource === "notes" && id && rest.length === 1 && rest[0] === "changes" && req.method === "GET";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const itemPdf = resource === "items" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const blobReuse = resource === "blobs" && id && rest.length === 1 && rest[0] === "reuse" && req.method === "POST";
@@ -143,7 +144,7 @@ export function apiServer(resolveLibrary, {
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
           !itemMetadata && !itemLink && !itemAnnotations && !retryJob && !researchNote && !researchPages && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
-          !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat && !blobReuse) {
+          !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat && !blobReuse && !noteChanges) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -294,6 +295,13 @@ export function apiServer(resolveLibrary, {
         const {text} = await readBody(req, 400_000);
         output = await library.appendNote(id, req.headers["idempotency-key"], text, actor);
         notes.changed(scope, id, context.shard);
+      } else if (noteChanges) {
+        const frame = await notes.follow(context, scope, id, actor, res, noteWaitOptions(url.searchParams));
+        if (!res.destroyed) {
+          if (!frame) res.statusCode = 204;
+          res.end(frame ?? undefined);
+        }
+        return;
       } else if (resource === "notes" && id && !rest.length && method === "GET") {
         output = await library.note(id);
       } else if (resource === "notes" && id && !rest.length && method === "PUT") {
@@ -466,7 +474,7 @@ export function apiServer(resolveLibrary, {
         if (waits.length && !output.changes.length) {
           if (res.destroyed) return;
           if (draining) throw new ApiError(503, "The change feed is temporarily unavailable", {retryAfter: 1});
-          const slot = changeWaitAdmission.reserveChangeWait(res);
+          const slot = waitAdmission.reserveChangeWait(res);
           if (!slot.accept(scope)) throw new ApiError(429, "Library live connections are busy", {retryAfter: 1, capacity: "library"});
           output = {changes: await events.wait(context, scope, actor, after, res, waitSeconds)};
           if (res.destroyed) return;
@@ -533,7 +541,7 @@ export function apiServer(resolveLibrary, {
     }
   });
   if (metrics) server.prependListener("request", metrics.request);
-  const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade, metrics, live, upgradeHeaders);
+  const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade, metrics, live, waitAdmission, upgradeHeaders);
   const events = serveEvents(server, resolveLibrary, identity, metrics, live, upgradeHeaders);
   desktopWorkspace?.attach(server);
   let workersClosed;

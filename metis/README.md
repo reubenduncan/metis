@@ -214,7 +214,7 @@ These limits apply to uploads in progress. A busy library or gateway returns HTT
 
 ### Live connection capacity
 
-Each hosted gateway shares a connection budget across the library event feed, shared note sockets, MCP HTTP subscriptions, and held HTTP change requests.
+Each hosted gateway shares a connection budget across the library event feed, shared note sockets, MCP HTTP subscriptions, and held HTTP requests for library and note changes.
 
 | Setting | Default |
 | --- | ---: |
@@ -436,6 +436,8 @@ The source serves reads and writes while the mover copies a snapshot and replays
 The final handoff pauses requests to the affected library while the service fences the old shard and applies the remaining edits. Other libraries continue serving traffic. Existing note and event connections reconnect on WebSocket close code 1012. Reuse the original idempotency keys when retrying HTTP writes that receive 503. Change cursors, note history, member credentials, and attachment digests carry over. The mover transfers active institutional session hashes directly between the shards, preserving each session's issuer and expiration. The source remains available to operators for backup with its write fence in place.
 
 An HTTP change request held on the source returns 503 with `Retry-After` during the handoff. The source MCP subscription closes. Reconnect to the same library URL and replay from the last applied cursor. The packaged HA test verifies that a reader can replay the last source edit with its existing token, then receive a new destination edit through HTTP waits on both gateways and through an MCP subscription on the edge.
+
+An HTTP note wait on the source also returns 503 during the handoff. Resume with the last note revision and state vector. The packaged test checks that both gateways deliver a delta on the destination which reconstructs the same note as the WebSocket snapshot.
 
 Repeat the same move command after an interruption. The directory remembers the destination and the mover can publish a committed, verified copy even when the source shard is offline. During replay the mover verifies attachment checksums and reaches the destination's configured write quorum before advancing. If storage verification failed, recover the affected files or replicas before retrying. An existing library row at the destination, including a retained source copy from an earlier move, prevents reuse of that destination.
 
@@ -941,7 +943,7 @@ Abort the TypeScript signal to cancel a held wait. In Python, pass a `threading.
 
 The browser uses receipts to refresh the reference list, collections, open reference and PDF annotation page. Reference and PDF search results stay live after **Load more**. An edit refreshes the pages it affects, followed by any pages whose starting cursor changed. The browser keeps the reader’s scroll position and keyboard focus when the displayed reference still matches. A clean metadata form picks up bibliographic changes alongside its ongoing shared-note session. The shared desktop app saves the refreshed reference with its kept PDFs. If another window receives an older response from a request already in progress, the saved copy keeps the newer revision. An open draft retains its edits and follows the ordinary conflict workflow. Capture credentials cannot subscribe. Expired and revoked members are disconnected. Use GET /events.schema.json for the frame schema and GET /openapi.yaml for the HTTP contract.
 
-When the library WebSocket cannot connect, the browser and shared desktop use HTTP change waits from the last applied cursor. They cancel the held HTTP request when the socket returns and apply each receipt once, including receipts that arrive during socket sign-in. Presence and live shared-note updates use WebSockets.
+When the library WebSocket cannot connect, the browser and shared desktop use HTTP change waits from the last applied cursor. They cancel the held HTTP request when the socket returns and apply each receipt once, including receipts that arrive during socket sign-in. Presence uses the library WebSocket.
 
 Include `"heartbeat":true` in the auth frame on either live channel to receive `{"type":"heartbeat","intervalMs":15000}` on authentication and about every 15 seconds afterward. The browser starts monitoring for silence when it receives this frame from the gateway. After 35 seconds without an application frame, it schedules reconnection and resumes the last applied change cursor once connected. Reconnection attempts use randomized backoff so clients recover at different times after a gateway outage.
 
@@ -968,6 +970,10 @@ Agents can call GET /search with `q`, `collection`, `tag`, and `after`. Results 
 ## Live notes
 
 The browser saves each shared note edit in IndexedDB before sending it. It retries pending edits after sign-in and reconnection, including for notes that stay closed. When an open note reconnects, the browser combines the new snapshot with its saved edits and retries their delivery. Open an older cached note once to bring its local edits into the queue. **Pending shared notes** offers plain-text downloads. If access was revoked, enter the original library ID and credential to recover drafts stored in that browser profile. Server acknowledgments clear the queued updates.
+
+When a note WebSocket cannot connect, the browser and shared desktop follow the same note over HTTP and keep merging remote and local edits. The held HTTP request closes when the note socket returns. Both transports share the gateway's connection limits and stop delivering updates when access ends.
+
+Use `GET /notes/{id}/changes` for an HTTP snapshot frame. Then pass its `revision` as `after` and set `wait` to any whole number of seconds from 1 to 25. The server returns HTTP 204 when the revision stays unchanged. Supply the corresponding Yjs state vector as unpadded base64url in `vector` to receive a smaller delta when available. Apply each delta to its `baseRevision`. A revision reset or a smaller full snapshot returns a snapshot frame. Continue sending local updates through `PUT /notes/{id}` and retry interrupted writes with the same update bytes.
 
 When you use an input method editor, Metis waits for you to finish composing before saving the text and merging incoming edits.
 

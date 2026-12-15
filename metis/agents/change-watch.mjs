@@ -1,4 +1,5 @@
-import {changePages, retryableChangeResponse} from "../client/change-pages.mjs";
+import {changePages} from "../client/change-pages.mjs";
+import {retryableLiveResponse} from "../client/live-http.mjs";
 import {libraryConnection} from "./connection.mjs";
 
 async function readChanges(fetch, url, authorization, signal) {
@@ -7,7 +8,7 @@ async function readChanges(fetch, url, authorization, signal) {
 
   const retryAfter = response.headers.get("retry-after") ?? undefined;
   let body;
-  if (retryableChangeResponse(response.status)) await response.body?.cancel().catch(() => {});
+  if (retryableLiveResponse(response.status)) await response.body?.cancel().catch(() => {});
   else body = await response.json().catch(() => undefined);
   throw Object.assign(new Error(body?.error ?? `Metis returned HTTP ${response.status} while following library changes.`),
     {status: response.status, details: body?.details, retryAfter});

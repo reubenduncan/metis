@@ -938,17 +938,17 @@ async function verifyShardMove(secondary, {edge, buildRevision}) {
   const agents = [];
   const stopWaits = new AbortController();
   const pendingWaits = [];
-  function followChanges(origin, cursor, credential, status = 200) {
+  function waitForChanges(origin, path, checkpoint, credential, status = 200) {
     const signal = AbortSignal.any([stopWaits.signal, AbortSignal.timeout(maxChangeWaitSeconds * 1000 + 8000)]);
-    const query = new URLSearchParams({after: cursor, wait: String(maxChangeWaitSeconds)});
-    const pending = request(origin, "/changes?" + query, {status, credential, signal});
+    const query = new URLSearchParams({...checkpoint, wait: String(maxChangeWaitSeconds)});
+    const pending = request(origin, path + "?" + query, {status, credential, signal});
     pending.catch(() => {});
     pendingWaits.push(pending);
     return pending;
   }
-  async function confirmWait(service) {
-    await eventually("waiting for an HTTP change request on " + service, async () =>
-      sample(await scrape(service), 'metis_live_connections{transport="changes"}') === 1, 10);
+  async function confirmWait(service, transport = "changes") {
+    await eventually(`waiting for an HTTP ${transport} request on ${service}`, async () =>
+      sample(await scrape(service), `metis_live_connections{transport="${transport}"}`) === 1, 10);
   }
   async function subscribeAgent(credential) {
     const agent = await openAgentProbe({edge, library: scope, credential, region: "west", deadline: performance.now() + 60_000,
@@ -977,7 +977,7 @@ async function verifyShardMove(secondary, {edge, buildRevision}) {
     assert.equal((await sourceNote.frame("snapshot")).revision, 0);
     const note = new Y.Doc(), text = note.getText("body");
     const sendNote = (connection, update) => connection.socket.send(JSON.stringify({type: "update", update: Buffer.from(update).toString("base64")}));
-    text.insert(0, "Saved while the library was staged");
+    text.insert(0, "Saved while the library was staged.\n".repeat(128));
     sendNote(sourceNote, Y.encodeStateAsUpdate(note));
     assert.equal((await sourceNote.frame("ack")).revision, 1);
     const {token: reader} = await (await request(primary, "/members", {method: "POST", status: 201,
@@ -995,13 +995,17 @@ async function verifyShardMove(secondary, {edge, buildRevision}) {
     }
     await verifyReceipt(sourceEvents);
     await sourceAgent.notificationMs(sourceEditStarted);
-    const sourceWait = followChanges(primary, receipt.cursor, reader, 503);
-    await confirmWait("api");
+    const sourceWait = waitForChanges(primary, "/changes", {after: receipt.cursor}, reader, 503);
+    const sourceNoteWait = waitForChanges(secondary, notePath + "/changes", {after: "1"}, reader, 503);
+    await Promise.all([confirmWait("api"), confirmWait("api-secondary", "notes")]);
     assert.deepEqual(await move("move"), {id: scope, shard: "west", region: "west"});
     assert.deepEqual((await Promise.all([sourceEvents.closed, sourceNote.closed])).map(([code]) => code), [1012, 1012]);
     const paused = await sourceWait;
     assert.equal(paused.headers.get("retry-after"), "1");
     await paused.body?.cancel();
+    const pausedNote = await sourceNoteWait;
+    assert.equal(pausedNote.headers.get("retry-after"), "1");
+    await pausedNote.body?.cancel();
     assert.ok(await Promise.race([sourceAgent.closed, delay(8000, null, {ref: false})]), "The old shard's MCP stream stayed open");
     const destinationEvents = await Promise.all([primary, secondary].map(origin => connect(origin, scope, token, "/events", indexed.cursor)));
     for (const events of destinationEvents) {
@@ -1016,6 +1020,10 @@ async function verifyShardMove(secondary, {edge, buildRevision}) {
     const peer = new Y.Doc();
     Y.applyUpdate(peer, Buffer.from(snapshot.snapshot, "base64"));
     assert.equal(peer.getText("body").toString(), text.toString());
+    const vector = Buffer.from(Y.encodeStateVector(peer)).toString("base64url");
+    const noteWaits = [primary, secondary].map(origin => waitForChanges(origin, notePath + "/changes",
+      {after: String(snapshot.revision), vector}, reader));
+    await Promise.all([confirmWait("api", "notes"), confirmWait("api-secondary", "notes")]);
     const state = Y.encodeStateVector(note);
     text.insert(text.length, " and edited on the destination");
     sendNote(destinationNote, Y.encodeStateAsUpdate(note, state));
@@ -1024,6 +1032,15 @@ async function verifyShardMove(secondary, {edge, buildRevision}) {
     assert.equal(propagated.revision, 2);
     Y.applyUpdate(peer, Buffer.from(propagated.snapshot, "base64"));
     assert.equal(peer.getText("body").toString(), text.toString());
+    for (const pending of noteWaits) {
+      const frame = await (await pending).json();
+      assert.deepEqual([frame.type, frame.baseRevision, frame.revision], ["delta", 1, 2]);
+      const resumed = new Y.Doc();
+      try {
+        for (const update of [snapshot.snapshot, frame.update]) Y.applyUpdate(resumed, Buffer.from(update, "base64"));
+        assert.equal(resumed.getText("body").toString(), text.toString());
+      } finally { resumed.destroy(); }
+    }
     peer.destroy();
     note.destroy();
 
@@ -1033,13 +1050,13 @@ async function verifyShardMove(secondary, {edge, buildRevision}) {
       assert.equal((await (await request(origin, itemPath)).json()).data.title, edit.body.fields.title);
       const attachment = await request(origin, "/blobs/" + digest);
       assert.deepEqual(Buffer.from(await attachment.arrayBuffer()), pdf);
-      assert.deepEqual(await (await followChanges(origin, indexed.cursor, reader)).json(), {changes: [receipt]});
+      assert.deepEqual(await (await waitForChanges(origin, "/changes", {after: indexed.cursor}, reader)).json(), {changes: [receipt]});
     }
 
     const destinationAgent = await subscribeAgent(reader);
     assert.equal(destinationAgent.cursor, receipt.cursor);
     assert.deepEqual(await destinationAgent.replay(sourceAgent.cursor), [receipt]);
-    const destinationWaits = [primary, secondary].map(origin => followChanges(origin, receipt.cursor, reader));
+    const destinationWaits = [primary, secondary].map(origin => waitForChanges(origin, "/changes", {after: receipt.cursor}, reader));
     await Promise.all([confirmWait("api"), confirmWait("api-secondary")]);
     const destinationEditStarted = performance.now();
     const liveReceipt = await (await request(secondary, itemPath, {method: "PATCH", body: {baseRevision: receipt.revision,
@@ -1053,6 +1070,7 @@ async function verifyShardMove(secondary, {edge, buildRevision}) {
     console.log(JSON.stringify({shardMove: "east to west", changeCursorResumed: true, writeReceiptPreserved: true, receiptLookupsVerified: 2,
       noteConvergedAcrossGateways: true, attachmentBytesVerified: true,
       httpChanges: {sourceWaitStatus: paused.status, gatewaysReplayed: pages.length, gatewaysReceivingLiveReceipt: pages.length},
+      httpNotes: {sourceWaitStatus: pausedNote.status, gatewaysDeliveringDelta: noteWaits.length},
       mcp: {streamResumed: true, replayedReceipts: 1, liveReceiptDelivered: true}}));
   } finally {
     stopWaits.abort();

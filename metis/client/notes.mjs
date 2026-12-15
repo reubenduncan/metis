@@ -1,6 +1,7 @@
 import * as Y from "yjs";
-import {decodeNoteUpdate} from "./note-outbox.mjs";
+import {decodeNoteUpdate, encodeNoteUpdate} from "./note-outbox.mjs";
 import {liveSocket} from "./live-socket.mjs";
+import {httpFallback, pauseLiveRead, retryLiveRead} from "./live-http.mjs";
 
 const splitsPair = (text, index) => index > 0 && /[\uD800-\uDBFF]/.test(text[index - 1]) && /[\uDC00-\uDFFF]/.test(text[index] ?? "");
 
@@ -30,7 +31,7 @@ function editText(doc, body, value) {
   }
 }
 
-export async function sharedNote({base, token, sessionId, itemId, title, outbox, editable, editor, status, signal, changed}) {
+export async function sharedNote({base, token, sessionId, itemId, title, outbox, editable, editor, status, signal, changed, read}) {
   const migrated = editable && await outbox.migrate(itemId, title);
   const {snapshot, updates} = await outbox.load(itemId);
   if (signal.aborted) return;
@@ -41,7 +42,7 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
   if (snapshot || updates.length) editor.disabled = !editable;
   const url = new URL(base + "/notes/" + itemId, location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  let collecting, reconnecting = false;
+  let collecting, reconnecting = false, latest;
   let composing = false, compositionTimer, deferredCheckpoint;
 
   function message(text) { if (!signal.aborted) status.textContent = text; }
@@ -99,47 +100,100 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
       else if (!composing) stageEditorText();
     }, {signal});
   }
-  function handlers(channel) {
-    let checkpoint, revision, firstSnapshot = true;
-    return frame => {
-      if (signal.aborted) return;
-      let update;
-      if (frame.type === "snapshot") {
-        update = decodeNoteUpdate(frame.snapshot);
-        checkpoint = update;
-      } else if (frame.type === "delta") {
-        if (!checkpoint || frame.baseRevision !== revision) { channel.reconnect(); return; }
-        update = decodeNoteUpdate(frame.update);
-        checkpoint = Y.mergeUpdates([checkpoint, update]);
-      } else return;
-      revision = frame.revision;
-      if (composing) deferredCheckpoint = checkpoint;
-      else apply(update);
-      editor.disabled = !editable;
-      if (firstSnapshot) {
-        firstSnapshot = false;
-        channel.ready();
-        if (!outbox.storageState(itemId)) message("Connected");
-        if (reconnecting) {
-          reconnecting = false;
-          changed();
-        }
+  function checkpointFrom(frame, previous) {
+    const {revision} = frame;
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid shared note revision");
+    if (frame.type === "snapshot") {
+      const update = decodeNoteUpdate(frame.snapshot);
+      return {checkpoint: update, update, revision};
+    }
+    if (!previous || frame.type !== "delta" || frame.baseRevision !== previous.revision || revision <= previous.revision) {
+      throw new Error("The shared note delta has a different base revision");
+    }
+    const update = decodeNoteUpdate(frame.update);
+    return {checkpoint: Y.mergeUpdates([previous.checkpoint, update]), update, revision};
+  }
+  function receive(state) {
+    const {checkpoint, revision, update} = state;
+    latest = state;
+    if (composing) deferredCheckpoint = deferredCheckpoint ? Y.mergeUpdates([deferredCheckpoint, update]) : checkpoint;
+    else apply(update);
+    editor.disabled = !editable;
+    void outbox.saveSnapshot(itemId, checkpoint, revision).catch(() => {
+      if (!outbox.storageState(itemId)) message("Device storage unavailable.");
+    });
+  }
+  function connected() {
+    if (!outbox.storageState(itemId)) message("Connected");
+    if (reconnecting) {
+      reconnecting = false;
+      changed();
+    }
+  }
+  function markDisconnected() {
+    reconnecting = true;
+    if (!outbox.storageState(itemId)) message("Offline · saved edits stay on this device");
+  }
+  function denied() {
+    fallback.stop();
+    live.close();
+    message("Sync rejected. Local edits are retained.");
+  }
+  async function followHttp(stop) {
+    let first = true;
+    while (!stop.aborted) {
+      const previous = latest;
+      const query = new URLSearchParams();
+      if (previous) {
+        query.set("after", String(previous.revision));
+        const vector = encodeNoteUpdate(Y.encodeStateVectorFromUpdate(previous.checkpoint))
+          .replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+        if (vector.length <= 4096) query.set("vector", vector);
       }
-      void outbox.saveSnapshot(itemId, checkpoint, revision).catch(() => {
-        if (!outbox.storageState(itemId)) message("Device storage unavailable.");
-      });
+      if (!first) query.set("wait", "25");
+      const started = performance.now();
+      try {
+        const frame = await retryLiveRead(attempt => read("/notes/" + itemId + "/changes?" + query, attempt),
+          {signal: stop, timeoutMs: first ? 8000 : 33000, retrying: markDisconnected});
+        if (stop.aborted) return;
+        if (frame) receive(checkpointFrom(frame, previous));
+        if (first || reconnecting) connected();
+        first = false;
+        if (!frame) await pauseLiveRead(250 - (performance.now() - started), stop);
+      } catch (error) {
+        if (!stop.aborted && [401, 403].includes(error.status)) denied();
+        return;
+      }
+    }
+  }
+  const fallback = httpFallback(followHttp, markDisconnected);
+  function handlers(channel) {
+    let previous;
+    return frame => {
+      if (signal.aborted || !["snapshot", "delta"].includes(frame.type)) return;
+      try {
+        const state = checkpointFrom(frame, previous);
+        receive(state);
+        if (!previous) {
+          channel.ready();
+          fallback.stop();
+          connected();
+        }
+        previous = state;
+      } catch { channel.reconnect(); }
     };
   }
   message("Connecting…");
   const initialStorage = outbox.storageState(itemId);
   if (initialStorage) showStorage(initialStorage);
-  const live = liveSocket({url, initialRetryMs: 1200, authenticate: () => ({token, sessionId, deltas: true}), handlers,
-    denied: () => message("Sync rejected. Local edits are retained."),
+  const live = liveSocket({url, initialRetryMs: 1200, authenticate: () => ({token, sessionId, deltas: true}), handlers, denied,
     disconnected() {
-      reconnecting = true;
-      if (!outbox.storageState(itemId)) message("Offline · saved edits stay on this device");
+      if (!fallback.active) markDisconnected();
+      fallback.schedule();
     }});
+  fallback.schedule();
   signal.addEventListener("abort", () => {
+    fallback.stop();
     live.close();
     if (compositionTimer !== undefined) finishComposition();
     doc.destroy();

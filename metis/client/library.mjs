@@ -841,6 +841,10 @@ function inspect(record, pending = null, focus = true) {
     if (active.notes) {
       void sharedNote({base: active.base, token: active.token, sessionId: active.sessionId, itemId: record.id, title: record.data.title,
         outbox: active.notes, editable: active.actor.role !== "reader" && !record.trashed, editor: el("note"), status: el("noteStatus"), signal,
+        async read(path, signal) {
+          const response = await api(path, {signal, redirect: "error"});
+          return response.status === 204 ? null : response.json();
+        },
         changed: () => { void replayNotes(active).catch(() => {}); }}).catch(() => {
         if (!signal.aborted) el("noteStatus").textContent = "Unable to open the local note.";
       });

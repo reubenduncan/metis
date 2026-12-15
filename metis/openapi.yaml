@@ -40,6 +40,21 @@ components:
       properties:
         revision: {type: integer, minimum: 0}
         snapshot: {type: string, contentEncoding: base64, description: Yjs v1 document update.}
+    NoteSnapshotFrame:
+      allOf:
+        - {$ref: '#/components/schemas/NoteSnapshot'}
+        - type: object
+          required: [type]
+          properties:
+            type: {const: snapshot}
+    NoteDeltaFrame:
+      type: object
+      required: [type, baseRevision, revision, update]
+      properties:
+        type: {const: delta}
+        baseRevision: {type: integer, minimum: 0}
+        revision: {type: integer, minimum: 1}
+        update: {type: string, contentEncoding: base64, description: Yjs v1 document update.}
     NoteUpdate:
       type: object
       required: [update]
@@ -2118,6 +2133,38 @@ paths:
                 required: [revision]
                 properties:
                   revision: {type: integer, minimum: 0}
+        default: {$ref: '#/components/responses/Error'}
+  /notes/{id}/changes:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: followSharedNote
+      description: >
+        Read a shared note snapshot or a Yjs update relative to the supplied state vector.
+        Pass after to wait for a different revision. A missing after returns the current snapshot.
+        A revision reset returns a full snapshot.
+      parameters:
+        - name: after
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 9007199254740991}
+        - name: wait
+          in: query
+          description: Hold an unchanged note request for up to this many seconds.
+          schema: {type: integer, minimum: 1, maximum: 25}
+        - name: vector
+          in: query
+          description: Unpadded base64url Yjs state vector derived from the acknowledged note at after.
+          schema: {type: string, minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$'}
+      responses:
+        '200':
+          description: A note snapshot or a delta with its base revision.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/NoteSnapshotFrame'}
+                  - {$ref: '#/components/schemas/NoteDeltaFrame'}
+        '204':
+          description: The note revision stayed unchanged.
         default: {$ref: '#/components/responses/Error'}
   /notes/{id}/append:
     parameters: [{$ref: '#/components/parameters/item'}]

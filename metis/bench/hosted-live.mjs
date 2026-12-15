@@ -52,6 +52,7 @@ async function readMetrics(gateway) {
     open: count("connections", "events") + count("connections", "notes"),
     authenticated: count("authenticated_connections", "events") + count("authenticated_connections", "notes"),
     changeWaits: samples.get('metis_live_connections{transport="changes"}'),
+    noteWaits: samples.get('metis_live_connections{transport="notes"}'),
     mcpSubscriptions: samples.get('metis_live_connections{transport="mcp"}'),
     changeGatewayRejected: samples.get('metis_live_admission_rejections_total{transport="changes",scope="gateway"}'),
     gatewayRejected: byScope("rejections_total", "gateway"), libraryRejected: byScope("rejections_total", "library"),
@@ -557,7 +558,7 @@ export async function hostedLiveCapacity(config, {failGateway} = {}) {
   try {
     const initial = await Promise.all(gateways.map(readMetrics));
     for (const stats of initial) {
-      assert.equal(stats.open + (stats.changeWaits ?? 0) + (stats.mcpSubscriptions ?? 0), 0,
+      assert.equal(stats.open + (stats.changeWaits ?? 0) + (stats.noteWaits ?? 0) + (stats.mcpSubscriptions ?? 0), 0,
         "Use dedicated benchmark gateways without other live clients");
       assert.ok(stats.perLibrary >= 4 && stats.capacity >= stats.perLibrary + 2 * (libraries.length - 1),
         "Allow at least two connections per neighboring library after filling the busy library");
