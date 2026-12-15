@@ -234,6 +234,22 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await to.getByRole("button", {name: "Load more annotations"}).click();
   await to.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await to.getByRole("button", {name: "Close reader"}).click();
+  await to.getByRole("button", {name: "Latest record for the shared source", exact: true}).click();
+  const archivedPdfs = to.getByLabel("Include PDFs from archived duplicates", {exact: true});
+  assert.equal(await archivedPdfs.isChecked(), false);
+  const archivedMarks = to.getByLabel("Include PDF annotations", {exact: true});
+  assert.equal(await archivedMarks.isVisible(), false);
+  await archivedPdfs.check();
+  await archivedMarks.check();
+  const archivedDownload = to.waitForEvent("download");
+  const packageResponse = to.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/items/${retained}/package`));
+  await to.getByRole("button", {name: "Export reference package"}).click();
+  const response = await packageResponse;
+  assert.equal(new URL(response.url()).searchParams.get("archivedPdfs"), "true");
+  assert.equal(new URL(response.url()).searchParams.get("annotations"), "true");
+  assert.equal(response.headers()["x-metis-reference-package-archived-pdfs"], "true");
+  assert.equal((await archivedDownload).suggestedFilename(), `metis-reference-${retained}.zip`);
 });
 
 test("a saved DOI can import a PubMed Central PDF and open it from the reference inspector", {timeout: 30000}, async t => {

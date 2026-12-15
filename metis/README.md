@@ -500,7 +500,9 @@ Metis first looks for a saved UUID or an earlier UUID from a transfer. When thos
 
 Select **Include PDF annotations** to export up to 1,000 active Metis highlights and page notes with their attachment digests and page numbers. The receiving library keeps existing annotation IDs, including edits and deletions. The import reports how many annotations it added and how many existing records it kept. Annotation packages use version 2.
 
-Agents can download the ZIP with `GET /items/{id}/package` and add `?annotations=true` for version 2. To transfer it to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
+Select **Include PDFs from archived duplicates** on a retained reference to add earlier PDF versions. Select **Include PDF annotations** as well to keep links to highlights and page notes on those copies. The ZIP uses the retained reference's metadata and includes each exact PDF once. The same file, annotation, and size limits apply to the full package.
+
+Agents can download the ZIP with `GET /items/{id}/package`. Pass `annotations=true` to select version 2, and `archivedPdfs=true` to include the earlier PDFs. The server confirms the latter option with `X-Metis-Reference-Package-Archived-Pdfs: true`. To transfer the ZIP to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
 
 ### Share a reference, PDF page, or annotation link
 

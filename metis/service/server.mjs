@@ -162,11 +162,15 @@ export function apiServer(resolveLibrary, {
         output = await library.resolveReferenceLink(id, searchParams.get("attachment"), searchParams.get("annotation"),
           Object.fromEntries(keys.map(key => [key, searchParams.get(key)])));
       } else if (itemPackage) {
-        const annotations = url.searchParams.get("annotations");
-        if (annotations !== null && !["true", "false"].includes(annotations)) {
-          throw new ApiError(400, "Expected the annotations option to be true or false");
+        const {searchParams} = url;
+        for (const option of ["annotations", "archivedPdfs"]) {
+          const values = searchParams.getAll(option);
+          if (values.length > 1 || values.some(value => !["true", "false"].includes(value))) {
+            throw new ApiError(400, `Expected the ${option} option to be true or false`);
+          }
         }
-        await exportReferencePackage(library, blobs, id, res, {includeAnnotations: annotations === "true"});
+        await exportReferencePackage(library, blobs, id, res, {includeAnnotations: searchParams.get("annotations") === "true",
+          includeArchivedPdfs: searchParams.get("archivedPdfs") === "true"});
         return;
       } else if (resource === "reference-packages" && !id && method === "POST") {
         output = await importReferencePackage({scope, library, blobs, req, actor, key: uuid(req.headers["idempotency-key"]), admitUpload});

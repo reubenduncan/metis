@@ -93,6 +93,31 @@ export async function insertMissingAnnotations(tx, library, item, annotations, r
   return count;
 }
 
+export async function exportPackageAnnotations(tx, library, pdfsByItem, byteLimit) {
+  const result = [];
+  let bytes = 0;
+  for (const [item, pdfs] of pdfsByItem) {
+    for (const attachment of pdfs) {
+      let after;
+      do {
+        const query = tx("metis_annotations").where({library, item, attachment, deleted: false}).orderBy("id").limit(64);
+        if (after) query.where("id", ">", after);
+        const page = await query.select("id", "page", "payload");
+        for (const row of page) {
+          const entry = {id: row.id, attachment, page: row.page, ...portableContent(JSON.parse(row.payload))};
+          bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+          if (result.length === packageAnnotationLimit || bytes > byteLimit) {
+            throw new ApiError(413, "The packaged PDF annotations exceed the reference package limits");
+          }
+          result.push(entry);
+        }
+        after = page.length === 64 ? page.at(-1).id : null;
+      } while (after);
+    }
+  }
+  return result;
+}
+
 function zoteroAnnotation(mark, attachment) {
   if (!isUuid(mark?.id) || ![1, 2].includes(mark.type) || typeof mark.position !== "string") return null;
   try {
@@ -179,28 +204,6 @@ export function annotations(db, library) {
         return {kind: "zotero-annotations", id: item, revision: current.revision, addedAnnotations,
           existingAnnotations: marks.size - addedAnnotations, skippedAnnotations};
       }, {journal: null});
-    },
-    async exportPackage(item, pdfs, byteLimit) {
-      const result = [];
-      let bytes = 0;
-      for (const attachment of pdfs) {
-        let after;
-        do {
-          const query = rows().where({item, attachment, deleted: false}).orderBy("id").limit(64);
-          if (after) query.where("id", ">", after);
-          const page = await query.select("id", "page", "payload");
-          for (const row of page) {
-            const entry = {id: row.id, attachment, page: row.page, ...portableContent(JSON.parse(row.payload))};
-            bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
-            if (result.length === packageAnnotationLimit || bytes > byteLimit) {
-              throw new ApiError(413, "The packaged PDF annotations exceed the reference package limits");
-            }
-            result.push(entry);
-          }
-          after = page.length === 64 ? page.at(-1).id : null;
-        } while (after);
-      }
-      return result;
     },
     async list(item, {attachment, page = null, after, focus = null}) {
       uuid(item);

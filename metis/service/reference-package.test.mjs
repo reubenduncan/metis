@@ -302,13 +302,18 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.match((await (await send(mergedScope, originalZip)).json()).error, /Restore the matching reference from Trash/);
 
   const replacement = randomUUID();
+  const textBytes = Buffer.from("Project attachment from the duplicate");
+  assert.equal((await request(targetId, "/blobs/" + sha(textBytes), {method: "PUT", body: textBytes,
+    media: "application/octet-stream"})).status, 200);
+  const archivedRecord = await target.get(localId);
+  await target.patch(localId, randomUUID(), archivedRecord.revision, {attachments: [...archivedRecord.data.attachments,
+    {sha256: sha(textBytes), name: "project.txt", contentType: "text/plain"}]});
   await target.put(replacement, randomUUID(), 0, {...published, title: "Retained expedition guide"});
   await target.markDuplicate(localId, randomUUID(), {baseRevision: (await target.get(localId)).revision, target: replacement, targetRevision: 1});
   assert.deepEqual(await (await link(targetId, publishedId)).json(), {id: replacement, matchedBy: "alias"});
   assert.deepEqual(await (await link(targetId, publishedId, sha(pdf))).json(), {id: localId, matchedBy: "alias", attachmentAvailable: true});
   const archivedAndAliased = await target.importBibliography([{...published, id: publishedId}, {...published, id: localId}], randomUUID());
   assert.deepEqual(archivedAndAliased.items, [{id: replacement, status: "present"}, {id: localId, status: "trashed"}]);
-  assert.deepEqual(await target.referencePackageAliases(replacement), [localId, previousId, publishedId].sort());
 
   // The retained record can acquire its own PDF version before a later duplicate review.
   assert.equal((await request(targetId, `/items/${replacement}/pdf/${sha(version)}`, {method: "PUT", body: version,
@@ -329,6 +334,41 @@ test("portable packages carry verified files and keep citation links and metadat
     media: "application/pdf"})).status, 201);
   assert.deepEqual(await (await link(targetId, publishedId, sha(version))).json(),
     {id: currentId, matchedBy: "alias", attachmentAvailable: true});
+
+  const currentPackage = `/items/${currentId}/package`;
+  const standard = await request(targetId, currentPackage + "?annotations=true", {credential: restricted.token});
+  const standardManifest = JSON.parse((await entries(Buffer.from(await standard.arrayBuffer()))).get("reference.json"));
+  assert.deepEqual(standardManifest.files.map(file => file.sha256), [sha(version)]);
+  assert.deepEqual(standardManifest.annotations, []);
+  assert.equal((await request(targetId, currentPackage + "?archivedPdfs=invalid")).status, 400);
+  assert.equal((await request(targetId, currentPackage + "?archivedPdfs=true&archivedPdfs=false")).status, 400);
+  const full = await request(targetId, currentPackage + "?archivedPdfs=true&annotations=true", {credential: restricted.token});
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get("x-metis-reference-package-archived-pdfs"), "true");
+  const fullZip = Buffer.from(await full.arrayBuffer());
+  const archive = await entries(fullZip);
+  const complete = JSON.parse(archive.get("reference.json"));
+  assert.deepEqual(complete.files.map(file => file.sha256).sort(), [sha(pdf), sha(version)].sort());
+  assert.deepEqual(complete.referenceAliases, [replacement, localId, previousId, publishedId].sort());
+  assert.deepEqual(archive.get("files/" + sha(pdf)), pdf);
+  assert.deepEqual(archive.get("files/" + sha(version)), version);
+  assert.deepEqual(complete.annotations.map(mark => mark.id), [newMark]);
+  const withoutMarks = await request(targetId, currentPackage + "?archivedPdfs=true");
+  const filesOnly = JSON.parse((await entries(Buffer.from(await withoutMarks.arrayBuffer()))).get("reference.json"));
+  assert.equal(filesOnly.version, 1);
+  assert.deepEqual(filesOnly.files, complete.files);
+  assert.equal(filesOnly.annotations, undefined);
+
+  const receivingScope = randomUUID();
+  const receiving = await open(receivingScope, process.env.DATABASE_URL);
+  const moved = await send(receivingScope, fullZip);
+  assert.equal(moved.status, 201);
+  assert.equal((await moved.json()).addedAnnotations, 1);
+  assert.deepEqual(await (await link(receivingScope, publishedId, sha(pdf))).json(),
+    {id: currentId, matchedBy: "alias", attachmentAvailable: true});
+  assert.deepEqual(await (await annotationLink(receivingScope, previousId, {attachment: sha(pdf), annotation: newMark})).json(),
+    {id: currentId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
+  assert.equal((await receiving.get(currentId)).data.title, "Current expedition guide");
 });
 
 test("an older library writer cannot replace a transferred reference ID or acknowledge the write", async t => {

@@ -104,7 +104,8 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     "--header", "Idempotency-Key=" + randomUUID());
   assert.equal(JSON.parse(shared.stdout).addedAnnotations, 1);
   const referencePackage = join(consumer, "reference.zip");
-  await cli("exportReferencePackage", "--path", "id=" + env.METIS_SMOKE_ITEM, "--query", "annotations=true", "--output", referencePackage);
+  await cli("exportReferencePackage", "--path", "id=" + env.METIS_SMOKE_ITEM, "--query", "annotations=true",
+    "--query", "archivedPdfs=true", "--output", referencePackage);
   const imported = await cli("importReferencePackage", "--header", "Idempotency-Key=" + randomUUID(), "--input", referencePackage);
   const receipt = JSON.parse(imported.stdout);
   assert.deepEqual([receipt.addedFiles, receipt.addedAnnotations, receipt.existingAnnotations], [0, 0, 2]);

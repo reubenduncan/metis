@@ -1185,6 +1185,10 @@ paths:
           in: query
           schema: {type: boolean, default: false}
           description: Include up to 1,000 active Metis PDF annotations for the packaged attachment versions. Selects package version 2.
+        - name: archivedPdfs
+          in: query
+          schema: {type: boolean, default: false}
+          description: Include managed PDF versions attached to archived duplicates of this reference. Combine with annotations to include their PDF annotations.
       responses:
         '200':
           description: ZIP containing the reference manifest and SHA-256-addressed files.
@@ -1192,6 +1196,9 @@ paths:
             X-Metis-Reference-Package-Version:
               schema: {type: integer, enum: [1, 2]}
               description: Manifest version in the returned ZIP.
+            X-Metis-Reference-Package-Archived-Pdfs:
+              schema: {type: string, enum: ['true']}
+              description: Confirms that the server applied the archivedPdfs export option.
           content:
             application/zip:
               schema: {type: string, format: binary}

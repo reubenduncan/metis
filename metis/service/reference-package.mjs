@@ -55,16 +55,9 @@ function readReference(input) {
   catch (error) { throw new ApiError(422, "Invalid reference metadata. " + error.message); }
 }
 
-export async function exportReferencePackage(library, blobs, id, res, {includeAnnotations = false} = {}) {
-  const record = await library.get(id);
-  if (record.trashed) throw new ApiError(409, "Restore the reference from Trash before exporting it");
-  const reference = readReference(bibliographyRecord({...record.data, id}, {forExport: true}));
-  const files = new Map();
-  for (const file of Array.isArray(record.data.attachments) ? record.data.attachments : []) {
-    if (typeof file?.sha256 === "string" && digestPattern.test(file.sha256) && !files.has(file.sha256)) files.set(file.sha256, file);
-  }
-  if (files.size > fileLimit) throw new ApiError(413, "A reference package supports up to 64 managed files");
-  const pdfs = includeAnnotations && managedPdfDigests(record.data);
+export async function exportReferencePackage(library, blobs, id, res, {includeAnnotations = false, includeArchivedPdfs = false} = {}) {
+  const {data, files, pdfs, aliases, annotations} = await library.referencePackageContents(id, {includeAnnotations, includeArchivedPdfs, fileLimit});
+  const reference = readReference(bibliographyRecord({...data, id}, {forExport: true}));
   const metadata = [], sources = [];
   let total = 0;
   for (const [digest, file] of files) {
@@ -72,19 +65,13 @@ export async function exportReferencePackage(library, blobs, id, res, {includeAn
     total += source.size;
     if (total > archiveLimit) throw new ApiError(413, "The reference files exceed the package size limit");
     const entry = portableFile(file, source.size);
-    if (pdfs && pdfs.has(digest)) entry.contentType = "application/pdf";
+    if (pdfs.has(digest)) entry.contentType = "application/pdf";
     metadata.push(entry);
     sources.push(source);
   }
-  const evidence = catalogueEvidence(record.data.catalogueEvidence);
-  const aliases = await library.referencePackageAliases(id);
+  const evidence = catalogueEvidence(data.catalogueEvidence);
   const contents = {version: includeAnnotations ? 2 : 1, reference, files: metadata, ...(evidence && {catalogueEvidence: evidence}),
-    ...(aliases.length && {referenceAliases: aliases})};
-  if (includeAnnotations) {
-    const metadataBudget = Math.min(bibliographyBatchBytes, archiveLimit - zipDirectoryAllowance - total);
-    const available = metadataBudget - Buffer.byteLength(JSON.stringify(contents, null, 2));
-    contents.annotations = await library.annotations.exportPackage(id, managedPdfDigests({attachments: metadata}), available);
-  }
+    ...(aliases.length && {referenceAliases: aliases}), ...(includeAnnotations && {annotations})};
   const manifest = Buffer.from(JSON.stringify(contents, null, 2));
   if (manifest.length > bibliographyBatchBytes || total + manifest.length > archiveLimit - zipDirectoryAllowance) {
     throw new ApiError(413, "The reference package exceeds 128 MiB");
@@ -96,6 +83,7 @@ export async function exportReferencePackage(library, blobs, id, res, {includeAn
   zip.on("error", onError);
   res.setHeader("content-type", "application/zip");
   res.setHeader("x-metis-reference-package-version", String(contents.version));
+  if (includeArchivedPdfs) res.setHeader("x-metis-reference-package-archived-pdfs", "true");
   res.setHeader("content-disposition", `attachment; filename="metis-reference-${id}.zip"`);
   res.setHeader("x-content-type-options", "nosniff");
   try {

@@ -11,7 +11,8 @@ import {replaceProfileFile} from "./profile.mjs";
 
 const prefix = "/desktop/shared";
 const requestHeaders = ["content-type", "content-length", "idempotency-key", "range", "x-metis-filename"];
-const responseHeaders = ["accept-ranges", "content-length", "content-range", "retry-after", "x-metis-reference-package-version"];
+const responseHeaders = ["accept-ranges", "content-length", "content-range", "retry-after",
+  "x-metis-reference-package-version", "x-metis-reference-package-archived-pdfs"];
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const safeMedia = /^(?:application\/(?:json|pdf|ris|x-bibtex|zip)|text\/(?:plain|x-research-info-systems|x-bibtex))(?:;|$)/i;
 

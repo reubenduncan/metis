@@ -5,20 +5,20 @@ import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {randomUUID} from "node:crypto";
-import {annotations, insertMissingAnnotations} from "./annotations.mjs";
+import {annotations, exportPackageAnnotations, insertMissingAnnotations} from "./annotations.mjs";
 import {libraryChange, parseCursor, priorLibraryChange} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
 import {citationLinks, findIndependentReference, findReferenceByIdentifiers} from "./citation-links.mjs";
-import {addReferenceAliases, aliasTable, referenceAliases, referenceAliasesForExport} from "./reference-aliases.mjs";
+import {addReferenceAliases, aliasTable, referenceAliases, referenceTransferHistory} from "./reference-aliases.mjs";
 import {identifiers, indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
 import {databaseNotifications} from "./notifications.mjs";
-import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
+import {bibliographyBatchBytes, bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
 import {referenceIdentifiers} from "../citations/reference-identifiers.mjs";
 import {arxivIdentifier, arxivReference, mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
 import {arxivRequestGate} from "./arxiv-requests.mjs";
@@ -679,7 +679,39 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     priorReferencePackage(requestId, digest) {
       return priorLibraryChange(db, library, requestId, referencePackageCommand(digest));
     },
-    referencePackageAliases: id => db.transaction(tx => referenceAliasesForExport(tx, library, uuid(id)), {isolationLevel: "repeatable read"}),
+    referencePackageContents(id, {includeAnnotations, includeArchivedPdfs, fileLimit}) {
+      uuid(id);
+      return db.transaction(async tx => {
+        const items = () => tx("metis_items").where({library});
+        const current = await items().where({id}).first("payload", "trashed");
+        if (!current) throw new ApiError(404, "Item not found");
+        if (current.trashed) throw new ApiError(409, "Restore the reference from Trash before exporting it");
+        const data = JSON.parse(current.payload);
+        const {aliases, archived} = await referenceTransferHistory(tx, library, id);
+        const files = new Map(), pdfs = new Set(), pdfsByItem = new Map();
+        function collect(item, source, pdfOnly) {
+          const linkedPdfs = managedPdfDigests(source);
+          if (includeAnnotations && linkedPdfs.size) pdfsByItem.set(item, linkedPdfs);
+          if (includeAnnotations || includeArchivedPdfs) for (const digest of linkedPdfs) pdfs.add(digest);
+          for (const file of Array.isArray(source.attachments) ? source.attachments : []) {
+            const digest = file?.sha256;
+            if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest) || (pdfOnly && !linkedPdfs.has(digest)) || files.has(digest)) continue;
+            files.set(digest, file);
+            if (files.size > fileLimit) throw new ApiError(413, `A reference package supports up to ${fileLimit} managed files`);
+          }
+        }
+        collect(id, data, false);
+        if (includeArchivedPdfs) {
+          for (let offset = 0; offset < archived.length; offset += 64) {
+            const rows = await items().where({trashed: true}).whereIn("id", archived.slice(offset, offset + 64))
+              .orderBy("id").select("id", "payload");
+            for (const row of rows) collect(row.id, JSON.parse(row.payload), true);
+          }
+        }
+        const marks = includeAnnotations ? await exportPackageAnnotations(tx, library, pdfsByItem, bibliographyBatchBytes) : undefined;
+        return {data, files, pdfs, aliases, annotations: marks};
+      }, {isolationLevel: "repeatable read"});
+    },
     referencePackageTarget: (reference, aliases = []) => db.transaction(tx => packageTarget(tx, reference, aliases), {isolationLevel: "repeatable read"}),
     importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = []} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {

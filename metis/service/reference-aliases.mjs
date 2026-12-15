@@ -14,7 +14,7 @@ export async function referenceAliases(tx, library, ids) {
   return new Map(pairs.map(([id]) => [id, targets.get(id)]));
 }
 
-export async function referenceAliasesForExport(tx, library, id) {
+export async function referenceTransferHistory(tx, library, id) {
   const visited = new Set([id]), aliases = new Set();
   let frontier = [id];
   while (frontier.length) {
@@ -34,7 +34,7 @@ export async function referenceAliasesForExport(tx, library, id) {
     }
     frontier = next;
   }
-  return [...aliases].sort();
+  return {aliases: [...aliases].sort(), archived: [...visited].slice(1).sort()};
 }
 
 export async function addReferenceAliases(tx, library, item, ids, recordChanged) {

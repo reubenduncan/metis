@@ -41,8 +41,8 @@ ul {padding:0;list-style:none}
 #backToResults {margin-bottom:.75rem;background:#edf3e9;color:#173d33}
 #source {margin-top:1.5rem;border-top:1px solid #d2dcd3}
 #referencePackageControls {display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin-block:.6rem}
-#exportPackageAnnotationsOption {display:flex;align-items:center;gap:.35rem}
-#exportPackageAnnotations {width:auto}
+#referencePackageControls label {display:flex;align-items:center;gap:.35rem}
+#referencePackageControls input[type=checkbox] {width:auto}
 #citation {display:block;white-space:pre-wrap;margin-top:1rem}
 #status {min-height:1.5em}
 @media(max-width:48rem) {

@@ -370,17 +370,29 @@ async function downloadAttachment(file) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
+function showPackageAnnotations() {
+  el("exportPackageAnnotationsOption").hidden = !el("exportPackageArchivedPdfs").checked &&
+    !objectList(selected?.data.attachments).some(file => file.sha256 && pdfAttachment(file));
+}
+el("exportPackageArchivedPdfs").onchange = showPackageAnnotations;
 el("exportReferencePackage").onclick = action(async event => {
   const button = event.currentTarget;
   const {id} = selected;
-  const option = el("exportPackageAnnotations");
-  const includeAnnotations = !el("exportPackageAnnotationsOption").hidden && option.checked;
+  const includeAnnotations = !el("exportPackageAnnotationsOption").hidden && el("exportPackageAnnotations").checked;
+  const includeArchivedPdfs = el("exportPackageArchivedPdfs").checked;
+  const query = new URLSearchParams();
+  if (includeAnnotations) query.set("annotations", "true");
+  if (includeArchivedPdfs) query.set("archivedPdfs", "true");
   button.disabled = true;
   try {
-    const response = await api("/items/" + id + "/package" + (includeAnnotations ? "?annotations=true" : ""));
+    const response = await api("/items/" + id + "/package" + (query.size ? "?" + query : ""));
     if (includeAnnotations && response.headers.get("x-metis-reference-package-version") !== "2") {
       await response.body?.cancel();
       throw new Error("This gateway needs an update before it can export PDF annotations.");
+    }
+    if (includeArchivedPdfs && response.headers.get("x-metis-reference-package-archived-pdfs") !== "true") {
+      await response.body?.cancel();
+      throw new Error("This gateway needs an update before it can export PDFs from archived duplicates.");
     }
     downloadLocal(await response.blob(), "application/zip", "metis-reference-" + id + ".zip");
   } finally { button.disabled = false; }
@@ -623,6 +635,7 @@ function inspect(record, pending = null, focus = true) {
   el("portableCitation").open = false;
   el("citationMarker").value = "";
   el("files").replaceChildren();
+  el("exportPackageArchivedPdfs").checked = false;
   el("exportPackageAnnotations").checked = false;
   el("attachPdf").reset();
   el("pmcPdfVersions").replaceChildren();
@@ -1014,7 +1027,7 @@ function showEdit(entry) {
   el("source").hidden = !selected?.revision && !canAttach;
   el("attachPdf").hidden = !canAttach;
   el("referencePackageControls").hidden = !selected?.revision || Boolean(selected.trashed) || Boolean(entry);
-  el("exportPackageAnnotationsOption").hidden = !objectList(selected?.data.attachments).some(file => file.sha256 && pdfAttachment(file));
+  showPackageAnnotations();
   showRepositoryPdfs();
   el("cite").hidden = !selected?.revision;
   const body = entry ? JSON.parse(entry.body) : {};
