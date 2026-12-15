@@ -201,7 +201,7 @@ For the upgrade through migration `038_specialist_search.cjs`, drain writes from
 
 ### Attachment upload capacity
 
-Each hosted gateway reserves staging space before it reads an attachment body. The same limits cover raw blob uploads, PDFs attached to references, and browser captures. Reservations remain active until validation, publication, and temporary-file cleanup finish. Uploads with a known `Content-Length` reserve that many bytes. Uploads without a length reserve the smaller of the endpoint size limit and the configured staging budgets.
+Each hosted gateway reserves staging space before it reads an attachment body. The same limits cover raw blob uploads, PDF imports, PDFs attached to references, and browser captures. Reservations remain active until validation, publication, and temporary-file cleanup finish. Uploads with a known `Content-Length` reserve that many bytes. Uploads without a length reserve the smaller of the endpoint size limit and the configured staging budgets.
 
 | Gateway environment variable | Hosted default |
 | --- | ---: |
@@ -210,7 +210,7 @@ Each hosted gateway reserves staging space before it reads an attachment body. T
 | `METIS_UPLOAD_STAGING_BYTES` | 2 GiB per gateway |
 | `METIS_LIBRARY_UPLOAD_STAGING_BYTES` | 512 MiB per library on each gateway |
 
-These limits apply to uploads in progress. A busy library or gateway returns HTTP 429 with `Retry-After`. Retry after that interval using the same attachment digest and, for PDF attachment commands, the same idempotency key. A body larger than the endpoint limit or a configured staging budget returns HTTP 413. Tune each gateway for its available scratch space, especially when several gateways share a filesystem. In Compose, pass overrides to the `api` service. Setting any of these variables also enables admission limits for a single-library service. [HTTP contract](openapi.yaml)
+These limits apply to uploads in progress. A busy library or gateway returns HTTP 429 with `Retry-After`. Retry after that interval using the same attachment digest and, for PDF imports and attachments, the same idempotency key. A body larger than the endpoint limit or a configured staging budget returns HTTP 413. Tune each gateway for its available scratch space, especially when several gateways share a filesystem. In Compose, pass overrides to the `api` service. Setting any of these variables also enables admission limits for a single-library service. [HTTP contract](openapi.yaml)
 
 ### Live connection capacity
 
@@ -598,6 +598,10 @@ Agents can send `{"markers":[...]}` to `POST /citations/relink` using a reader o
 Linked sources use the receiving record's bibliographic fields and ID. Missing or ambiguous sources keep the embedded citation snapshot. Locators, notes about the citation such as prefixes and suffixes, and occurrence order travel with the marker. The response identifies linked, embedded and ambiguous sources. If unresolved markers contain conflicting snapshots for the same source ID, the API identifies the conflict for review.
 
 ## Read and annotate PDFs
+
+Choose **Import PDF** in the library to create a reference from a local PDF of up to 64 MiB. Metis uses the filename as the initial title, saves the reference and file together, and queues local text indexing. You can edit the title, read the PDF, and use it in research from the new reference. The shared desktop app can queue the entire import while offline. Pending imports survive restarts and appear in **Pending PDF uploads** until the reference and PDF sync.
+
+Agents can create the reference with `PUT /pdf-imports/{id}/{sha256}` using a new reference UUID, the original PDF bytes, an `Idempotency-Key` UUID, and an optional URI-encoded `X-Metis-Filename` header. Use the same UUIDs, filename, and bytes when retrying. The MCP tool `import_pdf` accepts PDFs up to 1.5 MiB before encoding and returns the reference ID and digest for `start_research`. [HTTP contract](openapi.yaml)
 
 Attach a PDF from a reference’s inspector or open one imported from Zotero with **Read**. The reader loads PDF.js and its worker from Metis on demand. Use the page controls and zoom, select text to highlight it, or add a page note. The desktop application serves its own files and annotation database, so reading and annotating a local PDF work without internet access. On a shared server, readers can view annotations and editors can create, edit and delete them. The reader applies live changes within the annotation range you have loaded. During a brief outage, the reader retries the interrupted portion of the PDF and keeps the page and linked annotation selected.
 

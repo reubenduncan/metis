@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {mkdtemp, rm, writeFile} from "node:fs/promises";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {createServer, request} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -488,4 +488,15 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.equal(JSON.parse(ahead.content[0].text).status, 409);
   assert.deepEqual(JSON.parse(ahead.content[0].text).details, {cursor: duringOutage.cursor});
   await afterDrain.close();
+
+  const importedId = randomUUID();
+  const sample = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const input = {id: importedId, base64: sample.toString("base64"), filename: "Agent document.pdf", idempotencyKey: randomUUID()};
+  const imported = await call(writer, "import_pdf", input);
+  assert.equal(imported.id, importedId);
+  assert.equal(imported.sha256, createHash("sha256").update(sample).digest("hex"));
+  assert.deepEqual(await call(writer, "import_pdf", input), imported);
+  const {data: importedReference} = await call(writer, "get_reference", {id: importedId});
+  assert.equal(importedReference.title, "Agent document");
+  assert.equal(importedReference.attachments[0].sha256, imported.sha256);
 });

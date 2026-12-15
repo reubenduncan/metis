@@ -94,6 +94,15 @@ if (!reused?.reused || reused.digest !== sha256 || reused.size !== blob.size) th
 const attached = await client.PUT("/items/{id}/pdf/{sha256}", {params: {path: {id, sha256},
   header: {"Idempotency-Key": crypto.randomUUID()}}, body: blob, headers: {"Content-Type": "application/pdf"}});
 if (attached.data?.sha256 !== sha256 || attached.data.attached !== false) throw new Error("The typed client duplicated the attachment");
+const importedId = crypto.randomUUID();
+const importedPdf = await client.PUT("/pdf-imports/{id}/{sha256}", {params: {path: {id: importedId, sha256},
+  header: {"Idempotency-Key": crypto.randomUUID(), "X-Metis-Filename": "TypeScript%20import.pdf"}}, body: blob,
+  headers: {"Content-Type": "application/pdf"}});
+if (importedPdf.response.status !== 201 || importedPdf.data?.id !== importedId || importedPdf.data.sha256 !== sha256) {
+  throw new Error("The typed client did not create a reference from the PDF");
+}
+const importedRecord = await client.GET("/items/{id}", {params: {path: {id: importedId}}});
+if (importedRecord.data?.data?.title !== "TypeScript import") throw new Error("The typed PDF import did not preserve the title");
 const annotation = process.env.METIS_SMOKE_OCR_NOTE;
 const {data: rediscovered} = await client.GET("/items/{id}/link", {params: {path: {id: crypto.randomUUID()}, query: {doi: "10.5100/sdk"}}});
 if (rediscovered?.matchedBy !== "doi" || rediscovered.id !== id) throw new Error("The typed client did not relink by DOI");

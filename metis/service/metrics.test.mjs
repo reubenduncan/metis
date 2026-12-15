@@ -66,6 +66,7 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.equal(rejection.statusCode, 429);
   assert.equal((await fetch(base + "/items/" + id + "?q=" + query, {headers})).status, 503);
   assert.equal((await fetch(base + "/items/" + id + "/pdf/" + "a".repeat(64))).status, 401);
+  assert.equal((await fetch(base + "/pdf-imports/" + id + "/" + "a".repeat(64), {method: "PUT"})).status, 401);
   assert.equal((await fetch(base + "/nonexistent-" + query)).status, 401);
 
   blockingProbe = true;
@@ -85,7 +86,7 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.match(text, /^metis_http_requests_total\{route="ready",outcome="2xx"\} 1$/m);
   assert.match(text, /^metis_http_requests_total\{route="ready",outcome="aborted"\} 1$/m);
   assert.match(text, /^metis_http_requests_total\{route="references",outcome="5xx"\} 1$/m);
-  assert.match(text, /^metis_http_requests_total\{route="attachments",outcome="4xx"\} 1$/m);
+  assert.match(text, /^metis_http_requests_total\{route="attachments",outcome="4xx"\} 2$/m);
   assert.match(text, /^metis_http_requests_total\{route="other",outcome="4xx"\} 2$/m);
   assert.match(text, /^metis_http_request_duration_seconds_bucket\{route="ready",le="\+Inf"\} 1$/m);
   assert.match(text, /^metis_http_request_duration_seconds_count\{route="ready"\} 1$/m);

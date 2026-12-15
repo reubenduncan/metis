@@ -2825,6 +2825,86 @@ test("queued shared notes replay after restart, keep Unicode intact and can be r
   unchanged.doc.destroy();
 });
 
+test("importing a PDF opens a new reference and persists a shared desktop upload across a restart", {timeout: 30000}, async t => {
+  const [scope, token, draftKey] = Array.from({length: 3}, randomUUID);
+  const files = await mkdtemp(join(tmpdir(), "metis-pdf-import-browser-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const server = api(db, scope, token, files, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
+  });
+  const buffer = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const route = `**/v1/libraries/${scope}/pdf-imports/**`;
+  async function choose(page, name) {
+    await page.getByRole("button", {name: "Import PDF", exact: true}).click();
+    const dialog = page.getByRole("dialog", {name: "Import PDF", exact: true});
+    await dialog.getByLabel("PDF to import").setInputFiles({name, mimeType: "application/pdf", buffer});
+    return dialog;
+  }
+  const requestOf = route => ({path: new URL(route.request().url()).pathname, key: route.request().headers()["idempotency-key"]});
+  const web = await browser.newPage();
+  web.setDefaultTimeout(7000);
+  const onlineRequests = [];
+  await web.route(route, async request => {
+    onlineRequests.push(requestOf(request));
+    if (onlineRequests.length > 1) return request.continue();
+    const committed = await request.fetch();
+    assert.equal(committed.status(), 201);
+    await request.fulfill({status: 503, json: {error: "Upload response lost. Try again."}});
+  });
+  await web.goto(origin);
+  await web.getByLabel("Library ID").fill(scope);
+  await web.getByLabel("Access token").fill(token);
+  await web.getByRole("button", {name: "Open library"}).click();
+  const online = await choose(web, "Résumé guide.pdf");
+  await online.getByRole("button", {name: "Create reference"}).click();
+  await online.getByText("Upload response lost. Try again.").waitFor();
+  assert.equal((await db.list(null, "")).items.length, 1);
+  await online.getByRole("button", {name: "Create reference"}).click();
+  await online.waitFor({state: "hidden"});
+  await web.getByRole("button", {name: "Read Résumé guide.pdf", exact: true}).waitFor();
+  assert.deepEqual(onlineRequests, [onlineRequests[0], onlineRequests[0]]);
+  assert.equal((await db.list(null, "")).items.length, 1);
+  await web.getByLabel("Search in").selectOption("pdf");
+  await web.getByLabel("Search PDF text").fill("Alice was beginning");
+  await web.getByRole("button", {name: "Résumé guide · page 2", exact: true}).waitFor();
+  await web.close();
+
+  const desktop = await browser.newPage();
+  desktop.setDefaultTimeout(7000);
+  await desktop.addInitScript(credentials => {
+    window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+  }, {library: scope, token, origin, draftKey});
+  let offline = true;
+  const desktopRequests = [];
+  await desktop.route(route, request => {
+    desktopRequests.push(requestOf(request));
+    if (offline) return request.fulfill({status: 503, json: {error: "Gateway unavailable"}});
+    return request.continue();
+  });
+  await desktop.goto(origin);
+  const queued = await choose(desktop, "Guide from desktop.pdf");
+  const held = desktop.waitForResponse(response => response.url().includes("/pdf-imports/") && response.status() === 503);
+  await queued.getByRole("button", {name: "Create reference"}).click();
+  await held;
+  await queued.getByText("PDF saved on this device. Waiting to import.").waitFor();
+  assert.equal((await db.list(null, "")).items.length, 1);
+  const pending = desktop.getByRole("heading", {name: "Pending PDF uploads"});
+  offline = false;
+  await desktop.reload();
+  await desktop.getByRole("button", {name: "Guide from desktop", exact: true}).click();
+  await pending.waitFor({state: "hidden"});
+  await desktop.getByRole("button", {name: "Read Guide from desktop.pdf", exact: true}).click();
+  await desktop.getByRole("dialog", {name: "Guide from desktop.pdf", exact: true}).locator("#readerSheet").waitFor({state: "visible"});
+  assert.ok(desktopRequests.length >= 2);
+  assert.ok(desktopRequests.every(entry => entry.path === desktopRequests[0].path && entry.key === desktopRequests[0].key));
+  assert.equal((await db.list(null, "")).items.length, 2);
+});
+
 test("queued PDF uploads honor gateway pacing after reconnecting and reloading", {timeout: 30000}, async t => {
   const [scope, token, item] = Array.from({length: 3}, randomUUID);
   const files = await mkdtemp(join(tmpdir(), "metis-pdf-pacing-"));

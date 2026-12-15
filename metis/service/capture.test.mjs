@@ -71,6 +71,51 @@ test("direct PDF uploads append safely, preserve write receipts, and require an 
   assert.equal((await send(pdf)).status, 409);
 });
 
+test("importing a PDF creates its reference and index job atomically", async t => {
+  const [scope, token, item, key] = Array.from({length: 4}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-import-pdf-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), root);
+  const server = apiServer(id => id === scope ? context : null, {ready: library.ready, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  const capture = await library.members.issue({name: "Capture", role: "capture"});
+  const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  const upload = ({body = bytes, digest = sha256, credential = token, request = key} = {}) =>
+    fetch(`${base}/pdf-imports/${item}/${digest}`, {method: "PUT", body, headers: {
+      authorization: "Bearer " + credential, "content-type": "application/pdf", "idempotency-key": request,
+      "x-metis-filename": encodeURIComponent("Field notes.PDF")
+    }});
+  assert.equal((await upload({credential: reader.token})).status, 403);
+  assert.equal((await upload({credential: capture.token})).status, 403);
+  assert.equal((await upload({body: Buffer.from("Not a PDF")})).status, 422);
+  assert.equal((await upload({digest: "0".repeat(64)})).status, 422);
+  assert.deepEqual((await library.list(null, "")).items, []);
+  assert.equal(await library.jobs.claim({localOnly: true}), null);
+
+  const requests = await Promise.all([upload(), upload()]);
+  assert.ok(requests.every(response => response.status === 201));
+  const [first, retried] = await Promise.all(requests.map(response => response.json()));
+  assert.deepEqual(first, {id: item, revision: 1, sha256, attached: true, cursor: "1"});
+  assert.deepEqual(retried, first);
+  assert.deepEqual(await library.receipt(key), first);
+  assert.equal((await upload({request: randomUUID()})).status, 409);
+  const record = await library.get(item);
+  assert.deepEqual(record.data, {id: item, title: "Field notes", type: "document",
+    attachments: [{sha256, size: bytes.length, name: "Field notes.pdf", contentType: "application/pdf"}]});
+  const index = await library.jobs.claim({localOnly: true});
+  assert.equal(index.input.sources[0].itemId, item);
+  assert.equal(index.input.sources[0].sha256, sha256);
+  assert.equal(await library.jobs.claim({localOnly: true}), null);
+  const blob = await fetch(`${base}/blobs/${sha256}`, {headers: {authorization: "Bearer " + reader.token}});
+  assert.equal(blob.status, 200);
+  assert.deepEqual(Buffer.from(await blob.arrayBuffer()), bytes);
+});
+
 test("Crossref discovery and capture preserve existing references, retries and permissions", async t => {
   const scope = randomUUID(), owner = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);

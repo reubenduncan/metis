@@ -137,6 +137,7 @@ export function apiServer(resolveLibrary, {
       const noteChanges = resource === "notes" && id && rest.length === 1 && rest[0] === "changes" && req.method === "GET";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const itemPdf = resource === "items" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
+      const importPdf = resource === "pdf-imports" && id && rest.length === 1 && rest[0] && req.method === "PUT";
       const blobReuse = resource === "blobs" && id && rest.length === 1 && rest[0] === "reuse" && req.method === "POST";
       const pmcPdfs = resource === "items" && id && rest.length === 1 && rest[0] === "pmc-pdfs" && ["GET", "POST"].includes(req.method);
       const arxivPdf = resource === "items" && id && rest.length === 1 && rest[0] === "arxiv-pdf" && ["GET", "POST"].includes(req.method);
@@ -144,7 +145,7 @@ export function apiServer(resolveLibrary, {
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
           !itemMetadata && !itemLink && !itemAnnotations && !retryJob && !researchNote && !researchPages && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
-          !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat && !blobReuse && !noteChanges) {
+          !importPdf && !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat && !blobReuse && !noteChanges) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -192,13 +193,13 @@ export function apiServer(resolveLibrary, {
       } else if (translateCapture) {
         if (!translate) throw new ApiError(503, "Zotero translation is disabled for this installation");
         output = await translate((await readBody(req)).url);
-      } else if (capturePdf || itemPdf) {
+      } else if (capturePdf || itemPdf || importPdf) {
         const requestId = uuid(req.headers["idempotency-key"]);
-        const sha256 = attachmentDigest(rest[1]);
-        const name = pdfUploadName(req.headers["x-metis-filename"], itemPdf ? "Attachment" : undefined);
+        const sha256 = attachmentDigest(rest[importPdf ? 0 : 1]);
+        const name = pdfUploadName(req.headers["x-metis-filename"], importPdf ? "Untitled PDF" : itemPdf ? "Attachment" : undefined);
         const referenceId = capturePdf ? await library.checkCapture(id, actor) : uuid(id);
-        const attach = capturePdf ? library.attachCapturedPdf : library.attachPdf;
-        const limit = itemPdf ? attachmentPdfLimit : capturePdfLimit;
+        const attach = importPdf ? library.importPdf : capturePdf ? library.attachCapturedPdf : library.attachPdf;
+        const limit = capturePdf ? capturePdfLimit : attachmentPdfLimit;
         const body = pdfUploadBody(req, limit);
         await admitUpload(scope, req.headers["content-length"], limit, maxBytes =>
           blobs.put(sha256, body, async (publish, size) => {

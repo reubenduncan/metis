@@ -631,11 +631,75 @@ el("exportReferencePackage").onclick = action(async event => {
   } finally { button.disabled = false; }
 });
 
-function sendPdf({item, sha256, name, bytes, key}, signal) {
-  return json(`/items/${item}/pdf/${sha256}`, {method: "PUT", body: bytes, signal, headers: {
+function sendPdf({item, sha256, name, bytes, key, createReference}, signal) {
+  const path = createReference ? `/pdf-imports/${item}/${sha256}` : `/items/${item}/pdf/${sha256}`;
+  return json(path, {method: "PUT", body: bytes, signal, headers: {
     "content-type": "application/pdf", "idempotency-key": key, "x-metis-filename": encodeURIComponent(name.toWellFormed())
   }});
 }
+
+async function preparePdf(file) {
+  if (file.size > 64 * 1024 * 1024) throw new Error("PDF uploads support files up to 64 MiB.");
+  const bytes = await file.arrayBuffer();
+  if (!new TextDecoder().decode(bytes.slice(0, 1024)).includes("%PDF-")) throw new Error("This file does not have a PDF header.");
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return {sha256, name: file.name, bytes: new Blob([bytes], {type: "application/pdf"})};
+}
+
+function resetPdfImport() {
+  el("pdfImportForm").reset();
+  el("pdfImportFile").disabled = el("submitPdfImport").disabled = false;
+  el("pdfImportStatus").textContent = "";
+}
+
+el("openPdfImport").onclick = () => el("pdfImportDialog").showModal();
+el("closePdfImport").onclick = () => el("pdfImportDialog").close();
+el("pdfImportFile").onchange = () => {
+  delete session.pdfImport;
+  delete session.pdfImportFeedback;
+  el("pdfImportStatus").textContent = "";
+};
+el("pdfImportForm").onsubmit = async event => {
+  event.preventDefault();
+  const active = session;
+  const input = el("pdfImportFile"), submit = el("submitPdfImport"), status = el("pdfImportStatus");
+  const file = input.files[0];
+  if (!file || submit.disabled) return;
+  input.disabled = submit.disabled = true;
+  status.textContent = "Importing PDF…";
+  try {
+    const upload = active.pdfImport ?? {...await preparePdf(file), createReference: true, item: crypto.randomUUID(),
+      key: crypto.randomUUID(), title: file.name.replace(/\.pdf$/i, "").trim() || "Untitled PDF"};
+    if (active !== session) return;
+    active.pdfImport = upload;
+    active.pdfImportFeedback = upload.item;
+    if (active.uploads) {
+      await active.uploads.stage(upload);
+      if (active === session) {
+        delete active.pdfImport;
+        el("pdfImportForm").reset();
+        status.textContent = "PDF saved on this device. Waiting to import.";
+      }
+      return;
+    }
+    const receipt = await sendPdf(upload, AbortSignal.any([active.notesController.signal, AbortSignal.timeout(120000)]));
+    if (active !== session) return;
+    delete active.pdfImport;
+    resetPdfImport();
+    void browse(false, true).catch(() => {});
+    const dialog = el("pdfImportDialog");
+    if (dialog.open) {
+      dialog.close();
+      await openReference(receipt.id);
+    }
+  } catch (error) {
+    if (active === session) status.textContent = error.name === "QuotaExceededError"
+      ? "There is not enough device storage to queue this PDF." : error.message;
+  } finally {
+    if (active === session) input.disabled = submit.disabled = false;
+  }
+};
 
 function showRepositoryPdfs() {
   const canAttach = session?.actor?.role !== "reader" && selected?.revision && !selected.trashed && !selectedEdit;
@@ -782,20 +846,16 @@ el("attachPdf").onsubmit = action(async event => {
   const file = el("pdfFile").files[0];
   const newDraft = record?.revision === 0 && active.uploads && selectedEdit?.method === "PUT";
   if ((!record?.revision && !newDraft) || !file) return;
-  if (file.size > 64 * 1024 * 1024) throw new Error("Attach files larger than 64 MiB with the file upload API.");
   const submit = event.currentTarget.querySelector("button");
   submit.disabled = true;
   try {
-    const bytes = await file.arrayBuffer();
-    if (!new TextDecoder().decode(bytes.slice(0, 1024)).includes("%PDF-")) throw new Error("This file does not have a PDF header.");
-    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const pdf = await preparePdf(file);
     if (selected !== record || session !== active) return;
-    const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-    if (objectList(record.data.attachments).some(existing => existing.sha256 === sha256)) {
+    if (objectList(record.data.attachments).some(existing => existing.sha256 === pdf.sha256)) {
       el("status").textContent = "This PDF is already attached.";
       return;
     }
-    const upload = {item: record.id, sha256, name: file.name, bytes: new Blob([bytes], {type: "application/pdf"})};
+    const upload = {item: record.id, ...pdf};
     if (active.uploads) {
       let saved;
       try { saved = await active.uploads.stage({...upload, title: selectedEdit?.title ?? record.data.title}); }
@@ -1165,6 +1225,8 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   el("queuedNotes").hidden = true;
   el("queuedAnnotations").hidden = true;
   el("queuedUploads").hidden = true;
+  if (el("pdfImportDialog").open) el("pdfImportDialog").close();
+  resetPdfImport();
   organization.reset();
 
   function canRetryOpen(error) {
@@ -1203,6 +1265,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     }).catch(() => "0");
     if (signal.aborted) return;
     el("new").hidden = actor.role === "reader";
+    el("openPdfImport").hidden = !["owner", "editor"].includes(actor.role);
     bibliography.setWritable(["owner", "editor"].includes(actor.role));
     duplicates.setWritable(["owner", "editor"].includes(actor.role));
     el("team").hidden = actor.role !== "owner";
@@ -1264,6 +1327,9 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
         if (active !== session) return;
         void renderPdfUploads(active).catch(() => {});
         if (uploaded) {
+          if (entry.createReference && active.pdfImportFeedback === entry.item && el("pdfImportDialog").open) {
+            el("pdfImportStatus").textContent = "PDF imported.";
+          }
           if (selected?.id === entry.item) el("status").textContent = "PDF attached.";
           void refreshInspectedReference(entry.item).catch(() => {});
         }
@@ -1337,6 +1403,7 @@ el("trashView").onclick = action(async () => {
   el("trashView").setAttribute("aria-pressed", String(viewingTrash));
   el("workspaceHeading").textContent = viewingTrash ? "Trash" : "Library";
   el("new").hidden = viewingTrash || session.actor.role === "reader";
+  el("openPdfImport").hidden = viewingTrash || !["owner", "editor"].includes(session.actor.role);
   const modes = el("searchMode");
   modes.querySelector('option[value="pdf"]').disabled = viewingTrash;
   if (viewingTrash && modes.value === "pdf") {

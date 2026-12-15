@@ -51,6 +51,11 @@ const pdfInputs = {
   filename: z.string().min(1).max(350).optional().describe("The original filename, such as Article.pdf."),
   idempotencyKey
 };
+function pdfUpload(base64, filename) {
+  const bytes = Buffer.from(base64, "base64");
+  if (bytes.toString("base64") !== base64) throw new MetisRequestError("Expected standard base64 PDF bytes.", {status: 400});
+  return {sha256: createHash("sha256").update(bytes).digest("hex"), pdf: {bytes, filename}};
+}
 const requestFilters = {after: cursor.optional(), collection: uuid.optional(), tag: z.string().max(150).optional()};
 
 function toolResult(value, isError = false) {
@@ -107,11 +112,9 @@ export function libraryTools(request, actor, changes, requestSignal) {
         .refine(input => Boolean(input.itemId) !== Boolean(input.captureReceiptId), "Supply one itemId or captureReceiptId.");
     tool("attach_pdf", "Save a PDF of up to 1.5 MiB from bytes you already have. Returns the reference ID and SHA-256 for start_research. For larger files, use the binary REST upload.",
       attachment, ({itemId, captureReceiptId, base64, filename, idempotencyKey: key}, call) => {
-        const bytes = Buffer.from(base64, "base64");
-        if (bytes.toString("base64") !== base64) throw new MetisRequestError("Expected standard base64 PDF bytes.", {status: 400});
-        const sha256 = createHash("sha256").update(bytes).digest("hex");
+        const {sha256, pdf} = pdfUpload(base64, filename);
         const target = itemId ? "/items/" + itemId : "/capture/" + captureReceiptId;
-        return call(target + "/pdf/" + sha256, {method: "PUT", pdf: {bytes, filename}, key});
+        return call(target + "/pdf/" + sha256, {method: "PUT", pdf, key});
       }, {write: true});
     if (actor.zoteroTranslation) {
       tool("preview_web_reference", "Ask the configured Zotero translation service to identify one reference from a public HTTPS page.",
@@ -120,6 +123,13 @@ export function libraryTools(request, actor, changes, requestSignal) {
     }
   }
   if (actor.role === "capture") return server;
+  if (actor.role !== "reader") {
+    tool("import_pdf", "Create a document reference from a PDF of up to 1.5 MiB. Metis indexes the text and returns the reference ID and SHA-256 for start_research. Supply a new reference ID and reuse it with the same idempotency key on retry.",
+      z.strictObject({...pdfInputs, id: uuid}), ({id, base64, filename, idempotencyKey: key}, call) => {
+        const {sha256, pdf} = pdfUpload(base64, filename);
+        return call("/pdf-imports/" + id + "/" + sha256, {method: "PUT", pdf, key});
+      }, {write: true});
+  }
 
   tool("library_info", "Read the library credential role and available research modes.", empty, async (_, call) => {
     const [session, research] = await Promise.all([call("/session"), call("/research/capabilities")]);

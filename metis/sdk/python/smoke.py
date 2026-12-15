@@ -81,6 +81,11 @@ with connect() as api:
     assert reused.reused and reused.digest == digest and reused.size == len(pdf)
     attachment = api.attach_pdf(idempotency_key=uuid4(), id=item, sha256=digest, body=pdf)
     assert attachment.sha256 == digest and attachment.attached is False
+    pdf_reference = uuid4()
+    pdf_import = api.import_pdf(idempotency_key=uuid4(), id=pdf_reference, sha256=digest, body=pdf,
+                                x_metis_filename="Python%20import.pdf")
+    assert pdf_import.id == pdf_reference and pdf_import.sha256 == digest and pdf_import.attached
+    assert api.get_item(pdf_reference).data.title == "Python import"
     annotation_id = UUID(os.environ["METIS_SMOKE_OCR_NOTE"])
     rediscovered = api.resolve_reference_link(id=uuid4(), doi="10.5100/sdk")
     assert rediscovered.matched_by == "doi" and rediscovered.id == item

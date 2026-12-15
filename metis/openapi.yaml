@@ -1283,6 +1283,28 @@ paths:
               schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
         '429': {$ref: '#/components/responses/UploadBusy'}
         default: {$ref: '#/components/responses/Error'}
+  /pdf-imports/{id}/{sha256}:
+    parameters: [{$ref: '#/components/parameters/item'}, {$ref: '#/components/parameters/digest'}]
+    put:
+      operationId: importPdf
+      description: Verify the PDF and create a document reference titled from the filename. Commit the reference and attachment together and queue local text indexing. Retry using the same reference UUID, idempotency key, filename and bytes.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Metis-Filename, in: header, schema: {type: string}, description: Optional URI-encoded PDF filename.}
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: {type: string, format: binary, description: Up to 64 MiB. The SHA-256 of the bytes must match the path.}
+      responses:
+        '201':
+          description: The new reference and its verified PDF attachment receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
   /zotero-links:
     get:
       operationId: resolveZoteroLink

@@ -145,6 +145,11 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--header", "Idempotency-Key=" + randomUUID(),
     "--header", "X-Metis-Filename=Agent%20copy.pdf", "--input", pdf);
   assert.equal(JSON.parse(attached.stdout).attached, true);
+  const importedPdf = randomUUID();
+  const pdfImport = await cli("importPdf", "--path", "id=" + importedPdf, "--path", "sha256=" + env.METIS_SMOKE_DIGEST,
+    "--header", "Idempotency-Key=" + randomUUID(), "--header", "X-Metis-Filename=CLI%20import.pdf", "--input", pdf);
+  assert.equal(JSON.parse(pdfImport.stdout).id, importedPdf);
+  assert.equal((await library.get(importedPdf)).data.title, "CLI import");
   const reuseBody = join(consumer, "reuse.json");
   const size = (await readFile(pdf)).length;
   await writeFile(reuseBody, JSON.stringify({size}));

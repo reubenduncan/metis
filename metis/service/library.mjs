@@ -538,6 +538,19 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     tags: after => listTags(db, library, after),
     searchPdfs: (query, options) => searchPdfs(db, library, query, options),
     async checkCapture(receiptId, actor) { return (await captureReceipt(db, receiptId, actor)).id; },
+    importPdf(id, requestId, file, actor, publish) {
+      uuid(id);
+      return libraryChange(db, library, requestId, ["import-pdf", id, file.sha256, file.name], actor, async (tx, recordChanged) => {
+        if (await tx("metis_items").where({library, id}).first("id") || await tx(aliasTable).where({library, id}).first("id")) {
+          throw new ApiError(409, "This reference ID is already in use");
+        }
+        await publishPdf(tx, file.sha256, publish, recordChanged);
+        const data = {id, type: "document", title: file.name.replace(/\.pdf$/i, ""),
+          attachments: [{...file, contentType: "application/pdf"}]};
+        const revision = await saveItem(tx, id, null, {}, data, fieldState(null), recordChanged);
+        return {id, revision, sha256: file.sha256, attached: true};
+      });
+    },
     attachPdf(id, requestId, file, actor, publish) {
       uuid(id);
       return libraryChange(db, library, requestId, ["attach-pdf", id, file.sha256, file.name], actor,

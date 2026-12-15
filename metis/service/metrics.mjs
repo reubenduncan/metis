@@ -3,7 +3,7 @@ import {createServer} from "node:http";
 
 const resources = new Map(Object.entries({
   items: "references", duplicates: "references", "zotero-links": "references", collections: "organization", tags: "organization",
-  blobs: "attachments", "reference-packages": "attachments", capture: "capture", search: "search", discovery: "discovery",
+  blobs: "attachments", "pdf-imports": "attachments", "reference-packages": "attachments", capture: "capture", search: "search", discovery: "discovery",
   jobs: "research", research: "research", webhooks: "webhooks", bibliography: "citations", citations: "citations",
   changes: "changes", receipts: "changes", notes: "notes", members: "access", audit: "access", session: "access", mcp: "agents"
 }));

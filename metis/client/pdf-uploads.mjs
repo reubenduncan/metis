@@ -8,7 +8,7 @@ export async function pdfUploads(base, identity, {send, changed, signal}) {
     list: queue.list,
     replay: runner.replay,
     stage(entry) {
-      return runner.stage({...entry, id: entry.item + "/" + entry.sha256, key: crypto.randomUUID(), created: Date.now()});
+      return runner.stage({...entry, id: entry.item + "/" + entry.sha256, key: entry.key ?? crypto.randomUUID(), created: Date.now()});
     },
     async discard(entry) {
       if (!await queue.remove(entry)) throw new Error("This PDF already synced or its draft changed.");
