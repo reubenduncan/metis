@@ -16,12 +16,12 @@ const texts = [
   "publisher", "publisher-place", "references", "reviewed-genre", "reviewed-title", "scale", "section", "source",
   "status", "supplement", "title-short", "version", "volume", "volume-title", "volume-title-short"
 ];
-const creators = [
+export const cslCreatorFields = Object.freeze([
   "author", "chair", "collection-editor", "compiler", "composer", "container-author", "contributor", "curator",
   "director", "editor", "editorial-director", "executive-producer", "guest", "host", "illustrator", "interviewer",
   "narrator", "organizer", "original-author", "performer", "producer", "recipient", "reviewed-author", "script-writer",
   "series-creator", "translator"
-];
+]);
 const dates = ["accessed", "available-date", "event-date", "issued", "original-date", "submitted"];
 const nameFields = ["literal", "family", "given", "suffix", "dropping-particle", "non-dropping-particle"];
 const nameOptions = ["comma-suffix", "static-ordering", "parse-names"];
@@ -102,7 +102,7 @@ export function bibliographyRecord(source, {forExport = false} = {}) {
   }
   const url = webUrl(source.URL);
   if (url !== undefined) data.URL = url;
-  for (const field of creators) {
+  for (const field of cslCreatorFields) {
     if (!Array.isArray(source[field])) continue;
     const names = source[field].map(cslName).filter(Boolean);
     if (names.length) data[field] = names;

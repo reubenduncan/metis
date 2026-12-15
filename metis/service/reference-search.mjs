@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from "node:util";
+import {cslCreatorFields} from "../citations/bibliography.mjs";
 import {dateFields, dateText} from "../citations/dates.mjs";
 import {identifiers} from "./identifiers.mjs";
 import {isbns, singleIsbn} from "./isbns.mjs";
@@ -8,8 +9,13 @@ export const referenceSearchTimeout = 5000;
 const textFields = ["title", "container-title", "collection-title", "publisher", "publisher-place",
   "event-title", "edition", "volume", "issue", "page", "chapter-number", "number", "genre", "version",
   "language", "DOI", "ISSN", "type"];
-const nameFields = ["author", "editor", "translator"];
-const tracked = [...textFields, ...dateFields, ...nameFields, "ISBN", "tags"];
+const originalCreatorFields = ["author", "editor", "translator"];
+const specialistTextFields = ["authority", "jurisdiction", "event-place", "medium"];
+const searchableTextFields = [...textFields, ...specialistTextFields];
+export const specialistSearchFields = Object.freeze([
+  ...specialistTextFields, ...cslCreatorFields.filter(role => !originalCreatorFields.includes(role))
+]);
+const tracked = [...searchableTextFields, ...dateFields, ...cslCreatorFields, "ISBN", "tags"];
 const segmenter = new Intl.Segmenter("und", {granularity: "word"});
 const commonPrefixSample = 4096;
 
@@ -25,10 +31,10 @@ function words(value) {
 // Identifier lookups use a prefix that text tokens cannot generate.
 const isbnTerm = isbn => "\u0000" + isbn;
 
-export function referenceTermRows(library, item, data) {
-  const values = textFields.map(field => data[field]);
+export function referenceTermRows(library, item, data, {specialist = true} = {}) {
+  const values = (specialist ? searchableTextFields : textFields).map(field => data[field]);
   for (const date of dateFields) values.push(dateText(data[date]));
-  for (const role of nameFields) {
+  for (const role of specialist ? cslCreatorFields : originalCreatorFields) {
     if (!Array.isArray(data[role])) continue;
     for (const person of data[role]) {
       for (const name of ["literal", "given", "family", "suffix", "dropping-particle", "non-dropping-particle"]) {

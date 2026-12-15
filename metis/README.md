@@ -197,6 +197,8 @@ The HA test starts two independent Compose app projects on one host using this c
 
 For a rolling update, remove one gateway at a time from new edge traffic and let the edge preserve active requests while it reroutes. On `SIGTERM`, the gateway returns HTTP 503 from both readiness endpoints and refuses new WebSocket upgrades and MCP requests. It closes subscriptions so clients can reconnect, acknowledges note edits already queued, and finishes active MCP calls before closing its HTTP listener. HTTP requests already accepted can finish while it closes. Clients resume from the last applied cursor and retry interrupted writes with their original idempotency keys.
 
+For the upgrade through migration `038_specialist_search.cjs`, drain writes from older gateways before migrating each shard. Resume writes on the upgraded gateways after the migration so subsequent reference edits use the expanded index.
+
 ### Attachment upload capacity
 
 Each hosted gateway reserves staging space before it reads an attachment body. The same limits cover raw blob uploads, PDFs attached to references, and browser captures. Reservations remain active until validation, publication, and temporary-file cleanup finish. Uploads with a known `Content-Length` reserve that many bytes. Uploads without a length reserve the smaller of the endpoint size limit and the configured staging budgets.
@@ -507,7 +509,7 @@ Look up a receipt after losing a write response, including when a library restor
 
 ### Search references
 
-Choose **Reference details** under **Search in** to find titles, creators, publishers, publication dates, identifiers, and tags. A text query matches all its words across those fields. The last word can be a prefix while you type. Enter a full DOI, ISBN, or URL to look up that identifier. Latin accents are optional in text searches. Collection and tag filters apply in this mode, and **Titles** searches for a literal substring.
+Choose **Reference details** under **Search in** to find titles, creators, publishers, publication dates, identifiers, and tags. You can also search by specialist fields such as a film director, a case docket number and court, or a conference venue. A text query matches all its words across those fields. The last word can be a prefix while you type. Enter a full DOI, ISBN, or URL to look up that identifier. Latin accents are optional in text searches. Collection and tag filters apply in this mode, and **Titles** searches for a literal substring.
 
 Press Tab from the search field to enter the results. Use Up and Down to move one row, Page Up and Page Down to move a screenful, and Home and End to reach the first or last loaded result. Press Enter to inspect the reference or open its matching PDF page. **Back to results** returns focus to the list. **Load more** retrieves the next page and moves keyboard focus to its first result. The browser keeps only the visible rows and a short buffer mounted, while exposing each row's position to assistive technology. [WAI-ARIA grid pattern](https://www.w3.org/WAI/ARIA/apg/patterns/grid/)
 

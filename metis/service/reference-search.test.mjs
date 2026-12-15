@@ -5,6 +5,7 @@ import {once} from "node:events";
 import {api} from "./server.mjs";
 import {database} from "./database.mjs";
 import {openLibrary} from "./library.mjs";
+import specialistSearch from "./migrations/038_specialist_search.cjs";
 import {insertReferenceTerms, referenceTermRows} from "./reference-search.mjs";
 
 test("reference search finds scoped citation fields and maintains its index on edits", async t => {
@@ -66,6 +67,36 @@ test("reference search finds scoped citation fields and maintains its index on e
   assert.deepEqual(await matches("10.5100/river.edition"), []);
   assert.deepEqual(await matches("0-306-40615-2"), [chapter]);
   assert.deepEqual(await matches("https://publisher.example/catalogue"), []);
+});
+
+test("specialist metadata search upgrades existing postings and tracks creator edits", async t => {
+  const [scope, id] = Array.from({length: 2}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const db = database(process.env.DATABASE_URL);
+  t.after(async () => { await library.close(); await db.destroy(); });
+  const data = {type: "motion_picture", title: "Tidal survey reels", director: [{given: "Renée", family: "Okafor"}],
+    "script-writer": [{literal: "Sounding Lab"}], medium: "Celluloid"};
+  await library.put(id, randomUUID(), 0, data);
+  // Recreate the postings left by an older gateway for this saved reference.
+  await db.transaction(async tx => {
+    await tx("metis_reference_terms").where({library: scope, item: id}).delete();
+    await insertReferenceTerms(tx, referenceTermRows(scope, id, {type: data.type, title: data.title}));
+  });
+  const matches = async q => (await library.list(null, q, {mode: "metadata"})).items.map(item => item.id);
+  assert.deepEqual(await matches("tidal survey"), [id]);
+  assert.deepEqual(await matches("renee okafor"), []);
+
+  await specialistSearch.up(db);
+  await specialistSearch.up(db);
+  assert.deepEqual(await matches("tidal survey"), [id]);
+  assert.deepEqual(await matches("renee okafor celluloid"), [id]);
+  assert.deepEqual(await matches("sounding lab"), [id]);
+  assert.equal((await library.get(id)).revision, 1);
+
+  await library.patch(id, randomUUID(), 1, {director: [{family: "Takahashi"}]});
+  assert.deepEqual(await matches("renee okafor"), []);
+  assert.deepEqual(await matches("takahashi"), [id]);
+  assert.deepEqual(await matches("sounding lab"), [id]);
 });
 
 test("metadata prefix search pages through each reference once", async t => {

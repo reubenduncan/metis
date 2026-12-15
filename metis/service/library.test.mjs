@@ -688,6 +688,12 @@ test("Zotero migration preserves specialist citations and links on records with 
   const film = records.get("motion_picture");
   assert.deepEqual([film.director, film["script-writer"], film.genre, film.publisher],
     [[{family: "Mori", given: "Akira"}], [{family: "Voss", given: "Eva"}], "Documentary", "Studio"]);
+  for (const [q, id] of [["Akira Mori", film.id], ["Eva Voss", film.id], ["42-R regional court", legal.id],
+    ["coastal conference bristol", presentation.id], ["private import note", null]]) {
+    const search = await get("/items?" + new URLSearchParams({mode: "metadata", q}));
+    assert.equal(search.status, 200);
+    assert.deepEqual((await search.json()).items.map(item => item.id), id ? [id] : [], q);
+  }
 
   const {styleVersion, localeVersion} = await (await get("/citations/styles")).json();
   const post = (path, body) => fetch(base + path, {method: "POST", body: JSON.stringify(body),
