@@ -142,6 +142,14 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
         <meta name="citation_journal_title" content="Example Journal">
         ${publisherAddedDoi ? '<meta name="citation_doi" content="10.5555/added-doi"><meta name="citation_pdf_url" content="/field-19.pdf">' : ''}`);
     }
+    if (route === "/films/enriched") {
+      res.setHeader("content-type", "text/html");
+      const metadata = {"@context": "https://schema.org", "@type": "Movie", name: "Estuary Survey Film",
+        sameAs: "https://doi.org/10.5555/enriched-film", director: {"@type": "Person", name: "Amina Bell"}};
+      return res.end(`<!doctype html><title>Estuary survey film</title><link rel="canonical" href="${route}">
+        ${publisherAddedDoi ? '<meta name="citation_pdf_url" content="/field-19.pdf"><script type="application/ld+json">' +
+          JSON.stringify(metadata) + '</script>' : ''}`);
+    }
     const field = route === "/art/19", transferred = route === "/art/transferred", edition = route.startsWith("/editions/");
     const pdf = route === "/art/foreign" ? "http://localhost:" + publisher.address().port + "/outside.pdf"
       : field || transferred ? "field-19.pdf?download=1" : route === "/art/redirect" ? "/redirect.pdf" : "/private.pdf";
@@ -285,14 +293,31 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     const plain = await capturePage(enrichedUrl);
     assert.equal(plain.created, true);
     await db.patch(plain.id, randomUUID(), (await db.get(plain.id)).revision, {title: "My checked measurements"});
+    const filmUrl = publisherOrigin + "/films/enriched";
+    await source.goto(filmUrl);
+    const plainFilm = await capturePage(filmUrl);
+    assert.equal(plainFilm.created, true);
+    const olderFilm = await db.get(plainFilm.id);
+    assert.equal(olderFilm.data.type, "webpage");
+    await db.patch(plainFilm.id, randomUUID(), olderFilm.revision, {publisher: "Reviewed publisher"});
     publisherAddedDoi = true;
-    await source.reload();
+    await source.goto(enrichedUrl);
     const enriched = await capturePage(enrichedUrl);
     assert.deepEqual({id: enriched.id, created: enriched.created, pdf: enriched.pdf}, {id: plain.id, created: false, pdf: "attached"});
     const {data: preserved} = await db.get(plain.id);
     assert.equal(preserved.title, "My checked measurements");
     assert.equal(preserved.DOI, undefined);
     assert.deepEqual(preserved.attachments.map(file => file.sha256), [sha256]);
+
+    await source.goto(filmUrl);
+    const enrichedFilm = await capturePage(filmUrl);
+    assert.deepEqual({id: enrichedFilm.id, created: enrichedFilm.created, pdf: enrichedFilm.pdf},
+      {id: plainFilm.id, created: false, pdf: "attached"});
+    const keptFilm = await db.get(plainFilm.id);
+    assert.equal(keptFilm.data.publisher, "Reviewed publisher");
+    assert.deepEqual(keptFilm.data.attachments.map(file => file.sha256), [sha256]);
+    assert.deepEqual(await db.resolveReferenceLink(plainFilm.id, sha256),
+      {id: plainFilm.id, matchedBy: "id", attachmentAvailable: true});
 
     for (const path of ["/art/private", "/art/foreign", "/art/redirect"]) {
       const url = publisherOrigin + path;

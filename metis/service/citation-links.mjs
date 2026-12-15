@@ -120,12 +120,11 @@ async function readHistoricalMatches(tx, library, sought, {requireTransfer = fal
   return indexed;
 }
 
-export async function findTransferredReference(tx, library, {kind, digest, type}) {
+export async function findHistoricalIdentifierMatch(tx, library, {kind, digest, type}, {requireTransfer = false} = {}) {
   const entry = {kind, value: digest, type};
   const identifierKey = key(entry);
-  const matches = await readHistoricalMatches(tx, library, new Map([[identifierKey, entry]]), {requireTransfer: true});
-  const match = matches.get(identifierKey);
-  if (match?.count === 1) return match.item;
+  const matches = await readHistoricalMatches(tx, library, new Map([[identifierKey, entry]]), {requireTransfer});
+  return matches.get(identifierKey);
 }
 
 async function readSnapshots(tx, library, ids, project = bibliographicSnapshot) {

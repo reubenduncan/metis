@@ -9,7 +9,7 @@ import {annotations, annotationsToInsert, exportPackageAnnotations, insertMissin
 import {libraryChange, priorLibraryChange, readChangePage, readWriteReceipt} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
-import {captureMetadata, findCaptureMatch, findTransferredCaptureMatch} from "./capture.mjs";
+import {captureMetadata, findCaptureMatch, findCapturePdfMatch} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
 import {citationLinks, findIndependentReference, findReferenceByIdentifiers} from "./citation-links.mjs";
 import {addAliasIdentifiers, addReferenceAliases, aliasTable, currentAliasIdentifiers, exportedAliasIdentifiers,
@@ -236,9 +236,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     await tx("metis_items").where({library, id}).update({trashed: true, duplicate_of: target, revision});
     return {id, revision, trashed: true, duplicateOf: target};
   }
-  async function confirmTransferredCapture(tx, existing, data, file, publish, recordChanged) {
+  async function confirmCapturePdfMatch(tx, existing, data, file, publish, recordChanged) {
     const {id, revision} = existing;
-    const retained = await findTransferredCaptureMatch(tx, library, data, file.sha256);
+    const retained = await findCapturePdfMatch(tx, library, data, file.sha256);
     if (!retained) return;
     // Notes, collection assignments and reviewed redirects can change without a metadata revision.
     if (await tx("metis_notes").where({library, id}).first("id") ||
@@ -262,7 +262,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     const id = existing.id;
     const previous = JSON.parse(existing.payload);
     if (capture?.created && capture.revision === 1 && existing.revision === 1 && id === requestedId && !previous.catalogueEvidence) {
-      const confirmation = await confirmTransferredCapture(tx, existing, previous, file, publish, recordChanged);
+      const confirmation = await confirmCapturePdfMatch(tx, existing, previous, file, publish, recordChanged);
       if (confirmation) return confirmation;
     }
     if (file.pmc && normalizedDoi(previous.DOI) !== file.pmc.doi) throw new ApiError(409, "The reference DOI changed. Look up PubMed Central versions again.");

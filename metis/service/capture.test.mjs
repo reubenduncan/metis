@@ -185,6 +185,53 @@ test("Crossref discovery and capture preserve existing references, retries and p
   assert.equal((await request("/capture", {...args, key: randomUUID()})).status, 401);
 });
 
+test("DOI recapture reuses a compatible earlier reference when the URL and title match", async t => {
+  const library = await openLibrary(process.env.DATABASE_URL, randomUUID());
+  t.after(() => library.close());
+  const capture = (data, key = randomUUID()) => library.capture(key, data);
+  const save = async data => (await library.put(randomUUID(), randomUUID(), 0, data)).id;
+  const filmPage = "https://publisher.example/film/survey";
+  const earlier = await capture({type: "webpage", title: "Estuary Survey", URL: filmPage + "#credits"});
+  await library.patch(earlier.id, randomUUID(), 1, {publisher: "Curated publisher"});
+  const before = await library.get(earlier.id);
+  const film = {type: "motion_picture", title: "ESTUARY SURVEY", URL: filmPage, DOI: "10.5555/survey-film",
+    director: [{literal: "Amina Bell"}]};
+  const key = randomUUID(), repeated = await capture(film, key);
+  assert.deepEqual([repeated.id, repeated.revision, repeated.created], [earlier.id, 2, false]);
+  assert.deepEqual(await capture(film, key), repeated);
+  assert.deepEqual(await library.get(earlier.id), before);
+  assert.equal((await capture({...film, title: "A new work", DOI: "10.5555/another-film"})).created, true);
+
+  const paper = {title: "Measurements of the estuary", URL: "https://publisher.example/measurements"};
+  const article = await save({...paper, type: "article"});
+  assert.equal((await capture({...paper, type: "article-journal", DOI: "10.5555/journal"})).id, article);
+  const document = {title: "Coastal hearings", URL: "https://publisher.example/hearings", type: "hearing"};
+  const specialized = await save(document);
+  assert.equal((await capture({...document, type: "webpage", DOI: "10.5555/hearings"})).id, specialized);
+  assert.equal((await capture({...document, type: "legal_case", DOI: "10.5555/case"})).created, true);
+
+  const historical = {title: "Motion archive", URL: "https://publisher.example/archived"};
+  const archived = await save({...historical, type: "document"});
+  const kept = await save({type: "motion_picture", title: "Reviewed motion archive"});
+  await library.markDuplicate(archived, randomUUID(), {baseRevision: 1, target: kept, targetRevision: 1});
+  const archivedCapture = {...historical, type: "motion_picture", DOI: "10.5555/archived-film"};
+  assert.equal((await capture(archivedCapture)).id, kept);
+  await library.patch(kept, randomUUID(), 1, {DOI: "10.5555/another-movie"});
+  await assert.rejects(capture(archivedCapture), /DOI or ISBN conflicts/);
+  const activeDoi = await save({...archivedCapture, URL: "https://publisher.example/new-location"});
+  assert.equal((await capture(archivedCapture)).id, activeDoi);
+
+  const ambiguous = {title: "Shared heading", URL: "https://publisher.example/shared-heading", type: "webpage"};
+  await save(ambiguous);
+  await save({...ambiguous, type: "document"});
+  await assert.rejects(capture({...ambiguous, type: "motion_picture", DOI: "10.5555/ambiguous-film"}), /Multiple references/);
+
+  const edition = {title: "The survey book", URL: "https://publisher.example/survey-book"};
+  await save({...edition, type: "webpage", ISBN: "9780306406157"});
+  const differentIsbn = await capture({...edition, type: "book", DOI: "10.5555/edition-2", ISBN: "9780804429573"});
+  assert.equal(differentIsbn.created, true);
+});
+
 test("saving a discovery records provenance without refetching or replacing edited metadata", async t => {
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);
@@ -645,6 +692,103 @@ test("a capture PDF confirms a transferred reference while preserving independen
     const saved = await library.get(copy.id);
     assert.equal(saved.duplicateOf, undefined);
     assert.equal(saved.data.attachments[0].sha256, digest(bytes));
+  }
+});
+
+test("the same publisher PDF reconnects an enriched capture to a renamed earlier reference", async t => {
+  const [scope, owner, receivingScope, receivingOwner] = Array.from({length: 4}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-capture-enrichment-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const receiving = await openLibrary(process.env.DATABASE_URL, receivingScope);
+  const capturer = await library.members.issue({name: "Capture", role: "capture"});
+  const contexts = new Map([[scope, libraryContext(library, scope, tokenDigest(owner), root)],
+    [receivingScope, libraryContext(receiving, receivingScope, tokenDigest(receivingOwner), root)]]);
+  const server = apiServer(id => contexts.get(id) ?? null, {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await Promise.all([library.close(), receiving.close()]);
+    await rm(root, {recursive: true, force: true}); });
+  const origin = `http://127.0.0.1:${server.address().port}/v1/libraries/`, base = origin + scope;
+  const pdf = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const sha256 = digest(pdf);
+  const send = (path, body, token, key = randomUUID(), endpoint = base) => fetch(endpoint + path, {method: Buffer.isBuffer(body) ? "PUT" : "POST",
+    headers: {authorization: "Bearer " + token, "idempotency-key": key,
+      "content-type": Buffer.isBuffer(body) ? "application/pdf" : "application/json"},
+    body: Buffer.isBuffer(body) ? body : JSON.stringify(body)});
+
+  async function earlier(URL, identifiers = {}) {
+    const id = randomUUID();
+    await library.put(id, randomUUID(), 0, {type: "webpage", title: "Curated clipping", URL, ...identifiers});
+    assert.equal((await send("/items/" + id + "/pdf/" + sha256, pdf, owner)).status, 201);
+    return library.get(id);
+  }
+  async function recapture(URL, DOI, fields = {}) {
+    const key = randomUUID();
+    const response = await send("/capture", {type: "article-journal", title: "Enriched publication", URL, DOI, ...fields}, capturer.token, key);
+    assert.equal(response.status, 201);
+    return {key, ...(await response.json())};
+  }
+  const page = "https://publisher.example/renamed";
+  const kept = await earlier(page);
+  const enriched = await recapture(page, "10.5555/same-bytes");
+  const key = randomUUID();
+  const confirm = () => send("/capture/" + enriched.key + "/pdf/" + sha256, pdf, capturer.token, key);
+  const matched = await confirm();
+  assert.equal(matched.status, 200, await matched.clone().text());
+  const receipt = await matched.json();
+  assert.deepEqual([receipt.id, receipt.attachmentItem, receipt.attached], [enriched.id, kept.id, false]);
+  assert.deepEqual(await (await confirm()).json(), receipt);
+  assert.deepEqual(await library.get(kept.id), kept);
+  assert.deepEqual(await library.resolveReferenceLink(enriched.id, sha256),
+    {id: kept.id, matchedBy: "duplicate", attachmentAvailable: true});
+  const byDoi = await send("/capture", {type: "article-journal", title: "Enriched publication", DOI: "10.5555/same-bytes"}, capturer.token);
+  assert.equal(byDoi.status, 200);
+  assert.equal((await byDoi.json()).id, kept.id);
+
+  const exported = await fetch(base + "/items/" + kept.id + "/package", {headers: {authorization: "Bearer " + owner}});
+  assert.equal(exported.status, 200);
+  const imported = await fetch(origin + receivingScope + "/reference-packages", {method: "POST", body: await exported.arrayBuffer(),
+    headers: {authorization: "Bearer " + receivingOwner, "content-type": "application/zip", "idempotency-key": randomUUID()}});
+  assert.equal(imported.status, 201, await imported.clone().text());
+  assert.deepEqual(await receiving.resolveReferenceLink(enriched.id, sha256),
+    {id: kept.id, matchedBy: "alias", attachmentAvailable: true});
+  const transferredByDoi = await receiving.resolveReferenceLink(randomUUID(), sha256, null, {doi: "10.5555/same-bytes"});
+  assert.deepEqual(transferredByDoi, {id: kept.id, matchedBy: "alias", attachmentAvailable: true});
+  const receivingCapture = await receiving.members.issue({name: "Receiving capture", role: "capture"});
+  const receivingKey = randomUUID(), receivingBase = origin + receivingScope;
+  const receivedCapture = await send("/capture", {type: "article-journal", title: "Enriched publication", DOI: "10.5555/same-bytes"},
+    receivingCapture.token, receivingKey, receivingBase);
+  assert.equal(receivedCapture.status, 201);
+  const receivedId = (await receivedCapture.json()).id;
+  const receivedUpload = await send("/capture/" + receivingKey + "/pdf/" + sha256, pdf, receivingCapture.token, randomUUID(), receivingBase);
+  assert.equal(receivedUpload.status, 200, await receivedUpload.clone().text());
+  assert.equal((await receivedUpload.json()).attachmentItem, kept.id);
+  assert.equal((await receiving.get(receivedId)).duplicateOf, kept.id);
+  assert.deepEqual((await receiving.get(kept.id)).data.attachments.map(file => file.sha256), [sha256]);
+
+  const otherPdf = Buffer.concat([pdf, Buffer.from("\n% Different PDF bytes\n")]);
+  for (const [name, bytes, identifiers] of [["different-pdf", otherPdf, {}], ["different-doi", pdf, {DOI: "10.5555/existing-page"}],
+    ["different-isbn", pdf, {ISBN: "9780306406157"}], ["edited-capture", pdf, {}], ["competing-match", pdf, {}],
+    ["reviewed-match", pdf, {}], ["ambiguous-url", pdf, {}]]) {
+    const URL = page + "/" + name;
+    await earlier(URL, identifiers);
+    if (name === "ambiguous-url") await earlier(URL);
+    const currentDoi = "10.5555/" + name;
+    const copy = await recapture(URL, currentDoi, name === "different-isbn" ? {type: "book", ISBN: "9780804429573"} : {});
+    if (name === "edited-capture") await library.appendNote(copy.id, randomUUID(), "A reference editor reviewed this item.");
+    if (name === "competing-match") await library.put(randomUUID(), randomUUID(), 0,
+      {type: "article-journal", title: "Independent DOI match", DOI: currentDoi});
+    if (name === "reviewed-match") {
+      const [historical, retained] = Array.from({length: 2}, randomUUID);
+      await library.put(historical, randomUUID(), 0, {type: "article-journal", title: "Historical DOI match", DOI: currentDoi});
+      await library.put(retained, randomUUID(), 0, {type: "article-journal", title: "Independently reviewed reference"});
+      await library.markDuplicate(historical, randomUUID(), {baseRevision: 1, target: retained, targetRevision: 1});
+    }
+    const saved = await send("/capture/" + copy.key + "/pdf/" + digest(bytes), bytes, capturer.token);
+    assert.equal(saved.status, 201, await saved.clone().text());
+    assert.equal((await saved.json()).attachmentItem, undefined);
+    assert.equal((await library.get(copy.id)).data.attachments[0].sha256, digest(bytes));
   }
 });
 
