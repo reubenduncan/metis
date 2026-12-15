@@ -12,7 +12,7 @@ async function samples(measure) {
   return times;
 }
 
-export async function sampleBrowser({origin, scope, token, title, noteLength}) {
+export async function sampleBrowser({origin, scope, token, title, noteLength, titleQueries, specialistQueries}) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({viewport: {width: 1200, height: 800}});
@@ -20,30 +20,37 @@ export async function sampleBrowser({origin, scope, token, title, noteLength}) {
     await page.getByLabel("Library ID").fill(scope);
     await page.getByLabel("Access token").fill(token);
     await page.getByRole("button", {name: "Open library"}).click();
-    const searchBox = page.getByLabel("Search titles");
+    const searchBox = page.locator("#search");
+    const mode = page.getByLabel("Search in");
     const grid = page.getByRole("grid", {name: "Search results"});
     await grid.getByRole("button").first().waitFor();
-    const search = await samples(async i => {
-      const [query, prefix] = i % 2 ? ["ecology", "Coastal ecology reference "] : ["glaciology", "Glaciology field notes "];
-      await page.evaluate(expected => {
-        let start;
-        const input = document.getElementById("search"), viewport = document.getElementById("itemsViewport");
-        input.addEventListener("input", () => { start = performance.now(); }, {once: true, capture: true});
-        globalThis.metisBenchmark = new Promise((resolve, reject) => {
-          const observer = new MutationObserver(() => {
-            if (start === undefined || !viewport.querySelector(".result-title")?.textContent.startsWith(expected)) return;
-            observer.disconnect();
-            clearTimeout(timeout);
-            // The second animation callback follows the first opportunity to paint the new rows.
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)));
+    function sampleSearch(queries) {
+      return samples(async i => {
+        const [query, prefix] = queries[i % queries.length];
+        await page.evaluate(expected => {
+          let start;
+          const input = document.getElementById("search"), viewport = document.getElementById("itemsViewport");
+          input.addEventListener("input", () => { start = performance.now(); }, {once: true, capture: true});
+          globalThis.metisBenchmark = new Promise((resolve, reject) => {
+            const observer = new MutationObserver(() => {
+              if (start === undefined || !viewport.querySelector(".result-title")?.textContent.startsWith(expected)) return;
+              observer.disconnect();
+              clearTimeout(timeout);
+              // The second animation callback follows the first opportunity to paint the new rows.
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)));
+            });
+            observer.observe(viewport, {childList: true, subtree: true, characterData: true});
+            const timeout = setTimeout(() => { observer.disconnect(); reject(new Error("Results did not render")); }, 5000);
           });
-          observer.observe(viewport, {childList: true, subtree: true, characterData: true});
-          const timeout = setTimeout(() => { observer.disconnect(); reject(new Error("Results did not render")); }, 5000);
-        });
-      }, prefix);
-      await searchBox.fill(query);
-      return page.evaluate(() => globalThis.metisBenchmark);
-    });
+        }, prefix);
+        await searchBox.fill(query);
+        return page.evaluate(() => globalThis.metisBenchmark);
+      });
+    }
+    const search = await sampleSearch(titleQueries);
+    await mode.selectOption("metadata");
+    const specialistSearch = await sampleSearch(specialistQueries);
+    await mode.selectOption("titles");
 
     await searchBox.fill(title);
     await grid.getByRole("button", {name: title, exact: true}).click();
@@ -70,6 +77,6 @@ export async function sampleBrowser({origin, scope, token, title, noteLength}) {
     }
     const note = await sampleEditor(page.getByLabel("Shared note", {exact: true}));
     const metadata = await sampleEditor(page.getByLabel("Title", {exact: true}));
-    return {search, note, metadata};
+    return {search, specialistSearch, note, metadata};
   } finally { await browser.close(); }
 }

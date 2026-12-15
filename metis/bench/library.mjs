@@ -19,13 +19,28 @@ const db = database(connection);
 const sockets = [], proxies = [], links = [];
 const itemCount = 100000, peers = 20, samples = 80, rtt = 50;
 const searchClients = 20, thinkMs = 150;
+const filmTitle = "Coastal ecology film ", rulingTitle = "Coastal ecology ruling ";
 const queries = {
   common: ["ecology", 50], rare: ["glaciology", 25], noMatch: ["seismology", 0],
   metadataCommon: ["garcia", 50, "metadata"], metadataRare: ["press petro", 25, "metadata"],
   metadataManyWords: ["press glaciology field notes article journal 2024 petro", 25, "metadata"],
-  metadataNoMatch: ["seismology", 0, "metadata"]
+  metadataNoMatch: ["seismology", 0, "metadata"],
+  directorPrefix: ["mori", 50, "metadata"],
+  directorAndMedium: ["mori digital vid", 50, "metadata"],
+  courtDocket: ["regional court 42-r", 25, "metadata"]
 };
-const titleFor = i => (i < 25 ? "Glaciology field notes " : "Coastal ecology reference ") + i;
+
+function referenceData(id, index) {
+  const data = {id, publisher: "Field Research Press", issued: {"date-parts": [[2024]]}};
+  if (index < 25) return {...data, title: "Glaciology field notes " + index, type: "article-journal", author: [{family: "Petrová"}]};
+  const position = index % 20;
+  if (position < 4) return {...data, title: filmTitle + index, type: "motion_picture",
+    director: [{given: "Akira", family: "Mori"}], "script-writer": [{given: "Eva", family: "Voss"}],
+    medium: position < 2 ? "16 mm film" : "Digital video"};
+  if (position < 6) return {...data, title: rulingTitle + index, type: "legal_case", authority: "Regional Court",
+    jurisdiction: "North District", number: index % 4000 === 64 ? "42-R" : "R-" + (itemCount + index)};
+  return {...data, title: "Coastal ecology reference " + index, type: "article-journal", author: [{family: "García"}]};
+}
 const server = api(library, scope, token, undefined, null);
 let replicaLibrary, replica;
 async function listen(instance) {
@@ -59,11 +74,7 @@ try {
   const corpus = Array.from({length: itemCount}, (_, index) => ({id: randomUUID(), index}))
     .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   for (let index = 0; index < itemCount; index += 500) {
-    const batch = corpus.slice(index, index + 500).map(({id, index: i}) => {
-      const title = titleFor(i);
-      return {id, title, type: "article-journal", author: [{family: i < 25 ? "Petrová" : "García"}],
-        publisher: "Field Research Press", issued: {"date-parts": [[2024]]}};
-    });
+    const batch = corpus.slice(index, index + 500).map(({id, index: i}) => referenceData(id, i));
     // Seed the benchmark corpus directly, outside the interactive write path.
     await db.transaction(async tx => {
       await tx("metis_items").insert(batch.map(data => ({
@@ -131,10 +142,10 @@ try {
     return {socket, doc: ready};
   }
   const clients = await Promise.all(Array.from({length: peers}, (_, i) => client(i)));
-  async function sampleNotes(phase) {
+  async function sampleNotes(phase, edits) {
     const times = [];
     let frameBytes = 0;
-    for (let sample = 0; sample < 30; sample++) {
+    for (let sample = 0; sample < edits; sample++) {
       const writer = clients[sample % peers], marker = "[" + phase + sample + "]";
       const seen = Promise.all(clients.map((entry, i) => {
         if (entry === writer) return Promise.resolve(0);
@@ -164,7 +175,7 @@ try {
       meanNoteFrameBytes: Math.round(frameBytes / (times.length * (peers - 1)))};
   }
 
-  const baseline = await sampleNotes("baseline");
+  const baseline = await sampleNotes("baseline", 30);
   const workloads = Object.entries(queries);
   const loadedSearchTimes = Object.fromEntries(workloads.map(([name]) => [name, []]));
   const gateways = [origin, "http://127.0.0.1:" + replicaPort + path];
@@ -179,7 +190,7 @@ try {
     }
   }
   const [concurrentNotes, ...reads] = await Promise.allSettled([
-    sampleNotes("loaded").finally(() => { loading = false; }),
+    sampleNotes("loaded", 40).finally(() => { loading = false; }),
     ...Array.from({length: searchClients}, (_, i) => searchWhileEditing(i))
   ]);
   for (const result of [concurrentNotes, ...reads]) if (result.status === "rejected") throw result.reason;
@@ -191,8 +202,10 @@ try {
   let browserMs;
   if (process.env.METIS_BENCH_BROWSER === "1") {
     const {sampleBrowser} = await import("./browser.mjs");
-    browserMs = Object.fromEntries(Object.entries(await sampleBrowser({origin: uiOrigin, scope, token, title: titleFor(noteIndex),
-      noteLength: noteText.length})).map(([name, times]) => [name, {samples: times.length, ...latency(times)}]));
+    const times = await sampleBrowser({origin: uiOrigin, scope, token, title: referenceData(noteId, noteIndex).title,
+      noteLength: noteText.length, titleQueries: [[queries.rare[0], "Glaciology field notes "], [queries.common[0], "Coastal ecology "]],
+      specialistQueries: [[queries.courtDocket[0], rulingTitle], [queries.directorAndMedium[0], filmTitle]]});
+    browserMs = Object.fromEntries(Object.entries(times).map(([name, values]) => [name, {samples: values.length, ...latency(values)}]));
   }
   const report = {engine: new URL(connection).protocol, node: process.version, host: [platform(), arch(), cpus()[0].model],
     itemCount, peers, searchSamples: samples, peerSamples: baseline.samples, seedSeconds: Number(seedSeconds),
@@ -204,7 +217,8 @@ try {
       baseline.meanNoteFrameBytes > report.initialNoteTextBytes / 100 || report.concurrent.peerVisibleMs.p95 > 300 ||
       report.concurrent.meanNoteFrameBytes > report.initialNoteTextBytes / 100 ||
       Object.values(concurrentSearch).some(metric => metric.p95 > 250) ||
-      (browserMs && (browserMs.search.p95 > 250 || browserMs.note.p95 > 50 || browserMs.metadata.p95 > 50))) {
+      (browserMs && (browserMs.search.p95 > 250 || browserMs.specialistSearch.p95 > 250 ||
+        browserMs.note.p95 > 50 || browserMs.metadata.p95 > 50))) {
     process.exitCode = 1;
   }
 } finally {

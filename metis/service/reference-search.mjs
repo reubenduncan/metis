@@ -109,8 +109,11 @@ export async function filterReferences(db, library, query, input, after) {
   }
   const candidates = () => db("metis_reference_terms").where({library}).whereColumn("item", "metis_items.id");
   function requireTerm(term) {
-    const exists = matchTerm(candidates(), term).select(db.raw("1")).limit(1);
-    query.whereRaw("1 = (?)", [exists]);
+    const exists = matchTerm(candidates(), term).select(db.raw("1"));
+    // PostgreSQL can join ordered postings and stop at the page limit. A
+    // scalar filter can make it read and sort every match for common terms.
+    if (db.client.config.client === "pg") query.whereExists(exists);
+    else query.whereRaw("1 = (?)", [exists.limit(1)]);
   }
   if (terms.length === 1 && terms[0].upper) {
     const term = terms[0];
@@ -121,11 +124,7 @@ export async function filterReferences(db, library, query, input, after) {
       return;
     }
     if (Number(count) === commonPrefixSample) {
-      // PostgreSQL can use a semi-join on ordered reference keys and stop at
-      // the page limit. A scalar subquery can make it probe every reference
-      // before sorting, particularly right after a large import.
-      if (db.client.config.client === "pg") query.whereExists(matchTerm(candidates(), term).select(db.raw("1")));
-      else requireTerm(term);
+      requireTerm(term);
       return;
     }
   }

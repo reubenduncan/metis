@@ -129,14 +129,15 @@ test("common metadata prefixes keep stable pages and honor library filters", asy
   t.after(async () => { await library.close(); await db.destroy(); });
   const ids = Array.from({length: 4200}, (_, index) => "00000000-0000-4000-8000-" + String(index).padStart(12, "0"));
   for (let offset = 0; offset < ids.length; offset += 300) {
-    const batch = ids.slice(offset, offset + 300).map(id => ({id, type: "book", title: "Field record", author: [{family: "Waterson"}]}));
+    const batch = ids.slice(offset, offset + 300).map((id, index) => ({id, type: "motion_picture", title: "Field record",
+      director: [{family: "Waterson"}], medium: (offset + index) % 3 ? "Digital video" : "Film"}));
     await db.transaction(async tx => {
       await tx("metis_items").insert(batch.map(data => ({library: scope, id: data.id, title: data.title, revision: 1, payload: JSON.stringify(data)})));
       await insertReferenceTerms(tx, batch.flatMap(data => referenceTermRows(scope, data.id, data)));
     });
   }
   // A reference with two distinct matching tokens still occupies one result.
-  await library.patch(ids[2], randomUUID(), 1, {author: [{family: "Waterson"}, {family: "Waters"}]});
+  await library.patch(ids[2], randomUUID(), 1, {director: [{family: "Waterson"}, {family: "Waters"}]});
   await library.setTrash(ids[3], randomUUID(), {baseRevision: 1, trashed: true});
   const kept = ids.filter(id => id !== ids[3]);
   const list = (after, filters = {}) => library.list(after, "wat", {mode: "metadata", ...filters});
@@ -152,4 +153,13 @@ test("common metadata prefixes keep stable pages and honor library filters", asy
   const filtered = await list(first.next, {collection, tag: "target"});
   assert.deepEqual(filtered.items.map(row => row.id), [chosen]);
   assert.equal(filtered.next, null);
+
+  const digitalIds = ids.filter((_, index) => index % 3);
+  const digital = (after, filters = {}) => library.list(after, "digital video wat", {mode: "metadata", ...filters});
+  const digitalFirst = await digital(null);
+  assert.deepEqual(digitalFirst.items.map(row => row.id), digitalIds.slice(0, 50));
+  assert.equal(digitalFirst.next, digitalIds[49]);
+  assert.deepEqual((await digital(digitalFirst.next)).items.map(row => row.id), digitalIds.slice(50, 100));
+  assert.deepEqual((await digital(digitalFirst.next, {collection, tag: "target"})).items.map(row => row.id), [chosen]);
+  assert.deepEqual((await library.list(null, "digital film wat", {mode: "metadata"})).items, []);
 });

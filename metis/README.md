@@ -944,25 +944,32 @@ To exercise the object storage contract, set `METIS_TEST_S3_ENDPOINT` and the SD
 
 ## Large-library performance
 
-Run `node bench/library.mjs` with `DATABASE_URL` pointing to a disposable database. The script seeds 100,000 references, warms and measures 80 sequential searches per query, and measures 30 edits to a 134 kB note among 20 independently authenticated peers. Two API instances share the database. A TCP proxy adds 25 ms in each direction for collaboration traffic. It repeats the note test while 20 search clients use both API instances and wait 150 ms between responses and their next requests. The report includes search latency through response decoding, time until the last peer applies each edit, and average frame size. The benchmark removes its test library and exits with an error if search exceeds 250 ms p95, note delivery exceeds 300 ms p95, or an average edit frame exceeds 1% of the initial note size.
+Run `node bench/library.mjs` with `DATABASE_URL` pointing to a disposable database. The script seeds 100,000 journal articles, films, and court records and measures 80 sequential searches per query after warmup. The queries include director prefixes, director and medium together, and court and docket number together. The script measures 30 edits to a 134 kB note among 20 independently authenticated peers. Two API instances share the database, and a TCP proxy adds 25 ms in each direction for collaboration traffic. The script measures another 40 edits while 20 clients search through both APIs and wait 150 ms between responses and their next requests. It reports search latency through response decoding, time until the last peer applies each edit, and average frame size. The benchmark removes its test library and exits with an error if search exceeds 250 ms p95, note delivery exceeds 300 ms p95, or an average edit frame exceeds 1% of the initial note size.
 
-To include browser timings, install Playwright Chromium, run `npm run build:client`, then run `METIS_BENCH_BROWSER=1 node bench/library.mjs`. This measures search from the input event through the result rows' first rendering opportunity. It also measures keystroke feedback in the shared note and metadata title editors while the browser is offline. The thresholds are 250 ms p95 for browser search and 50 ms p95 for editor feedback.
+To include browser timings, install Playwright Chromium, run `npm run build:client`, then run `METIS_BENCH_BROWSER=1 node bench/library.mjs`. This measures title and specialist metadata searches from the input event through the result rows' first rendering opportunity. It also measures keystroke feedback in the shared note and metadata title editors while the browser is offline. The thresholds are 250 ms p95 for each browser search workload and 50 ms p95 for editor feedback.
 
-The browser and concurrent-load checks on Linux ARM64 with Node 24.14.0 measured the following p95 latencies. The API column shows the slowest of the seven queries during collaboration. Browser timings are a separate run on the same seeded library.
+The mixed-library runs on Linux ARM64 with Node 24.14.0 measured the following p95 latencies. The API column shows the slowest of the ten queries during collaboration. Browser measurements follow the concurrent API workload on the same seeded library.
 
-| Database | Slowest API search under load | Note visible to all peers under load | Browser search | Offline note typing | Offline title typing |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| MySQL 8.4 | 97.64 ms | 213.48 ms | 189.0 ms | 24.5 ms | 23.2 ms |
-| PostgreSQL 17 | 62.97 ms | 73.06 ms | 171.4 ms | 23.3 ms | 25.9 ms |
+| Database | Slowest API search under load | Note visible to all peers under load | Browser title search | Browser specialist search | Offline note typing | Offline title typing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MySQL 8.4 | 96.51 ms | 127.55 ms | 177.0 ms | 128.3 ms | 32.3 ms | 23.7 ms |
+| PostgreSQL 17 | 62.77 ms | 64.48 ms | 159.3 ms | 127.8 ms | 23.0 ms | 26.3 ms |
 
-A local run on Linux ARM64 with Node 24.14.0 and both databases in containers produced these measurements. A full frame for the initial note was 178,738 bytes.
+The specialist API queries recorded these p95 latencies during concurrent editing.
+
+| Database | Director prefix | Director and medium | Court and docket |
+| --- | ---: | ---: | ---: |
+| MySQL 8.4 | 10.24 ms | 7.44 ms | 4.66 ms |
+| PostgreSQL 17 | 8.85 ms | 9.97 ms | 10.86 ms |
+
+An earlier journal-only run on Linux ARM64 with Node 24.14.0 produced these measurements. A full frame for the initial note was 178,738 bytes.
 
 | Database | Common title search p95 | Rare title search p95 | No title match p95 | Note visible to all peers p95 | Mean bytes per edit frame |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | MySQL 8.4 | 1.74 ms | 67.22 ms | 67.32 ms | 188.88 ms | 88 |
 | PostgreSQL 17 | 22.20 ms | 21.24 ms | 21.51 ms | 72.89 ms | 92 |
 
-The indexed reference search measured these p95 latencies on 100,000 references with both SQL engines running locally.
+The following indexed reference search measurements also use the 100,000-reference journal corpus.
 
 | Database | Common name prefix | Selective query | Many-word query | No match |
 | --- | ---: | ---: | ---: | ---: |
