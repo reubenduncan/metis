@@ -77,7 +77,9 @@ export async function exportReferencePackage(library, blobs, id, res, {includeAn
     sources.push(source);
   }
   const evidence = catalogueEvidence(record.data.catalogueEvidence);
-  const contents = {version: includeAnnotations ? 2 : 1, reference, files: metadata, ...(evidence && {catalogueEvidence: evidence})};
+  const aliases = await library.referencePackageAliases(id);
+  const contents = {version: includeAnnotations ? 2 : 1, reference, files: metadata, ...(evidence && {catalogueEvidence: evidence}),
+    ...(aliases.length && {referenceAliases: aliases})};
   if (includeAnnotations) {
     const metadataBudget = Math.min(bibliographyBatchBytes, archiveLimit - zipDirectoryAllowance - total);
     const available = metadataBudget - Buffer.byteLength(JSON.stringify(contents, null, 2));
@@ -141,6 +143,10 @@ async function openPackage(path, budget) {
     const parsed = JSON.parse(new TextDecoder("utf-8", {fatal: true}).decode(Buffer.concat(chunks)));
     if (![1, 2].includes(parsed?.version) || !Array.isArray(parsed.files) || parsed.files.length !== entries.size) throw invalidZip();
     const reference = readReference(parsed.reference);
+    const aliases = parsed.referenceAliases === undefined ? [] : parsed.referenceAliases;
+    if (!Array.isArray(aliases) || aliases.some(id => !isUuid(id) || id === reference.id) || new Set(aliases).size !== aliases.length) {
+      throw new ApiError(422, "The package contains invalid reference aliases");
+    }
     const evidence = catalogueEvidence(parsed.catalogueEvidence);
     if (evidence) reference.catalogueEvidence = evidence;
     const files = new Map();
@@ -161,7 +167,7 @@ async function openPackage(path, budget) {
       if (digest.digest("hex") !== sha256) throw new ApiError(422, "A file in the reference package does not match its SHA-256 digest");
       if (annotated.has(sha256)) file.contentType = "application/pdf";
     }
-    return {reference, files, annotations, zip, entries};
+    return {reference, files, annotations, aliases, zip, entries};
   } catch (error) {
     zip.close();
     throw error instanceof ApiError ? error : invalidZip();
@@ -181,14 +187,14 @@ export async function importReferencePackage({scope, library, blobs, req, actor,
       await withCheckedUpload(work, undefined, req.iterator({destroyOnReturn: false}), async (path, _size, digest) => {
         result = await library.priorReferencePackage(key, digest);
         if (result) return;
-        const {reference, files, annotations, zip, entries} = await openPackage(path, budget);
+        const {reference, files, annotations, aliases, zip, entries} = await openPackage(path, budget);
         try {
-          await library.referencePackageTarget(reference.id);
+          await library.referencePackageTarget(reference, aliases);
           for (const [sha256, file] of files) {
             await blobs.put(sha256, await zip.openReadStreamPromise(entries.get(sha256)),
               publish => library.publishBlob(actor, publish, sha256), file.size);
           }
-          result = await library.importReferencePackage(key, digest, reference, [...files.values()], actor, {annotations});
+          result = await library.importReferencePackage(key, digest, reference, [...files.values()], actor, {annotations, aliases});
         } finally { zip.close(); }
       }, budget);
     } finally { await rmdir(work); }

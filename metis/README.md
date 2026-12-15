@@ -381,7 +381,9 @@ Metis keeps UUIDs from the file so portable citation markers relink by ID in the
 
 ### Transfer a reference with its files
 
-Open a saved reference and choose **Export reference package**. In the receiving library, open **Bibliography → Import reference package** and select the downloaded ZIP. The package carries the reference UUID, CSL metadata, catalogue links, and up to 64 managed attachments in 128 MiB. Metis verifies each file's SHA-256 before importing the reference. Importing a package into a library that already has the UUID keeps the receiving metadata and adds distinct files and compatible catalogue links. Portable citation markers can still relink by the original UUID. Use a library backup to transfer the complete collection and collaboration history.
+Open a saved reference and choose **Export reference package**. In the receiving library, open **Bibliography → Import reference package** and select the downloaded ZIP. The package carries the reference UUID, earlier UUIDs, CSL metadata, catalogue links, and up to 64 managed attachments in 128 MiB. Metis verifies each file's SHA-256 before importing the reference. Use a library backup to transfer the complete collection and collaboration history.
+
+Metis first looks for a saved UUID or an earlier UUID from a transfer. When those IDs are missing, it can reuse a unique active reference by DOI, book ISBN, or normalized URL and item type. The receiving record keeps its metadata, and the package adds distinct files and compatible catalogue links. Conflicting matches require duplicate review. If only a trashed matching reference exists, restore it before importing. Earlier UUIDs resolve in reference links and portable citation markers. They travel in later packages, library archive version 13, and shard moves.
 
 Select **Include PDF annotations** to export up to 1,000 active Metis highlights and page notes with their attachment digests and page numbers. The receiving library keeps existing annotation IDs, including edits and deletions. The import reports how many annotations it added and how many existing records it kept. Annotation packages use version 2.
 

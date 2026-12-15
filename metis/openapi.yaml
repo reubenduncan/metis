@@ -79,6 +79,7 @@ components:
           required: [status, addedFiles]
           properties:
             status: {enum: [imported, present]}
+            matchedBy: {enum: [alias, doi, isbn, url], description: How a package with a different UUID found the receiving reference.}
             addedFiles: {type: integer, minimum: 0, maximum: 64}
             addedAnnotations: {type: integer, minimum: 0, maximum: 1000, description: New PDF annotations from a version 2 package.}
             existingAnnotations: {type: integer, minimum: 0, maximum: 1000, description: Annotation IDs that already exist in the receiving library.}
@@ -1163,7 +1164,7 @@ paths:
                 required: [id, matchedBy]
                 properties:
                   id: {type: string, format: uuid}
-                  matchedBy: {enum: [id, duplicate, doi, isbn, url, attachment, annotation]}
+                  matchedBy: {enum: [id, duplicate, alias, doi, isbn, url, attachment, annotation]}
                   attachmentAvailable: {type: boolean}
                   annotation:
                     type: object
@@ -1198,7 +1199,7 @@ paths:
   /reference-packages:
     post:
       operationId: importReferencePackage
-      description: Import a version 1 or 2 reference package by its stable UUID. Preserve existing metadata and annotation IDs, and add new files and PDF annotations. Requires editor or owner access.
+      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Keep existing metadata and annotation IDs and add files and new PDF annotations. Preserve incoming reference IDs as aliases of the receiving reference. Requires editor or owner access.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -1217,6 +1218,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ReferencePackageReceipt'}
+        '409': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/UploadBusy'}
         default: {$ref: '#/components/responses/Error'}
   /items/{id}/pmc-pdfs:
@@ -1599,7 +1601,7 @@ paths:
                             sourceId: {type: string}
                             status: {type: string, enum: [linked, embedded, ambiguous]}
                             itemId: {type: string, format: uuid, description: Destination reference ID for a linked source.}
-                            matchedBy: {type: string, enum: [id, duplicate, doi, isbn, url]}
+                            matchedBy: {type: string, enum: [id, duplicate, alias, doi, isbn, url]}
         default: {$ref: '#/components/responses/Error'}
 
   /research/capabilities:

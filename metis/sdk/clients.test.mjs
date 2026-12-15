@@ -73,6 +73,8 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   await writeFile(data, env.METIS_SMOKE_CANDIDATE);
   const offerReceipt = await cli("saveDiscoveryResult", "--header", "Idempotency-Key=" + randomUUID(), "--json", data);
   assert.equal(JSON.parse(offerReceipt.stdout).id, env.METIS_SMOKE_ITEM);
+  env.METIS_SMOKE_ALIAS = randomUUID();
+  await library.importReferencePackage(randomUUID(), "d".repeat(64), {...candidate.data, id: env.METIS_SMOKE_ALIAS}, []);
   const ris = join(consumer, "sample.ris");
   await writeFile(ris, "TY  - BOOK\nTI  - CLI bibliography sample\nER  - \n");
   const converted = await cli("parseBibliographyText", "--path", "format=ris", "--input", ris);

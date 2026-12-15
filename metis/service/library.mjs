@@ -11,7 +11,8 @@ import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
-import {citationLinks, findReferenceByIdentifiers} from "./citation-links.mjs";
+import {citationLinks, findIndependentReference, findReferenceByIdentifiers} from "./citation-links.mjs";
+import {addReferenceAliases, aliasTable, referenceAliases, referenceAliasesForExport} from "./reference-aliases.mjs";
 import {identifiers, indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
@@ -252,14 +253,36 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     return {id, revision, sha256: file.sha256, attached: true};
   }
 
-  async function packageTarget(connection, id) {
-    let row = await connection("metis_items").where({library, id}).first();
-    if (row?.duplicate_of) {
-      const retained = (await duplicateTargets(connection, library, [[id, row.duplicate_of]])).get(id);
-      if (retained) row = await connection("metis_items").where({library, id: retained}).first() ?? row;
+  async function packageTarget(connection, reference, previousIds) {
+    const ids = [reference.id, ...previousIds];
+    const direct = new Map();
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      const rows = await connection("metis_items").where({library}).whereIn("id", ids.slice(offset, offset + 500)).select("id", "duplicate_of");
+      for (const row of rows) direct.set(row.id, row.duplicate_of);
     }
-    if (row?.trashed) throw new ApiError(409, "Restore the reference from Trash before importing its files");
-    return row;
+    const aliases = await referenceAliases(connection, library, ids.filter(id => !direct.has(id)));
+    const duplicates = await duplicateTargets(connection, library, [...direct].filter(([, target]) => target));
+    const targets = new Set([...direct.keys()].map(id => duplicates.get(id) ?? id).concat([...aliases.values()]));
+    if (targets.size > 1) throw new ApiError(409, "The package refers to multiple saved references. Review the copies before importing it");
+    let [id] = targets;
+    let matchedBy = id && !direct.has(reference.id) ? "alias" : undefined;
+    if (!id) {
+      const match = await findIndependentReference(connection, library, reference);
+      if (match.status === "ambiguous") throw new ApiError(409, "The package matches multiple references. Review duplicates before importing it");
+      id = match.item?.id;
+      matchedBy = match.matchedBy;
+      if (!id) {
+        const trashed = await findIndependentReference(connection, library, reference, {trashed: true});
+        if (trashed.item || trashed.status === "ambiguous") {
+          throw new ApiError(409, "Restore the matching reference from Trash before importing its files");
+        }
+      }
+    }
+    const existing = id && await connection("metis_items").where({library, id}).first();
+    if (existing?.trashed) throw new ApiError(409, "Restore the reference from Trash before importing its files");
+    const canonical = existing?.id ?? reference.id;
+    const missingAliases = ids.filter(id => id !== canonical && !direct.has(id) && !aliases.has(id));
+    return {existing, matchedBy, missingAliases};
   }
 
   function resolveReferenceLink(id, attachment = null, annotation = null, identifiers = {}) {
@@ -282,12 +305,14 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
         return {id: mark.item, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotation, page: mark.page}};
       }
-      const original = await rows().where({id}).first("id", "duplicate_of", "payload");
-      if (attachment && hasPdf(original)) return {id, matchedBy: "id", attachmentAvailable: true};
-      const canonical = original?.duplicate_of && (await duplicateTargets(tx, library, [[id, original.duplicate_of]])).get(id);
+      let original = await rows().where({id}).first("id", "duplicate_of", "payload");
+      const alias = !original && await tx(aliasTable).where({library, id}).first("item");
+      if (alias) original = await rows().where({id: alias.item}).first("id", "duplicate_of", "payload");
+      if (attachment && hasPdf(original)) return {id: original.id, matchedBy: alias ? "alias" : "id", attachmentAvailable: true};
+      const canonical = original?.duplicate_of && (await duplicateTargets(tx, library, [[original.id, original.duplicate_of]])).get(original.id);
       const retained = canonical && await rows().where({id: canonical}).first("id", "payload");
       const direct = retained ?? original;
-      const matchedBy = retained ? "duplicate" : "id";
+      const matchedBy = alias ? "alias" : retained ? "duplicate" : "id";
       if (direct && !attachment) return {id: direct.id, matchedBy};
       if (attachment && hasPdf(retained)) return {id: retained.id, matchedBy, attachmentAvailable: true};
       const match = !direct && (hints.doi || hints.isbn || hints.urlDigest) && await findReferenceByIdentifiers(tx, library, hints);
@@ -368,6 +393,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         if ((await matching(true)).length) throw new ApiError(409, "Restore the matching reference from Trash before capturing it");
       }
       const existing = await trx("metis_items").where({library, id}).first();
+      if (!existing && await trx(aliasTable).where({library, id}).first("id")) {
+        throw new ApiError(409, "This ID belongs to a reference that was already transferred into this library");
+      }
       if (existing?.trashed) throw new ApiError(409, "Restore this reference from Trash before editing it");
       const head = existing?.revision ?? 0;
       if (patch && !existing) throw new ApiError(404, "Item not found");
@@ -613,11 +641,17 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
       });
       return libraryChange(db, library, requestId, ["bibliography-import", records], actor, async (tx, recordChanged) => {
-        const rows = await tx("metis_items").where({library}).whereIn("id", records.map(item => item.id)).select("id", "trashed");
+        const ids = records.map(item => item.id);
+        const rows = await tx("metis_items").where({library}).whereIn("id", ids).select("id", "trashed");
         const states = new Map(rows.map(({id, trashed}) => [id, trashed ? "trashed" : "present"]));
+        const aliases = await referenceAliases(tx, library, [...new Set(ids)].filter(id => !states.has(id)));
+        if (aliases.size) {
+          const targets = await tx("metis_items").where({library}).whereIn("id", [...new Set(aliases.values())]).select("id", "trashed");
+          for (const {id, trashed} of targets) states.set(id, trashed ? "trashed" : "present");
+        }
         const items = [];
         for (const data of records) {
-          const {id} = data;
+          const id = aliases.get(data.id) ?? data.id;
           let status = states.get(id);
           if (!status) {
             await saveItem(tx, id, null, {}, data, fieldState(null), recordChanged);
@@ -633,10 +667,11 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     priorReferencePackage(requestId, digest) {
       return priorLibraryChange(db, library, requestId, referencePackageCommand(digest));
     },
-    async referencePackageTarget(id) { await packageTarget(db, id); },
-    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks} = {}) {
+    referencePackageAliases: id => db.transaction(tx => referenceAliasesForExport(tx, library, uuid(id)), {isolationLevel: "repeatable read"}),
+    referencePackageTarget: (reference, aliases = []) => db.transaction(tx => packageTarget(tx, reference, aliases), {isolationLevel: "repeatable read"}),
+    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = []} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
-        const existing = await packageTarget(tx, reference.id);
+        const {existing, matchedBy, missingAliases} = await packageTarget(tx, reference, aliases);
         const id = existing?.id ?? reference.id;
         const previous = existing ? JSON.parse(existing.payload) : {};
         const currentFiles = Array.isArray(previous.attachments) ? previous.attachments : [];
@@ -664,7 +699,8 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
         const revision = existing && !added.length && !changed ? existing.revision :
           await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
-        const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length};
+        await addReferenceAliases(tx, library, id, missingAliases, recordChanged);
+        const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length, ...(matchedBy && {matchedBy})};
         if (!marks) return receipt;
         const addedAnnotations = await insertMissingAnnotations(tx, library, id, marks, recordChanged);
         return {...receipt, addedAnnotations, existingAnnotations: marks.length - addedAnnotations};

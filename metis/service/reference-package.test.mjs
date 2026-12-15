@@ -240,4 +240,64 @@ test("portable packages carry verified files and keep citation links and metadat
   const retained = await mergedLibrary.get(retainedId);
   await mergedLibrary.patch(retainedId, randomUUID(), retained.revision, {attachments: []});
   assert.equal((await annotationLink(mergedScope, id, annotation)).status, 409);
+
+  const publishedId = randomUUID(), previousId = randomUUID(), localId = randomUUID();
+  const published = {type: "book", title: "Original expedition guide", DOI: "10.5555/expedition-guide"};
+  const publishedPath = "/items/" + publishedId;
+  await source.put(publishedId, randomUUID(), 0, published);
+  await source.put(previousId, randomUUID(), 0, {...published, title: "Earlier expedition record"});
+  await source.markDuplicate(previousId, randomUUID(), {baseRevision: 1, target: publishedId, targetRevision: 1});
+  assert.equal((await request(sourceId, publishedPath + "/pdf/" + sha(pdf), {method: "PUT", body: pdf, media: "application/pdf"})).status, 201);
+  const newMark = randomUUID();
+  assert.equal((await request(sourceId, publishedPath + "/annotations/" + newMark, {method: "PUT", media: "application/json",
+    body: JSON.stringify({baseRevision: 0, attachment: sha(pdf), page: 2, kind: "page-note", comment: "Published field note"})})).status, 200);
+  const originalZip = Buffer.from(await (await request(sourceId, publishedPath + "/package?annotations=true")).arrayBuffer());
+  await target.put(localId, randomUUID(), 0, {...published, title: "Locally checked guide", publisher: "Receiving society"});
+  const reimportKey = randomUUID();
+  const concurrent = await Promise.all([send(targetId, originalZip, {key: reimportKey}), send(targetId, originalZip, {key: reimportKey})]);
+  assert.ok(concurrent.every(response => response.status === 200));
+  const [firstImport, replay] = await Promise.all(concurrent.map(response => response.json()));
+  assert.deepEqual(replay, firstImport);
+  assert.deepEqual({id: firstImport.id, matchedBy: firstImport.matchedBy, files: firstImport.addedFiles, notes: firstImport.addedAnnotations},
+    {id: localId, matchedBy: "doi", files: 1, notes: 1});
+  assert.deepEqual((await target.list(null, "expedition guide")).items, []);
+  assert.deepEqual((await target.list(null, "Locally checked guide")).items.map(({id}) => id), [localId]);
+  await target.patch(localId, randomUUID(), firstImport.revision, {DOI: "10.5555/verified-edition"});
+  assert.equal((await target.get(localId)).data.publisher, "Receiving society");
+  for (const alias of [publishedId, previousId]) assert.deepEqual(await (await link(targetId, alias)).json(), {id: localId, matchedBy: "alias"});
+  assert.deepEqual(await (await annotationLink(targetId, publishedId, {attachment: sha(pdf), annotation: newMark})).json(),
+    {id: localId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
+  assert.equal((await target.citationLinks(new Map([[publishedId, [{...published, id: publishedId}]]]))).get(publishedId).matchedBy, "alias");
+  assert.deepEqual((await target.importBibliography([{...published, id: publishedId}], randomUUID())).items,
+    [{id: localId, status: "present"}]);
+  await assert.rejects(target.put(publishedId, randomUUID(), 0, published), {status: 409});
+  assert.equal((await (await send(targetId, originalZip)).json()).matchedBy, "alias");
+
+  const forwardedZip = Buffer.from(await (await request(targetId, `/items/${localId}/package?annotations=true`)).arrayBuffer());
+  const forwardedFiles = await entries(forwardedZip);
+  const forwarded = JSON.parse(forwardedFiles.get("reference.json"));
+  assert.deepEqual(forwarded.referenceAliases, [publishedId, previousId].sort());
+  assert.equal((await send(otherId, forwardedZip)).status, 201);
+  assert.deepEqual(await (await link(otherId, publishedId)).json(), {id: localId, matchedBy: "alias"});
+  assert.deepEqual(await (await link(otherId, previousId, sha(pdf))).json(), {id: localId, matchedBy: "alias", attachmentAvailable: true});
+  const bad = new Map(forwardedFiles).set("reference.json", Buffer.from(JSON.stringify({...forwarded, referenceAliases: [publishedId, id]})));
+  assert.equal((await send(otherId, await zip(bad))).status, 409);
+  assert.deepEqual(await (await link(otherId, id)).json(), {id, matchedBy: "id"});
+  const badIds = new Map(forwardedFiles).set("reference.json", Buffer.from(JSON.stringify({...forwarded, referenceAliases: [localId]})));
+  assert.equal((await send(otherId, await zip(badIds))).status, 422);
+
+  const copies = [randomUUID(), randomUUID()];
+  for (const copy of copies) await mergedLibrary.put(copy, randomUUID(), 0, published);
+  assert.equal((await send(mergedScope, originalZip)).status, 409);
+  for (const copy of copies) await mergedLibrary.setTrash(copy, randomUUID(), {baseRevision: 1, trashed: true});
+  assert.match((await (await send(mergedScope, originalZip)).json()).error, /Restore the matching reference from Trash/);
+
+  const replacement = randomUUID();
+  await target.put(replacement, randomUUID(), 0, {...published, title: "Retained expedition guide"});
+  await target.markDuplicate(localId, randomUUID(), {baseRevision: (await target.get(localId)).revision, target: replacement, targetRevision: 1});
+  assert.deepEqual(await (await link(targetId, publishedId)).json(), {id: replacement, matchedBy: "alias"});
+  assert.deepEqual(await (await link(targetId, publishedId, sha(pdf))).json(), {id: localId, matchedBy: "alias", attachmentAvailable: true});
+  const archivedAndAliased = await target.importBibliography([{...published, id: publishedId}, {...published, id: localId}], randomUUID());
+  assert.deepEqual(archivedAndAliased.items, [{id: replacement, status: "present"}, {id: localId, status: "trashed"}]);
+  assert.deepEqual(await target.referencePackageAliases(replacement), [localId, previousId, publishedId].sort());
 });

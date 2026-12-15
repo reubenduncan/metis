@@ -57,6 +57,8 @@ if (attached.data?.sha256 !== sha256 || attached.data.attached !== false) throw 
 const annotation = process.env.METIS_SMOKE_OCR_NOTE;
 const {data: rediscovered} = await client.GET("/items/{id}/link", {params: {path: {id: crypto.randomUUID()}, query: {doi: "10.5100/sdk"}}});
 if (rediscovered?.matchedBy !== "doi" || rediscovered.id !== id) throw new Error("The typed client did not relink by DOI");
+const {data: aliased} = await client.GET("/items/{id}/link", {params: {path: {id: process.env.METIS_SMOKE_ALIAS}}});
+if (aliased?.matchedBy !== "alias" || aliased.id !== id) throw new Error("The typed client did not relink a transferred UUID");
 const {data: linked} = await client.GET("/items/{id}/link", {params: {path: {id}, query: {attachment: sha256, annotation}}});
 if (linked?.matchedBy !== "annotation" || linked.annotation?.page !== 1) throw new Error("The typed client did not resolve the annotation");
 const {data: notes} = await client.GET("/items/{id}/annotations", {params: {path: {id}, query: {attachment: sha256, page: 1, focus: annotation}}});

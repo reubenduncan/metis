@@ -19,10 +19,12 @@ import {validArchivedResearchControls} from "./research-controls.mjs";
 import {archivedWebhook} from "./webhooks.mjs";
 import {commitAttachment} from "./attachment-repairs.mjs";
 import {signalMysqlLive} from "./mysql-notifications.mjs";
+import {aliasTable} from "./reference-aliases.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
   items: {key: "id", columns: ["id", "revision", "payload", "title", "field_revisions", "trashed", "duplicate_of"]},
+  reference_aliases: {key: "id", columns: ["id", "item"]},
   annotations: {key: "id", columns: ["id", "item", "attachment", "page", "revision", "payload", "deleted"]},
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
@@ -123,7 +125,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 12, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 13, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -134,7 +136,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
 
 export async function readArchiveManifest(directory, scope) {
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 12 ||
+  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 13 ||
       (scope !== undefined && manifest.scope !== scope) || typeof manifest.sha256 !== "string" || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
@@ -159,6 +161,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
   }
   const manifest = await readArchiveManifest(directory, scope);
   const archivedCounts = {
+    ...(manifest.version < 13 ? {reference_aliases: 0} : {}),
     ...(manifest.version < 12 ? {webhook_subscriptions: 0} : {}),
     ...(manifest.version < 11 ? {research_controls: 0} : {}),
     ...(manifest.version < 5 ? {annotations: 0} : {}),
@@ -230,6 +233,9 @@ export async function restore(connection, scope, storage, directory, {moveId, re
               if (!value.trashed || !isUuid(value.duplicate_of)) throw new Error("Invalid archived duplicate link");
               duplicateLinks.set(value.id, value.duplicate_of);
             }
+            if (name === "reference_aliases" && (manifest.version < 13 || !isUuid(value.id) || !isUuid(value.item) || value.id === value.item)) {
+              throw new Error("Invalid archived reference alias");
+            }
             if (name === "jobs") resetJobLease(value);
             await tx("metis_" + name).insert({...value, library: scope});
             if (name === "items") await indexRestoredItem(tx, scope, value);
@@ -240,6 +246,10 @@ export async function restore(connection, scope, storage, directory, {moveId, re
       } finally { lines.close(); input.destroy(); }
       if (hash.digest("hex") !== manifest.sha256 || String(changeCursor) !== manifest.cursor ||
           Object.keys(counts).some(key => counts[key] !== archivedCounts[key])) throw new Error("Archive verification failed");
+      if (counts.reference_aliases && await tx(aliasTable + " as aliases").where("aliases.library", scope)
+        .join("metis_items as items", join => join.on("items.library", "aliases.library").on("items.id", "aliases.id")).first("aliases.id")) {
+        throw new Error("An archived reference alias conflicts with a saved reference");
+      }
       const targets = [...new Set(canonicalIds(duplicateLinks).values())];
       if (targets.includes(null)) throw new Error("Duplicate links in archive form a cycle");
       for (let offset = 0; offset < targets.length; offset += 500) {

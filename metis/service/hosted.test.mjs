@@ -1192,6 +1192,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
 
   await source.put(item, randomUUID(), 0, {type: "book", title: "Online move", ISBN: "9780306406157", publisher: "Historic Archive",
     attachments: [{sha256: baselineDigest}]});
+  const baselineAlias = randomUUID();
+  await source.importReferencePackage(randomUUID(), digestOf("package before snapshot"),
+    {id: baselineAlias, type: "book", title: "Original source", ISBN: "9780306406157"}, []);
   await source.collections.put(collection, randomUUID(), {name: "Old location", baseRevision: 0});
   await source.collections.membership(collection, item, randomUUID(), true);
   const revoked = await source.members.issue({role: "reader", name: "Revoke during the move"});
@@ -1268,6 +1271,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal((await send("/items/" + item)).status, 503);
   const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau"};
   const receipt = await source.patch(item, tailKey, revision, tail);
+  const tailAlias = randomUUID();
+  await source.importReferencePackage(randomUUID(), digestOf("package after snapshot"),
+    {id: tailAlias, type: "book", title: "Original binding", ISBN: tail.ISBN}, []);
   const oldPresence = randomUUID();
   await source.presence.set(oldPresence, item, ownerActor);
   assert.deepEqual((await source.presence.list([item])).get(item), [ownerActor]);
@@ -1299,6 +1305,8 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual((await moved.list(null, "stratigraphy", {mode: "metadata"})).items.map(row => row.id).sort(),
     imported.items.filter(row => row.status === "imported").map(row => row.id).sort());
   assert.equal((await moved.get(item)).trashed, true);
+  assert.deepEqual(await moved.resolveReferenceLink(baselineAlias), {id: item, matchedBy: "alias"});
+  assert.deepEqual(await moved.resolveReferenceLink(tailAlias), {id: item, matchedBy: "alias"});
   assert.deepEqual((await moved.list(null, "", {view: "trash"})).items.map(row => row.id), [item, duplicate].sort());
   await moved.setTrash(item, randomUUID(), {baseRevision: trashed.revision, trashed: false});
   assert.deepEqual(await moved.patch(item, tailKey, revision, tail), receipt);

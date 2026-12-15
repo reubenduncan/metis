@@ -229,6 +229,9 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     {id: item.id, matchedBy: "doi"});
   assert.deepEqual(await call(viewer, "resolve_reference_link", {id: randomUUID(), type: item.data.type,
     urlDigest: createHash("sha256").update(item.data.URL).digest("hex")}), {id: item.id, matchedBy: "url"});
+  const transferredId = randomUUID();
+  await library.importReferencePackage(randomUUID(), "f".repeat(64), {...item.data, id: transferredId}, []);
+  assert.deepEqual(await call(viewer, "resolve_reference_link", {id: transferredId}), {id: item.id, matchedBy: "alias"});
   assert.equal((await call(viewer, "get_reference", {id: item.id})).data.attachments[0].size, bytes.length);
   const extraction = await library.jobs.claim({localOnly: true});
   assert.equal(extraction.input.sources[0].sha256, sha256);
