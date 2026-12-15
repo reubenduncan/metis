@@ -9,6 +9,7 @@ import {
   ListObjectsV2Command, PutObjectCommand, S3Client
 } from "@aws-sdk/client-s3";
 import {attachmentDigest, verifyAttachment, withCheckedUpload} from "./blobs.mjs";
+import {resolveByteRange} from "./blob-range.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 
 function setting(env, name) {
@@ -97,7 +98,7 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
     requestHandler: {connectionTimeout: 3000, requestTimeout: 60000}});
   const root = prefix ? prefix + "/" : "";
 
-  async function send(command, {missing = false, readHeaders = false, signal} = {}) {
+  async function send(command, {missing = false, reportRangeError = false, readHeaders = false, signal} = {}) {
     const controller = redundant && readHeaders ? new AbortController() : null;
     const timeout = controller && setTimeout(() => controller.abort(), 2000);
     const abortSignal = controller && signal ? AbortSignal.any([controller.signal, signal]) : (controller?.signal ?? signal);
@@ -107,6 +108,7 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
       if (missing && status === 404 && error.name !== "NoSuchBucket") {
         throw new ApiError(404, "Attachment not found");
       }
+      if (reportRangeError && status === 416) throw new ApiError(416, "Requested byte range is unavailable");
       throw new ApiError(503, "Attachment storage is temporarily unavailable");
     } finally { clearTimeout(timeout); }
   }
@@ -116,17 +118,21 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
     forLibrary(scope) {
       const base = root + "libraries/" + uuid(scope) + "/";
       const key = digest => base + attachmentDigest(digest);
-      async function get(digest, range, size, {readHeaders = true, signal} = {}) {
-        const Range = range ? "bytes=" + range.start + "-" + range.end : undefined;
+      async function get(digest, {range, size: expectedSize, readHeaders = true, signal} = {}) {
+        const Range = range ? "bytes=" + (range.start ?? "") + "-" + (range.end ?? "") : undefined;
         const result = await send(new GetObjectCommand({Bucket: bucket, Key: key(digest), Range}),
-          {missing: true, readHeaders, signal});
-        const length = range ? range.end - range.start + 1 : (size ?? result.ContentLength);
-        const matchesRange = !range || result.ContentRange === "bytes " + range.start + "-" + range.end + "/" + size;
-        if (!result.Body || !Number.isSafeInteger(length) || length < 0 || result.ContentLength !== length || !matchesRange) {
+          {missing: true, reportRangeError: Boolean(range) && expectedSize === undefined, readHeaders, signal});
+        const size = range ? Number(/^bytes \d+-\d+\/(\d+)$/.exec(result.ContentRange)?.[1]) : result.ContentLength;
+        const resolved = range && Number.isSafeInteger(size) && resolveByteRange(range, size);
+        const contentRange = resolved ? "bytes " + resolved.start + "-" + resolved.end + "/" + size : undefined;
+        const length = resolved ? resolved.end - resolved.start + 1 : size;
+        if (!result.Body || !Number.isSafeInteger(size) || size < 0 || (range && !resolved) ||
+            (expectedSize !== undefined && size !== expectedSize) || result.$metadata.httpStatusCode !== (range ? 206 : 200) ||
+            result.ContentLength !== length || result.ContentRange !== contentRange) {
           result.Body?.destroy();
           throw new ApiError(503, "Attachment storage returned an invalid response");
         }
-        return {size: result.ContentLength, stream: signal ? addAbortSignal(signal, result.Body) : result.Body};
+        return {size, stream: signal ? addAbortSignal(signal, result.Body) : result.Body, ...(resolved && {range: resolved})};
       }
 
       async function verifyExisting(digest, signal, readHeaders = false) {
@@ -136,7 +142,7 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
         if (result.ChecksumSHA256) {
           if (result.ChecksumSHA256 !== checksum) throw new ApiError(409, "Stored attachment checksum mismatch");
         } else {
-          const {stream} = await get(digest, undefined, undefined, {readHeaders: false, signal});
+          const {stream} = await get(digest, {readHeaders: false, signal});
           try { await verifyAttachment(stream, digest); }
           catch (error) {
             if (error instanceof ApiError) throw error;
@@ -167,9 +173,9 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
             token = page.IsTruncated ? next : undefined;
           } while (token);
         },
-        async size(digest) {
+        async size(digest, signal) {
           const {ContentLength: size} = await send(new HeadObjectCommand({Bucket: bucket, Key: key(digest)}),
-            {missing: true, readHeaders: true});
+            {missing: true, readHeaders: true, signal});
           if (!Number.isSafeInteger(size) || size < 0) throw new ApiError(503, "Attachment storage returned an invalid response");
           return size;
         },
@@ -297,7 +303,7 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         const targets = copies.filter((_, index) => states[index] === "missing");
         const source = copies[states.indexOf("present")];
         if (!source || !targets.length) throw new ApiError(503, "Attachment replicas are temporarily unavailable");
-        const {stream} = await source.get(digest, undefined, undefined, {signal});
+        const {stream} = await source.get(digest, {signal});
         await write(digest, stream, commit => publish(async () => {
           await commit();
           // Keep the intent for stores that have not come back, even after filling reachable copies.
@@ -315,9 +321,18 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         put: (digest, input, publish = commit => commit(), maxBytes) => write(digest, input, publish, copies, writeQuorum, maxBytes),
         async describe(digest) {
           const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}));
-          return {size, stream: async range => (await available(candidate => candidate.get(digest, range, size), copy)).stream};
+          return {size, stream: async range => (await available(candidate => candidate.get(digest, {range, size}), copy)).stream};
         },
-        open: (digest, {signal} = {}) => available(copy => copy.get(digest, undefined, undefined, {signal})),
+        open: (digest, {range, signal} = {}) => available(async copy => {
+          signal?.throwIfAborted();
+          try { return await copy.get(digest, {range, signal}); }
+          catch (error) {
+            if (!(error instanceof ApiError) || error.status !== 416) throw error;
+            const size = await copy.size(digest, signal);
+            if (resolveByteRange(range, size)) throw new ApiError(503, "Attachment storage returned an invalid response");
+            return {size};
+          }
+        }),
         async reconcile(publish) {
           if (copies.length < 2) throw new Error("Configure at least one secondary attachment store");
           let checked = 0, repaired = 0;

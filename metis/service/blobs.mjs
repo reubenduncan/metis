@@ -4,6 +4,7 @@ import {mkdir, link, opendir, stat, unlink} from "node:fs/promises";
 import {join} from "node:path";
 import {Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
+import {resolveByteRange} from "./blob-range.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 
 export const blobUploadLimit = 512 * 1024 * 1024;
@@ -92,9 +93,11 @@ export function fileBlobs(root, scope) {
       }, maxBytes);
     },
     describe,
-    async open(digest) {
+    async open(digest, {range} = {}) {
       const file = await describe(digest);
-      return {size: file.size, stream: file.stream()};
+      const resolved = range && resolveByteRange(range, file.size);
+      if (range && !resolved) return {size: file.size};
+      return {size: file.size, stream: file.stream(resolved), ...(resolved && {range: resolved})};
     }
   };
 }

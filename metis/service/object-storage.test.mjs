@@ -8,6 +8,7 @@ import {createServer, request as httpRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Readable} from "node:stream";
+import {buffer} from "node:stream/consumers";
 import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
@@ -76,8 +77,10 @@ test("independent object stores serve verified attachment reads and gate publica
 }, async t => {
   const [primary, secondary] = await Promise.all([bucketFixture(t), bucketFixture(t, replicaEndpoint)]);
   const root = await mkdtemp(join(tmpdir(), "metis-storage-replicas-"));
-  let mode = "healthy";
+  let mode = "healthy", reads;
   const relay = await faultRelay(t, endpoint, req => {
+    if (req.method === "HEAD" || req.method === "GET") reads?.push([req.method, req.headers.range]);
+    if ((mode === "wrong-range" || mode === "reject-range") && req.method === "GET" && req.headers.range) return mode;
     if (mode === "stall-head" && req.method === "HEAD") return "stall";
     if (mode === "offline" || (mode === "offline-get" && req.method === "GET") ||
         (mode === "reject-copy" && req.headers["x-amz-copy-source"])) return "reject";
@@ -141,13 +144,49 @@ test("independent object stores serve verified attachment reads and gate publica
   assert.equal((await retried.json()).sha256, freshDigest);
   for (const copy of [primary, secondary]) assert.deepEqual((await keys(copy)).sort(), [key, next].sort());
 
-  for (const fault of ["offline-get", "stall-head", "offline"]) {
+  const blob = "/blobs/" + freshDigest;
+  for (const [requested, first, last] of [
+    ["bytes=4-19", 4, 19],
+    ["bytes=0004-", 4, fresh.length - 1],
+    ["bytes=-16", fresh.length - 16, fresh.length - 1],
+    ["bytes=4-9999999999", 4, fresh.length - 1]
+  ]) {
+    reads = [];
+    const response = await request(blob, {headers: {range: requested, "if-range": '"' + freshDigest + '"'}});
+    assert.equal(response.status, 206, requested);
+    assert.equal(response.headers.get("content-range"), `bytes ${first}-${last}/${fresh.length}`);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), fresh.subarray(first, last + 1));
+    assert.deepEqual(reads, [["GET", requested.replace("0004", "4")]], "A range read should need just one storage request");
+  }
+  reads = [];
+  const full = await request(blob, {headers: {range: "bytes=4-19", "if-range": '"stale"'}});
+  assert.equal(full.status, 200);
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), fresh);
+  assert.deepEqual(reads, [["GET", undefined]]);
+  reads = [];
+  const head = await request(blob, {method: "HEAD"});
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), String(fresh.length));
+  assert.deepEqual(reads, [["HEAD", undefined]]);
+  for (const range of ["bytes=0-3,4-8", "bytes=" + fresh.length + "-"]) {
+    const response = await request(blob, {headers: {range}});
+    assert.equal(response.status, 416, range);
+    assert.equal(response.headers.get("content-range"), "bytes */" + fresh.length);
+    await response.body?.cancel();
+  }
+  reads = undefined;
+  for (const fault of ["wrong-range", "reject-range", "offline-get", "stall-head", "offline"]) {
     mode = fault;
     const response = await request("/blobs/" + freshDigest, {headers: {range: "bytes=4-19"}});
     assert.equal(response.status, 206, fault);
     assert.equal(response.headers.get("content-range"), `bytes 4-19/${fresh.length}`);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), fresh.subarray(4, 20));
   }
+  mode = "reject-range";
+  const described = await context.blobs.describe(freshDigest);
+  assert.equal(described.size, fresh.length);
+  assert.deepEqual(await buffer(await described.stream({start: 4, end: 19})), fresh.subarray(4, 20));
+  mode = "offline";
   assert.equal((await request("/blobs/" + "a".repeat(64))).status, 503);
   const archive = join(root, "archive");
   await hosted.backup(scope, archive);
@@ -159,13 +198,19 @@ test("independent object stores serve verified attachment reads and gate publica
 function faultRelay(t, endpoint, fault) {
   const relay = createServer((req, res) => {
     const behavior = fault(req);
-    if (behavior) {
+    if (behavior === "reject-range") {
+      req.resume();
+      res.writeHead(416).end();
+      return;
+    }
+    if (behavior === "stall" || behavior === "reject") {
       req.resume();
       if (behavior === "reject") res.writeHead(503).end();
       return;
     }
     const upstream = httpRequest(new URL(req.url, endpoint), {method: req.method, headers: req.headers}, reply => {
-      res.writeHead(reply.statusCode, reply.headers);
+      const headers = behavior === "wrong-range" ? {...reply.headers, "content-range": "bytes 0-15/16"} : reply.headers;
+      res.writeHead(reply.statusCode, headers);
       reply.pipe(res);
     });
     upstream.on("error", () => res.destroy());
