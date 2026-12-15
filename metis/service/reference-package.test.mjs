@@ -10,9 +10,12 @@ import yauzl from "yauzl";
 import yazl from "yazl";
 import {catalog} from "../citations/render.mjs";
 import {decodeTransfer, encodeTransfer} from "../citations/manifest.mjs";
+import {libraryChange} from "./changes.mjs";
 import {libraryContext} from "./context.mjs";
-import {openLibrary} from "./library.mjs";
+import {database} from "./database.mjs";
+import {libraryStore, openLibrary} from "./library.mjs";
 import {tokenDigest} from "./members.mjs";
+import {addReferenceAliases, aliasTable} from "./reference-aliases.mjs";
 import {apiServer} from "./server.mjs";
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -34,18 +37,25 @@ function zip(entries) {
 test("portable packages carry verified files and keep citation links and metadata in populated libraries", {timeout: 30000}, async t => {
   const [sourceId, targetId, otherId, id, token] = Array.from({length: 5}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-package-"));
-  const scopes = [sourceId, targetId, otherId];
-  const [source, target, other] = await Promise.all(scopes.map((scope, index) => openLibrary(index
-    ? process.env.RESTORE_DATABASE_URL ?? process.env.DATABASE_URL : process.env.DATABASE_URL, scope)));
-  const libraries = new Map([source, target, other].map((library, index) => [scopes[index], libraryContext(library, scopes[index], tokenDigest(token), root)]));
-  const server = apiServer(scope => libraries.get(scope), {ready: async () => true, provider: null, discover: null});
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  const libraries = new Map();
+  let server;
   t.after(async () => {
-    await server.shutdown();
+    await server?.shutdown();
     await Promise.all([...libraries.values()].map(({library}) => library.close()));
     await rm(root, {recursive: true, force: true});
   });
+  const restoreUrl = process.env.RESTORE_DATABASE_URL ?? process.env.DATABASE_URL;
+  async function open(scope, url) {
+    const library = await openLibrary(url, scope);
+    libraries.set(scope, libraryContext(library, scope, tokenDigest(token), root));
+    return library;
+  }
+  const source = await open(sourceId, process.env.DATABASE_URL);
+  const target = await open(targetId, restoreUrl);
+  const other = await open(otherId, restoreUrl);
+  server = apiServer(scope => libraries.get(scope), {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
   const request = (scope, path, {method = "GET", body, key = randomUUID(), credential = token, media} = {}) =>
     fetch(`http://127.0.0.1:${server.address().port}/v1/libraries/${scope}${path}`, {method, body,
       headers: {authorization: "Bearer " + credential, "idempotency-key": key, ...(media && {"content-type": media})}});
@@ -228,8 +238,7 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual(await (await link(otherId, alias, "0".repeat(64))).json(), {id, matchedBy: "duplicate", attachmentAvailable: false});
 
   const [mergedScope, retainedId] = Array.from({length: 2}, randomUUID);
-  const mergedLibrary = await openLibrary(process.env.RESTORE_DATABASE_URL ?? process.env.DATABASE_URL, mergedScope);
-  libraries.set(mergedScope, libraryContext(mergedLibrary, mergedScope, tokenDigest(token), root));
+  const mergedLibrary = await open(mergedScope, restoreUrl);
   await mergedLibrary.put(id, randomUUID(), 0, original);
   await mergedLibrary.put(retainedId, randomUUID(), 0, {...original, id: retainedId, title: "Retained atlas"});
   await mergedLibrary.markDuplicate(id, randomUUID(), {baseRevision: 1, target: retainedId, targetRevision: 1});
@@ -300,4 +309,57 @@ test("portable packages carry verified files and keep citation links and metadat
   const archivedAndAliased = await target.importBibliography([{...published, id: publishedId}, {...published, id: localId}], randomUUID());
   assert.deepEqual(archivedAndAliased.items, [{id: replacement, status: "present"}, {id: localId, status: "trashed"}]);
   assert.deepEqual(await target.referencePackageAliases(replacement), [localId, previousId, publishedId].sort());
+});
+
+test("an older library writer cannot replace a transferred reference ID or acknowledge the write", async t => {
+  const [scope, otherScope, canonical, alias, otherItem, writeKey] = Array.from({length: 6}, randomUUID);
+  const db = database(process.env.DATABASE_URL);
+  t.after(() => db.destroy());
+  await db.migrate.latest();
+  await db("metis_libraries").insert([{id: scope}, {id: otherScope}]);
+  const library = libraryStore(db, scope);
+  const reference = {type: "book", title: "Transferred study"};
+  await library.put(canonical, randomUUID(), 0, reference);
+  await library.put(otherItem, randomUUID(), 0, {...reference, title: "Separate study"});
+  const cursor = await library.changeCursor();
+
+  const aliasInserted = Promise.withResolvers(), finishTransfer = Promise.withResolvers();
+  const transfer = libraryChange(db, scope, randomUUID(), ["transfer", alias], undefined, async (tx, changed) => {
+    await addReferenceAliases(tx, scope, canonical, [alias], changed);
+    aliasInserted.resolve();
+    await finishTransfer.promise;
+    return {id: canonical};
+  });
+  await Promise.race([aliasInserted.promise, transfer]);
+  // Exercise the transaction used by a gateway that predates the application alias check.
+  const legacyWrite = (library, key) => libraryChange(db, library, key, reference, undefined, async tx => {
+    await tx("metis_items").insert({library, id: alias, title: reference.title, revision: 1, payload: JSON.stringify(reference)});
+    return {id: alias};
+  });
+  const rejected = assert.rejects(legacyWrite(scope, writeKey), /cannot share the same ID/);
+  finishTransfer.resolve();
+  const [receipt] = await Promise.all([transfer, rejected]);
+  assert.equal(await db("metis_changes").where({library: scope, request_id: writeKey}).first(), undefined);
+  assert.equal(await db("metis_items").where({library: scope, id: alias}).first(), undefined);
+  assert.deepEqual(await library.changes(cursor), [receipt]);
+  assert.deepEqual(await library.resolveReferenceLink(alias), {id: canonical, matchedBy: "alias"});
+
+  await assert.rejects(db(aliasTable).insert({library: scope, id: otherItem, item: canonical}), /cannot share the same ID/);
+  await assert.rejects(db(aliasTable).where({library: scope, id: alias}).update({id: otherItem}), /cannot share the same ID/);
+  await assert.rejects(db("metis_items").where({library: scope, id: otherItem}).update({id: alias}), /cannot share the same ID/);
+  assert.equal((await legacyWrite(otherScope, writeKey)).id, alias);
+});
+
+test("package imports can reserve IDs concurrently in separate libraries", async t => {
+  const db = database(process.env.DATABASE_URL, {maxConnections: 12});
+  t.after(() => db.destroy());
+  await db.migrate.latest();
+  const scopes = Array.from({length: 12}, randomUUID);
+  await db("metis_libraries").insert(scopes.map(id => ({id})));
+  for (let round = 0; round < 6; round++) {
+    const receipts = await Promise.all(scopes.map(scope => libraryStore(db, scope).importReferencePackage(
+      randomUUID(), sha(Buffer.from(String(round))), {id: randomUUID(), type: "book", title: "Transferred study"},
+      [], undefined, {aliases: [randomUUID()]})));
+    assert.ok(receipts.every(({status}) => status === "imported"));
+  }
 });

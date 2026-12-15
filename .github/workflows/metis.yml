@@ -81,6 +81,11 @@ jobs:
           docker logs metis-s3-contract-9001
           docker logs metis-s3-contract-9002
           exit 1
+      - name: Allow the test migration account to create MySQL triggers
+        env:
+          MYSQL_TEST_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec "$MYSQL_TEST_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root -e "SET GLOBAL log_bin_trust_function_creators = 1"'
       - name: MySQL contracts and restore into PostgreSQL
         run: npm test
         working-directory: metis
