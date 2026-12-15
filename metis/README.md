@@ -403,7 +403,7 @@ Run the hosted migrations and upgrade every gateway and worker that writes to a 
 hosted run --rm api node service/hosted.mjs move "$METIS_WEST_LIBRARY" east
 ```
 
-The source serves reads and writes while the mover copies a snapshot and replays subsequent writes. Run `hosted run --rm api node service/hosted.mjs prepare-move "$METIS_WEST_LIBRARY" east` to stage and catch up a destination ahead of a scheduled cutover. The library remains on the source until `move` completes the handoff.
+The source serves reads and writes while the mover copies a snapshot and replays subsequent writes. Run `hosted run --rm api node service/hosted.mjs prepare-move "$METIS_WEST_LIBRARY" east` to stage and catch up a destination ahead of a scheduled cutover. Each catch-up pass replays through the source checkpoint it sees at the start. A later pass or the final handoff copies writes committed after that checkpoint. The library remains on the source until `move` completes the handoff.
 
 The final handoff pauses requests to the affected library while the service fences the old shard and applies the remaining edits. Other libraries continue serving traffic. Existing note and event connections reconnect on WebSocket close code 1012. Reuse the original idempotency keys when retrying HTTP writes that receive 503. Change cursors, note history, member credentials, and attachment digests carry over. The mover transfers active institutional session hashes directly between the shards, preserving each session's issuer and expiration. The source remains available to operators for backup with its write fence in place.
 

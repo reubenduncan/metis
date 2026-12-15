@@ -8,13 +8,19 @@ import {enqueueAttachmentRepair} from "./attachment-repairs.mjs";
 
 const batchSize = 48;
 
-async function readDelta(source, library, moveId, after, frozen) {
+async function readDelta(source, library, moveId, after, {frozen, through}) {
   return source.transaction(async tx => {
     const state = await libraryRow(tx, library).first("tracking_move", "move_sequence", "cursor", "write_fence");
     if (state?.tracking_move !== moveId || (frozen && state.write_fence !== moveId)) {
       throw new Error("Source library is unavailable for this move");
     }
+    const head = BigInt(state.move_sequence);
+    through ??= head;
+    if (after > through || through > head || (frozen && through !== head)) {
+      throw new Error("Move journal does not match the source checkpoint");
+    }
     const journal = await tx("metis_move_journal").where({library}).where("sequence", ">", String(after))
+      .where("sequence", "<=", String(through))
       .orderBy("sequence").limit(batchSize);
     const records = new Map(), files = new Set();
     let sequence = after;
@@ -30,8 +36,7 @@ async function readDelta(source, library, moveId, after, frozen) {
         records.get(name).set(JSON.stringify(key), key);
       }
     }
-    const head = BigInt(state.move_sequence);
-    if (sequence > head || (journal.length < batchSize && sequence !== head)) {
+    if (sequence > through || (journal.length < batchSize && sequence !== through)) {
       throw new Error("Move journal does not match the source checkpoint");
     }
 
@@ -54,7 +59,7 @@ async function readDelta(source, library, moveId, after, frozen) {
       }
       tables.push({name, key, columns, keys, rows});
     }
-    return {head, sequence, tables, files, cursor: String(state.cursor)};
+    return {through, sequence, tables, files, cursor: String(state.cursor)};
   }, {isolationLevel: "repeatable read"});
 }
 
@@ -135,19 +140,20 @@ async function finishMove(source, target, library, moveId, after, cursor) {
 
 export async function replayMove(source, target, library, moveId, checkpoint, {frozen = false} = {}) {
   let after = BigInt(checkpoint);
+  let through;
   const from = libraryBlobs(source.storage, library), to = libraryBlobs(target.storage, library);
   for (;;) {
-    const delta = await readDelta(source.db, library, moveId, after, frozen);
+    const delta = await readDelta(source.db, library, moveId, after, {frozen, through});
+    through = delta.through;
     if (delta.sequence !== after) {
       const repairs = [];
       for (const digest of delta.files) if (await ensureBlob(from, to, digest)) repairs.push(digest);
       await applyDelta(target.db, library, moveId, after, delta, repairs);
       after = delta.sequence;
     }
-    if (frozen && after === delta.head) {
-      await finishMove(source.db, target.db, library, moveId, after, delta.cursor);
+    if (after === through) {
+      if (frozen) await finishMove(source.db, target.db, library, moveId, after, delta.cursor);
       return;
     }
-    if (!frozen && !delta.tables.length && !delta.files.size) return;
   }
 }

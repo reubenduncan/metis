@@ -24,6 +24,7 @@ import {uploadAdmission} from "./upload-admission.mjs";
 import {liveAdmission} from "./live-admission.mjs";
 import {workerPlacements} from "./fence.mjs";
 import {crossrefCatalog} from "./discovery.mjs";
+import {replayMove} from "./move-delta.mjs";
 
 const requiresShards = {
   skip: !process.env.RESTORE_DATABASE_URL && "Requires two test databases",
@@ -1475,6 +1476,53 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + parkedDigest)).arrayBuffer()), parkedBytes);
   assert.equal(await source.writable(), false);
+});
+
+test("live shard replay finishes at a fixed checkpoint while new writes continue", requiresShards, async t => {
+  const {hosted, gateway, leftUrl, rightUrl, westFiles, eastFiles} = await hostedFixture(t);
+  const [id, item, lateItem, lateKey] = Array.from({length: 4}, randomUUID);
+  const owner = randomBytes(32).toString("hex");
+  await hosted.provision(id, "west", owner);
+  const source = (await hosted.resolveLibrary(id)).library;
+  const origin = await gateway();
+  const control = database(leftUrl), destination = database(rightUrl);
+  t.after(() => Promise.all([control.destroy(), destination.destroy()]));
+  const staged = () => destination("metis_libraries").where({id}).first();
+  const sourceSequence = async () => BigInt((await control("metis_libraries").where({id}).first("move_sequence")).move_sequence);
+  await source.put(item, randomUUID(), 0, {type: "book", title: "Baseline reference"});
+  await hosted.prepareMove(id, "east");
+  const operation = (await control("metis_library_placements").where({id}).first("move_id")).move_id;
+  const checkpoint = (await staged()).move_replayed;
+  const bytes = Buffer.from("A file committed before replay started");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const upload = await request(origin, id, "/blobs/" + digest, {token: owner, method: "PUT", body: bytes});
+  assert.equal(upload.status, 200);
+  await upload.body.cancel();
+  for (let revision = 1; revision <= 50; revision++) {
+    await source.patch(item, randomUUID(), revision, {title: "Edit before catch-up " + revision});
+  }
+  const through = await sourceSequence(), cursor = await source.changeCursor();
+  const lateData = {type: "book", title: "Created while the mover copied an attachment"};
+  const files = fileBlobs(eastFiles, id);
+  let lateReceipt;
+  const destinationFiles = {forLibrary: () => ({...files, async put(...args) {
+    const result = await files.put(...args);
+    lateReceipt = await source.put(lateItem, lateKey, 0, lateData);
+    return result;
+  }})};
+
+  await replayMove({db: control, storage: westFiles}, {db: destination, storage: destinationFiles}, id, operation, checkpoint);
+  assert.ok(lateReceipt, "The source must accept a write while a delta file is being copied");
+  assert.ok(await sourceSequence() > through);
+  assert.equal(BigInt((await staged()).move_replayed), through);
+  assert.equal(String((await staged()).cursor), cursor);
+  assert.equal(await destination("metis_items").where({library: id, id: lateItem}).first(), undefined);
+  assert.deepEqual(await readFile(join(eastFiles, id, digest)), bytes);
+
+  await hosted.move(id, "east");
+  const moved = (await hosted.resolveLibrary(id)).library;
+  assert.deepEqual(await moved.put(lateItem, lateKey, 0, lateData), lateReceipt);
+  assert.equal((await moved.get(lateItem)).data.title, lateData.title);
 });
 
 test("institutional collaborators resume notes with their active sessions after a shard move", requiresShards, async t => {
