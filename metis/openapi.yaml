@@ -261,6 +261,9 @@ components:
         state: {enum: [queued, running, succeeded, failed, cancelled]}
         attempts: {type: integer}
         createdAt: {type: integer, description: Unix time in milliseconds.}
+        retryAt:
+          type: integer
+          description: Earliest time a deferred job can retry inference, in Unix milliseconds. Present while the job is queued for a provider retry.
         input:
           oneOf:
             - {$ref: '#/components/schemas/PinnedPdfResearchInput'}

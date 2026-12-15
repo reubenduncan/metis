@@ -974,8 +974,13 @@ test("research workspace analyses indexed PDFs and shows pinned source links to 
   const question = "What does the text say about Alice?";
   const claim = "The selected edition mentions Alice.";
   const title = "Wonderland study";
+  let inferenceRequests = 0;
   const model = createServer(async (req, res) => {
     const prompt = JSON.parse(Buffer.concat(await req.toArray()));
+    if (++inferenceRequests === 1) {
+      res.writeHead(503, {"retry-after": "4"}).end();
+      return;
+    }
     const {passages} = JSON.parse(prompt.messages.at(-1).content);
     const passage = passages.find(entry => /Alice/i.test(entry.text));
     const evidence = passage ? [{passage: passage.id, quote: passage.text.slice(0, 65)}] : [];
@@ -1029,6 +1034,7 @@ test("research workspace analyses indexed PDFs and shows pinned source links to 
   assert.ok(await run.isDisabled());
   await researcher.getByLabel("Research question").fill(question);
   await run.click();
+  await researcher.locator("#researchJobState").getByText("Waiting to retry the model…", {exact: true}).waitFor();
   await researcher.getByText(claim, {exact: false}).waitFor();
   const {page: readerPage, dialog: reviewer} = await workspace(reader.token);
   await reviewer.getByRole("button", {name: question, exact: true}).click();
@@ -1038,6 +1044,8 @@ test("research workspace analyses indexed PDFs and shows pinned source links to 
   const pdfReader = readerPage.getByRole("dialog", {name: "wonderland.pdf", exact: true});
   await pdfReader.locator("#readerSheet").waitFor({state: "visible"});
   const finished = (await db.jobs.list()).jobs.find(job => job.input.question === question);
+  assert.equal(finished.attempts, 2);
+  assert.equal(inferenceRequests, 2);
   assert.equal(finished.input.sources[0].sha256, sha256);
   const pageNumber = pdfReader.getByRole("spinbutton", {name: "Page"});
   assert.equal(await pageNumber.inputValue(), String(finished.input.sources[0].matchedPage));

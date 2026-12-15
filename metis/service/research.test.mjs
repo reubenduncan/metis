@@ -175,6 +175,63 @@ async function researchLibrary(t, provider, attachment = new URL("../../test/tes
   return {request, input, finish, itemId, sha256, db};
 }
 
+test("a throttled research job releases its slot and retries after the provider deadline", {timeout: 20000}, async t => {
+  const delayed = "What did the overview explain?", immediate = "Which tools are described?";
+  const requests = [];
+  const model = http.createServer(async (req, res) => {
+    const payload = JSON.parse(Buffer.concat(await req.toArray()));
+    const {question} = JSON.parse(payload.messages.at(-1).content);
+    const firstDelayed = question === delayed && !requests.some(request => request.question === delayed);
+    requests.push({question, at: Date.now()});
+    if (firstDelayed) {
+      res.writeHead(429, {"retry-after": "4"}).end("Provider quota exhausted");
+    } else {
+      res.end(JSON.stringify({choices: [{message: {content: '{"findings":[]}'}}]}));
+    }
+  });
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  t.after(() => {
+    model.closeAllConnections();
+    return new Promise(resolve => model.close(resolve));
+  });
+  const provider = {url: new URL("http://127.0.0.1:" + model.address().port), model: "throttled-model"};
+  const {request, input, finish, db} = await researchLibrary(t, provider);
+  const before = await db.changeCursor();
+  async function submit(question) {
+    const response = await request("/jobs", "POST", {...input, question});
+    assert.equal(response.status, 202);
+    return (await response.json()).id;
+  }
+
+  const id = await submit(delayed);
+  let deferred;
+  const deadline = Date.now() + 6500;
+  do {
+    deferred = await (await request("/jobs/" + id)).json();
+    if (deferred.retryAt || !["queued", "running"].includes(deferred.state)) break;
+    await sleep(50);
+  } while (Date.now() < deadline);
+  assert.equal(deferred.state, "queued");
+  assert.equal(deferred.attempts, 1);
+  assert.equal(deferred.error, null);
+  assert.ok(deferred.retryAt >= requests[0].at + 3900);
+  const {jobs} = await (await request("/jobs")).json();
+  assert.equal(jobs.find(job => job.id === id).retryAt, deferred.retryAt);
+
+  const other = await submit(immediate);
+  assert.equal((await finish(other)).state, "succeeded");
+  const done = await finish(id);
+  assert.equal(done.state, "succeeded");
+  assert.equal(done.attempts, 2);
+  assert.equal(done.retryAt, undefined);
+  assert.deepEqual(requests.map(({question}) => question), [delayed, immediate, delayed]);
+  assert.ok(requests[2].at >= deferred.retryAt - 50);
+  assert.equal((await db.jobs.controls.read()).usage.attempts, 3);
+  assert.deepEqual((await db.changes(before)).filter(change => change.id === id).map(change => change.state),
+    ["queued", "running", "queued", "running", "succeeded"]);
+});
+
 test("AI policy requires opt-in before sending source text to a remote provider", () => {
   assert.equal(researchProvider({}), null);
   const env = {METIS_AI_URL: "https://provider.example/v1/chat/completions", METIS_AI_MODEL: "model"};

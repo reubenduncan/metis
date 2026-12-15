@@ -8,7 +8,8 @@ import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
 import {bibliographyDialog} from "./bibliography.mjs";
-import {followResearchJob, renderResearchResult, requestResearch, researchReconnectMessage, researchWorkspace} from "./research.mjs";
+import {followResearchJob, renderResearchResult, requestResearch, researchJobStatus, researchReconnectMessage,
+  researchWorkspace} from "./research.mjs";
 import {metadataReview} from "./metadata-review.mjs";
 import {duplicateDialog} from "./duplicates.mjs";
 import {resultWindow} from "./results.mjs";
@@ -1764,7 +1765,7 @@ el("researchForm").onsubmit = async event => {
     const initial = await requestResearch(signal => json("/jobs", {method: "POST", signal, body, headers: {"idempotency-key": id}}), {signal, waiting});
     const job = await followResearchJob(json, initial, {signal, waiting, update(job) {
       cancel.hidden = false;
-      status.textContent = job.state;
+      status.textContent = researchJobStatus(job);
     }});
     renderResearchResult({job, status, findings: el("findings"), openPage: readResearchEvidence,
       review: el("reviewInlineMetadata"), reviewMetadata: result => reviewMetadata(result, record.id), saveEvidence: saveResearchEvidence});
@@ -2014,7 +2015,7 @@ el("askSources").onsubmit = event => {
     el("cancelDiscovery").disabled = false;
     const job = await followResearchJob(json, initial, {signal, waiting, interval: 700, update(job) {
       el("cancelDiscovery").hidden = false;
-      status.textContent = job.state === "queued" ? "Search queued…" : "Finding sources…";
+      status.textContent = job.retryAt ? researchJobStatus(job) : job.state === "queued" ? "Search queued…" : "Finding sources…";
     }});
     if (job.state === "succeeded") return job.result;
     status.textContent = job.error ?? "Search cancelled.";

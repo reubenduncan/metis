@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 import {openLibrary} from "./library.mjs";
 import {fileBlobs} from "./blobs.mjs";
-import {researchProvider, runDiscovery, runResearch} from "./research.mjs";
+import {ResearchProviderUnavailable, researchProvider, runDiscovery, runResearch} from "./research.mjs";
 import {configuredDailyRequests} from "./research-controls.mjs";
 import {discoveryCatalog} from "./discovery.mjs";
 import {ocrSettings} from "./extract.mjs";
@@ -91,7 +91,11 @@ function pollClaims(claimNext, configuredProvider, ocr, discover, dailyRequests 
           beforeEmbedding: () => beforeInference({optionalProvider: provider.embedding})});
       if (!attempt.signal.aborted) await jobs.finish(claim, output);
     } catch (error) {
-      if (!attempt.signal.aborted) await jobs.finish(claim, null, String(error.message).slice(0, 255));
+      if (!attempt.signal.aborted) {
+        const message = String(error.message).slice(0, 255);
+        if (error instanceof ResearchProviderUnavailable) await jobs.retryProvider(claim, error.retryAfterMs, message);
+        else await jobs.finish(claim, null, message);
+      }
     } finally {
       clearInterval(renew);
       controller = null;

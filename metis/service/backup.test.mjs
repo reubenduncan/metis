@@ -8,6 +8,7 @@ import {Readable} from "node:stream";
 import * as Y from "yjs";
 import {backup, restore} from "./backup.mjs";
 import {openLibrary} from "./library.mjs";
+import {database} from "./database.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {tokenDigest} from "./members.mjs";
 
@@ -124,6 +125,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
       if (row.id === extraction.id) continue;
       delete row.mode;
       delete row.index_sha;
+      delete row.provider_retries;
     }
     if (name === "members") {
       if (row.id === institutional.id) continue;
@@ -143,4 +145,53 @@ test("cross-engine restore preserves source identities, note state, retry receip
   assert.equal((await legacy.jobs.controls.read()).usage.attempts, 0);
   assert.equal(await legacy.jobs.claim({localOnly: true}), null);
   assert.equal((await legacy.jobs.claim()).id, submission.id);
+});
+
+test("deferred research keeps its deadline and retry budget across a cross-engine restore", {
+  skip: !process.env.RESTORE_DATABASE_URL && "Set RESTORE_DATABASE_URL to a second dedicated database"
+}, async t => {
+  const from = process.env.DATABASE_URL, to = process.env.RESTORE_DATABASE_URL;
+  const scope = randomUUID(), id = randomUUID();
+  const root = await mkdtemp(join(tmpdir(), "metis-research-retry-backup-"));
+  const archive = join(root, "archive");
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const source = await openLibrary(from, scope);
+  t.after(() => source.close());
+  const capabilities = {canDiscover: true};
+  await source.jobs.submit(id, {mode: "discover", question: "Find references on stormwater systems"});
+  const started = await source.jobs.claim(capabilities);
+  const error = "Research provider returned HTTP 503";
+  assert.equal(await source.jobs.retryProvider(started, 60_000, error), true);
+  const queued = await source.jobs.job(id);
+  assert.ok(queued.retryAt > Date.now());
+  await backup(from, scope, join(root, "files"), archive);
+  await restore(to, scope, join(root, "restored"), archive);
+  const target = await openLibrary(to, scope);
+  const sql = database(to);
+  t.after(() => Promise.all([target.close(), sql.destroy()]));
+  assert.deepEqual(await target.jobs.job(id), queued);
+  assert.equal(await target.jobs.claim(capabilities), null);
+
+  const row = () => sql("metis_jobs").where({library: scope, id});
+  await row().update({lease_until: 0});
+  const resumed = await target.jobs.claim(capabilities);
+  assert.equal(resumed.providerRetries, 1);
+  assert.equal(await target.jobs.retryProvider(resumed, 60_000, error), true);
+  await row().update({lease_until: 0});
+  const last = await target.jobs.claim(capabilities);
+  assert.equal(last.providerRetries, 2);
+  assert.equal(await target.jobs.retryProvider(last, 60_000, error), true);
+  const failed = await target.jobs.job(id);
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.error, error);
+  assert.equal(failed.retryAt, undefined);
+  await target.jobs.retry(id);
+  const reset = await target.jobs.claim(capabilities);
+  assert.equal(reset.providerRetries, 0);
+  await row().update({lease_until: 0});
+  assert.equal(await target.jobs.retryProvider(reset, 60_000, error), false);
+  const fresh = await target.jobs.claim(capabilities);
+  assert.equal(fresh.providerRetries, 0);
+  assert.equal(await target.jobs.retryProvider(fresh, 86_400_001, error), true);
+  assert.equal((await target.jobs.job(id)).state, "failed");
 });

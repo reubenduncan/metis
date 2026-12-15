@@ -205,7 +205,7 @@ export function libraryTools(request, actor, changes) {
     (body, call) => call("/citations/relink", {method: "POST", body}));
   tool("list_research_jobs", "Page through the shared research history from newest to oldest.",
     z.strictObject({after: cursor.optional()}), (query, call) => call("/jobs", {query}));
-  tool("get_research_job", "Read a job's status, findings, verified evidence and metadata proposals. Extract jobs list source indexes for read_extracted_pages.",
+  tool("get_research_job", "Read a job's status, findings, verified evidence and metadata proposals. Deferred jobs include retryAt in Unix milliseconds. Extract jobs list source indexes for read_extracted_pages.",
     z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id, {query: {includePageText: false}})));
   tool("read_extracted_pages", "Read text and extraction methods from a completed extract job. Pass the returned next value as after until next is null.",
     z.strictObject({id: uuid, sourceIndex: z.number().int().min(0).max(7).default(0),

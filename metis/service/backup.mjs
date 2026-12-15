@@ -29,7 +29,8 @@ export const archiveTables = {
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
   changes: {key: "cursor", columns: ["cursor", "request_id", "digest", "result", "actor"]},
-  jobs: {key: "id", columns: ["id", "digest", "mode", "index_sha", "state", "created_ms", "lease", "lease_until", "attempts", "input", "output", "error"]},
+  jobs: {key: "id", columns: ["id", "digest", "mode", "index_sha", "state", "created_ms", "lease", "lease_until",
+    "attempts", "provider_retries", "input", "output", "error"]},
   research_controls: {key: "id", columns: ["id", "inference", "external_discovery", "daily_limit", "epoch_day", "requests"]},
   webhook_subscriptions: {key: "id", columns: ["id", "enabled", "cursor", "pending_cursor", "attempts", "lease", "lease_until", "retry_at", "last_status"]},
   members: {key: "id", columns: ["id", "name", "role", "digest", "created_ms", "expires_ms", "revoked_ms", "identity"]},
@@ -52,8 +53,10 @@ export function referencedBlobs(name, row) {
 }
 
 export function resetJobLease(row) {
+  const deferred = row.state === "queued" && row.lease === null;
   if (row.state === "running") row.state = "queued";
-  Object.assign(row, {lease: null, lease_until: 0});
+  row.lease = null;
+  if (!deferred) row.lease_until = 0;
 }
 
 export async function indexRestoredItem(tx, scope, row, {replace = false} = {}) {
@@ -125,7 +128,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 13, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 14, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -136,7 +139,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
 
 export async function readArchiveManifest(directory, scope) {
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 13 ||
+  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 14 ||
       (scope !== undefined && manifest.scope !== scope) || typeof manifest.sha256 !== "string" || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
@@ -213,6 +216,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
             if (manifest.version < 8 && name === "items") value.trashed = false;
             if (manifest.version < 9 && name === "items") value.duplicate_of = null;
             if (manifest.version < 10 && name === "members") value.identity = null;
+            if (manifest.version < 14 && name === "jobs") value.provider_retries = 0;
             const {columns} = archiveTables[name];
             if (Object.keys(value).length !== columns.length || columns.some(k => !Object.hasOwn(value, k))) {
               throw new Error("Invalid record columns in archive");
@@ -236,7 +240,12 @@ export async function restore(connection, scope, storage, directory, {moveId, re
             if (name === "reference_aliases" && (manifest.version < 13 || !isUuid(value.id) || !isUuid(value.item) || value.id === value.item)) {
               throw new Error("Invalid archived reference alias");
             }
-            if (name === "jobs") resetJobLease(value);
+            if (name === "jobs") {
+              if (!Number.isInteger(value.provider_retries) || value.provider_retries < 0) {
+                throw new Error("Invalid archived research retry count");
+              }
+              resetJobLease(value);
+            }
             await tx("metis_" + name).insert({...value, library: scope});
             if (name === "items") await indexRestoredItem(tx, scope, value);
             if (name === "jobs") await indexExtractedPages(tx, scope, value);

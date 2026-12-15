@@ -656,7 +656,7 @@ test("research attempts share a tenant budget across workers and keep it through
       await releaseReply.promise;
     }
     // A provider failure may still be billable.
-    if (requested.length === 1) { res.writeHead(503).end(); return; }
+    if (requested.length === 1) { res.writeHead(503, {"retry-after": "3"}).end(); return; }
     res.end(JSON.stringify({choices: [{message: {content: '{"queries":["survey methods"]}'}}]}));
   });
   inference.listen(0, "127.0.0.1");
@@ -710,9 +710,14 @@ test("research attempts share a tenant budget across workers and keep it through
   }
   const completed = await Promise.all(jobs.map(options => settle(options.key)));
   assert.equal(requested.length, 2);
-  assert.ok(completed.some(job => job.error?.includes("HTTP 503")));
-  const blocked = completed.find(job => job.error?.includes("daily inference request limit"));
+  assert.notEqual(requested[0], requested[1]);
+  const blocked = completed.find(job => job.input.question === requested[0]);
   assert.ok(blocked);
+  assert.equal(blocked.attempts, 2);
+  assert.match(blocked.error, /daily inference request limit/);
+  const states = (await library.changes("0")).filter(change => change.kind === "research-job" && change.id === blocked.id)
+    .map(change => change.state);
+  assert.deepEqual(states, ["queued", "running", "queued", "running", "failed"]);
   const limited = await send("/jobs/" + blocked.id + "/retry", {method: "POST"}, second);
   assert.equal(limited.status, 429);
   const {details} = await limited.json();
@@ -1378,6 +1383,14 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.ok(BigInt((await staged()).move_replayed) > checkpointAfterFailure);
   assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
 
+  const delayedJob = randomUUID();
+  await source.jobs.submit(delayedJob, {mode: "discover", question: "Find sources on the history of this region"});
+  const discovery = await source.jobs.claim({canDiscover: true});
+  assert.equal(discovery.id, delayedJob);
+  assert.equal(await source.jobs.retryProvider(discovery, 60_000, "Research provider returned HTTP 429"), true);
+  const retryAt = (await source.jobs.job(delayedJob)).retryAt;
+  assert.ok(retryAt > Date.now());
+
   // Resume from the start of cutover. A request already holding the source
   // context can still commit until the shard lock installs the fence.
   await control("metis_library_placements").where({id}).update({state: "moving"});
@@ -1468,9 +1481,13 @@ test("online shard moves serve writes during snapshot and replay, then verify th
     baseRevision: (await moved.get(item)).revision});
   assert.deepEqual(approved.metadataApproval, {jobId: job, findings: [0]});
   assert.equal((await moved.get(item)).data.genre, "Field report");
-  assert.deepEqual((await moved.jobs.list()).jobs.map(({id, state}) => ({id, state})), [{id: job, state: "succeeded"}]);
-  assert.deepEqual((await moved.changes(beforeResearch)).filter(change => change.kind === "research-job")
-    .map(({id, state}) => ({id, state})), ["queued", "running", "succeeded"].map(state => ({id: job, state})));
+  const history = new Map((await moved.jobs.list()).jobs.map(({id, state}) => [id, state]));
+  assert.deepEqual(history, new Map([[job, "succeeded"], [delayedJob, "queued"]]));
+  assert.deepEqual((await moved.changes(beforeResearch)).filter(change => change.kind === "research-job" && change.id === job)
+    .map(({state}) => state), ["queued", "running", "succeeded"]);
+  assert.equal((await moved.jobs.job(delayedJob)).retryAt, retryAt);
+  assert.equal(await moved.jobs.claim({canDiscover: true}), null);
+  assert.equal((await destination("metis_jobs").where({library: id, id: delayedJob}).first()).provider_retries, 1);
   assert.equal((await send("/items/" + item, {token: revoked.token})).status, 401);
   assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);

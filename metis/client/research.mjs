@@ -4,6 +4,7 @@ const modeNames = {extract: "Extract text", find: "Find passages", parse: "Extra
 const pending = job => job?.state === "queued" || job?.state === "running";
 const sourceKey = ({itemId, sha256}) => itemId + "/" + sha256;
 export const researchReconnectMessage = "Waiting for the library to reconnect…";
+export const researchJobStatus = job => job.error ?? (job.retryAt ? "Waiting to retry the model…" : job.state);
 
 function pause(ms, signal) {
   signal.throwIfAborted();
@@ -39,7 +40,8 @@ export async function followResearchJob(json, job, {signal, waiting, update, int
   while (pending(job)) {
     signal.throwIfAborted();
     update(job);
-    await pause(interval, signal);
+    const wait = job.retryAt ? Math.min(5000, Math.max(interval, job.retryAt - Date.now())) : interval;
+    await pause(wait, signal);
     job = await requestResearch(signal => json(path, {signal}), {signal, waiting});
   }
   signal.throwIfAborted();
@@ -59,7 +61,7 @@ export function renderResearchResult({job, status, findings, openPage, openDisco
   const {input, result} = job;
   review.hidden = job.state !== "succeeded" || !reviewMetadata || !result?.metadataProposals?.length;
   review.onclick = review.hidden ? null : () => reviewMetadata(job);
-  status.textContent = job.error ?? job.state;
+  status.textContent = researchJobStatus(job);
   if (job.state !== "succeeded" || !result) return;
   const titles = new Map(input.sources.map(source => [sourceKey(source), source.title]));
   const pageLink = (row, evidence) => {
@@ -175,7 +177,7 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
       const control = button(name, () => void select(job.id));
       control.dataset.job = job.id;
       if (selected === job.id) control.setAttribute("aria-current", "true");
-      row.append(control, " " + job.state);
+      row.append(control, " " + researchJobStatus(job));
       history.append(row);
       if (job.id === focus) control.focus({preventScroll: true});
     }

@@ -10,6 +10,17 @@ const promptVersion = "research-evidence-v4";
 const metadataPromptVersion = "research-metadata-v3";
 const discoveryPromptVersion = "discovery-queries-v2";
 const inferenceTimeoutMs = 120_000;
+const retryableProviderStatus = new Set([408, 429, 502, 503, 504]);
+
+export class ResearchProviderUnavailable extends Error {
+  constructor(response) {
+    super("Research provider returned HTTP " + response.status);
+    const hint = response.headers.get("retry-after") ?? "";
+    const ms = /^\d+$/.test(hint) ? Number(hint) * 1000 : /[a-z]/i.test(hint) ? Date.parse(hint) - Date.now() : 0;
+    this.retryAfterMs = Number.isNaN(ms) ? 0 : Math.max(0, Math.ceil(ms));
+  }
+}
+
 export const reasoningEfforts = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const literalFields = new Set(["title", "container-title", "collection-title", "publisher", "DOI", "ISBN", "ISSN", "URL"]);
 const instructions = {
@@ -62,7 +73,11 @@ async function researchCompletion(provider, system, input, signal, beforeInferen
     body: JSON.stringify({model: provider.model, ...completion, response_format: {type: "json_object"},
       messages: [{role: "system", content: system}, {role: "user", content: JSON.stringify(input)}]}),
     signal: AbortSignal.any([signal, AbortSignal.timeout(inferenceTimeoutMs)])});
-  if (!response.ok) throw new Error("Research provider returned HTTP " + response.status);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    if (retryableProviderStatus.has(response.status)) throw new ResearchProviderUnavailable(response);
+    throw new Error("Research provider returned HTTP " + response.status);
+  }
   const answer = await response.json();
   try {
     const text = answer.choices?.[0]?.message?.content.trim();

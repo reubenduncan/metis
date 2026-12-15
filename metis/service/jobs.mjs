@@ -14,6 +14,8 @@ import {extractedJobPages, extractedSourceSummaries} from "./research-pages.mjs"
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
 const historyPageSize = 25;
+const providerRetryDelays = [2000, 8000];
+const maximumProviderWaitMs = 86_400_000;
 const inputDigest = input => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
 function researchSourceSearch(value) {
@@ -93,8 +95,9 @@ export async function refreshPdfIndexOnUpload(tx, library, digest) {
 }
 
 function jobSummary(row) {
+  const retryAt = row.state === "queued" && !row.lease ? Number(row.lease_until) : 0;
   return {id: row.id, state: row.state, attempts: row.attempts, createdAt: Number(row.created_ms),
-    input: JSON.parse(row.input), error: row.error};
+    input: JSON.parse(row.input), error: row.error, ...(retryAt > 0 && {retryAt})};
 }
 
 function publicJob(row) {
@@ -114,12 +117,12 @@ export function researchJobs(db, library, maxActive) {
     const receipt = await appendReceipt(tx, library, clock, randomUUID(), inputDigest(change), actor, change);
     return ["changes", receipt.cursor];
   }
-  function updateClaim({id, lease}, changes) {
+  function updateClaim({id, lease}, changes, {requireActive = changes.state !== "queued"} = {}) {
     return db.transaction(async tx => {
       const clock = await lockWritableLibrary(tx, library);
       const owned = tx("metis_jobs").where({library, id, lease});
       const attempt = owned.clone().where({state: "running"});
-      if (changes.state !== "queued") attempt.where("lease_until", ">", databaseEpochMs(tx));
+      if (requireActive) attempt.where("lease_until", ">", databaseEpochMs(tx));
       const updated = await attempt.update(changes);
       if (!updated) {
         // A worker finishing or releasing a revoked attempt has stopped using its slot.
@@ -147,6 +150,10 @@ export function researchJobs(db, library, maxActive) {
       return Boolean(updated);
     });
   }
+  function finish(claim, output, error = null) {
+    return updateClaim(claim, {state: error ? "failed" : "succeeded",
+      output: output ? JSON.stringify(output) : null, error, lease: null, lease_until: 0});
+  }
   async function job(id, {includePageText = true} = {}) {
     const row = await rows().where({id: uuid(id)}).first();
     if (!row) throw new ApiError(404, "Research job not found");
@@ -167,12 +174,13 @@ export function researchJobs(db, library, maxActive) {
       if (!row) throw new ApiError(404, "Research job not found");
       if (!from.includes(row.state)) return publicJob(row);
       if (runtime) await controls.check(tx, row.mode ?? JSON.parse(row.input).mode, runtime);
-      // Keep any active lease while the worker stops, including when an editor retries the job.
-      await query.update(changes);
+      // Keep any active lease while a worker stops. Clear deadlines for deferred jobs.
+      const next = row.lease ? changes : {...changes, lease_until: 0};
+      await query.update(next);
       const records = [["jobs", id]];
       if (!row.index_sha) records.push(await recordState(tx, clock, id, changes.state, actor));
       await recordMoveChanges(tx, library, clock, ...records);
-      return publicJob({...row, ...changes});
+      return publicJob({...row, ...next});
     });
   }
   return {
@@ -189,7 +197,7 @@ export function researchJobs(db, library, maxActive) {
         query.andWhere(q => q.where("created_ms", "<", time)
           .orWhere(tie => tie.where("created_ms", time).where("id", "<", id)));
       }
-      const result = await query.select("id", "state", "attempts", "created_ms", "input", "error");
+      const result = await query.select("id", "state", "attempts", "created_ms", "input", "error", "lease", "lease_until");
       const page = result.slice(0, historyPageSize), last = page.at(-1);
       return {jobs: page.map(jobSummary), next: result.length > historyPageSize ? last.created_ms + ":" + last.id : null};
     },
@@ -261,7 +269,7 @@ export function researchJobs(db, library, maxActive) {
       return transition(id, actor, ["queued", "running"], {state: "cancelled"});
     },
     async retry(id, actor, runtime) {
-      return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null}, runtime);
+      return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null, provider_retries: 0}, runtime);
     },
     async claim(capabilities, {skipBusy = false} = {}) {
       return db.transaction(async tx => {
@@ -283,7 +291,7 @@ export function researchJobs(db, library, maxActive) {
         const records = [["jobs", row.id]];
         if (!row.index_sha) records.push(await recordState(tx, clock, row.id, "running"));
         await recordMoveChanges(tx, library, clock, ...records);
-        return {id: row.id, input: JSON.parse(row.input), lease};
+        return {id: row.id, input: JSON.parse(row.input), lease, providerRetries: row.provider_retries};
       });
     },
     renew(claim) {
@@ -292,9 +300,15 @@ export function researchJobs(db, library, maxActive) {
     release(claim) {
       return updateClaim(claim, {state: "queued", lease: null, lease_until: 0});
     },
-    finish(claim, output, error = null) {
-      return updateClaim(claim, {state: error ? "failed" : "succeeded",
-        output: output ? JSON.stringify(output) : null, error, lease: null, lease_until: 0});
+    finish,
+    retryProvider(claim, retryAfterMs, error) {
+      const backoff = providerRetryDelays[claim.providerRetries];
+      if (backoff === undefined || retryAfterMs > maximumProviderWaitMs) return finish(claim, null, error);
+      // A queued job without a lease uses the same eligibility deadline as an active claim.
+      // Older workers already check it and will also leave the deferred job alone.
+      const deadline = db.raw("? + ?", [databaseEpochMs(db), Math.max(backoff, retryAfterMs)]);
+      return updateClaim(claim, {state: "queued", lease: null, lease_until: deadline,
+        provider_retries: claim.providerRetries + 1}, {requireActive: true});
     }
   };
 }
