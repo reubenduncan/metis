@@ -68,7 +68,9 @@ export function readProbe({name, request, status, verify, primary, secondary, ph
       await response.body?.cancel().catch(() => {});
       if (signal.aborted) return;
       samples.push({started, finished: performance.now(), failure: "http" + response.status});
-      assert.ok([502, 503, 504].includes(response.status), `${name} returned HTTP ${response.status}`);
+      const region = response.headers.get(regionHeader);
+      const responder = region === primary || region === secondary ? `gateway ${region}` : "an unlabelled responder";
+      assert.ok([502, 503, 504].includes(response.status), `${name} returned HTTP ${response.status} from ${responder}`);
     } else {
       const bytes = await response.arrayBuffer().catch(() => null);
       if (signal.aborted) return;

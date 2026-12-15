@@ -74,6 +74,16 @@ test("attachment range reads verify their bytes as well as the digest and range 
   assert.throws(() => verifyAttachmentRange(response, corrupted, file, "digest"), {code: "ERR_ASSERTION"});
 });
 
+test("unexpected read failures identify the gateway when its region is present", async () => {
+  const controller = new AbortController();
+  for (const [headers, expected] of [[{[regionHeader]: "east"}, "gateway east"], [{}, "an unlabelled responder"]]) {
+    const probe = readProbe({name: "Attachment read", status: 206, primary: "west", secondary: "east", phase: {},
+      request: async () => new Response(null, {status: 500, headers})});
+    await assert.rejects(probe.run(controller.signal), {message: `Attachment read returned HTTP 500 from ${expected}`});
+    assert.deepEqual(probe.report().failures, {http500: 1});
+  }
+});
+
 test("the continuity report counts failures through recovery and records later interruptions", () => {
   const samples = [
     {started: 0, finished: 10, region: "west"},

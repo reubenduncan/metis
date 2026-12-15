@@ -6,16 +6,20 @@ import {setTimeout as delay} from "node:timers/promises";
 
 const unavailableCodes = new Set([
   "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "EHOSTUNREACH", "ENETUNREACH", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "EPIPE",
-  "PROTOCOL_CONNECTION_LOST", "57P01", "57P02", "57P03", "25006", "53300"
+  "PROTOCOL_CONNECTION_LOST"
 ]);
+const unavailableSqlStates = new Set(["57P01", "57P02", "57P03", "25006", "53300"]);
 const unavailableMessages = new Set(["Connection terminated unexpectedly", "Connection terminated", "timeout expired",
-  "Client has encountered a connection error and is not queryable"]);
+  "Client has encountered a connection error and is not queryable", "Client was closed and is not queryable",
+  "Can't add new command when connection is in closed state"]);
 
 export function databaseUnavailable(error) {
   // Knex prefixes query errors with the rendered SQL and a separator.
   const message = typeof error?.message === "string" ? error.message.split(" - ").at(-1) : undefined;
+  // mysql2 exposes the SQLSTATE separately from its driver-specific error code.
+  const sqlState = error?.sqlState ?? error?.code;
   return error instanceof knex.KnexTimeoutError || unavailableCodes.has(error?.code) ||
-    /^08[A-Z0-9]{3}$/.test(error?.code) || unavailableMessages.has(message);
+    unavailableSqlStates.has(sqlState) || /^08[A-Z0-9]{3}$/.test(sqlState) || unavailableMessages.has(message);
 }
 
 export function databasePoolStats(db, pool) {
