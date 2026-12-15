@@ -237,6 +237,10 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.equal(extraction.input.sources[0].sha256, sha256);
   await library.jobs.finish(extraction, {sources: [{itemId: item.id, sha256,
     pages: [{page: 1, text: "Tidal flood measurements from the coastal station.", method: "text", truncated: false}]}]});
+  assert.deepEqual((await call(viewer, "get_research_job", {id: extraction.id})).result.sources,
+    [{itemId: item.id, sha256, sourceIndex: 0, pages: 1, firstPage: 1, lastPage: 1}]);
+  assert.equal((await call(viewer, "read_extracted_pages", {id: extraction.id})).pages[0].text,
+    "Tidal flood measurements from the coastal station.");
   const indexed = {mode: "analyse", question: "What did the station measure?", sourceSearch: {query: "tidal coastal"}, idempotencyKey: randomUUID()};
   const analysis = await call(writer, "start_research", indexed);
   assert.deepEqual(analysis.input.sources.map(({itemId, sha256, matchedPage}) => ({itemId, sha256, matchedPage})),

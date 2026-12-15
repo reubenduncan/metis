@@ -3,6 +3,7 @@ import {McpServer} from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import * as Y from "yjs";
 import {MetisRequestError} from "./api.mjs";
+import {extractedSourceSummaries} from "../service/research-pages.mjs";
 
 const uuid = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -53,11 +54,11 @@ function toolResult(value, isError = false) {
 }
 
 function researchOverview(job) {
-  if (job.input.mode !== "extract" || !Array.isArray(job.result?.sources)) return job;
-  const sources = job.result.sources.map(({pages, ...source}, sourceIndex) => ({
-    ...source, sourceIndex, pages: pages.length, firstPage: pages[0]?.page ?? null, lastPage: pages.at(-1)?.page ?? null
-  }));
-  return {...job, result: {...job.result, sources}};
+  if (job.input.mode !== "extract" || !job.result) return job;
+  const {sources, extractedSources, ...result} = job.result;
+  if (extractedSources) return {...job, result: {...result, sources: extractedSources}};
+  if (!Array.isArray(sources)) return job;
+  return {...job, result: {...result, sources: extractedSourceSummaries(sources)}};
 }
 
 export function libraryTools(request, actor, changes) {
@@ -198,11 +199,16 @@ export function libraryTools(request, actor, changes) {
   tool("list_research_jobs", "Page through the shared research history from newest to oldest.",
     z.strictObject({after: cursor.optional()}), (query, call) => call("/jobs", {query}));
   tool("get_research_job", "Read a job's status, findings, verified evidence and metadata proposals. Extract jobs list source indexes for read_extracted_pages.",
-    z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id)));
-  tool("read_extracted_pages", "Read text and extraction methods from a completed extract job. Pass the next page number as after on the next call.",
+    z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id, {query: {includePageText: false}})));
+  tool("read_extracted_pages", "Read text and extraction methods from a completed extract job. Pass the returned next value as after until next is null.",
     z.strictObject({id: uuid, sourceIndex: z.number().int().min(0).max(7).default(0),
       after: z.number().int().min(0).max(1_000_000).default(0), limit: z.number().int().min(1).max(4).default(1)}),
     async ({id, sourceIndex, after, limit}, call) => {
+      try { return await call("/jobs/" + id + "/pages", {query: {sourceIndex, after, limit}}); }
+      catch (error) {
+        // Older services return the same immutable data on the full job route.
+        if (!(error instanceof MetisRequestError) || error.status !== 404 || error.message !== "Unknown route") throw error;
+      }
       const job = await call("/jobs/" + id);
       const source = job.input.mode === "extract" && job.result?.sources?.[sourceIndex];
       if (job.state !== "succeeded" || !source) throw new MetisRequestError("Choose a source from a completed extract job.");

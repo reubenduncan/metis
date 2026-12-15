@@ -32,6 +32,10 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
     source: "crossref", results: [{data: {type: "book", title: "Coastal atlas", DOI: params.get("doi") ?? doi},
       evidence: {provider: "Crossref", url: "https://api.crossref.org/works/" + encodeURIComponent(params.get("doi") ?? doi)}}]
   }));
+  const researchReads = [];
+  server.prependListener("request", req => {
+    if (req.method === "GET" && req.url.startsWith(`/v1/libraries/${scope}/jobs/`)) researchReads.push(req.url);
+  });
   const clients = [];
   t.after(async () => {
     await Promise.allSettled(clients.map(client => client.close()));
@@ -175,6 +179,10 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   const page = await call(reviewer, "read_extracted_pages", {id: jobId, after: extracted.next});
   assert.equal(page.pages[0].page, 2);
   assert.equal(page.next, null);
+  const readPath = `/v1/libraries/${scope}/jobs/${jobId}`;
+  assert.ok(researchReads.includes(readPath + "?includePageText=false"));
+  assert.ok(researchReads.includes(readPath + "/pages?sourceIndex=0&after=1&limit=1"));
+  assert.ok(!researchReads.includes(readPath));
   const matches = await call(reviewer, "search_pdf_text", {q: "Alice"});
   assert.ok(matches.hits.some(match => match.itemId === stored.id && match.sha256 === sha256));
   const anchor = {id: stored.id, attachment: sha256, page: 1};

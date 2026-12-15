@@ -6,6 +6,7 @@ import {cp, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
+import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {parse} from "yaml";
@@ -113,6 +114,17 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   const receipt = JSON.parse(imported.stdout);
   assert.deepEqual([receipt.addedFiles, receipt.addedAnnotations, receipt.existingAnnotations], [0, 0, 2]);
   const source = {itemId: env.METIS_SMOKE_ITEM, sha256: env.METIS_SMOKE_DIGEST};
+  const extraction = await library.jobs.submit(randomUUID(), {mode: "extract", sources: [{...source, pageRange: {from: 1, to: 2}}]});
+  const deadline = Date.now() + 15000;
+  let completed;
+  do {
+    await delay(150);
+    completed = await library.jobs.job(extraction.id, {includePageText: false});
+  } while (["queued", "running"].includes(completed.state) && Date.now() < deadline);
+  assert.equal(completed.state, "succeeded", completed.error);
+  env.METIS_SMOKE_EXTRACT_JOB = extraction.id;
+  const firstPage = await cli("listExtractedResearchPages", "--path", "id=" + extraction.id);
+  assert.equal(JSON.parse(firstPage.stdout).next, 1);
   const quote = "An OCR excerpt";
   const evidence = {...source, page: 1, method: "ocr", start: 0, end: quote.length, quote, ocrRects: [[10, 20, 80, 32]]};
   const note = await library.annotations.saveResearchEvidence({id: randomUUID(), state: "succeeded", input: {sources: [source]},

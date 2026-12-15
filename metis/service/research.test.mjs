@@ -94,6 +94,56 @@ test("shared research history pages stable summaries and emits only visible job 
   assert.equal(retried.state, "queued");
 });
 
+test("extract jobs serve compact overviews and exact pages from a pinned source", async t => {
+  const scope = randomUUID(), itemId = randomUUID(), token = randomUUID(), sha256 = "b".repeat(64);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), "/unused");
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); });
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  const capture = await library.members.issue({name: "Capture", role: "capture"});
+  const base = `http://127.0.0.1:${server.address().port}/v1/libraries/${scope}/jobs/`;
+  const request = (suffix, credential = reader.token) => fetch(base + suffix, {headers: {authorization: "Bearer " + credential}});
+
+  await library.put(itemId, randomUUID(), 0, {type: "report", title: "Survey", attachments: [{sha256}]});
+  const job = await library.jobs.submit(randomUUID(), {mode: "extract", sources: [
+    {itemId, sha256, pageRange: {from: 1, to: 2}}, {itemId, sha256, pageRange: {from: 7, to: 11}}
+  ]});
+  const page = (number, text) => ({page: number, text, method: "pdf-text", truncated: false});
+  const result = {sources: [
+    {itemId, sha256, pages: [page(1, "A".repeat(32768)), page(2, "B".repeat(32768))]},
+    {itemId, sha256, pages: [page(7, "Earlier snapshot"), {page: 9, text: "", method: null, truncated: false, ocrSkipped: true},
+      {...page(11, "Recognized text"), method: "ocr", confidence: 84}]}
+  ], coverage: []};
+  assert.equal((await request(job.id + "/pages")).status, 409);
+  const claim = await library.jobs.claim({localOnly: true});
+  assert.equal(claim.id, job.id);
+  assert.equal(await library.jobs.finish(claim, result), true);
+
+  assert.deepEqual((await (await request(job.id)).json()).result, result);
+  assert.equal((await request(job.id + "?includePageText=unknown")).status, 400);
+  const overview = await (await request(job.id + "?includePageText=false")).json();
+  assert.deepEqual(overview.result, {coverage: [], extractedSources: [
+    {itemId, sha256, sourceIndex: 0, pages: 2, firstPage: 1, lastPage: 2},
+    {itemId, sha256, sourceIndex: 1, pages: 3, firstPage: 7, lastPage: 11}
+  ]});
+  const source = {id: job.id, sourceIndex: 1, itemId, sha256};
+  assert.deepEqual(await (await request(job.id + "/pages?sourceIndex=1&after=7")).json(),
+    {...source, pages: [result.sources[1].pages[1]], next: 9});
+  assert.deepEqual(await (await request(job.id + "/pages?sourceIndex=1&after=8&limit=4")).json(),
+    {...source, pages: result.sources[1].pages.slice(1), next: null});
+  assert.deepEqual(await (await request(job.id + "/pages?sourceIndex=1&after=11")).json(),
+    {...source, pages: [], next: null});
+  for (const query of ["sourceIndex=8", "after=-1", "limit=0", "limit=5", "after=2e1"]) {
+    assert.equal((await request(job.id + "/pages?" + query)).status, 400);
+  }
+  assert.equal((await request(job.id + "/pages?sourceIndex=2")).status, 409);
+  assert.equal((await request(randomUUID() + "/pages")).status, 404);
+  assert.equal((await request(job.id + "/pages", capture.token)).status, 403);
+});
+
 async function researchLibrary(t, provider, attachment = new URL("../../test/tests/data/test.pdf", import.meta.url)) {
   const scope = randomUUID(), token = randomUUID(), itemId = randomUUID();
   const root = await mkdtemp(join(tmpdir(), "metis-research-"));

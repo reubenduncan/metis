@@ -24,6 +24,15 @@ if (policy?.policy.inference !== "local" || policy.usage.remaining !== 0) throw 
 const {response: unavailable} = await client.POST("/jobs", {params: {header: {"Idempotency-Key": crypto.randomUUID()}},
   body: {mode: "analyse", question: "What do the indexed PDFs say?", sourceSearch: {query: "evidence", limit: 2}}});
 if (unavailable.status !== 503) throw new Error("The indexed analysis request did not reach the provider check");
+const extractionPath = {id: process.env.METIS_SMOKE_EXTRACT_JOB};
+const {data: extraction} = await client.GET("/jobs/{id}", {params: {path: extractionPath, query: {includePageText: false}}});
+if (extraction?.result?.extractedSources?.[0]?.pages !== 2 || extraction.result.sources !== undefined) {
+  throw new Error("The typed client did not get the compact extract summary");
+}
+const {data: extracted} = await client.GET("/jobs/{id}/pages", {params: {path: extractionPath, query: {after: 1}}});
+if (extracted?.pages[0]?.page !== 2 || extracted.next !== null || extracted.sha256 !== sha256) {
+  throw new Error("The typed client did not read the requested extraction page");
+}
 const {response: forbidden} = await client.GET("/webhooks");
 if (forbidden.status !== 403) throw new Error("The editor could access owner webhook settings");
 const {data: webhooks} = await createMetisClient({origin, library, token: owner}).GET("/webhooks");

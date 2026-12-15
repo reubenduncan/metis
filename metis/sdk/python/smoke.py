@@ -28,6 +28,11 @@ with connect() as api:
         assert error.status == 503
     else:
         raise AssertionError("The unconfigured provider accepted an indexed analysis request")
+    extraction_id = UUID(os.environ["METIS_SMOKE_EXTRACT_JOB"])
+    extraction = api.get_research_job(extraction_id, include_page_text=False)
+    assert extraction.result.extracted_sources[0].pages == 2 and extraction.result.sources is None
+    extracted = api.list_extracted_research_pages(extraction_id, after=1)
+    assert extracted.pages[0].page == 2 and extracted.next is None and extracted.sha256 == digest
     record = api.get_item(item)
     assert record.data.title == "SDK contract reference"
     assert record.data.catalogue_evidence.sources[0].provider == "Crossref"

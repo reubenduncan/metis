@@ -129,6 +129,7 @@ export function apiServer(resolveLibrary, {
         (rest.length === 1 || (rest.length === 2 && rest[1]));
       const retryJob = resource === "jobs" && id && rest.length === 1 && rest[0] === "retry";
       const researchNote = resource === "jobs" && id && rest.length === 1 && rest[0] === "annotations";
+      const researchPages = resource === "jobs" && id && rest.length === 1 && rest[0] === "pages";
       const retryWebhook = resource === "webhooks" && id && rest.length === 1 && rest[0] === "retry";
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
@@ -138,7 +139,7 @@ export function apiServer(resolveLibrary, {
       const itemPackage = resource === "items" && id && rest.length === 1 && rest[0] === "package" && req.method === "GET";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
-          !itemMetadata && !itemLink && !itemAnnotations && !retryJob && !researchNote && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
+          !itemMetadata && !itemLink && !itemAnnotations && !retryJob && !researchNote && !researchPages && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
           !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat) {
         throw new ApiError(404, "Unknown route");
       }
@@ -330,10 +331,15 @@ export function apiServer(resolveLibrary, {
         worker?.wake();
         res.statusCode = 202;
       } else if (resource === "jobs" && id && !rest.length && req.method === "GET") {
-        output = await library.jobs.job(id);
+        const includePageText = url.searchParams.get("includePageText");
+        if (includePageText !== null && !["true", "false"].includes(includePageText)) throw new ApiError(400, "Expected includePageText to be true or false");
+        output = await library.jobs.job(id, {includePageText: includePageText !== "false"});
         if (output.state === "succeeded" && output.input.mode === "discover" && output.result) {
           output = {...output, result: offerDiscoveryResults(output.result, scope, context.signDiscoveryOffer)};
         }
+      } else if (researchPages && method === "GET") {
+        output = await library.jobs.pages(id, {sourceIndex: url.searchParams.get("sourceIndex"),
+          after: url.searchParams.get("after"), limit: url.searchParams.get("limit")});
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
         output = await library.jobs.cancel(id, actor);
       } else if (researchNote && method === "POST") {

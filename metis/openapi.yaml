@@ -233,6 +233,26 @@ components:
           maxItems: 2
           items: {$ref: '#/components/schemas/CatalogueSource'}
         offer: {type: string, maxLength: 60, description: A save offer for this library, valid for one hour.}
+    ExtractedPdfPage:
+      type: object
+      properties:
+        page: {type: integer, minimum: 1}
+        text: {type: string}
+        method: {enum: [pdf-text, ocr, null]}
+        confidence: {type: number, minimum: 0, maximum: 100}
+        truncated: {type: boolean}
+        ocrSkipped: {type: boolean}
+        ocrFailed: {type: boolean}
+    ExtractedPdfSourceSummary:
+      type: object
+      required: [itemId, sha256, sourceIndex, pages, firstPage, lastPage]
+      properties:
+        itemId: {type: string, format: uuid}
+        sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+        sourceIndex: {type: integer, minimum: 0, maximum: 7}
+        pages: {type: integer, minimum: 0, description: Number of extracted page records.}
+        firstPage: {type: [integer, 'null'], minimum: 1}
+        lastPage: {type: [integer, 'null'], minimum: 1}
     ResearchJob:
       type: object
       required: [id, state, attempts, createdAt, input, error]
@@ -310,16 +330,11 @@ components:
                   sha256: {type: string}
                   pages:
                     type: array
-                    items:
-                      type: object
-                      properties:
-                        page: {type: integer, minimum: 1}
-                        text: {type: string}
-                        method: {enum: [pdf-text, ocr, null]}
-                        confidence: {type: number, minimum: 0, maximum: 100}
-                        truncated: {type: boolean}
-                        ocrSkipped: {type: boolean}
-                        ocrFailed: {type: boolean}
+                    items: {$ref: '#/components/schemas/ExtractedPdfPage'}
+            extractedSources:
+              description: Replaces sources when includePageText is false. Page text can be fetched by source index.
+              type: array
+              items: {$ref: '#/components/schemas/ExtractedPdfSourceSummary'}
             findings:
               type: array
               items:
@@ -1792,6 +1807,11 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     get:
       operationId: getResearchJob
+      parameters:
+        - name: includePageText
+          in: query
+          description: Set false to replace extraction sources and their page text with source summaries. Other research results are returned in full.
+          schema: {type: boolean, default: true}
       responses:
         '200': {$ref: '#/components/responses/ResearchJob'}
         default: {$ref: '#/components/responses/Error'}
@@ -1799,6 +1819,32 @@ paths:
       operationId: cancelResearchJob
       responses:
         '200': {$ref: '#/components/responses/ResearchJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs/{id}/pages:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: listExtractedResearchPages
+      description: Read the immutable page records from one source of a completed extract job. Use the returned next value as after until next is null.
+      parameters:
+        - {name: sourceIndex, in: query, schema: {type: integer, minimum: 0, maximum: 7, default: 0}}
+        - {name: after, in: query, description: Return pages with a larger PDF page number., schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 4, default: 1}}
+      responses:
+        '200':
+          description: Page records in PDF page order, including records without readable text.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, sourceIndex, itemId, sha256, pages, next]
+                properties:
+                  id: {type: string, format: uuid}
+                  sourceIndex: {type: integer, minimum: 0, maximum: 7}
+                  itemId: {type: string, format: uuid}
+                  sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+                  pages: {type: array, maxItems: 4, items: {$ref: '#/components/schemas/ExtractedPdfPage'}}
+                  next: {type: [integer, 'null'], minimum: 1}
+        '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /jobs/{id}/retry:
     parameters: [{$ref: '#/components/parameters/item'}]

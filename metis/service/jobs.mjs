@@ -9,6 +9,7 @@ import {tagLabel} from "./tags.mjs";
 import {appendReceipt} from "./changes.mjs";
 import {metadataProposals} from "./metadata-proposals.mjs";
 import {researchControls} from "./research-controls.mjs";
+import {extractedJobPages, extractedSourceSummaries} from "./research-pages.mjs";
 
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
@@ -146,10 +147,15 @@ export function researchJobs(db, library, maxActive) {
       return Boolean(updated);
     });
   }
-  async function job(id) {
+  async function job(id, {includePageText = true} = {}) {
     const row = await rows().where({id: uuid(id)}).first();
     if (!row) throw new ApiError(404, "Research job not found");
-    return publicJob(row);
+    const output = publicJob(row);
+    if (!includePageText && output.input.mode === "extract" && Array.isArray(output.result?.sources)) {
+      const {sources, ...result} = output.result;
+      output.result = {...result, extractedSources: extractedSourceSummaries(sources)};
+    }
+    return output;
   }
   async function transition(id, actor, from, changes, runtime) {
     uuid(id);
@@ -171,6 +177,7 @@ export function researchJobs(db, library, maxActive) {
   }
   return {
     job, controls,
+    pages: (id, options) => extractedJobPages(db, library, id, options),
     async list(after) {
       const query = rows().whereNull("index_sha").orderBy([{column: "created_ms", order: "desc"}, {column: "id", order: "desc"}])
         .limit(historyPageSize + 1);

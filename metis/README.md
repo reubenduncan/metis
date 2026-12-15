@@ -668,6 +668,8 @@ Agents can submit the same job via `POST /jobs` or MCP `start_research`. Send `s
 
 **Shared history** shows manually submitted jobs and their current status to library readers, editors and owners. Results remain available after reload. Editors and owners can cancel or retry jobs from the workspace. Agents can page through summaries with GET /jobs and fetch results with GET /jobs/{id}. The live feed emits `research-job` changes when a visible job changes state.
 
+For extraction status, use `GET /jobs/{id}?includePageText=false` to get each source's index, page count, and page range. Read page text from the original job with `GET /jobs/{id}/pages?sourceIndex=0&limit=4`. Keep the source index fixed and pass each `next` value as `after` until `next` is null. The MCP tools `get_research_job` and `read_extracted_pages` use these reads. [API contract](openapi.yaml)
+
 POST /jobs takes an Idempotency-Key UUID, a mode (find, parse, summarise or analyse), an optional question and an ordered sources array of objects with itemId and sha256. Cancel with DELETE /jobs/{id}, and retry a failed or cancelled job with POST /jobs/{id}/retry.
 
 A worker reads the PDF text layer and runs local OCR on pages that have little or no embedded text. English trained data ships with Metis. Set `METIS_OCR_DATA_DIR` to an absolute directory containing local `.traineddata.gz` files and `METIS_OCR_LANGUAGES` to up to three comma-separated language codes to use other languages. OCR makes no inference requests. [Tesseract language data](https://github.com/naptha/tessdata)
