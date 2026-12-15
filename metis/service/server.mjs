@@ -342,13 +342,13 @@ export function apiServer(resolveLibrary, {
         output = await library.jobs.pages(id, {sourceIndex: url.searchParams.get("sourceIndex"),
           after: url.searchParams.get("after"), limit: url.searchParams.get("limit")});
       } else if (resource === "jobs" && id && !rest.length && req.method === "DELETE") {
-        output = await library.jobs.cancel(id, actor);
+        output = await library.jobs.cancel(id, actor, req.headers["idempotency-key"]);
       } else if (researchNote && method === "POST") {
         const selection = await readBody(req, 4096);
         output = await library.annotations.saveResearchEvidence(await library.jobs.job(id),
           req.headers["idempotency-key"], selection, actor, blobs.describe);
       } else if (resource === "jobs" && id && rest[0] === "retry" && req.method === "POST") {
-        output = await library.jobs.retry(id, actor, {provider: readProvider(), discover, dailyRequests});
+        output = await library.jobs.retry(id, actor, {provider: readProvider(), discover, dailyRequests}, req.headers["idempotency-key"]);
         worker?.wake();
       } else if (resource === "search" && !id && method === "GET") {
         output = await library.searchPdfs(url.searchParams.get("q") ?? "", {after: url.searchParams.get("after"),

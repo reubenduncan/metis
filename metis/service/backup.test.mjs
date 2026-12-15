@@ -169,6 +169,8 @@ test("deferred research keeps its deadline and retry budget across a cross-engin
   assert.equal(await source.jobs.retryProvider(started, 60_000, error), true);
   const queued = await source.jobs.job(id);
   assert.ok(queued.retryAt > Date.now());
+  const retryKey = randomUUID();
+  assert.deepEqual(await source.jobs.retry(id, undefined, undefined, retryKey), queued);
   await backup(from, scope, join(root, "files"), archive);
   await restore(to, scope, join(root, "restored"), archive);
   const target = await openLibrary(to, scope);
@@ -190,6 +192,9 @@ test("deferred research keeps its deadline and retry budget across a cross-engin
   assert.equal(failed.state, "failed");
   assert.equal(failed.error, error);
   assert.equal(failed.retryAt, undefined);
+  const cursor = await target.changeCursor();
+  assert.deepEqual(await target.jobs.retry(id, undefined, undefined, retryKey), failed);
+  assert.equal(await target.changeCursor(), cursor);
   await target.jobs.retry(id);
   const reset = await target.jobs.claim(capabilities);
   assert.equal(reset.providerRetries, 0);

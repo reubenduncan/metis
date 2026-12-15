@@ -6,7 +6,7 @@ import {lockWritableLibrary, recordMoveChanges, writableShardLibraries} from "./
 import {indexExtractedPages, selectResearchPdfs} from "./pdf-search.mjs";
 import {pdfLimits} from "./extract.mjs";
 import {tagLabel} from "./tags.mjs";
-import {appendReceipt} from "./changes.mjs";
+import {appendReceipt, priorLibraryChange} from "./changes.mjs";
 import {metadataProposals} from "./metadata-proposals.mjs";
 import {researchControls} from "./research-controls.mjs";
 import {extractedJobPages, extractedSourceSummaries} from "./research-pages.mjs";
@@ -164,23 +164,38 @@ export function researchJobs(db, library, maxActive) {
     }
     return output;
   }
-  async function transition(id, actor, from, changes, runtime) {
+  async function transition(id, actor, from, changes, {action, requestId, runtime}) {
     uuid(id);
+    const command = requestId === undefined ? null : ["research-job-control", action, id];
     return db.transaction(async tx => {
       const clock = await lockWritableLibrary(tx, library);
       await assertEditor(tx, library, actor);
+      const prior = command && await priorLibraryChange(tx, library, requestId, command);
       const query = tx("metis_jobs").where({library, id});
       const row = await query.clone().first();
       if (!row) throw new ApiError(404, "Research job not found");
-      if (!from.includes(row.state)) return publicJob(row);
-      if (runtime) await controls.check(tx, row.mode ?? JSON.parse(row.input).mode, runtime);
-      // Keep any active lease while a worker stops. Clear deadlines for deferred jobs.
-      const next = row.lease ? changes : {...changes, lease_until: 0};
-      await query.update(next);
-      const records = [["jobs", id]];
-      if (!row.index_sha) records.push(await recordState(tx, clock, id, changes.state, actor));
-      await recordMoveChanges(tx, library, clock, ...records);
-      return publicJob({...row, ...next});
+      if (prior) return publicJob(row);
+
+      const changed = from.includes(row.state);
+      let current = row;
+      const records = [];
+      if (changed) {
+        if (runtime) await controls.check(tx, row.mode ?? JSON.parse(row.input).mode, runtime);
+        // Keep any active lease while a worker stops. Clear deadlines for deferred jobs.
+        const next = row.lease ? changes : {...changes, lease_until: 0};
+        await query.update(next);
+        current = {...row, ...next};
+        records.push(["jobs", id]);
+      }
+      if (command) {
+        // A command that made no change still needs a receipt before a later attempt starts.
+        const change = changed && !row.index_sha ? {kind: "research-job", id, state: current.state} :
+          {kind: "research-job-control", id, action, state: current.state};
+        const receipt = await appendReceipt(tx, library, clock, requestId, inputDigest(command), actor, change);
+        records.push(["changes", receipt.cursor]);
+      } else if (changed && !row.index_sha) records.push(await recordState(tx, clock, id, current.state, actor));
+      if (records.length) await recordMoveChanges(tx, library, clock, ...records);
+      return publicJob(current);
     });
   }
   return {
@@ -265,11 +280,12 @@ export function researchJobs(db, library, maxActive) {
         return publicJob(row);
       });
     },
-    async cancel(id, actor) {
-      return transition(id, actor, ["queued", "running"], {state: "cancelled"});
+    async cancel(id, actor, requestId) {
+      return transition(id, actor, ["queued", "running"], {state: "cancelled"}, {action: "cancel", requestId});
     },
-    async retry(id, actor, runtime) {
-      return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null, provider_retries: 0}, runtime);
+    async retry(id, actor, runtime, requestId) {
+      return transition(id, actor, ["failed", "cancelled"], {state: "queued", error: null, provider_retries: 0},
+        {action: "retry", requestId, runtime});
     },
     async claim(capabilities, {skipBusy = false} = {}) {
       return db.transaction(async tx => {

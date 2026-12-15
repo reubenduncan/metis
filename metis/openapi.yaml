@@ -538,6 +538,7 @@ components:
         - {$ref: '#/components/schemas/Receipt'}
         - {$ref: '#/components/schemas/BibliographyImportReceipt'}
         - {$ref: '#/components/schemas/ResearchJobReceipt'}
+        - {$ref: '#/components/schemas/ResearchJobControlReceipt'}
         - {$ref: '#/components/schemas/PdfIndexReceipt'}
         - {$ref: '#/components/schemas/ResearchPolicyReceipt'}
         - {$ref: '#/components/schemas/ResearchWebhookReceipt'}
@@ -606,6 +607,17 @@ components:
       properties:
         kind: {const: research-job}
         id: {type: string, format: uuid}
+        state: {enum: [queued, running, succeeded, failed, cancelled]}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+    ResearchJobControlReceipt:
+      type: object
+      description: A keyed job command recorded without a public job state transition.
+      required: [kind, id, action, state, cursor]
+      properties:
+        kind: {const: research-job-control}
+        id: {type: string, format: uuid}
+        action: {enum: [cancel, retry]}
         state: {enum: [queued, running, succeeded, failed, cancelled]}
         cursor: {type: string, pattern: '^[0-9]+$'}
         actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
@@ -1822,6 +1834,9 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: cancelResearchJob
+      description: Cancel a queued or running job. Repeating an accepted command with the same idempotency key returns the current job without applying the cancellation again.
+      parameters:
+        - {name: Idempotency-Key, in: header, schema: {type: string, format: uuid}}
       responses:
         '200': {$ref: '#/components/responses/ResearchJob'}
         default: {$ref: '#/components/responses/Error'}
@@ -1855,6 +1870,9 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     post:
       operationId: retryResearchJob
+      description: Requeue a failed or cancelled job with its original pinned inputs. Repeating an accepted command with the same idempotency key returns the current job without queuing another attempt.
+      parameters:
+        - {name: Idempotency-Key, in: header, schema: {type: string, format: uuid}}
       responses:
         '200': {$ref: '#/components/responses/ResearchJob'}
         '429': {$ref: '#/components/responses/ResearchLimit'}

@@ -26,6 +26,11 @@ const {response: unavailable} = await client.POST("/jobs", {params: {header: {"I
 if (unavailable.status !== 503) throw new Error("The indexed analysis request did not reach the provider check");
 const extractionPath = {id: process.env.METIS_SMOKE_EXTRACT_JOB};
 const {data: extraction} = await client.GET("/jobs/{id}", {params: {path: extractionPath, query: {includePageText: false}}});
+const controlParams = {path: extractionPath, header: {"Idempotency-Key": crypto.randomUUID()}};
+const {data: controlled} = await client.POST("/jobs/{id}/retry", {params: controlParams});
+if (controlled?.state !== "succeeded") throw new Error("The typed client did not send a keyed research retry");
+const {response: conflictingControl} = await client.DELETE("/jobs/{id}", {params: controlParams});
+if (conflictingControl.status !== 409) throw new Error("The typed client did not preserve the research command key");
 if (extraction?.result?.extractedSources?.[0]?.pages !== 2 || extraction.result.sources !== undefined) {
   throw new Error("The typed client did not get the compact extract summary");
 }

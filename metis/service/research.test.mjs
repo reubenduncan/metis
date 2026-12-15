@@ -94,6 +94,51 @@ test("shared research history pages stable summaries and emits only visible job 
   assert.equal(retried.state, "queued");
 });
 
+test("replayed research controls leave newer job attempts intact", async t => {
+  const [scope, itemId, token, cancelKey, retryKey, noOpKey] = Array.from({length: 6}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), "/unused");
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); });
+  const sha256 = "d".repeat(64);
+  await library.put(itemId, randomUUID(), 0, {type: "report", title: "Field survey", attachments: [{sha256, name: "survey.pdf"}]});
+  const job = await library.jobs.submit(randomUUID(), {mode: "extract", sources: [{itemId, sha256}]});
+  const jobUrl = `http://127.0.0.1:${server.address().port}/v1/libraries/${scope}/jobs/${job.id}`;
+  const control = (action, key, credential = token) => fetch(jobUrl + (action === "retry" ? "/retry" : ""), {
+    method: action === "retry" ? "POST" : "DELETE",
+    headers: {authorization: "Bearer " + credential, "idempotency-key": key}
+  });
+  async function expectState(action, key, state) {
+    const response = await control(action, key);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state, state);
+  }
+  await expectState("cancel", cancelKey, "cancelled");
+  await expectState("retry", retryKey, "queued");
+  const beforeLateCancel = await library.changeCursor();
+  await expectState("cancel", cancelKey, "queued");
+  assert.equal(await library.changeCursor(), beforeLateCancel);
+
+  const claim = await library.jobs.claim({localOnly: true});
+  assert.equal(claim.id, job.id);
+  await expectState("retry", noOpKey, "running");
+  const [noOp] = await library.changes(beforeLateCancel).then(changes => changes.filter(change => change.kind === "research-job-control"));
+  assert.equal(noOp.action, "retry");
+  assert.equal(noOp.state, "running");
+  assert.equal(await library.jobs.finish(claim, null, "Extraction failed"), true);
+  const afterFailure = await library.changeCursor();
+  await expectState("retry", retryKey, "failed");
+  await expectState("retry", noOpKey, "failed");
+  assert.equal(await library.changeCursor(), afterFailure);
+  assert.equal((await control("retry", cancelKey)).status, 409);
+  assert.equal((await control("retry", "invalid")).status, 400);
+  const reader = await library.members.issue({name: "Reader", role: "reader"});
+  assert.equal((await control("retry", retryKey, reader.token)).status, 403);
+  await expectState("retry", randomUUID(), "queued");
+});
+
 test("extract jobs serve compact overviews and exact pages from a pinned source", async t => {
   const scope = randomUUID(), itemId = randomUUID(), token = randomUUID(), sha256 = "b".repeat(64);
   const library = await openLibrary(process.env.DATABASE_URL, scope);

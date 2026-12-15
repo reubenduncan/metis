@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from metis_client import DefaultApi, connect
-from metis_client.exceptions import ServiceException
+from metis_client.exceptions import ConflictException, ServiceException
 from metis_client.models import (BibliographyReference, CaptureMetadata, IndexedAnalysisInput, PatchItemFieldsRequest,
                                  ResearchInput, ResearchJob, ResearchSourceSearch, SaveDiscoveryResultRequest)
 
@@ -31,6 +31,14 @@ with connect() as api:
     extraction_id = UUID(os.environ["METIS_SMOKE_EXTRACT_JOB"])
     extraction = api.get_research_job(extraction_id, include_page_text=False)
     assert extraction.result.extracted_sources[0].pages == 2 and extraction.result.sources is None
+    control_key = uuid4()
+    assert api.cancel_research_job(extraction_id, idempotency_key=control_key).state == "succeeded"
+    try:
+        api.retry_research_job(extraction_id, idempotency_key=control_key)
+    except ConflictException as error:
+        assert error.status == 409
+    else:
+        raise AssertionError("The Python client did not preserve the research command key")
     extracted = api.list_extracted_research_pages(extraction_id, after=1)
     assert extracted.pages[0].page == 2 and extracted.next is None and extracted.sha256 == digest
     record = api.get_item(item)

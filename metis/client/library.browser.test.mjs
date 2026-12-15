@@ -774,6 +774,62 @@ test("metadata review keeps unselected fields and checks edits made while the ev
   }
 });
 
+test("research workspace reuses a cancellation key after the response is lost", {timeout: 30000}, async t => {
+  const [scope, owner, item] = Array.from({length: 3}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const server = apiServer(id => id === scope ? libraryContext(library, scope, tokenDigest(owner), "/unused") : null,
+    {ready: async () => true, provider: null, discover: null});
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    await server.shutdown();
+    await library.close();
+  });
+  const sha256 = "e".repeat(64);
+  await library.put(item, randomUUID(), 0, {type: "report", title: "Queued survey", attachments: [{sha256}]});
+  const job = await library.jobs.submit(randomUUID(), {mode: "extract", sources: [{itemId: item, sha256}]});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const jobUrl = `${origin}/v1/libraries/${scope}/jobs/${job.id}`;
+  browser = await chromium.launch();
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.routeWebSocket(url => url.pathname === `/v1/libraries/${scope}/events`, route => route.close());
+  const keys = [];
+  await page.route(jobUrl, async route => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    keys.push(route.request().headers()["idempotency-key"]);
+    if (keys.length !== 1) return route.continue();
+    const accepted = await route.fetch();
+    assert.equal((await accepted.json()).state, "cancelled");
+    await route.fulfill({status: 503, json: {error: "The cancellation response was lost"}});
+  });
+  await page.goto(origin);
+  await page.getByLabel("Library ID").fill(scope);
+  await page.getByLabel("Access token").fill(owner);
+  await page.getByRole("button", {name: "Open library"}).click();
+  await page.getByRole("button", {name: "Research workspace"}).click();
+  const workspace = page.getByRole("dialog", {name: "Research workspace"});
+  await workspace.getByRole("button", {name: "Extract text · Queued survey"}).click();
+  const cancel = workspace.getByRole("button", {name: "Cancel job"});
+  await cancel.click();
+  await workspace.getByText("The cancellation response was lost", {exact: true}).waitFor();
+  const retried = await library.jobs.retry(job.id, undefined, undefined, randomUUID());
+  assert.equal(retried.state, "queued");
+
+  const cancellation = () => page.waitForResponse(response => response.url() === jobUrl && response.request().method() === "DELETE");
+  const replay = cancellation();
+  await cancel.click();
+  assert.equal((await (await replay).json()).state, "queued");
+  assert.match(keys[0], /^[a-f0-9-]{36}$/);
+  assert.equal(keys[1], keys[0]);
+  const next = cancellation();
+  await cancel.click();
+  assert.equal((await (await next).json()).state, "cancelled");
+  assert.notEqual(keys[2], keys[1]);
+});
+
 test("research workspace analyses two PDFs and shares durable page-linked findings", {timeout: 60000}, async t => {
   const scope = randomUUID(), owner = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-research-workspace-"));

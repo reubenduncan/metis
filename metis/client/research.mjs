@@ -132,7 +132,7 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
   const nextPage = el("moreResearchJobs");
   const sources = new Map();
   let readable = new Map(), current, selected, next, expanded = false, writable = false;
-  let schedule, refreshDetail = false, historyRequest, detailRequest, submission, lastSubmission;
+  let schedule, refreshDetail = false, historyRequest, detailRequest, submission, lastSubmission, lastControl;
   const reconnecting = new Set();
   const connectionStatus = el("workspaceResearchConnection");
 
@@ -258,10 +258,14 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
 
   async function transition(method, suffix, control) {
     if (!current || control.disabled) return;
-    const id = current.id;
+    const {id, state, attempts} = current;
+    const identity = JSON.stringify([id, method, state, attempts]);
+    if (lastControl?.identity !== identity) lastControl = {identity, key: crypto.randomUUID()};
+    const command = lastControl;
     control.disabled = true;
     try {
-      await json("/jobs/" + id + suffix, {method});
+      await json("/jobs/" + id + suffix, {method, headers: {"idempotency-key": command.key}});
+      if (lastControl === command) lastControl = undefined;
       if (dialog.open) reload(selected === id);
     } catch (error) { status.textContent = error.message; }
     finally { control.disabled = false; }
@@ -348,7 +352,7 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
       if (dialog.open) dialog.close();
       sources.clear();
       readable.clear();
-      current = selected = next = lastSubmission = undefined;
+      current = selected = next = lastSubmission = lastControl = undefined;
       expanded = false;
       form.reset();
       detail.hidden = true;

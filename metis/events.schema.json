@@ -76,8 +76,20 @@
       "oneOf": [
         {"$ref": "#/$defs/ContentReceipt"},
         {"$ref": "#/$defs/ResearchPolicyReceipt"},
-        {"$ref": "#/$defs/ResearchWebhookReceipt"}
+        {"$ref": "#/$defs/ResearchWebhookReceipt"},
+        {"$ref": "#/$defs/ResearchJobControlReceipt"}
       ]
+    },
+    "ResearchJobControlReceipt": {
+      "type": "object",
+      "required": ["kind", "id", "action", "state", "cursor"],
+      "properties": {
+        "kind": {"const": "research-job-control"},
+        "id": {"type": "string", "format": "uuid"},
+        "action": {"enum": ["cancel", "retry"]},
+        "state": {"enum": ["queued", "running", "succeeded", "failed", "cancelled"]},
+        "cursor": {"$ref": "#/$defs/Cursor"}
+      }
     },
     "ResearchPolicyReceipt": {
       "type": "object",

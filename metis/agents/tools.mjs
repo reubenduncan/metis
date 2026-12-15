@@ -278,11 +278,13 @@ export function libraryTools(request, actor, changes) {
       "Use a question with discover or indexed analysis. Other PDF jobs require pinned sources."),
     async ({idempotencyKey: key, ...body}, call) => researchOverview(await call("/jobs", {method: "POST", body, key})),
     {write: true, external: true});
-  tool("cancel_research_job", "Cancel a queued or running research job.",
-    z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id, {method: "DELETE"})),
+  tool("cancel_research_job", "Cancel a queued or running research job. Supply an idempotency key and reuse it after an interrupted request to leave newer attempts intact.",
+    z.strictObject({id: uuid, idempotencyKey: idempotencyKey.optional()}),
+    async ({id, idempotencyKey: key}, call) => researchOverview(await call("/jobs/" + id, {method: "DELETE", key})),
     {write: true, destructive: true, idempotent: false});
-  tool("retry_research_job", "Requeue a failed or cancelled job using its original pinned inputs.",
-    z.strictObject({id: uuid}), async ({id}, call) => researchOverview(await call("/jobs/" + id + "/retry", {method: "POST"})),
+  tool("retry_research_job", "Requeue a failed or cancelled job using its original pinned inputs. Supply an idempotency key and reuse it after an interrupted request to avoid starting another attempt.",
+    z.strictObject({id: uuid, idempotencyKey: idempotencyKey.optional()}),
+    async ({id, idempotencyKey: key}, call) => researchOverview(await call("/jobs/" + id + "/retry", {method: "POST", key})),
     {write: true, external: true, idempotent: false});
   tool("approve_metadata", "Apply selected, evidence-backed findings from a completed parse job after reviewing them against the reference.",
     z.strictObject({id: uuid, baseRevision: revision, jobId: uuid,

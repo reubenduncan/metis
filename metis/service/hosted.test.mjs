@@ -1390,6 +1390,8 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal(await source.jobs.retryProvider(discovery, 60_000, "Research provider returned HTTP 429"), true);
   const retryAt = (await source.jobs.job(delayedJob)).retryAt;
   assert.ok(retryAt > Date.now());
+  const delayedRetryKey = randomUUID();
+  assert.equal((await source.jobs.retry(delayedJob, undefined, undefined, delayedRetryKey)).retryAt, retryAt);
 
   // Resume from the start of cutover. A request already holding the source
   // context can still commit until the shard lock installs the fence.
@@ -1491,6 +1493,12 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal((await moved.jobs.job(delayedJob)).retryAt, retryAt);
   assert.equal(await moved.jobs.claim({canDiscover: true}), null);
   assert.equal((await destination("metis_jobs").where({library: id, id: delayedJob}).first()).provider_retries, 1);
+  const cancelled = await send("/jobs/" + delayedJob, {method: "DELETE", key: randomUUID()});
+  assert.equal(cancelled.status, 200);
+  assert.equal((await cancelled.json()).state, "cancelled");
+  const replayedRetry = await send("/jobs/" + delayedJob + "/retry", {method: "POST", key: delayedRetryKey});
+  assert.equal(replayedRetry.status, 200);
+  assert.equal((await replayedRetry.json()).state, "cancelled");
   assert.equal((await send("/items/" + item, {token: revoked.token})).status, 401);
   assert.equal((await send("/items/" + item, {token: editor.token})).status, 200);
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);

@@ -123,6 +123,12 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   } while (["queued", "running"].includes(completed.state) && Date.now() < deadline);
   assert.equal(completed.state, "succeeded", completed.error);
   env.METIS_SMOKE_EXTRACT_JOB = extraction.id;
+  const controlKey = randomUUID();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cancelled = await cli("cancelResearchJob", "--path", "id=" + extraction.id,
+      "--header", "Idempotency-Key=" + controlKey);
+    assert.equal(JSON.parse(cancelled.stdout).state, "succeeded");
+  }
   const firstPage = await cli("listExtractedResearchPages", "--path", "id=" + extraction.id);
   assert.equal(JSON.parse(firstPage.stdout).next, 1);
   const quote = "An OCR excerpt";

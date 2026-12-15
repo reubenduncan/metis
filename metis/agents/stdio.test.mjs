@@ -176,6 +176,16 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   } while (["queued", "running"].includes(completed.state) && Date.now() < deadline);
   assert.equal(completed.state, "succeeded", completed.error);
   assert.equal(completed.result.sources[0].pages, 2);
+  const control = {id: jobId, idempotencyKey: randomUUID()};
+  assert.equal((await call(writer, "cancel_research_job", control)).state, "succeeded");
+  assert.equal((await call(writer, "cancel_research_job", control)).state, "succeeded");
+  const noOpReceipts = (await call(reviewer, "list_library_changes")).changes
+    .filter(change => change.kind === "research-job-control" && change.id === jobId);
+  assert.equal(noOpReceipts.length, 1);
+  assert.equal(noOpReceipts[0].action, "cancel");
+  const reused = await writer.callTool({name: "retry_research_job", arguments: control});
+  assert.equal(reused.isError, true);
+  assert.equal(JSON.parse(reused.content[0].text).status, 409);
   const extracted = await call(reviewer, "read_extracted_pages", {id: jobId});
   assert.equal(extracted.pages[0].page, 1);
   assert.equal(extracted.next, 1);

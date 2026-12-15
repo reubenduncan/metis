@@ -1846,7 +1846,8 @@ el("cancelResearch").onclick = async event => {
   const control = event.currentTarget, job = researchJob;
   if (!job || control.disabled) return;
   control.disabled = true;
-  try { await json("/jobs/" + job.id, {method: "DELETE", signal: job.request.signal}); }
+  job.cancelKey ??= crypto.randomUUID();
+  try { await json("/jobs/" + job.id, {method: "DELETE", signal: job.request.signal, headers: {"idempotency-key": job.cancelKey}}); }
   catch (error) {
     if (researchJob === job) {
       el("researchState").textContent = error.message;
@@ -2074,7 +2075,7 @@ el("askSources").onsubmit = event => {
     status.textContent = "Submitting your question…";
     const initial = await requestResearch(signal => json("/jobs", {method: "POST", signal, body, headers: {"idempotency-key": id}}), {signal, waiting});
     signal.throwIfAborted();
-    discoveryJob = id;
+    discoveryJob = {id, cancelKey: crypto.randomUUID()};
     el("cancelDiscovery").disabled = false;
     const job = await followResearchJob(json, initial, {signal, waiting, interval: 700, update(job) {
       el("cancelDiscovery").hidden = false;
@@ -2085,12 +2086,12 @@ el("askSources").onsubmit = event => {
   });
 };
 el("cancelDiscovery").onclick = async () => {
-  const cancel = el("cancelDiscovery"), id = discoveryJob;
-  if (!id) return;
+  const cancel = el("cancelDiscovery"), job = discoveryJob;
+  if (!job) return;
   cancel.disabled = true;
-  try { await json("/jobs/" + id, {method: "DELETE", signal: discoveryRequest?.signal}); }
+  try { await json("/jobs/" + job.id, {method: "DELETE", signal: discoveryRequest?.signal, headers: {"idempotency-key": job.cancelKey}}); }
   catch (error) {
-    if (discoveryJob === id) {
+    if (discoveryJob === job) {
       el("discoveryStatus").textContent = error.message;
       cancel.disabled = false;
     }
