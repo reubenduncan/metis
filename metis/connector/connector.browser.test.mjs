@@ -10,7 +10,9 @@ import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import {chromium} from "playwright";
 import {openLibrary} from "../service/library.mjs";
-import {api} from "../service/server.mjs";
+import {libraryContext} from "../service/context.mjs";
+import {tokenDigest} from "../service/members.mjs";
+import {api, apiServer} from "../service/server.mjs";
 
 test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revisions and falls back during outages", {timeout: 30000}, async t => {
   const scope = randomUUID(), owner = randomUUID();
@@ -558,4 +560,113 @@ test("Chromium replays a queued capture across restarts using its original conne
     incompleteDownload?.destroy();
     await context?.close();
   }
+});
+
+test("a capture retry delay survives switching libraries and restarting Chromium", {timeout: 55000}, async t => {
+  const root = await mkdtemp(join(tmpdir(), "metis-capture-pacing-"));
+  const [first, second, owner] = Array.from({length: 3}, randomUUID);
+  const libraries = new Map();
+  let context, server;
+  t.after(async () => {
+    await context?.close();
+    if (server?.listening) await server.shutdown();
+    await Promise.all([...libraries.values()].map(({library}) => library.close()));
+    await rm(root, {recursive: true, force: true});
+  });
+  async function destination(scope) {
+    const library = await openLibrary(process.env.DATABASE_URL, scope);
+    libraries.set(scope, libraryContext(library, scope, tokenDigest(owner), root));
+    const {token} = await library.members.issue({name: "Capture queue test", role: "capture"});
+    return {library: scope, token};
+  }
+  const initial = await destination(first), alternate = await destination(second);
+  server = apiServer(scope => libraries.get(scope), {ready: async () => true, provider: null, discover: null});
+  const [serve] = server.listeners("request");
+  server.removeListener("request", serve);
+  const attempts = [];
+  let retryAt;
+  server.on("request", (req, res) => {
+    const [, , , library, action] = req.url.split("/");
+    if (action === "capture" && ["POST", "PUT"].includes(req.method)) {
+      attempts.push({library, method: req.method, key: req.headers["idempotency-key"]});
+      if (library === first && req.method === "PUT" && !retryAt) {
+        retryAt = Date.now() + 15_000;
+        req.resume();
+        return res.writeHead(429, {"content-type": "application/json", "retry-after": "15"})
+          .end(JSON.stringify({error: "Attachment upload capacity is busy"}));
+      }
+    }
+    return serve(req, res);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const extension = fileURLToPath(new URL("./", import.meta.url));
+  let settings, settingsUrl;
+  async function launch() {
+    context = await chromium.launchPersistentContext(join(root, "profile"), {channel: "chromium",
+      args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]});
+    if (!settingsUrl) {
+      const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker", {timeout: 10000});
+      settingsUrl = "chrome-extension://" + new URL(worker.url()).hostname + "/settings.html";
+    }
+    settings = context.pages()[0];
+    await settings.goto(settingsUrl);
+  }
+  async function connect(config) {
+    await settings.getByLabel("Server origin").fill(origin);
+    await settings.getByLabel("Library ID").fill(config.library);
+    await settings.getByLabel("Browser capture token").fill(config.token);
+    await settings.getByRole("button", {name: "Connect library"}).click();
+    await settings.waitForFunction(() => document.getElementById("token").value === "");
+  }
+  const pdf = await readFile(new URL("../fixtures/mixed-scan.pdf", import.meta.url));
+  const queue = (reference, {includePdf = false} = {}) => settings.evaluate(async ({reference, bytes}) => {
+    const {queueCapture, captureDestination} = await import("./capture-queue.mjs");
+    const {preparePdfAttachment} = await import("./pdf-file.mjs");
+    const {connection} = await chrome.storage.local.get("connection");
+    const {scope} = await captureDestination(connection);
+    const downloadPdf = bytes && (() => preparePdfAttachment(Uint8Array.from(bytes), "Queued.pdf"));
+    return queueCapture({scope, id: crypto.randomUUID(), createdAt: Date.now(),
+      reference: {type: "report", title: reference, URL: "https://publication.example/" + encodeURIComponent(reference)},
+      pdfUnavailable: Boolean(bytes)}, {downloadPdf});
+  }, {reference, bytes: includePdf ? [...pdf] : null});
+  const firstAttempts = () => attempts.filter(attempt => attempt.library === first);
+  await launch();
+  await connect(initial);
+  assert.deepEqual(await queue("First library PDF", {includePdf: true}), {queued: true, blocked: false, pdf: "queued"});
+  assert.deepEqual(firstAttempts().map(({method}) => method), ["POST", "PUT"]);
+  assert.equal((await queue("Another capture for the first library")).queued, true);
+  assert.equal(firstAttempts().length, 2);
+  await connect(alternate);
+  assert.equal((await queue("Independent library capture")).created, true);
+  assert.equal(attempts.filter(attempt => attempt.library === second).length, 1);
+  await context.close();
+  context = null;
+  await launch();
+  await connect(initial);
+  const retry = settings.getByRole("button", {name: "Retry connected library"});
+  await retry.click();
+  await settings.getByText("This connection still has pending captures.", {exact: true}).waitFor();
+  assert.equal(firstAttempts().length, 2);
+
+  await delay(Math.max(0, retryAt - Date.now()) + 80);
+  await retry.click();
+  await settings.locator("#pending").waitFor({state: "hidden"});
+  const [reference, rejected, retried, next] = firstAttempts();
+  assert.deepEqual(retried, rejected);
+  assert.equal(next.method, "POST");
+  assert.notEqual(next.key, reference.key);
+  const {library} = libraries.get(first);
+  const {items: [record]} = await library.list(null, "First library PDF");
+  assert.deepEqual((await library.get(record.id)).data.attachments.map(file => file.sha256), [createHash("sha256").update(pdf).digest("hex")]);
+
+  retryAt = undefined;
+  assert.equal((await queue("Discarded upload", {includePdf: true})).queued, true);
+  settings.once("dialog", dialog => dialog.accept());
+  await settings.getByRole("button", {name: "Discard Discarded upload", exact: true}).click();
+  await settings.locator("#pending").waitFor({state: "hidden"});
+  const afterDiscard = firstAttempts().length;
+  assert.equal((await queue("Saved while the library is paced")).queued, true);
+  assert.equal(firstAttempts().length, afterDiscard);
 });

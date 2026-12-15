@@ -4,6 +4,7 @@ import {getCapture, needsPdf, pendingCaptures, rememberPdfRecovery, removeCaptur
 import {preparePdfAttachment} from "./pdf-file.mjs";
 
 export const captureAlarm = "retry-metis-captures";
+const retryDeadlinesKey = "captureRetryDeadlines";
 const minRetryMs = 30_000;
 const maxRetryMs = 30 * 60_000;
 
@@ -39,19 +40,58 @@ function retryAfter(error) {
   return Number.isFinite(delay) ? Math.max(0, delay) : 0;
 }
 
+function libraryKey(scope) { return scope.split("#", 1)[0]; }
+
+async function serverRetryAt(scope, captures = pendingCaptures()) {
+  const key = libraryKey(scope);
+  const [settings, drafts] = await Promise.all([extension.storage.local.get(retryDeadlinesKey), captures]);
+  // Older drafts stored the server deadline on the individual capture.
+  return drafts.reduce((latest, draft) => libraryKey(draft.scope) === key ? Math.max(latest, draft.serverRetryAt ?? 0) : latest,
+    settings[retryDeadlinesKey]?.[key] ?? 0);
+}
+
+async function deferLibrary(scope, until) {
+  const key = libraryKey(scope);
+  return navigator.locks.request(retryDeadlinesKey, async () => {
+    const settings = await extension.storage.local.get(retryDeadlinesKey);
+    const now = Date.now();
+    const deadlines = Object.fromEntries(Object.entries(settings[retryDeadlinesKey] ?? {}).filter(([, at]) => at > now));
+    const deadline = Math.max(until, deadlines[key] ?? 0);
+    deadlines[key] = deadline;
+    await extension.storage.local.set({[retryDeadlinesKey]: deadlines});
+    return deadline;
+  });
+}
+
 async function send(target, path, options, isReceipt, timeout) {
   async function submit() {
-    const receipt = await request(target, path, options, timeout);
-    if (!isReceipt(receipt)) {
-      const error = new Error("Metis did not return a capture receipt.");
-      error.status = 502;
+    const deadline = await serverRetryAt(target.scope);
+    if (deadline > Date.now()) {
+      const error = new Error("Metis asked this library to wait before retrying.");
+      error.status = 429;
+      error.serverRetryAt = deadline;
       throw error;
     }
-    return receipt;
+    try {
+      const receipt = await request(target, path, options, timeout);
+      if (!isReceipt(receipt)) {
+        const error = new Error("Metis did not return a capture receipt.");
+        error.status = 502;
+        throw error;
+      }
+      return receipt;
+    } catch (error) {
+      const delay = retryAfter(error);
+      if (delay > 0 && retryable(error)) {
+        const at = Date.now() + delay;
+        error.serverRetryAt = await deferLibrary(target.scope, at).catch(() => at);
+      }
+      throw error;
+    }
   }
   try { return await submit(); }
   catch (error) {
-    const delay = error.retryAfter ? retryAfter(error) : 300;
+    const delay = error.serverRetryAt ? Math.max(0, error.serverRetryAt - Date.now()) : error.retryAfter ? retryAfter(error) : 300;
     if (!retryable(error) || delay > 1000) throw error;
     await new Promise(resolve => setTimeout(resolve, delay));
     const connected = await connectedDestination();
@@ -103,10 +143,15 @@ async function deliverStagedCapture(scope, id, force) {
   const draft = await getCapture(scope, id);
   if (!draft) return {};
   if (draft.receipt && needsPdf(draft)) return {...draft.receipt, pdf: "unavailable"};
-  if ((draft.serverRetryAt ?? 0) > Date.now() || (!force && (draft.blocked || (draft.retryAt ?? 0) > Date.now()))) return queued(draft);
-  await scheduleCaptureRetry(Date.now() + 60_000);
+  if (!force && (draft.blocked || (draft.retryAt ?? 0) > Date.now())) return queued(draft);
   let target = await connectedDestination();
   if (target?.scope !== scope) return queued(draft);
+  const deadline = await serverRetryAt(scope);
+  if (deadline > Date.now()) {
+    await scheduleCaptureRetry(deadline);
+    return queued(draft);
+  }
+  await scheduleCaptureRetry(Date.now() + 60_000);
   let result = draft.receipt;
   let failure;
   if (!result) {
@@ -143,7 +188,7 @@ async function deliverStagedCapture(scope, id, force) {
   draft.blocked = !retryable(failure);
   draft.attempts = (draft.attempts ?? 0) + 1;
   const now = Date.now();
-  draft.serverRetryAt = now + retryAfter(failure);
+  draft.serverRetryAt = failure.serverRetryAt ?? now + retryAfter(failure);
   draft.retryAt = Math.max(draft.serverRetryAt, now + Math.min(maxRetryMs, minRetryMs * 2 ** (draft.attempts - 1)));
   await updateCapture(draft);
   if (!draft.blocked) await scheduleCaptureRetry(draft.retryAt);
@@ -153,8 +198,15 @@ async function deliverStagedCapture(scope, id, force) {
 export async function retryCaptures(force = false) {
   const target = await connectedDestination();
   if (!target) return;
-  const captures = (await pendingCaptures()).filter(draft => draft.scope === target.scope)
+  const drafts = await pendingCaptures();
+  const captures = drafts.filter(draft => draft.scope === target.scope)
     .sort((a, b) => a.createdAt - b.createdAt);
+  if (!captures.length) return;
+  const deadline = await serverRetryAt(target.scope, drafts);
+  if (deadline > Date.now()) {
+    await scheduleCaptureRetry(deadline);
+    return;
+  }
   let next = Infinity;
   for (const draft of captures) {
     if (draft.blocked && !force) continue;
