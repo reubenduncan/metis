@@ -2540,6 +2540,101 @@ test("a remembered shared library recovers from a cold start during a gateway ou
   assert.deepEqual([...new Set(keys)], [keys[0]]);
 });
 
+test("a shared desktop reopens saved research and its exact PDF evidence offline", {timeout: 30000}, async t => {
+  const [scope, owner, item, job, draftKey] = Array.from({length: 5}, randomUUID);
+  const files = await mkdtemp(join(tmpdir(), "metis-offline-research-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const server = api(db, scope, owner, files, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
+  });
+  const title = "Field guide", question = "What does the guide cover?";
+  const quote = "cite, and share your research sources.", claim = "The guide explains how to cite sources.";
+  const bytes = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const base = `${origin}/v1/libraries/${scope}`;
+  await db.put(item, randomUUID(), 0, {type: "report", title});
+  assert.equal((await fetch(`${base}/items/${item}/pdf/${sha256}`, {method: "PUT", body: bytes,
+    headers: {authorization: "Bearer " + owner, "idempotency-key": randomUUID(), "content-type": "application/pdf", "x-metis-filename": "Guide.pdf"}})).status, 201);
+  const source = {itemId: item, sha256};
+  await db.jobs.submit(job, {mode: "analyse", question, sources: [source]}, undefined,
+    {provider: {url: new URL("http://127.0.0.1:1/chat"), model: "saved-fixture"}});
+  const running = await db.jobs.claim();
+  assert.equal(running.id, job);
+  const evidence = {...source, page: 1, method: "pdf-text", quote, start: 0, end: quote.length};
+  await db.jobs.finish(running, {model: "saved-fixture", findings: [{claim, evidence: [evidence]},
+    {claim: "A second finding", evidence: [evidence]}]});
+  const note = await db.annotations.saveResearchEvidence(await db.jobs.job(job), randomUUID(), {findingIndex: 0, evidenceIndex: 0},
+    undefined, async () => {});
+
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(credentials => {
+    window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+  }, {library: scope, token: owner, origin, draftKey});
+  let offline = false, denyJob = false;
+  await page.route(`${base}/**`, route => {
+    if (offline) return route.fulfill({status: 503, json: {error: "Gateway unavailable"}});
+    if (denyJob && route.request().url() === `${base}/jobs/${job}`) {
+      return route.fulfill({status: 403, json: {error: "Research job access removed"}});
+    }
+    return route.continue();
+  });
+  const workspace = page.getByRole("dialog", {name: "Research workspace", exact: true});
+  const reader = page.getByRole("dialog", {name: "Guide.pdf", exact: true});
+  const focused = reader.locator('#annotationList li[aria-current="true"]').getByText(claim, {exact: true});
+  async function openHistory() {
+    await page.getByRole("button", {name: "Research workspace", exact: true}).click();
+    await workspace.getByRole("button", {name: question, exact: true}).click();
+  }
+  async function openSavedNote() {
+    await workspace.getByRole("button", {name: "Open saved page note", exact: true}).click();
+    await focused.waitFor();
+    assert.equal(await reader.getByLabel("Page", {exact: true}).inputValue(), "1");
+    assert.equal(await reader.locator("#readerEvidenceQuote").textContent(), quote);
+  }
+  await page.goto(origin);
+  await page.getByRole("button", {name: title, exact: true}).click();
+  await page.getByRole("button", {name: "Keep Guide.pdf offline", exact: true}).click();
+  await page.getByRole("button", {name: "Remove offline copy of Guide.pdf", exact: true}).waitFor();
+  await openHistory();
+  await openSavedNote();
+  await reader.getByRole("button", {name: "Close reader", exact: true}).click();
+
+  offline = true;
+  await page.reload();
+  await page.getByText("Showing saved library data.", {exact: false}).waitFor();
+  await openHistory();
+  await workspace.getByText("Showing research saved on this device.", {exact: true}).waitFor();
+  await workspace.getByText("A second finding", {exact: false}).waitFor();
+  assert.equal(await workspace.getByRole("button", {name: "Save as page note", exact: true}).count(), 0);
+  await openSavedNote();
+  await reader.getByRole("button", {name: "Close reader", exact: true}).click();
+
+  // Keep REST reads unavailable while a live deletion arrives and updates the saved result.
+  await db.annotations.write(item, note.id, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+  await workspace.getByRole("button", {name: "Page note was deleted", exact: true}).waitFor();
+  await page.reload();
+  await openHistory();
+  await workspace.getByRole("button", {name: "Page note was deleted", exact: true}).waitFor();
+  assert.equal(await workspace.getByRole("button", {name: "Open saved page note", exact: true}).count(), 0);
+
+  offline = false;
+  denyJob = true;
+  await workspace.getByRole("button", {name: "Refresh", exact: true}).click();
+  await workspace.getByText("Research job access removed", {exact: true}).waitFor();
+  assert.equal(await workspace.locator("#researchJobDetails").isVisible(), false);
+  offline = true;
+  await page.reload();
+  await openHistory();
+  await workspace.getByText("Waiting for the library to reconnect…", {exact: true}).waitFor();
+  assert.equal(await workspace.getByText(claim, {exact: false}).count(), 0);
+});
+
 test("saved annotation links and offline drafts survive edits and deletions from another editor", {timeout: 30000}, async t => {
   const [scope, owner, item, earlier, draftKey] = Array.from({length: 5}, randomUUID);
   const mark = "ffffffff-ffff-4fff-8fff-ffffffffffff";

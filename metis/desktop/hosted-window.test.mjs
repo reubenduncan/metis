@@ -233,6 +233,32 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByRole("button", {name: "Remove offline copy of Wonderland.pdf", exact: true}).waitFor();
   await window.getByRole("button", {name: "Remove from Old shelf"}).waitFor();
 
+  const researchJob = randomUUID(), question = "Who is introduced?", claim = "The text introduces Alice.";
+  const researchSource = {itemId: item, sha256};
+  await library.jobs.submit(researchJob, {mode: "analyse", question, sources: [researchSource]}, undefined,
+    {provider: {url: new URL("http://127.0.0.1:1/chat"), model: "offline-desktop-fixture"}});
+  const running = await library.jobs.claim();
+  assert.equal(running.id, researchJob);
+  const quote = "Alice";
+  await library.jobs.finish(running, {model: "offline-desktop-fixture", findings: [{claim, evidence: [
+    {...researchSource, page: 1, method: "pdf-text", start: 0, end: quote.length, quote}
+  ]}]});
+  await library.annotations.saveResearchEvidence(await library.jobs.job(researchJob), randomUUID(), {findingIndex: 0, evidenceIndex: 0},
+    undefined, async () => {});
+  async function openResearchEvidence({offline = false} = {}) {
+    await window.getByRole("button", {name: "Research workspace", exact: true}).click();
+    const workspace = window.getByRole("dialog", {name: "Research workspace", exact: true});
+    await workspace.getByRole("button", {name: question, exact: true}).click();
+    if (offline) await workspace.getByText("Showing research saved on this device.", {exact: true}).waitFor();
+    await workspace.getByRole("button", {name: "Open saved page note", exact: true}).click();
+    await window.locator('#annotationList li[aria-current="true"]').getByText(claim, {exact: true}).waitFor();
+    assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "1");
+    assert.equal(await window.locator("#readerEvidenceQuote").textContent(), quote);
+    await window.getByRole("button", {name: "Close reader", exact: true}).click();
+    await workspace.getByRole("button", {name: "Close", exact: true}).click();
+  }
+  await openResearchEvidence();
+
   await gateway.shutdown();
   const collections = () => window.getByRole("dialog", {name: "Manage collections"});
   const collectionRecord = () => collections().getByLabel("Collection to edit");
@@ -337,6 +363,7 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.locator("#annotationList [aria-current='true']").getByText("Desktop comment", {exact: true}).waitFor();
   assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "1");
   await window.getByRole("button", {name: "Close reader"}).click();
+  await openResearchEvidence({offline: true});
   await window.getByText("Offline source.pdf · Desktop title draft · Waiting to upload", {exact: true}).waitFor();
   await window.getByText("Offline creation.pdf · Created while offline · Waiting to upload", {exact: true}).waitFor();
   await collectionDraft("Create Offline project · Waiting to sync").waitFor();

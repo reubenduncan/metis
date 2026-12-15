@@ -84,7 +84,7 @@ async function api(path, options = {}) {
   }
   return response;
 }
-async function json(path, options) {
+async function json(path, options, onCachedRead) {
   const active = session;
   const cache = active.cache;
   const save = cache && cacheableLibraryRead(path, options?.method);
@@ -92,13 +92,15 @@ async function json(path, options) {
     const read = async () => (await api(path, options)).json();
     return await (save ? cache.readOnline(path, read) : read());
   } catch (error) {
-    if (session !== active || !cache || options?.signal?.aborted) throw error;
+    const timedOut = Boolean(onCachedRead) && options?.signal?.reason?.name === "TimeoutError";
+    if (session !== active || !cache || (options?.signal?.aborted && !timedOut)) throw error;
     if (error.status === 401) await cache.invalidate().catch(() => {});
     if (save && [403, 404, 409].includes(error.status)) await cache.forgetRead(path).catch(() => {});
-    if (save && libraryReadUnavailable(error)) {
+    if (save && (libraryReadUnavailable(error) || timedOut)) {
       const value = await cache.load(path).catch(() => undefined);
-      if (value !== undefined && active === session && !options?.signal?.aborted) {
+      if (value !== undefined && active === session && (!options?.signal?.aborted || timedOut)) {
         el("hostedOffline").hidden = false;
+        onCachedRead?.();
         return value;
       }
     }

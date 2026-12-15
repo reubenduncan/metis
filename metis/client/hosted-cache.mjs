@@ -3,6 +3,9 @@ const fileLimit = 32 * 1024 * 1024;
 const uuid = "[a-f0-9-]{36}";
 const digestPattern = /^[a-f0-9]{64}$/;
 const cachedPath = new RegExp(`^/(?:session|research/capabilities|collections|items(?:/${uuid}(?:/collections|/annotations)?)?)(?:\\?.*)?$`);
+const researchHistory = /^\/jobs(?:\?after=[^&]+)?$/;
+const researchJob = new RegExp(`^/jobs/${uuid}$`);
+const offlineResearchModes = new Set(["analyse", "summarise", "find", "parse"]);
 const itemView = new RegExp(`^/items/${uuid}$`);
 const pdfView = new RegExp(`^/items/${uuid}/(annotations|link)$`);
 const annotationLink = new RegExp(`^/annotation-links/([a-f0-9]{64})/(${uuid})$`);
@@ -13,7 +16,7 @@ function validCursor(cursor) {
 }
 
 export function cacheableLibraryRead(path, method) {
-  return (!method || method === "GET") && cachedPath.test(path);
+  return (!method || method === "GET") && (cachedPath.test(path) || researchHistory.test(path) || researchJob.test(path));
 }
 
 export function libraryReadUnavailable(error) {
@@ -41,6 +44,10 @@ function cachedRequestPath(request) {
 function withoutDeletedAnnotations(value, deleted) {
   if (!value || !deleted.size) return value;
   if (deleted.has(value.resolved?.annotation?.id)) return {error: "The linked annotation is unavailable in this library"};
+  if (value.savedEvidence?.some(note => !note.deleted && deleted.has(note.id))) {
+    return {...value, savedEvidence: value.savedEvidence.map(note => deleted.has(note.id)
+      ? {...note, revision: deleted.get(note.id), deleted: true} : note)};
+  }
   if (!Array.isArray(value.annotations)) return value;
   const focusedDeleted = deleted.has(value.focusedAnnotation?.id);
   if (!focusedDeleted && !value.annotations.some(mark => deleted.has(mark.id))) return value;
@@ -69,6 +76,8 @@ async function savedAnnotationFocus(path, read) {
 export function hostedCache(scope) {
   const metadata = "metis-shared-metadata-" + scope;
   const files = "metis-shared-files-" + scope;
+  const history = "metis-shared-research-history-" + scope;
+  const research = "metis-shared-research-" + scope;
   const views = "metis-shared-pdf-views-" + scope + "-";
   const events = "metis-shared-events-" + scope;
   const annotationWrites = "metis-shared-annotation-writes-" + scope;
@@ -76,6 +85,8 @@ export function hostedCache(scope) {
   const cursorKey = key("/changes/head");
   const fileKey = digest => key("/pdf/" + digest);
   const viewName = digest => views + digest;
+  const cacheName = path => researchHistory.test(path) ? history : researchJob.test(path) ? research : metadata;
+  const includesAnnotations = path => researchJob.test(path) || keptView(path)?.annotations;
   let invalidated = false;
   const annotationReads = new Set();
 
@@ -142,17 +153,20 @@ export function hostedCache(scope) {
 
   async function save(path, data) {
     if (invalidated) return;
+    const name = cacheName(path);
+    if (name === research && (data?.state !== "succeeded" || !offlineResearchModes.has(data.input?.mode) ||
+      !Array.isArray(data.result?.findings))) return;
     const view = keptView(path);
     const value = encode(data);
     if (value === undefined && !view) return;
     const current = value ?? "null";
-    try { await retain(metadata, key(path), new Response(current), 256); }
+    try { await retain(name, key(path), new Response(current), name === history ? 4 : name === research ? 16 : 256); }
     finally { if (view) await updateViews(path, current, view); }
   }
 
   async function load(path) {
     if (invalidated) return;
-    const cache = await caches.open(metadata);
+    const cache = await caches.open(cacheName(path));
     async function read(path) {
       if (invalidated) return;
       const response = await cache.match(key(path)) ?? await keptResponse(path);
@@ -177,6 +191,16 @@ export function hostedCache(scope) {
     }
   }
 
+  async function removeDeletedFromResearch(deleted) {
+    if (invalidated || !await caches.has(research)) return;
+    const cache = await caches.open(research);
+    for (const request of await cache.keys()) {
+      const saved = await (await cache.match(request))?.json();
+      const current = withoutDeletedAnnotations(saved, deleted);
+      if (current !== saved) await cache.put(request, new Response(JSON.stringify(current)));
+    }
+  }
+
   async function savedCursor() {
     if (invalidated || !await caches.has(events)) return;
     const response = await (await caches.open(events)).match(cursorKey);
@@ -185,6 +209,7 @@ export function hostedCache(scope) {
   }
 
   async function hasAnnotationViews() {
+    if (await caches.has(research)) return true;
     for (const name of await caches.keys()) {
       if (name !== metadata && !name.startsWith(views)) continue;
       const requests = await (await caches.open(name)).keys();
@@ -224,16 +249,16 @@ export function hostedCache(scope) {
 
   return {
     load(path) {
-      return keptView(path)?.annotations ? navigator.locks.request(annotationWrites, () => load(path)) : load(path);
+      return includesAnnotations(path) ? navigator.locks.request(annotationWrites, () => load(path)) : load(path);
     },
     async readOnline(path, read) {
-      if (!keptView(path)?.annotations) {
+      if (!includesAnnotations(path)) {
         const value = await read();
         await save(path, value).catch(() => {});
         return value;
       }
       // A response started before a deletion can arrive after the live change.
-      const deleted = new Set();
+      const deleted = new Map();
       annotationReads.add(deleted);
       try {
         const value = await read();
@@ -266,19 +291,23 @@ export function hostedCache(scope) {
     async applyChanges(changes, after, cursor) {
       if (invalidated || !validCursor(after) || !validCursor(cursor)) return;
       const byDigest = new Map();
+      const deleted = new Map();
       for (const change of changes) {
         if (change.kind !== "annotation" || !change.deleted) continue;
-        if (!byDigest.has(change.attachment)) byDigest.set(change.attachment, new Set());
-        byDigest.get(change.attachment).add(change.id);
-        for (const read of annotationReads) read.add(change.id);
+        if (!byDigest.has(change.attachment)) byDigest.set(change.attachment, new Map());
+        byDigest.get(change.attachment).set(change.id, change.revision);
+        deleted.set(change.id, change.revision);
+        for (const read of annotationReads) read.set(change.id, change.revision);
       }
       await navigator.locks.request(annotationWrites, async () => {
         if (byDigest.size) {
           try { await navigator.locks.request(metadata, () => removeDeletedFromViews(metadata, byDigest)); }
           finally {
-            await navigator.locks.request(files, async () => {
-              for (const digest of byDigest.keys()) await removeDeletedFromViews(viewName(digest), byDigest);
-            });
+            try {
+              await navigator.locks.request(files, async () => {
+                for (const digest of byDigest.keys()) await removeDeletedFromViews(viewName(digest), byDigest);
+              });
+            } finally { await navigator.locks.request(research, () => removeDeletedFromResearch(deleted)); }
           }
         }
         const current = await savedCursor();
@@ -291,6 +320,12 @@ export function hostedCache(scope) {
     save,
     async forgetRead(path) {
       if (keptView(path)) await save(path, null);
+      else if (cacheName(path) !== metadata) {
+        const name = cacheName(path);
+        await navigator.locks.request(name, async () => {
+          if (await caches.has(name)) await (await caches.open(name)).delete(key(path));
+        });
+      }
     },
     async rememberFileRecords(digest, records) {
       await navigator.locks.request(files, async () => {
@@ -356,6 +391,8 @@ export function hostedCache(scope) {
       await navigator.locks.request(annotationWrites, () => Promise.all([
         caches.delete(events),
         navigator.locks.request(metadata, () => caches.delete(metadata)),
+        navigator.locks.request(history, () => caches.delete(history)),
+        navigator.locks.request(research, () => caches.delete(research)),
         navigator.locks.request(files, async () => {
           const names = (await caches.keys()).filter(name => name === files || name.startsWith(views));
           await Promise.all(names.map(name => caches.delete(name)));

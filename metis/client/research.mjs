@@ -141,25 +141,38 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
   const nextPage = el("moreResearchJobs");
   const sources = new Map();
   let readable = new Map(), current, selected, next, expanded = false, writable = false;
+  let cachedHistory = false, cachedDetail = false;
   let schedule, refreshHistory = false, refreshDetail = false, refreshNotes = false;
   let historyRequest, detailRequest, submission, lastSubmission, lastControl;
   const reconnecting = new Set();
   const connectionStatus = el("workspaceResearchConnection");
 
+  function showConnection() {
+    connectionStatus.textContent = reconnecting.size ? researchReconnectMessage : cachedHistory || cachedDetail
+      ? "Showing research saved on this device." : "";
+    updateSubmit();
+  }
+
   function researchRequest(request, run) {
     return requestResearch(run, {signal: request.signal, waiting() {
       reconnecting.add(request);
-      connectionStatus.textContent = researchReconnectMessage;
+      showConnection();
     }}).finally(() => {
       reconnecting.delete(request);
-      if (!reconnecting.size) connectionStatus.textContent = "";
+      showConnection();
     });
+  }
+
+  async function readSnapshot(request, path) {
+    let cached = false;
+    const value = await researchRequest(request, signal => json(path, {signal}, () => { cached = true; }));
+    return {value, cached};
   }
 
   const searchSources = () => mode.value === "analyse" && sourceMode.value === "indexed";
   function updateSubmit() {
     const ready = searchSources() ? query.value.trim() && question.value.trim() : sources.size > 0;
-    submit.disabled = Boolean(submission) || !ready;
+    submit.disabled = Boolean(submission) || cachedHistory || cachedDetail || !ready;
   }
 
   function renderSources() {
@@ -199,13 +212,15 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
     historyRequest?.abort();
     const request = historyRequest = new AbortController();
     const path = "/jobs" + (append && next ? "?after=" + encodeURIComponent(next) : "");
-    let page;
-    try { page = await researchRequest(request, signal => json(path, {signal})); }
+    let snapshot;
+    try { snapshot = await readSnapshot(request, path); }
     catch (error) {
       if (dialog.open && !request.signal.aborted) status.textContent = error.message;
       return;
     } finally { if (historyRequest === request) historyRequest = undefined; }
     if (!dialog.open || request.signal.aborted) return;
+    const {value: page, cached} = snapshot;
+    cachedHistory = cached || (append && cachedHistory);
     if (append) {
       for (const job of page.jobs) readable.set(job.id, job);
       expanded = true;
@@ -216,6 +231,7 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
     }
     if (append || !expanded) next = page.next;
     renderHistory();
+    showConnection();
   }
 
   function show(job) {
@@ -236,11 +252,12 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
         }) : document.createTextNode(source.title || "PDF")));
     } else names.textContent = job.input.sources.map(source => source.title || "PDF").join(" · ");
     names.hidden = !job.input.sources.length;
-    el("cancelWorkspaceResearch").hidden = !writable || !pending(job);
-    el("retryWorkspaceResearch").hidden = !writable || !["failed", "cancelled"].includes(job.state);
+    const canWrite = writable && !cachedDetail;
+    el("cancelWorkspaceResearch").hidden = !canWrite || !pending(job);
+    el("retryWorkspaceResearch").hidden = !canWrite || !["failed", "cancelled"].includes(job.state);
     renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery, openSavedNote,
-      review: el("reviewWorkspaceMetadata"), reviewMetadata: writable ? reviewMetadata : null,
-      saveEvidence: writable ? saveEvidence : null, showSources: true});
+      review: el("reviewWorkspaceMetadata"), reviewMetadata: canWrite ? reviewMetadata : null,
+      saveEvidence: canWrite ? saveEvidence : null, showSources: true});
   }
 
   async function select(id, initial, {notesOnly = false} = {}) {
@@ -249,15 +266,29 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
     if (selected !== id) {
       selected = id;
       current = null;
+      cachedDetail = false;
       detail.hidden = true;
       renderHistory();
+      showConnection();
     }
     try {
-      const job = initial ?? await researchRequest(request, signal => json("/jobs/" + id, {signal}));
-      if (dialog.open && !request.signal.aborted &&
-          (!notesOnly || JSON.stringify(job.savedEvidence) !== JSON.stringify(current?.savedEvidence))) show(job);
+      const {value: job, cached} = initial ? {value: initial, cached: false} : await readSnapshot(request, "/jobs/" + id);
+      if (!dialog.open || request.signal.aborted) return;
+      const redraw = !notesOnly || cachedDetail !== cached || JSON.stringify(job.savedEvidence) !== JSON.stringify(current?.savedEvidence);
+      cachedDetail = cached;
+      if (redraw) show(job);
+      showConnection();
     } catch (error) {
-      if (dialog.open && !request.signal.aborted) status.textContent = error.message;
+      if (dialog.open && !request.signal.aborted) {
+        if ([401, 403, 404, 409].includes(error.status)) {
+          current = null;
+          cachedDetail = false;
+          detail.hidden = true;
+          findings.replaceChildren();
+          showConnection();
+        }
+        status.textContent = error.message;
+      }
     } finally { if (detailRequest === request) detailRequest = undefined; }
   }
 
@@ -352,9 +383,8 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
     submission?.abort();
     historyRequest = detailRequest = submission = undefined;
     reconnecting.clear();
-    connectionStatus.textContent = "";
     if (status.textContent === "Submitting…") status.textContent = "";
-    updateSubmit();
+    showConnection();
   }
 
   return {
@@ -364,13 +394,14 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
       sources.clear();
       readable.clear();
       current = selected = next = lastSubmission = lastControl = undefined;
-      expanded = false;
+      expanded = cachedHistory = cachedDetail = false;
       form.reset();
       detail.hidden = true;
       findings.replaceChildren();
       status.textContent = "";
       renderSources();
       renderHistory();
+      showConnection();
     },
     configure(canWrite, modes) {
       writable = canWrite;

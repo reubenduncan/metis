@@ -20,6 +20,8 @@ The desktop saves recent reference and collection views for the selected shared 
 
 When the desktop receives an annotation deletion, it removes the annotation from saved pages and links. The offline copy of the PDF and its other saved annotations remain available. When the desktop reconnects after closing, it resumes the shared library’s change feed from its last saved position and applies missed deletions.
 
+The shared desktop library keeps up to four recently read pages of research history and sixteen completed finding views for offline use, with a 512 KiB limit per view. Open a finding and its cited page while connected, and keep a copy of the PDF, to return to the evidence or a saved page note offline. Research history indicates when it is showing a saved copy. Starting research, reviewing metadata proposals, and saving a finding as a page note require a connection.
+
 Editors can stage new references, update saved references, attach PDFs, edit shared notes and PDF annotations, and organize collections while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields, annotations and collections and CRDT updates for shared notes. Drafts are scoped to the server, library ID, and credential. [Offline reference edits](#offline-reference-edits)
 
 Build a Linux desktop package on the target architecture from the checkout root. Install `uv` on the build machine to bundle the Zotero importer. The installed app includes the importer and its Python runtime. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [PyInstaller platform support](https://pyinstaller.org/en/stable/usage.html)
