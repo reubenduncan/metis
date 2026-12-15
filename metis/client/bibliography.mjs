@@ -1,4 +1,5 @@
 import {bibliographyBatchBytes, bibliographyBatchSize, bibliographyRecord, bibliographyTextBytes} from "../citations/bibliography.mjs";
+import {temporaryDraftError} from "./draft-replay.mjs";
 
 const utf8 = new TextEncoder();
 const emptyBatchBytes = utf8.encode('{"items":[]}').length;
@@ -46,23 +47,24 @@ function importBatches(file) {
   return batches;
 }
 
-export function bibliographyDialog({json, download, refresh}) {
+export function bibliographyDialog({json, download, refresh, session}) {
   const el = id => document.getElementById(id);
   const dialog = el("bibliographyDialog"), form = el("bibliographyImport");
   const status = el("bibliographyStatus"), field = el("bibliographyFile");
   const importButton = el("importBibliography"), exportButton = el("exportBibliography");
   const packageForm = el("referencePackageImport"), packageFile = el("referencePackageFile"), packageButton = el("importReferencePackage");
   const formatField = el("bibliographyFormat"), details = el("bibliographyReport");
-  const packageKeys = new WeakMap();
+  const packageAttempts = new WeakMap();
   const summary = counts => "Imported " + counts.imported + " · Already present " + counts.present + " · In Trash " + counts.trashed;
 
   async function transfer(progress, task) {
+    const active = session();
     importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = packageButton.disabled = packageFile.disabled = true;
     status.textContent = progress;
     details.hidden = true;
     details.open = false;
-    try { await task(); }
-    catch (error) { status.textContent = error.message; }
+    try { await task(active); }
+    catch (error) { if (session() === active) status.textContent = error.message; }
     finally { importButton.disabled = exportButton.disabled = field.disabled = formatField.disabled = packageButton.disabled = packageFile.disabled = false; }
   }
 
@@ -148,18 +150,39 @@ export function bibliographyDialog({json, download, refresh}) {
     event.preventDefault();
     const file = packageFile.files[0];
     if (!file) return;
-    void transfer("Verifying and importing the reference package…", async () => {
+    void transfer("Verifying and importing the reference package…", async active => {
       if (file.size > 128 * 1024 * 1024) throw new Error("Choose a reference package ZIP up to 128 MiB.");
-      const key = packageKeys.get(file) ?? crypto.randomUUID();
-      packageKeys.set(file, key);
-      const {status: outcome, matchedBy, addedFiles, addedAnnotations, existingAnnotations} = await json("/reference-packages", {method: "POST", body: file,
-        headers: {"content-type": "application/zip", "idempotency-key": key}});
+      let attempt = packageAttempts.get(file);
+      if (attempt?.active !== active) {
+        attempt = {active, key: crypto.randomUUID(), interrupted: false};
+        packageAttempts.set(file, attempt);
+      }
+      const signal = active.notesController.signal;
+      const findReceipt = () => json("/receipts/" + attempt.key,
+        {signal: AbortSignal.any([signal, AbortSignal.timeout(5000)])}).catch(() => null);
+      let receipt = attempt.interrupted ? await findReceipt() : null;
+      signal.throwIfAborted();
+      if (!receipt) {
+        try {
+          receipt = await json("/reference-packages", {method: "POST", body: file, signal,
+            headers: {"content-type": "application/zip", "idempotency-key": attempt.key}});
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!temporaryDraftError(error)) throw error;
+          attempt.interrupted = true;
+          receipt = await findReceipt();
+          if (!receipt) throw error;
+        }
+      }
+      signal.throwIfAborted();
+      const {status: outcome, matchedBy, addedFiles, addedAnnotations, existingAnnotations} = receipt;
       const title = outcome === "imported" ? "Reference imported" : matchedBy ? "Matched an existing reference" : "Reference already present";
       const results = [title, addedFiles + (addedFiles === 1 ? " file added" : " files added")];
       if (addedAnnotations !== undefined) results.push(addedAnnotations + (addedAnnotations === 1 ? " PDF annotation added" : " PDF annotations added"));
       if (existingAnnotations) results.push(existingAnnotations + (existingAnnotations === 1 ?
         " existing annotation kept" : " existing annotations kept"));
       status.textContent = results.join(" · ");
+      packageAttempts.delete(file);
       packageForm.reset();
       void refresh().catch(() => {});
     });

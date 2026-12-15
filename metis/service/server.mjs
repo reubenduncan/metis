@@ -36,6 +36,7 @@ import {institutionalAccess, oidcSettings} from "./oidc.mjs";
 import {allowedResearchProvider, configuredDailyRequests, requireExternalDiscovery} from "./research-controls.mjs";
 import {startWebhookWorker, webhookQueue, webhookTargets} from "./webhooks.mjs";
 import {readBody, readBytes} from "./http-body.mjs";
+import {httpErrorIdHeader, reportHttpError} from "./http-errors.mjs";
 import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
 import {uploadAdmission, uploadAdmissionSettings} from "./upload-admission.mjs";
 import {liveAdmission, liveAdmissionSettings} from "./live-admission.mjs";
@@ -528,6 +529,7 @@ export function apiServer(resolveLibrary, {
       const details = known ? error.details : undefined;
       const storageOutage = !known && databaseUnavailable(error);
       res.statusCode = known ? error.status : storageOutage ? 503 : 500;
+      if (res.statusCode === 500) res.setHeader(httpErrorIdHeader, reportHttpError(req, error, region));
       if (storageOutage || res.statusCode === 503 && details?.retryAfter) {
         res.setHeader("retry-after", String(details?.retryAfter ?? 1));
       }

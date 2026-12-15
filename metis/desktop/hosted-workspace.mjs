@@ -7,13 +7,14 @@ import {WebSocket, WebSocketServer} from "ws";
 import {libraryConnection} from "../agents/connection.mjs";
 import {maxChangeWaitSeconds} from "../service/changes.mjs";
 import {isUuid} from "../service/errors.mjs";
+import {httpErrorIdHeader} from "../service/http-errors.mjs";
 import {desktopSessionToken} from "../service/members.mjs";
 import {replaceProfileFile} from "./profile.mjs";
 
 const prefix = "/desktop/shared";
 const requestHeaders = ["content-type", "content-length", "idempotency-key", "range", "if-range", "x-metis-filename"];
 const responseHeaders = ["accept-ranges", "content-length", "content-range", "etag", "retry-after",
-  "x-metis-reference-package-version", "x-metis-reference-package-archived-pdfs"];
+  "x-metis-reference-package-version", "x-metis-reference-package-archived-pdfs", httpErrorIdHeader];
 const methods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const safeMedia = /^(?:application\/(?:json|pdf|ris|x-bibtex|zip)|text\/(?:plain|x-research-info-systems|x-bibtex))(?:;|$)/i;
 

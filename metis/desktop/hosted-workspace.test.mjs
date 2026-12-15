@@ -7,6 +7,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import {WebSocket, WebSocketServer} from "ws";
+import {httpErrorIdHeader} from "../service/http-errors.mjs";
 import {apiServer} from "../service/server.mjs";
 import {hostedWorkspace} from "./hosted-workspace.mjs";
 
@@ -18,7 +19,7 @@ const listen = async server => {
 
 test("desktop shared workspaces isolate API traffic, validate live connections and restore protected settings", {timeout: 12000}, async t => {
   const home = await mkdtemp(join(tmpdir(), "metis-shared-workspace-"));
-  const library = randomUUID(), token = randomUUID(), requests = [];
+  const library = randomUUID(), token = randomUUID(), errorId = randomUUID(), requests = [];
   const path = "/v1/libraries/" + library;
   const credentialStore = {
     async seal(value) { return Buffer.from([...Buffer.from(value)].map(byte => byte ^ 0xaa)); },
@@ -30,6 +31,9 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
     if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
     if (req.url === path + "/session") return res.writeHead(200, {"content-type": "application/json"}).end('{"role":"editor"}');
     if (req.url === path + "/redirect") return res.writeHead(302, {location: "/unexpected"}).end();
+    if (req.url === path + "/reference-packages") {
+      return res.writeHead(500, {"content-type": "application/json", [httpErrorIdHeader]: errorId}).end('{"error":"Internal service error"}');
+    }
     if (req.url.endsWith("/package?annotations=true&archivedPdfs=true")) {
       return res.writeHead(200, {"content-type": "application/zip", "x-metis-reference-package-version": "2",
         "x-metis-reference-package-archived-pdfs": "true"}).end("archive");
@@ -75,6 +79,10 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
   assert.equal(annotated.headers.get("x-metis-reference-package-version"), "2");
   assert.equal(annotated.headers.get("x-metis-reference-package-archived-pdfs"), "true");
   assert.equal(await annotated.text(), "archive");
+  const failedTransfer = await fetch(address + "/reference-packages", {method: "POST", body: "archive", headers});
+  assert.equal(failedTransfer.status, 500);
+  assert.equal(failedTransfer.headers.get(httpErrorIdHeader), errorId);
+  assert.deepEqual(await failedTransfer.json(), {error: "Internal service error"});
 
   const live = new WebSocket(address.replace("http", "ws") + "/events");
   await once(live, "open");

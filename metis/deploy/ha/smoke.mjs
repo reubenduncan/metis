@@ -1153,6 +1153,10 @@ try {
       attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse}));
   }
   if (error.stderr) console.error(error.stderr);
+  const logs = await compose(["logs", "--no-color", "--tail", "100", "api", "api-secondary"]).catch(() => "");
+  for (const line of logs.split("\n")) {
+    if (line.includes('{"event":"metis_http_error",')) console.error(line);
+  }
   console.error(await compose(["ps", "-a"]).catch(() => ""));
   process.exitCode = 1;
 } finally {

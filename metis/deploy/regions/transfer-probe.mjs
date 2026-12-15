@@ -4,6 +4,8 @@ import {readFile} from "node:fs/promises";
 import {buffer} from "node:stream/consumers";
 import yazl from "yazl";
 import {decodeTransfer, encodeTransfer} from "../../citations/manifest.mjs";
+import {isUuid} from "../../service/errors.mjs";
+import {httpErrorIdHeader} from "../../service/http-errors.mjs";
 import {regionHeader} from "./read-continuity.mjs";
 
 export async function referenceTransferProbe({request, checkAttachment, credential}) {
@@ -38,7 +40,12 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
 
   async function read(origin, region, path, options, status = 200) {
     const response = await request(origin, path, options);
-    assert.equal(response.status, status, `Regional reference transfer expected HTTP ${status} for ${path}`);
+    if (response.status !== status) {
+      const id = response.headers.get(httpErrorIdHeader);
+      await response.body?.cancel();
+      const suffix = isUuid(id) ? ` (gateway error ID ${id})` : "";
+      assert.equal(response.status, status, `Regional reference transfer expected HTTP ${status} for ${path}${suffix}`);
+    }
     assert.equal(response.headers.get(regionHeader), region);
     return response.json();
   }

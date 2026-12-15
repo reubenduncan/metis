@@ -911,6 +911,10 @@ components:
                       - {type: 'null'}
     Error:
       description: Request rejected.
+      headers:
+        X-Metis-Error-Id:
+          description: Gateway log correlation ID for an HTTP 500 response.
+          schema: {type: string, format: uuid}
       content:
         application/json:
           schema:

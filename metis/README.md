@@ -302,6 +302,8 @@ scrape_configs:
 
 The listener exports HTTP request outcomes and response-duration histograms by route group, open and authenticated WebSockets by channel, and used, idle, and pending SQL connections by configured pool. The latency histogram covers completed responses. Aborted requests have their own counter outcome. With shared capacity limits enabled, the `metis_live_*` metrics report connections by transport, authentication slots in use, and admission rejections by transport and scope. The listener also reports upload staging reservations. The HA fixture verifies request failures, authenticated connections, and traffic through the surviving replica using these metrics. [Prometheus exposition format](https://prometheus.io/docs/instrumenting/exposition_formats/)
 
+For HTTP 500 responses from the library API, use `X-Metis-Error-Id` to find the corresponding `metis_http_error` entry in the gateway's standard error log. The entry records the route group, method, configured region, and available error code and source location. Gateway logs omit request URLs, credentials, request bodies, and raw database errors from these entries. Preserve the error ID header through the edge so a client can report it.
+
 ### PostgreSQL writer failover
 
 Run `npm run test:ha` from `metis` with Docker Compose and the CSL submodules available. The test creates its own project and removes its temporary volumes when finished. The [Compose fixture](deploy/hosted-ha.compose.yaml) runs separate three-node PostgreSQL clusters for the placement directory and one shard, with three etcd witnesses. A second shard uses an independent database. The replicated shard requires two verified attachment copies across three independent S3-compatible services.
@@ -544,6 +546,8 @@ Metis keeps UUIDs from the file so portable citation markers relink by ID in the
 ### Transfer a reference with its files
 
 Open a saved reference and choose **Export reference package**. In the receiving library, open **Bibliography → Import reference package** and select the downloaded ZIP. The package carries the reference UUID, earlier UUIDs, CSL metadata, catalogue links, and up to 64 managed attachments in 128 MiB. Metis verifies each file's SHA-256 before importing the reference. Use a library backup to transfer the complete collection and collaboration history.
+
+If the upload response is interrupted, the import dialog looks up the original receipt. A saved receipt confirms the import without another ZIP upload. Keep the file selected to retry an unconfirmed import with the same request key.
 
 Metis first looks for a saved UUID or an earlier UUID from a transfer. When those IDs are missing, it can reuse a unique active reference by DOI, book ISBN, or normalized URL and item type. If only one reference has a DOI, a shared normalized URL and verified PDF digest can also connect an earlier generic capture with its more specific citation. The receiving record keeps its metadata, and the package adds distinct files and compatible catalogue links. Conflicting matches require duplicate review. If only a trashed matching reference exists, restore it before importing. Earlier UUIDs resolve in reference links and portable citation markers. They travel in later packages, library archive version 13, and shard moves.
 

@@ -54,7 +54,7 @@ const results = resultWindow({viewport: el("itemsViewport"), list: el("items"), 
 const organization = collectionControls({json, browse, session: () => session, reference: () => selected,
   pendingReference: id => selectedEdit?.id === id && selectedEdit, download: downloadLocal});
 const metadata = referenceEditor(el("edit"), el("creatorRow"));
-const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true)});
+const bibliography = bibliographyDialog({json, download: downloadLocal, refresh: () => browse(false, true), session: () => session});
 const duplicates = duplicateDialog({json, openReference: id => action(() => openReference(id))(), refresh: () => browse(false, true)});
 const reviewMetadata = metadataReview({json, label: metadata.label, describe: metadata.describe,
   openEvidence: readResearchEvidence, saved: receipt => { void refreshInspectedReference(receipt.id); }});
@@ -72,7 +72,10 @@ async function api(path, options = {}) {
   if (active !== session) throw new Error("Library connection changed");
   if (!response.ok) {
     const message = await response.json().catch(() => ({}));
-    const error = new Error(message.error ?? "Request failed (" + response.status + ")");
+    const id = response.status === 500 ? response.headers.get("x-metis-error-id") : null;
+    const description = message.error ?? `Request failed (${response.status})`;
+    const error = new Error(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id ?? "")
+      ? `${description} (error ID ${id})` : description);
     error.status = response.status;
     error.details = message.details;
     const retryAfter = response.headers.get("retry-after");

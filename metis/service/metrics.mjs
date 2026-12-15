@@ -20,7 +20,7 @@ function metricsKey(token) {
   return Buffer.from(token, "hex");
 }
 
-function routeGroup(url) {
+export function routeGroup(url) {
   const path = url.split("?", 1)[0];
   if (path === "/ready" || path.startsWith("/ready/shards/")) return "ready";
   if (path.startsWith("/auth/")) return "access";

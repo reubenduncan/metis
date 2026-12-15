@@ -141,12 +141,31 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await (await downloaded).saveAs(path);
   await to.getByRole("button", {name: "Bibliography", exact: true}).click();
   await to.getByLabel("Reference package ZIP").setInputFiles(path);
+  const uploads = [], receipts = [], transferError = randomUUID();
+  await to.route(`**/v1/libraries/${targetId}/receipts/*`, async route => {
+    const response = await route.fetch();
+    receipts.push({key: new URL(route.request().url()).pathname.split("/").at(-1), status: response.status()});
+    await route.fulfill({response});
+  });
+  await to.route(`**/v1/libraries/${targetId}/reference-packages`, async route => {
+    uploads.push(route.request().headers()["idempotency-key"]);
+    if (uploads.length === 1) return route.fulfill({status: 500, headers: {"x-metis-error-id": transferError},
+      json: {error: "Internal service error"}});
+    const committed = await route.fetch();
+    assert.equal(committed.status(), 200);
+    await route.fulfill({status: 502, json: {error: "The upload response was lost."}});
+  });
+  await to.getByRole("button", {name: "Import reference package"}).click();
+  await to.getByText(`Internal service error (error ID ${transferError})`, {exact: true}).waitFor();
   const [updatedPage] = await Promise.all([viewer.waitForResponse(pageAnnotations),
     to.getByRole("button", {name: "Import reference package"}).click()]);
   assert.deepEqual((await updatedPage.json()).annotations.map(mark => mark.id), [annotationId]);
   await viewer.clock.resume();
   await viewer.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
   await to.getByText("Reference already present · 1 file added · 1 PDF annotation added", {exact: true}).waitFor();
+  assert.match(uploads[0], /^[0-9a-f-]{36}$/);
+  assert.deepEqual(uploads, [uploads[0], uploads[0]]);
+  assert.deepEqual(receipts, [404, 404, 200].map(status => ({key: uploads[0], status})));
   await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
   const fieldNoteId = index => "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
   const fieldNote = {attachment: sha256, page: 2, kind: "page-note"};

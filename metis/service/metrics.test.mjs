@@ -4,6 +4,7 @@ import {once} from "node:events";
 import test from "node:test";
 import {WebSocket} from "ws";
 import {ApiError} from "./errors.mjs";
+import {httpErrorIdHeader} from "./http-errors.mjs";
 import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
 import {apiServer} from "./server.mjs";
 import {liveAdmission, liveAdmissionSettings} from "./live-admission.mjs";
@@ -22,15 +23,19 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.throws(() => metricsSettings({METIS_METRICS_PORT: "9093"}), /METIS_METRICS_TOKEN/);
   const settings = metricsSettings({METIS_METRICS_PORT: "9093", METIS_METRICS_TOKEN: token, METIS_METRICS_BIND: ""});
   assert.equal(settings.host, "127.0.0.1");
+  const log = t.mock.method(console, "error", () => {});
 
   const started = Promise.withResolvers(), release = Promise.withResolvers(), aborted = Promise.withResolvers();
-  let blockingProbe = false;
+  let blockingProbe = false, unexpected = false;
   const metrics = gatewayMetrics();
   assert.equal(liveAdmissionSettings({}), null);
   assert.throws(() => liveAdmissionSettings({METIS_LIVE_CONNECTIONS: "0"}), /METIS_LIVE_CONNECTIONS/);
   const live = liveAdmission(liveAdmissionSettings({METIS_LIVE_PENDING_CONNECTIONS: "1"}, true));
-  const gateway = apiServer(() => { throw new ApiError(503, "Library temporarily unavailable"); }, {
-    metrics, live, identitySettings: null, provider: null, discover: null,
+  const gateway = apiServer(() => {
+    if (unexpected) throw Object.assign(new Error(`SQL includes private reference ${id}\nBearer ${libraryToken}`), {code: "23505"});
+    throw new ApiError(503, "Library temporarily unavailable");
+  }, {
+    metrics, live, identitySettings: null, provider: null, discover: null, region: "east",
     async ready() {
       if (blockingProbe) {
         started.resolve();
@@ -68,6 +73,21 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.equal((await fetch(base + "/items/" + id + "/pdf/" + "a".repeat(64))).status, 401);
   assert.equal((await fetch(base + "/pdf-imports/" + id + "/" + "a".repeat(64), {method: "PUT"})).status, 401);
   assert.equal((await fetch(base + "/nonexistent-" + query)).status, 401);
+  assert.equal(log.mock.callCount(), 0);
+  unexpected = true;
+  const failedTransfer = await fetch(base + "/reference-packages?private=" + query, {method: "POST", headers: {
+    ...headers, "content-type": "application/zip", "idempotency-key": randomUUID()
+  }, body: "Private ZIP contents"});
+  assert.equal(failedTransfer.status, 500);
+  const errorId = failedTransfer.headers.get(httpErrorIdHeader);
+  assert.match(errorId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(await failedTransfer.json(), {error: "Internal service error"});
+  assert.equal(log.mock.callCount(), 1);
+  const [entry] = log.mock.calls[0].arguments;
+  const {source, ...diagnostic} = JSON.parse(entry);
+  assert.match(source, /^service\/metrics\.test\.mjs:\d+:\d+$/);
+  assert.deepEqual(diagnostic, {event: "metis_http_error", id: errorId, region: "east", method: "POST", route: "attachments", code: "23505"});
+  for (const value of [id, token, libraryToken, query, scope, "Private ZIP contents", "SQL includes"]) assert.ok(!entry.includes(value));
 
   blockingProbe = true;
   const controller = new AbortController();
@@ -87,6 +107,7 @@ test("gateway metrics use a separate credential and report bounded HTTP outcomes
   assert.match(text, /^metis_http_requests_total\{route="ready",outcome="aborted"\} 1$/m);
   assert.match(text, /^metis_http_requests_total\{route="references",outcome="5xx"\} 1$/m);
   assert.match(text, /^metis_http_requests_total\{route="attachments",outcome="4xx"\} 2$/m);
+  assert.match(text, /^metis_http_requests_total\{route="attachments",outcome="5xx"\} 1$/m);
   assert.match(text, /^metis_http_requests_total\{route="other",outcome="4xx"\} 2$/m);
   assert.match(text, /^metis_http_request_duration_seconds_bucket\{route="ready",le="\+Inf"\} 1$/m);
   assert.match(text, /^metis_http_request_duration_seconds_count\{route="ready"\} 1$/m);
