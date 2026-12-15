@@ -48,7 +48,7 @@ test("a release drill rejects a stale readiness response and a stale successful 
   assert.equal(mutations, 1);
 });
 
-test("the regional drill preserves shared notes, reference transfers and MCP subscriptions through failover and failback", {
+test("the regional drill preserves research evidence, reference transfers, shared notes and MCP subscriptions through failback", {
   skip: !process.env.DATABASE_URL && "Requires a test database", timeout: 40000
 }, async t => {
   const library = randomUUID();
@@ -56,6 +56,7 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   const root = await mkdtemp(join(tmpdir(), "metis-regions-test-"));
   const gateways = new Set();
   const clients = new Set();
+  const inference = [];
   let west, east, edge, target;
   t.after(async () => {
     for (const client of clients) client.destroy();
@@ -66,6 +67,23 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   });
   west = await openLibrary(process.env.DATABASE_URL, library);
   east = await openLibrary(process.env.DATABASE_URL, library);
+
+  const model = createHttpServer(async (request, response) => {
+    try {
+      const {messages} = JSON.parse(Buffer.concat(await request.toArray()));
+      const {passages} = JSON.parse(messages.at(-1).content);
+      const quote = "your research sources.";
+      const passage = passages.find(entry => entry.text.includes(quote));
+      assert.ok(passage);
+      inference.push(target.origin);
+      const findings = [{claim: "Zotero helps you cite research sources.", evidence: [{passage: passage.id, quote}]}];
+      response.end(JSON.stringify({choices: [{message: {content: JSON.stringify({findings})}}]}));
+    } catch { response.writeHead(422).end(); }
+  });
+  t.after(() => new Promise(resolve => model.close(resolve)));
+  model.listen(0, "127.0.0.1");
+  await once(model, "listening");
+  const provider = {url: new URL(`http://127.0.0.1:${model.address().port}/chat/completions`), model: "regional-research-model"};
 
   edge = createServer(client => {
     clients.add(client);
@@ -80,9 +98,9 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   const agentOrigin = new URL("http://127.0.0.1:" + edge.address().port);
   async function start(store, region, buildRevision = candidateRevision) {
     const context = libraryContext(store, library, tokenDigest(token), root);
-    const worker = region === "east" ? startWorker(store.jobs, context.blobs, null, undefined, null) : null;
+    const worker = region === "east" ? startWorker(store.jobs, context.blobs, provider, undefined, null) : null;
     const server = apiServer(scope => scope === library ? context : null, {
-      ready: async () => true, region, agentOrigin, provider: null, discover: null, worker, buildRevision
+      ready: async () => true, region, agentOrigin, provider, discover: null, worker, buildRevision
     });
     gateways.add(server);
     server.listen(0, "127.0.0.1");
@@ -117,7 +135,8 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     replicaChecks.push({stage, files});
     return stage !== "restored" || ++restoreChecks === 2;
   }};
-  const result = await regionalDrill({...options, attachmentReplicas,
+  const checkedResearchJobs = new Set();
+  const result = await regionalDrill({...options, attachmentReplicas, verifyResearch: true, researchWaitMs: 12000,
     async failPrimary() {
       await primary.server.shutdown();
       gateways.delete(primary.server);
@@ -126,10 +145,15 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     },
     async restorePrimary() {
       returning = await start(west, "west");
+      returning.server.on("request", request => {
+        const job = /\/jobs\/([0-9a-f-]{36})$/.exec(request.url);
+        if (request.method === "GET" && job) checkedResearchJobs.add(job[1]);
+      });
       return returning.origin;
     },
     routePrimary() {
       assert.equal(restoreChecks, 2, "The edge must wait for the restored attachment replicas");
+      assert.equal(checkedResearchJobs.size, 2, "The returning gateway must verify both jobs before switching traffic");
       route(returning.origin);
     }});
   assert.deepEqual(result.attachmentReplicas, replicaChecks);
@@ -171,12 +195,31 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   assert.ok(result.mcp.failbackNotificationMs >= 0);
   assert.deepEqual(transferStages, {capturedBeforeOutage: true, importedDuringOutage: true, indexedDuringOutage: true,
     recapturedDuringOutage: true, verifiedOnSurvivor: true, verifiedOnReturningGateway: true, verifiedAfterFailback: true});
+  const {baseline: initialResearch, outage: outageResearch, attachment: researchPdf, ...researchStages} = result.research;
+  assert.match(researchPdf.digest, /^[0-9a-f]{64}$/);
+  assert.ok(researchPdf.size > 0);
+  assert.deepEqual([initialResearch.region, outageResearch.region], ["west", "east"]);
+  for (const job of [initialResearch, outageResearch]) {
+    assert.equal(job.model, provider.model);
+    assert.equal(job.attempts, 1);
+    assert.ok(job.completionMs >= 0);
+    assert.match(job.annotationId, /^[0-9a-f-]{36}$/);
+  }
+  assert.notEqual(initialResearch.annotationId, outageResearch.annotationId);
+  assert.deepEqual(checkedResearchJobs, new Set([initialResearch.jobId, outageResearch.jobId]));
+  assert.deepEqual(inference, [primary.origin, secondary.origin]);
+  assert.deepEqual(researchStages, {verifiedBeforeOutage: true, verifiedOnSurvivor: true,
+    verifiedOnReturningGateway: true, verifiedAfterFailback: true});
   const members = await west.members.list();
   for (const [name, expectedRole] of [["Regional MCP drill reader", "reader"], ["Regional drill browser capture", "capture"]]) {
     const probeMembers = members.filter(member => member.name === name);
     assert.equal(probeMembers.length, 2);
     assert.ok(probeMembers.every(({role, revokedAt}) => role === expectedRole && Number.isFinite(revokedAt)));
   }
+  const readers = members.filter(member => member.name === "Regional drill research reader");
+  assert.equal(readers.length, 1);
+  assert.equal(readers[0].role, "reader");
+  assert.ok(Number.isFinite(readers[0].revokedAt));
 
   // Keep ordinary edge requests on the candidate, then simulate a separate route for each live protocol.
   const staleGateway = await start(west, "west", previousRevision);
@@ -239,6 +282,42 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     assert.match(error.message, new RegExp("reported " + previousRevision));
     assert.equal(error.referenceTransfer.verifiedOnSurvivor, true);
     assert.equal(error.referenceTransfer.verifiedOnReturningGateway, undefined);
+    return true;
+  });
+
+  const newPrimary = await start(west, "west");
+  route(newPrimary.origin);
+  const readyDeadline = performance.now() + 2000;
+  for (;;) {
+    const response = await fetch(new URL("/ready", agentOrigin), {headers: {connection: "close"}}).catch(() => null);
+    await response?.body?.cancel();
+    if (response?.headers.get("x-metis-gateway-region") === "west") break;
+    assert.ok(performance.now() < readyDeadline, "The test edge did not switch back to the primary");
+    await delay(25);
+  }
+  await assert.rejects(regionalDrill({...options, primary: newPrimary.origin, verifyMcp: false, verifyTransfers: false,
+    verifyResearch: true, researchWaitMs: 12000,
+    async failPrimary() {
+      await newPrimary.server.shutdown();
+      gateways.delete(newPrimary.server);
+      route(secondary.origin);
+    },
+    async restorePrimary() {
+      const restored = await start(west, "west");
+      const serve = restored.server.listeners("request")[0];
+      restored.server.off("request", serve).on("request", (request, response) => {
+        const url = new URL(request.url, restored.origin);
+        if (request.method === "GET" && url.pathname.endsWith("/annotations") && url.searchParams.has("focus")) {
+          response.writeHead(404, {[buildRevisionHeader]: candidateRevision, "x-metis-gateway-region": "west"}).end();
+        } else serve(request, response);
+      });
+      return restored.origin;
+    },
+    routePrimary() { assert.fail("The returning gateway is missing saved research evidence"); }
+  }), error => {
+    assert.match(error.message, /Research probe expected HTTP 200 for .*\/annotations\?/);
+    assert.equal(error.research.verifiedOnSurvivor, true);
+    assert.equal(error.research.verifiedOnReturningGateway, undefined);
     return true;
   });
 });
