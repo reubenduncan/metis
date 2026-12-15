@@ -1,10 +1,10 @@
-import {cslCreatorFields, cslItemTypes, isCslType} from "../citations/bibliography.mjs";
+import {cslCreatorFields, isCslType} from "../citations/bibliography.mjs";
 import {validDateParts} from "../citations/dates.mjs";
 import {ApiError} from "./errors.mjs";
 import {findHistoricalIdentifierMatch} from "./citation-links.mjs";
 import {duplicateTargets} from "./duplicates.mjs";
-import {identifiers, normalizedDoi, normalizedUrl, referenceTypeValue} from "./identifiers.mjs";
-import {bookIsbns, isbns} from "./isbns.mjs";
+import {identifiers, normalizedDoi, normalizedUrl, referenceIdentifierMatches, referenceTypeValue, relatedReferenceTypes} from "./identifiers.mjs";
+import {bookIsbns, compatibleIsbns, isbns} from "./isbns.mjs";
 import {managedPdfDigests} from "./pdf-search.mjs";
 
 const textFields = ["container-title", "publisher", "volume", "issue", "page", "ISBN", "ISSN", "language", "number", "genre", "version",
@@ -12,8 +12,6 @@ const textFields = ["container-title", "publisher", "volume", "issue", "page", "
   "edition", "event-place", "event-title", "jurisdiction", "medium", "number-of-pages", "number-of-volumes", "original-publisher",
   "original-publisher-place", "part-title", "PMCID", "PMID", "publisher-place", "scale", "section", "status", "title-short"];
 const captureDates = ["issued", "original-date", "submitted", "accessed"];
-const generalTypes = ["webpage", "document"];
-const articleTypes = ["article-journal", "article-magazine", "article-newspaper", "paper-conference"];
 function clean(value, size = 4000) {
   return typeof value === "string" ? value.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, size) : "";
 }
@@ -88,25 +86,9 @@ async function uniqueCaptureMatch(tx, library, query, {compatibleArchived, compa
   return match;
 }
 
-function captureIdentifierMatches(tx, library, {kind, digest}) {
-  return tx("metis_item_identifiers as identifiers")
-    .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
-    .where({"identifiers.library": library, "identifiers.kind": kind, "identifiers.digest": digest});
-}
-
-function relatedCaptureTypes(type) {
-  if (generalTypes.includes(type)) return cslItemTypes.filter(candidate => candidate !== type);
-  if (type === "article") return [...generalTypes, ...articleTypes];
-  return articleTypes.includes(type) ? [...generalTypes, "article"] : generalTypes;
-}
-
 function withoutDoi(tx, library, query, alias) {
   return query.whereNotExists(tx("metis_item_identifiers as doi")
     .where({"doi.library": library, "doi.kind": "doi"}).whereColumn("doi.item", alias + ".id"));
-}
-
-function compatibleEditions(incoming, existing) {
-  return !incoming.length || !existing.length || incoming.some(value => existing.includes(value));
 }
 
 export async function findCaptureMatch(tx, library, data) {
@@ -126,20 +108,20 @@ export async function findCaptureMatch(tx, library, data) {
   }
   const historicalUrl = primary.kind === "url"
     ? {compatibleArchived: compatibleUrlReference, compatibleRetained: compatibleUrlReference} : undefined;
-  const direct = await uniqueCaptureMatch(tx, library, captureIdentifierMatches(tx, library, primary), historicalUrl);
+  const direct = await uniqueCaptureMatch(tx, library, referenceIdentifierMatches(tx, library, primary), historicalUrl);
   if (direct || !url) return direct;
 
   function doiFreeUrlReference(query, alias, permittedTypes) {
     return withoutDoi(tx, library, compatibleUrlReference(query, alias, permittedTypes), alias);
   }
-  const urlMatches = captureIdentifierMatches(tx, library, url);
+  const urlMatches = referenceIdentifierMatches(tx, library, url);
   const sameType = await uniqueCaptureMatch(tx, library, doiFreeUrlReference(urlMatches.clone(), "items"),
     {compatibleRetained: doiFreeUrlReference});
   if (sameType || arxivAlias) return sameType;
 
   // The first capture may have had only the page title. A matching title and
   // URL can connect a generic capture to a more specific description.
-  const types = relatedCaptureTypes(data.type);
+  const types = relatedReferenceTypes(data.type);
   const titleEquals = tx.client.config.client === "pg" ? 'lower(??) collate "C" = lower(?) collate "C"'
     : "cast(lower(??) as binary) = cast(lower(?) as binary)";
   const eligible = doiFreeUrlReference(urlMatches, "items", types).whereRaw(titleEquals, ["items.title", data.title]);
@@ -149,13 +131,13 @@ export async function findCaptureMatch(tx, library, data) {
   const incoming = isbns(data.ISBN);
   if (!candidate || !incoming.length) return candidate;
   const {payload} = await tx("metis_items").where({library, id: candidate.id}).first("payload");
-  if (compatibleEditions(incoming, isbns(JSON.parse(payload).ISBN))) return candidate;
+  if (compatibleIsbns(incoming, isbns(JSON.parse(payload).ISBN))) return candidate;
 }
 
 export async function findCapturePdfMatch(tx, library, data, sha256) {
   const [identifier, url] = identifiers(data);
   if (!identifier) return;
-  const types = [data.type, ...relatedCaptureTypes(data.type)];
+  const types = [data.type, ...relatedReferenceTypes(data.type)];
   const sought = {...identifier, type: data.type};
   const transfer = await findHistoricalIdentifierMatch(tx, library, sought, {requireTransfer: true});
   let retained;
@@ -163,7 +145,7 @@ export async function findCapturePdfMatch(tx, library, data, sha256) {
     if (transfer.count !== 1 || transfer.item === data.id) return;
     retained = await tx("metis_items").where({library, id: transfer.item, trashed: false}).first("id", "revision", "payload");
   } else if (identifier.kind === "doi" && url) {
-    const earlier = captureIdentifierMatches(tx, library, url).where("items.trashed", false).whereNot("items.id", data.id)
+    const earlier = referenceIdentifierMatches(tx, library, url).where("items.trashed", false).whereNot("items.id", data.id)
       .whereIn(referenceTypeValue(tx, "items.payload"), types)
       .whereExists(tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": sha256})
         .whereColumn("file.item", "items.id"));
@@ -174,13 +156,13 @@ export async function findCapturePdfMatch(tx, library, data, sha256) {
   const saved = JSON.parse(retained.payload);
   if (!types.includes(saved.type) || !managedPdfDigests(saved).has(sha256)) return;
   const isbnValues = transfer && saved.type === data.type ? bookIsbns : reference => isbns(reference.ISBN);
-  if (!compatibleEditions(isbnValues(data), isbnValues(saved))) return;
+  if (!compatibleIsbns(isbnValues(data), isbnValues(saved))) return;
   if (!transfer) {
     const reviewed = await findHistoricalIdentifierMatch(tx, library, sought);
     if (reviewed && (reviewed.count !== 1 || reviewed.item !== retained.id)) return;
   }
 
-  const competing = captureIdentifierMatches(tx, library, identifier).where("items.trashed", false)
+  const competing = referenceIdentifierMatches(tx, library, identifier).where("items.trashed", false)
     .whereNotIn("items.id", [data.id, retained.id]);
   if (identifier.kind === "url") competing.where(referenceTypeValue(tx, "items.payload"), data.type);
   if (!await competing.first("items.id")) return retained;

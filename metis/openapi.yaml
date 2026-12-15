@@ -79,7 +79,9 @@ components:
           required: [status, addedFiles]
           properties:
             status: {enum: [imported, present]}
-            matchedBy: {enum: [alias, doi, isbn, url], description: How a package with a different UUID found the receiving reference.}
+            matchedBy:
+              enum: [alias, doi, isbn, url, attachment]
+              description: How a package with a different UUID found the receiving reference. An attachment match also requires the same normalized URL.
             addedFiles: {type: integer, minimum: 0, maximum: 64}
             addedAnnotations: {type: integer, minimum: 0, maximum: 1000, description: New PDF annotations from a version 2 package.}
             existingAnnotations: {type: integer, minimum: 0, maximum: 1000, description: Annotation IDs that already exist in the receiving library.}
@@ -1369,7 +1371,7 @@ paths:
   /reference-packages:
     post:
       operationId: importReferencePackage
-      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Add files and new PDF annotations to the receiving reference. An attachment with the same digest as a verified PDF can acquire its PDF type under its local name. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs and their earlier identifiers for link and citation recovery. Requires editor or owner access.
+      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. When a DOI exists on only one side, a shared normalized URL and verified PDF digest can also match compatible citation types and ISBNs. Add files and new PDF annotations to the receiving reference. An attachment with the same digest as a verified PDF can acquire its PDF type under its local name. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs and their earlier identifiers for link and citation recovery. Requires editor or owner access.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:

@@ -11,7 +11,7 @@ import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata, findCaptureMatch, findCapturePdfMatch} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
-import {citationLinks, findIndependentReference, findReferenceByIdentifiers} from "./citation-links.mjs";
+import {citationLinks, findIndependentReference, findReferenceByIdentifiers, findReferenceBySharedPdf} from "./citation-links.mjs";
 import {addAliasIdentifiers, addReferenceAliases, aliasTable, currentAliasIdentifiers, exportedAliasIdentifiers,
   referenceAliases, referenceTransferHistory} from "./reference-aliases.mjs";
 import {indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
@@ -291,7 +291,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     return {id, revision, sha256: file.sha256, attached: true};
   }
 
-  async function packageTarget(connection, reference, previousIds) {
+  async function packageTarget(connection, reference, previousIds, verifiedPdfs) {
     const ids = [reference.id, ...previousIds];
     const direct = new Map();
     for (let offset = 0; offset < ids.length; offset += 500) {
@@ -312,6 +312,13 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       if (!id) {
         const trashed = await findIndependentReference(connection, library, reference, {trashed: true});
         if (trashed.item || trashed.status === "ambiguous") {
+          throw new ApiError(409, "Restore the matching reference from Trash before importing its files");
+        }
+        const sharedPdf = await findReferenceBySharedPdf(connection, library, reference, verifiedPdfs);
+        if (sharedPdf?.status === "ambiguous") throw new ApiError(409, "The package matches multiple references. Review duplicates before importing it");
+        id = sharedPdf?.item.id;
+        matchedBy = sharedPdf?.matchedBy;
+        if (!id && await findReferenceBySharedPdf(connection, library, reference, verifiedPdfs, {trashed: true})) {
           throw new ApiError(409, "Restore the matching reference from Trash before importing its files");
         }
       }
@@ -779,9 +786,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         return {data, files, pdfs, aliases, aliasIdentifiers, zoteroLinks, annotations: marks};
       }, {isolationLevel: "repeatable read"});
     },
-    referencePackageTarget(reference, aliases = [], marks = []) {
+    referencePackageTarget(reference, aliases = [], marks = [], verifiedPdfs = new Set()) {
       return db.transaction(async tx => {
-        const target = await packageTarget(tx, reference, aliases);
+        const target = await packageTarget(tx, reference, aliases, verifiedPdfs);
         await annotationsToInsert(tx, library, marks, {verifyAnchors: true});
         return target;
       }, {isolationLevel: "repeatable read"});
@@ -789,7 +796,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = [], aliasIdentifiers = [],
       verifiedPdfs = [], zoteroLinks = []} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
-        const {existing, matchedBy, missingAliases, knownAliases} = await packageTarget(tx, reference, aliases);
+        const {existing, matchedBy, missingAliases, knownAliases} = await packageTarget(tx, reference, aliases, new Set(verifiedPdfs));
         const id = existing?.id ?? reference.id;
         const previous = existing ? JSON.parse(existing.payload) : {};
         const currentFiles = Array.isArray(previous.attachments) ? previous.attachments : [];

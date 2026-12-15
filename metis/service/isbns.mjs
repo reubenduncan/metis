@@ -1,6 +1,10 @@
 import {bookIsbns} from "../citations/isbns.mjs";
 export {bookIsbns, isbns, singleIsbn} from "../citations/isbns.mjs";
 
+export function compatibleIsbns(incoming, existing) {
+  return !incoming.length || !existing.length || incoming.some(value => existing.includes(value));
+}
+
 export function isbnRows(library, item, data) {
   return bookIsbns(data).map(isbn => ({library, item, isbn}));
 }

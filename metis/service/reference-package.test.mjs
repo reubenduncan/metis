@@ -582,6 +582,143 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await receiving.get(chapterId)).data.attachments, undefined);
 });
 
+test("reference packages reconcile a changed citation type using the same URL and verified PDF", async t => {
+  const [sourceId, targetId, token] = Array.from({length: 3}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-package-capture-"));
+  const source = await openLibrary(process.env.DATABASE_URL, sourceId);
+  const target = await openLibrary(process.env.RESTORE_DATABASE_URL ?? process.env.DATABASE_URL, targetId);
+  const contexts = new Map([[sourceId, source], [targetId, target]].map(([scope, library]) =>
+    [scope, libraryContext(library, scope, tokenDigest(token), root)]));
+  const server = apiServer(scope => contexts.get(scope), {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await server.shutdown();
+    await Promise.all([source.close(), target.close()]);
+    await rm(root, {recursive: true, force: true});
+  });
+
+  const request = (scope, path, {method = "GET", body, media, key = randomUUID()} = {}) =>
+    fetch(`http://127.0.0.1:${server.address().port}/v1/libraries/${scope}${path}`, {method, body,
+      headers: {authorization: "Bearer " + token, "idempotency-key": key, ...(media && {"content-type": media})}});
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const digest = sha(pdf);
+  async function addPdf(scope, id, bytes = pdf) {
+    const response = await request(scope, `/items/${id}/pdf/${sha(bytes)}`,
+      {method: "PUT", body: bytes, media: "application/pdf"});
+    assert.equal(response.status, 201);
+    await response.body.cancel();
+  }
+  async function transfer(id, {annotations = false} = {}) {
+    const exported = await request(sourceId, `/items/${id}/package?annotations=${annotations}`);
+    assert.equal(exported.status, 200);
+    const body = Buffer.from(await exported.arrayBuffer());
+    const key = randomUUID();
+    return () => request(targetId, "/reference-packages", {method: "POST", body, media: "application/zip", key});
+  }
+
+  for (const incomingIsRich of [true, false]) {
+    const [incomingId, localId, annotationId] = Array.from({length: 3}, randomUUID);
+    const URL = "https://publisher.example/archive/" + incomingId;
+    const DOI = "10.5555/edition-" + incomingId;
+    const rich = {type: "paper-conference", DOI};
+    const generic = {type: "webpage"};
+    const incoming = {title: "Publisher description", URL: URL + "#download", ...(incomingIsRich ? rich : generic)};
+    const saved = {title: "Local edited title", URL, publisher: "Local catalogue", ...(incomingIsRich ? generic : rich)};
+    await source.put(incomingId, randomUUID(), 0, incoming);
+    await target.put(localId, randomUUID(), 0, saved);
+    await addPdf(sourceId, incomingId);
+    await addPdf(targetId, localId);
+
+    const mark = await request(sourceId, `/items/${incomingId}/annotations/${annotationId}`, {method: "PUT",
+      media: "application/json", body: JSON.stringify({baseRevision: 0, attachment: digest, page: 1,
+        kind: "page-note", comment: "Reading note from the publisher capture"})});
+    assert.equal(mark.status, 200);
+    await mark.body.cancel();
+    const send = await transfer(incomingId, {annotations: true});
+    const imported = await send();
+    assert.equal(imported.status, 200);
+    const receipt = await imported.json();
+    assert.equal(receipt.id, localId);
+    assert.equal(receipt.matchedBy, "attachment");
+    assert.equal(receipt.addedFiles, 0);
+    assert.equal(receipt.addedAnnotations, 1);
+    assert.deepEqual(await (await send()).json(), receipt);
+    assert.equal((await request(targetId, `/items/${incomingId}`)).status, 404);
+    const local = await target.get(localId);
+    assert.deepEqual(Object.fromEntries(Object.keys(saved).map(key => [key, local.data[key]])), saved);
+    if (incomingIsRich) {
+      assert.equal(local.data.DOI, undefined);
+      assert.deepEqual(await target.resolveReferenceLink(randomUUID(), digest, null, {doi: DOI}),
+        {id: localId, matchedBy: "alias", attachmentAvailable: true});
+    }
+    assert.deepEqual(await target.resolveReferenceLink(incomingId, digest),
+      {id: localId, matchedBy: "alias", attachmentAvailable: true});
+    assert.deepEqual(await target.resolveReferenceLink(incomingId, digest, annotationId),
+      {id: localId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotationId, page: 1}});
+  }
+
+  const changedPdf = Buffer.concat([pdf, Buffer.from("\n% Another edition\n")]);
+  const rejected = [
+    {name: "different URL", local: {URL: "https://publisher.example/unrelated"}},
+    {name: "different PDF", bytes: changedPdf},
+    {name: "different ISBN", incoming: {ISBN: "9780306406157"}, local: {ISBN: "9780140328721"}},
+    {name: "different DOI", local: {DOI: "10.5555/other-record"}},
+    {name: "distinct specialist type", local: {type: "chapter"}},
+    {name: "unverified PDF", unverified: Buffer.from("A text attachment labelled as a PDF.")},
+    {name: "multiple matching PDF references", many: true},
+    {name: "matching reference in Trash", trashed: true},
+    {name: "DOI recorded against another reference", reviewed: true}
+  ];
+  for (const {name, incoming, local, bytes, unverified, many, trashed, reviewed} of rejected) {
+    await t.test(name, async () => {
+      const [incomingId, localId] = Array.from({length: 2}, randomUUID);
+      const URL = "https://publisher.example/archive/" + incomingId;
+      const DOI = "10.5555/edition-" + incomingId;
+      const attachment = unverified && {sha256: sha(unverified), name: "Labelled.pdf", contentType: "application/pdf"};
+      const files = attachment ? {attachments: [attachment]} : {};
+      await source.put(incomingId, randomUUID(), 0, {title: "Publisher description", type: "paper-conference", DOI, URL, ...incoming, ...files});
+      await target.put(localId, randomUUID(), 0, {title: "Local reference", type: "webpage", URL, ...local, ...files});
+      if (unverified) {
+        for (const scope of [sourceId, targetId]) {
+          const uploaded = await request(scope, "/blobs/" + attachment.sha256,
+            {method: "PUT", body: unverified, media: "application/octet-stream"});
+          assert.equal(uploaded.status, 200);
+          await uploaded.body.cancel();
+        }
+      } else {
+        await addPdf(sourceId, incomingId);
+        await addPdf(targetId, localId, bytes);
+      }
+      if (many) {
+        const copy = randomUUID();
+        await target.put(copy, randomUUID(), 0, {title: "Another generic capture", type: "document", URL});
+        await addPdf(targetId, copy);
+      }
+      if (trashed) await target.setTrash(localId, randomUUID(), {baseRevision: 2, trashed: true});
+      if (reviewed) {
+        const retained = randomUUID();
+        await target.put(retained, randomUUID(), 0, {title: "Previously reviewed article", type: "article"});
+        const earlier = {id: randomUUID(), title: "Earlier DOI record", type: "paper-conference", DOI};
+        await target.importReferencePackage(randomUUID(), sha(Buffer.from(earlier.id)), earlier, [], undefined, {aliases: [retained]});
+      }
+
+      const cursor = await target.changeCursor();
+      const send = await transfer(incomingId);
+      const result = await send();
+      if (many || trashed || reviewed) {
+        assert.equal(result.status, 409);
+        await result.body.cancel();
+        assert.equal(await target.changeCursor(), cursor);
+        assert.equal((await request(targetId, `/items/${incomingId}`)).status, 404);
+      } else {
+        assert.equal(result.status, 201);
+        assert.equal((await result.json()).id, incomingId);
+      }
+    });
+  }
+});
+
 test("verified PDF imports make a generic attachment readable while keeping its local name", async t => {
   const [sourceId, targetId, sourceItem, targetItem, token] = Array.from({length: 5}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-generic-package-"));

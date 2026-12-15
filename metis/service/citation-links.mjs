@@ -1,6 +1,6 @@
 import {isUuid} from "./errors.mjs";
-import {identifiers, referenceTypeValue} from "./identifiers.mjs";
-import {bookIsbns} from "./isbns.mjs";
+import {identifiers, referenceIdentifierMatches, referenceTypeValue, relatedReferenceTypes} from "./identifiers.mjs";
+import {bookIsbns, compatibleIsbns, isbns} from "./isbns.mjs";
 import {bibliographicSnapshot} from "../citations/manifest.mjs";
 import {duplicateTargets} from "./duplicates.mjs";
 import {aliasIdentifierTable, aliasTable, referenceAliases} from "./reference-aliases.mjs";
@@ -159,6 +159,45 @@ export async function findIndependentReference(tx, library, reference, {urlDiges
     trashed, followArchived
   });
   return matches.get(null);
+}
+
+export async function findReferenceBySharedPdf(tx, library, reference, verifiedPdfs, {trashed = false} = {}) {
+  if (!verifiedPdfs.size) return;
+  const identifiersInPackage = identifiers(reference);
+  const url = identifiersInPackage.find(identifier => identifier.kind === "url");
+  if (!url) return;
+  const doi = identifiersInPackage.find(identifier => identifier.kind === "doi");
+  const savedDoi = tx("metis_item_identifiers as doi").where({"doi.library": library, "doi.kind": "doi"})
+    .whereColumn("doi.item", "items.id");
+  const query = referenceIdentifierMatches(tx, library, url).where("items.trashed", trashed)
+    .whereIn(referenceTypeValue(tx, "items.payload"), [reference.type, ...relatedReferenceTypes(reference.type)])
+    .whereExists(tx("metis_pdf_links as file").where("file.library", library).whereColumn("file.item", "items.id")
+      .whereIn("file.sha256", [...verifiedPdfs]));
+  // A transport fallback can bridge a missing DOI in either library. Two
+  // catalogued DOIs must agree through the ordinary bibliographic match.
+  if (doi) query.whereNotExists(savedDoi);
+  else query.whereExists(savedDoi);
+
+  const incomingIsbns = isbns(reference.ISBN);
+  const batchSize = 32;
+  let after, match;
+  for (;;) {
+    const page = query.clone().orderBy("items.id").limit(batchSize).select("items.id", "items.payload");
+    if (after) page.where("items.id", ">", after);
+    const rows = await page;
+    for (const {id, payload} of rows) {
+      if (!compatibleIsbns(incomingIsbns, isbns(JSON.parse(payload).ISBN))) continue;
+      if (match) return {status: "ambiguous"};
+      match = {item: {id}, matchedBy: "attachment"};
+    }
+    if (rows.length < batchSize) break;
+    after = rows.at(-1).id;
+  }
+  if (match && doi && !trashed) {
+    const reviewed = await findHistoricalIdentifierMatch(tx, library, {...doi, type: reference.type});
+    if (reviewed && (reviewed.count !== 1 || reviewed.item !== match.item.id)) return {status: "ambiguous"};
+  }
+  return match;
 }
 
 async function resolveCitationLinks(tx, library, sources, {project, getIdentifiers = sourceIdentifiers, trashed, followArchived} = {}) {

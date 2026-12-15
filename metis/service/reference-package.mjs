@@ -194,7 +194,7 @@ export async function importReferencePackage({scope, library, blobs, req, actor,
         if (result) return;
         const {reference, files, annotations, aliases, aliasIdentifiers, verifiedPdfs, zoteroLinks, zip, entries} = await openPackage(path, budget);
         try {
-          await library.referencePackageTarget(reference, aliases, annotations);
+          await library.referencePackageTarget(reference, aliases, annotations, verifiedPdfs);
           for (const [sha256, file] of files) {
             await blobs.put(sha256, await zip.openReadStreamPromise(entries.get(sha256)),
               publish => library.publishBlob(actor, publish, sha256), file.size);
