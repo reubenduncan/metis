@@ -1173,7 +1173,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     get:
       operationId: resolveReferenceLink
-      description: Resolve a reference, PDF, or annotation inside the authorized library. PDF links look for the exact attachment on the matched reference and its related archived duplicates before searching other active references. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint first searches active references. If the matching identifiers occur only on reviewed duplicates, the link can follow their redirects to a single active reference. An annotation link matches the exact saved annotation and PDF digest, using the same PDF from a related duplicate if needed.
+      description: Resolve a reference, PDF, or annotation inside the authorized library. PDF links look for the exact attachment on the matched reference and its related archived duplicates before searching other active references. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint first searches active references. A matching identifier from a reviewed duplicate or reference package can resolve to a single active reference. An annotation link matches the exact saved annotation and PDF digest, using the same PDF from a related duplicate if needed.
       parameters:
         - {name: attachment, in: query, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
         - name: annotation
@@ -1222,7 +1222,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     get:
       operationId: exportReferencePackage
-      description: Export an active reference and its managed files as a Metis reference package ZIP of up to 128 MiB.
+      description: Export an active reference, its transfer aliases and their earlier identifiers, and its managed files as a Metis reference package ZIP of up to 128 MiB.
       parameters:
         - name: annotations
           in: query
@@ -1249,7 +1249,7 @@ paths:
   /reference-packages:
     post:
       operationId: importReferencePackage
-      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Add files and new PDF annotations to the receiving reference. An attachment with the same digest as a verified PDF can acquire its PDF type under its local name. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs as aliases of the receiving reference. Requires editor or owner access.
+      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Add files and new PDF annotations to the receiving reference. An attachment with the same digest as a verified PDF can acquire its PDF type under its local name. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs and their earlier identifiers for link and citation recovery. Requires editor or owner access.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:

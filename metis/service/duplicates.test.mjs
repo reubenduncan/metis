@@ -132,7 +132,7 @@ test("duplicate review archives copies, preserves their assets and relinks porta
   if (process.env.RESTORE_DATABASE_URL) {
     const archivePath = join(path, "archive"), restoredBlobs = join(path, "restored");
     const manifest = await backup(process.env.DATABASE_URL, scope, blobs, archivePath);
-    assert.equal(manifest.version, 14);
+    assert.equal(manifest.version, 15);
     const recordsFile = join(archivePath, "records.ndjson"), manifestFile = join(archivePath, "manifest.json");
     const originalRows = await readFile(recordsFile, "utf8");
     const cyclicRows = originalRows.trimEnd().split("\n").map(line => {

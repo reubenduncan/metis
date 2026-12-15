@@ -1397,9 +1397,11 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.equal((await send("/items/" + item)).status, 503);
   const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau"};
   const receipt = await source.patch(item, tailKey, revision, tail);
-  const tailAlias = randomUUID();
+  const tailAlias = randomUUID(), earlierAlias = randomUUID(), earlierDoi = "10.1000/before-online-move";
   await source.importReferencePackage(randomUUID(), digestOf("package after snapshot"),
-    {id: tailAlias, type: "book", title: "Original binding", ISBN: tail.ISBN}, []);
+    {id: tailAlias, type: "book", title: "Original binding", ISBN: tail.ISBN}, [], undefined, {
+      aliases: [earlierAlias], aliasIdentifiers: [{id: earlierAlias, kind: "doi", value: digestOf(earlierDoi)}]
+    });
   const oldPresence = randomUUID();
   await source.presence.set(oldPresence, item, ownerActor);
   assert.deepEqual((await source.presence.list([item])).get(item), [ownerActor]);
@@ -1441,6 +1443,7 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(await moved.resolveReferenceLink(tailAlias), {id: item, matchedBy: "alias"});
   assert.deepEqual((await moved.list(null, "", {view: "trash"})).items.map(row => row.id), [item, duplicate].sort());
   await moved.setTrash(item, randomUUID(), {baseRevision: trashed.revision, trashed: false});
+  assert.deepEqual(await moved.resolveReferenceLink(randomUUID(), null, null, {doi: earlierDoi}), {id: item, matchedBy: "alias"});
   assert.deepEqual(await moved.patch(item, tailKey, revision, tail), receipt);
   assert.equal((await moved.get(item)).data.title, tail.title);
   const archived = await moved.get(duplicate);

@@ -52,14 +52,17 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const researchPolicy = {inference: "local", externalDiscovery: false, dailyRequests: 5};
   await source.jobs.controls.set(randomUUID(), researchPolicy);
   await source.jobs.controls.reserve(claim, {provider: {url: new URL("http://127.0.0.1/")}});
-  const oldReference = randomUUID(), packageKey = randomUUID();
+  const oldReference = randomUUID(), earlierReference = randomUUID(), packageKey = randomUUID();
+  const earlierDoi = "10.5555/portable.earlier", earlierFingerprint = createHash("sha256").update(earlierDoi).digest("hex");
   const packageRecord = {id: oldReference, type: "book", title: "Original title", DOI: data.DOI};
-  const imported = await source.importReferencePackage(packageKey, "d".repeat(64), packageRecord, []);
+  const imported = await source.importReferencePackage(packageKey, "d".repeat(64), packageRecord, [], undefined, {
+    aliases: [earlierReference], aliasIdentifiers: [{id: earlierReference, kind: "doi", value: earlierFingerprint}]
+  });
   assert.equal(imported.id, id);
   assert.equal(imported.matchedBy, "doi");
   const manifest = await backup(from, scope, sourceFiles, archive);
-  assert.deepEqual(manifest.counts, {items: 1, reference_aliases: 1, annotations: 1, collections: 2, collection_items: 1, changes: 10, notes: 1, jobs: 2,
-    research_controls: 1, webhook_subscriptions: 0, members: 3, blobs: 1});
+  assert.deepEqual(manifest.counts, {items: 1, reference_aliases: 2, reference_alias_identifiers: 2, annotations: 1, collections: 2,
+    collection_items: 1, changes: 10, notes: 1, jobs: 2, research_controls: 1, webhook_subscriptions: 0, members: 3, blobs: 1});
   await assert.rejects(backup(from, scope, sourceFiles, archive), {code: "EEXIST"});
   const file = join(archive, "blobs", scope, digest);
   await writeFile(file, "corrupt");
@@ -87,6 +90,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   assert.equal((await target.jobs.claim({localOnly: true})).id, extraction.id);
   assert.deepEqual(await target.get(id), await source.get(id));
   assert.deepEqual(await target.resolveReferenceLink(oldReference), {id, matchedBy: "alias"});
+  assert.deepEqual(await target.resolveReferenceLink(randomUUID(), null, null, {doi: earlierDoi}), {id, matchedBy: "alias"});
   assert.deepEqual(await target.importReferencePackage(packageKey, "d".repeat(64), packageRecord, []), imported);
   assert.deepEqual(await target.put(id, requestId, 0, data), receipt);
   assert.deepEqual(await target.note(noteId), await source.note(noteId));
@@ -115,7 +119,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   const legacyRows = [];
   for (const line of original.trimEnd().split("\n")) {
     const [name, row] = JSON.parse(line);
-    if (name === "research_controls" || name === "reference_aliases" ||
+    if (name === "research_controls" || name === "reference_aliases" || name === "reference_alias_identifiers" ||
         (name === "changes" && (row.request_id === packageKey || JSON.parse(row.result).kind === "research-policy"))) continue;
     if (name === "items") {
       delete row.trashed;
@@ -135,7 +139,8 @@ test("cross-engine restore preserves source identities, note state, retry receip
   }
   const legacyRecords = legacyRows.join("");
   await writeFile(join(legacyArchive, "records.ndjson"), legacyRecords);
-  const {research_controls: _controls, webhook_subscriptions: _webhooks, reference_aliases: _aliases, ...legacyCounts} = manifest.counts;
+  const {research_controls: _controls, webhook_subscriptions: _webhooks, reference_aliases: _aliases,
+    reference_alias_identifiers: _aliasIdentifiers, ...legacyCounts} = manifest.counts;
   await writeFile(join(legacyArchive, "manifest.json"), JSON.stringify({...manifest, scope: legacyScope, version: 5, cursor: "8",
     counts: {...legacyCounts, changes: 8, jobs: 1, members: 2}, sha256: createHash("sha256").update(legacyRecords).digest("hex")}));
   await restore(to, legacyScope, restoredFiles, legacyArchive);

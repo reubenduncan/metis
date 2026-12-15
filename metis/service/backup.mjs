@@ -19,12 +19,13 @@ import {validArchivedResearchControls} from "./research-controls.mjs";
 import {archivedWebhook} from "./webhooks.mjs";
 import {commitAttachment} from "./attachment-repairs.mjs";
 import {signalMysqlLive} from "./mysql-notifications.mjs";
-import {aliasTable} from "./reference-aliases.mjs";
+import {aliasTable, validArchivedAliasIdentifier} from "./reference-aliases.mjs";
 
 // Explicit versioned field lists prevent an archive from selecting SQL identifiers.
 export const archiveTables = {
   items: {key: "id", columns: ["id", "revision", "payload", "title", "field_revisions", "trashed", "duplicate_of"]},
   reference_aliases: {key: "id", columns: ["id", "item"]},
+  reference_alias_identifiers: {key: "id", columns: ["id", "reference_alias", "kind", "fingerprint", "item_type"]},
   annotations: {key: "id", columns: ["id", "item", "attachment", "page", "revision", "payload", "deleted"]},
   collections: {key: "id", columns: ["id", "name", "parent", "revision", "deleted"]},
   collection_items: {key: "id", columns: ["id", "collection", "item"]},
@@ -128,7 +129,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
       if (referencedFiles.size) throw new Error("Referenced attachment is missing from storage");
       await rows.sync();
     } finally { await rows.close(); }
-    const manifest = {version: 14, scope, cursor, counts, sha256: hash.digest("hex")};
+    const manifest = {version: 15, scope, cursor, counts, sha256: hash.digest("hex")};
     await writeFile(join(directory, "manifest.json"), JSON.stringify(manifest) + "\n", {flag: "wx", mode: 0o600});
     return trackingMove ? {...manifest, sequence} : manifest;
   } catch (error) {
@@ -139,7 +140,7 @@ export async function backup(connection, scope, storage, directory, {trackingMov
 
 export async function readArchiveManifest(directory, scope) {
   const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
-  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 14 ||
+  if (!manifest || !Number.isInteger(manifest.version) || manifest.version < 1 || manifest.version > 15 ||
       (scope !== undefined && manifest.scope !== scope) || typeof manifest.sha256 !== "string" || !sha256.test(manifest.sha256)) {
     throw new Error("Archive version, library ID or checksum is invalid");
   }
@@ -164,6 +165,7 @@ export async function restore(connection, scope, storage, directory, {moveId, re
   }
   const manifest = await readArchiveManifest(directory, scope);
   const archivedCounts = {
+    ...(manifest.version < 15 ? {reference_alias_identifiers: 0} : {}),
     ...(manifest.version < 13 ? {reference_aliases: 0} : {}),
     ...(manifest.version < 12 ? {webhook_subscriptions: 0} : {}),
     ...(manifest.version < 11 ? {research_controls: 0} : {}),
@@ -239,6 +241,9 @@ export async function restore(connection, scope, storage, directory, {moveId, re
             }
             if (name === "reference_aliases" && (manifest.version < 13 || !isUuid(value.id) || !isUuid(value.item) || value.id === value.item)) {
               throw new Error("Invalid archived reference alias");
+            }
+            if (name === "reference_alias_identifiers" && (manifest.version < 15 || !validArchivedAliasIdentifier(value))) {
+              throw new Error("Invalid archived reference alias identifier");
             }
             if (name === "jobs") {
               if (!Number.isInteger(value.provider_retries) || value.provider_retries < 0) {

@@ -3,7 +3,7 @@ import {identifiers, referenceTypeValue} from "./identifiers.mjs";
 import {bookIsbns} from "./isbns.mjs";
 import {bibliographicSnapshot} from "../citations/manifest.mjs";
 import {duplicateTargets} from "./duplicates.mjs";
-import {referenceAliases} from "./reference-aliases.mjs";
+import {aliasIdentifierTable, aliasTable, referenceAliases} from "./reference-aliases.mjs";
 
 const key = ({kind, value, type}) => kind + ":" + value + (kind === "url" ? ":" + type : "");
 
@@ -55,50 +55,62 @@ async function readMatches(tx, library, sought, trashed = false) {
   return indexed;
 }
 
-async function readDuplicateMatches(tx, library, sought) {
+async function readHistoricalMatches(tx, library, sought) {
   const indexed = new Map();
   const pageSize = 128;
+
+  async function collect(query, kind, valueColumn, cursorColumn, matchedBy) {
+    const page = query.orderBy([valueColumn, cursorColumn]).limit(pageSize).select({cursor: cursorColumn});
+    let after;
+    for (;;) {
+      const next = page.clone();
+      if (after) next.where(filter => filter.where(valueColumn, ">", after.value)
+        .orWhere(same => same.where(valueColumn, after.value).where(cursorColumn, ">", after.cursor)));
+      const copies = await next;
+      const claims = copies.map(copy => ({...copy, claim: key({kind, value: copy.value, type: copy.type?.toString()})}))
+        .filter(({claim}) => sought.has(claim));
+      if (claims.length) {
+        const targets = await duplicateTargets(tx, library, claims.map(({item, duplicate_of: target}) => [item, target]));
+        const ids = [...new Set(targets.values())].filter(Boolean);
+        const retained = tx("metis_items").where({library, trashed: false}).whereIn("id", ids).select("id");
+        if (kind !== "doi") retained.select({type: referenceTypeValue(tx, "payload")});
+        const active = new Map((await retained).map(row => [row.id, row]));
+        for (const {item, value, claim, type} of claims) {
+          const target = targets.get(item);
+          const candidate = active.get(target);
+          if (!candidate) continue;
+          const requiredType = kind === "url" ? type?.toString() : "book";
+          if (kind !== "doi" && candidate.type?.toString() !== requiredType) continue;
+          const match = indexed.get(claim);
+          if (!match) indexed.set(claim, {kind, value, item: target, count: 1, matchedBy});
+          else if (match.item !== target) match.count = 2;
+        }
+      }
+      if (copies.length < pageSize) break;
+      after = copies.at(-1);
+    }
+  }
+
   for (const kind of ["doi", "isbn", "url"]) {
     const valueColumn = kind === "isbn" ? "keys.isbn" : "keys.digest";
     const table = kind === "isbn" ? "metis_item_isbns" : "metis_item_identifiers";
     const values = [...new Set([...sought.values()].filter(entry => entry.kind === kind).map(entry => entry.value))];
     for (let offset = 0; offset < values.length; offset += 1000) {
+      const batch = values.slice(offset, offset + 1000);
       const archived = tx(table + " as keys").where("keys.library", library)
         .join("metis_items as copies", join => join.on("copies.library", "keys.library").on("copies.id", "keys.item"))
         .where("copies.trashed", true).whereNotNull("copies.duplicate_of")
-        .whereIn(valueColumn, values.slice(offset, offset + 1000))
-        .orderBy([valueColumn, "keys.item"]).limit(pageSize)
+        .whereIn(valueColumn, batch)
         .select({value: valueColumn}, "keys.item", "copies.duplicate_of");
       if (kind !== "isbn") archived.where("keys.kind", kind);
       if (kind === "url") archived.select({type: referenceTypeValue(tx, "copies.payload")});
-      let after;
-      for (;;) {
-        const query = archived.clone();
-        if (after) query.where(next => next.where(valueColumn, ">", after.value)
-          .orWhere(same => same.where(valueColumn, after.value).where("keys.item", ">", after.item)));
-        const copies = await query;
-        const claims = copies.map(copy => ({...copy, claim: key({kind, value: copy.value, type: copy.type?.toString()})}))
-          .filter(({claim}) => sought.has(claim));
-        if (claims.length) {
-          const targets = await duplicateTargets(tx, library, claims.map(({item, duplicate_of: target}) => [item, target]));
-          const ids = [...new Set(targets.values())].filter(Boolean);
-          const retained = tx("metis_items").where({library, trashed: false}).whereIn("id", ids).select("id");
-          if (kind !== "doi") retained.select({type: referenceTypeValue(tx, "payload")});
-          const active = new Map((await retained).map(row => [row.id, row]));
-          for (const {item, value, claim, type} of claims) {
-            const target = targets.get(item);
-            const candidate = active.get(target);
-            if (!candidate) continue;
-            const requiredType = kind === "url" ? type?.toString() : "book";
-            if (kind !== "doi" && candidate.type?.toString() !== requiredType) continue;
-            const match = indexed.get(claim);
-            if (!match) indexed.set(claim, {kind, value, item: target, count: 1, duplicate: true});
-            else if (match.item !== target) match.count = 2;
-          }
-        }
-        if (copies.length < pageSize) break;
-        after = copies.at(-1);
-      }
+      await collect(archived, kind, valueColumn, "keys.item", "duplicate");
+
+      const transferred = tx(aliasIdentifierTable + " as keys").where({"keys.library": library, "keys.kind": kind})
+        .join(aliasTable + " as aliases", join => join.on("aliases.library", "keys.library").on("aliases.id", "keys.reference_alias"))
+        .whereIn("keys.fingerprint", batch)
+        .select("keys.fingerprint as value", "keys.item_type as type", "aliases.id as item", "aliases.item as duplicate_of");
+      await collect(transferred, kind, "keys.fingerprint", "keys.id", "alias");
     }
   }
   return indexed;
@@ -164,7 +176,7 @@ async function resolveCitationLinks(tx, library, sources, {project, getIdentifie
       }
     }
   }
-  const archived = unmatched.size ? await readDuplicateMatches(tx, library, unmatched) : new Map();
+  const archived = unmatched.size ? await readHistoricalMatches(tx, library, unmatched) : new Map();
   const links = new Map(), candidates = new Map();
   for (const [id, snapshots] of sources) {
     if (exact.has(id)) {
@@ -196,8 +208,8 @@ async function resolveCitationLinks(tx, library, sources, {project, getIdentifie
     if (perSnapshot.every(rows => rows.length)) {
       const [itemId] = targets;
       const isbns = new Set(matches.filter(match => match.kind === "isbn").map(match => match.value));
-      const viaDuplicate = matches.some(match => match.duplicate);
-      const matchedBy = viaDuplicate ? "duplicate" : matches.some(match => match.kind === "doi") ? "doi" : isbns.size ? "isbn" : "url";
+      const historical = matches.find(match => match.matchedBy === "duplicate") ?? matches.find(match => match.matchedBy);
+      const matchedBy = historical?.matchedBy ?? (matches.some(match => match.kind === "doi") ? "doi" : isbns.size ? "isbn" : "url");
       const types = new Set(snapshots.filter((_, i) => entries[i][0]?.kind === "url").map(snapshot => snapshot.type));
       const dois = new Set(entries.flat().filter(entry => entry.kind === "doi").map(entry => entry.value));
       candidates.set(id, {itemId, matchedBy, types, isbns, dois});
@@ -211,8 +223,8 @@ async function resolveCitationLinks(tx, library, sources, {project, getIdentifie
     if (isbns.size) {
       if (item.type !== "book") continue;
       const present = new Set(bookIsbns(item));
-      // A reviewed duplicate can supply a missing ISBN for the link lookup. A different edition stays unresolved.
-      if ((matchedBy !== "duplicate" || present.size) && [...isbns].some(isbn => !present.has(isbn))) continue;
+      // History can supply a missing ISBN for the link lookup. A different edition stays unresolved.
+      if ((!["alias", "duplicate"].includes(matchedBy) || present.size) && [...isbns].some(isbn => !present.has(isbn))) continue;
       const doi = identifiers(item).find(entry => entry.kind === "doi");
       if (dois.size > 1 || (dois.size && doi && !dois.has(doi.digest))) continue;
     }

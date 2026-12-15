@@ -12,7 +12,8 @@ import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata, findCaptureMatch} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
 import {citationLinks, findIndependentReference, findReferenceByIdentifiers} from "./citation-links.mjs";
-import {addReferenceAliases, aliasTable, referenceAliases, referenceTransferHistory} from "./reference-aliases.mjs";
+import {addAliasIdentifiers, addReferenceAliases, aliasTable, currentAliasIdentifiers, exportedAliasIdentifiers,
+  referenceAliases, referenceTransferHistory} from "./reference-aliases.mjs";
 import {indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
@@ -290,7 +291,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (existing?.trashed) throw new ApiError(409, "Restore the reference from Trash before importing its files");
     const canonical = existing?.id ?? reference.id;
     const missingAliases = ids.filter(id => id !== canonical && !direct.has(id) && !aliases.has(id));
-    return {existing, matchedBy, missingAliases};
+    return {existing, matchedBy, missingAliases, knownAliases: new Set([...aliases.keys(), ...missingAliases])};
   }
 
   function resolveReferenceLink(id, attachment = null, annotation = null, identifiers = {}) {
@@ -717,6 +718,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         if (current.trashed) throw new ApiError(409, "Restore the reference from Trash before exporting it");
         const data = JSON.parse(current.payload);
         const {aliases, archived} = await referenceTransferHistory(tx, library, id);
+        const aliasIdentifiers = await exportedAliasIdentifiers(tx, library, aliases, archived);
         const files = new Map(), pdfs = new Set(), annotationItems = [];
         function collect(item, source, pdfOnly) {
           const linkedPdfs = managedPdfDigests(source);
@@ -738,7 +740,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           }
         }
         const marks = includeAnnotations ? await exportPackageAnnotations(tx, library, annotationItems, pdfs, bibliographyBatchBytes) : undefined;
-        return {data, files, pdfs, aliases, annotations: marks};
+        return {data, files, pdfs, aliases, aliasIdentifiers, annotations: marks};
       }, {isolationLevel: "repeatable read"});
     },
     referencePackageTarget(reference, aliases = [], marks = []) {
@@ -748,9 +750,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         return target;
       }, {isolationLevel: "repeatable read"});
     },
-    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = [], verifiedPdfs = []} = {}) {
+    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = [], aliasIdentifiers = [], verifiedPdfs = []} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
-        const {existing, matchedBy, missingAliases} = await packageTarget(tx, reference, aliases);
+        const {existing, matchedBy, missingAliases, knownAliases} = await packageTarget(tx, reference, aliases);
         const id = existing?.id ?? reference.id;
         const previous = existing ? JSON.parse(existing.payload) : {};
         const currentFiles = Array.isArray(previous.attachments) ? previous.attachments : [];
@@ -779,6 +781,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         const revision = existing && !added.length && !changed ? existing.revision :
           await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);
         await addReferenceAliases(tx, library, id, missingAliases, recordChanged);
+        await addAliasIdentifiers(tx, library, knownAliases, [...currentAliasIdentifiers(reference), ...aliasIdentifiers], recordChanged);
         const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length, ...(matchedBy && {matchedBy})};
         if (!marks) return receipt;
         const addedAnnotations = await insertMissingAnnotations(tx, library, id, marks, recordChanged, {verifyAnchors: true});
