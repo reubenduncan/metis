@@ -13,6 +13,7 @@ const connectionChanged = "The active connection changed in another settings tab
 let connection, editing = false, connectionVersion = 0;
 const captureStatus = el("capture-status");
 const retry = el("retry");
+const captureTime = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "medium"});
 let rendering = 0, retrying = false;
 
 async function renderCaptures() {
@@ -32,15 +33,28 @@ async function renderCaptures() {
     const parked = connected ? "" : " · Waiting for its original connection (" + draft.scope.split("#")[0] + ")";
     const filename = needsPdf(draft) && draft.pdfNameHint ? " · " + draft.pdfNameHint : "";
     detail.textContent = progress + filename + parked + (draft.error ? " · " + draft.error : "");
+    detail.id = "capture-detail-" + draft.id;
+    if (needsPdf(draft)) {
+      const source = draft.recoverySource?.page;
+      if (source) detail.append(" · " + source);
+      if (Number.isFinite(draft.createdAt)) {
+        const captured = new Date(draft.createdAt);
+        const time = document.createElement("time");
+        time.dateTime = captured.toISOString();
+        time.textContent = captureTime.format(captured);
+        detail.append(" · ", time);
+      }
+    }
     label.append(title, detail);
     const actions = document.createElement("div");
     actions.className = "capture-actions";
-    if (needsPdf(draft)) actions.append(pdfPicker(draft, connected));
+    if (needsPdf(draft)) actions.append(pdfPicker(draft, connected, detail.id));
     const discard = document.createElement("button");
     discard.type = "button";
     discard.textContent = recovery ? "Dismiss" : "Discard";
     discard.dataset.capture = draft.id;
     discard.setAttribute("aria-label", (recovery ? "Dismiss the PDF request for " : "Discard ") + title);
+    discard.setAttribute("aria-describedby", detail.id);
     discard.onclick = async () => {
       if (!window.confirm(recovery ? "Dismiss the PDF request for “" + title + "”?" :
         "Discard the pending capture of “" + title + "” from this browser?")) return;
@@ -65,16 +79,18 @@ async function renderCaptures() {
   if (focused) Array.from(document.querySelectorAll("button[data-capture]")).find(button => button.dataset.capture === focused)?.focus();
 }
 
-function pdfPicker(draft, connected) {
+function pdfPicker(draft, connected, description) {
   const input = document.createElement("input");
   input.type = "file";
   input.accept = ".pdf,application/pdf";
   input.hidden = true;
   input.setAttribute("aria-label", "Saved PDF for " + draft.reference.title);
+  input.setAttribute("aria-describedby", description);
   const choose = document.createElement("button");
   choose.type = "button";
   choose.textContent = "Choose PDF";
   choose.setAttribute("aria-label", "Choose PDF for " + draft.reference.title);
+  choose.setAttribute("aria-describedby", description);
   choose.dataset.capture = draft.id + "-pdf";
   choose.disabled = !connected;
   choose.onclick = () => input.click();

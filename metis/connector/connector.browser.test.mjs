@@ -26,6 +26,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
   const external = "https://press.example.org";
   const translations = [];
   const earlierDoi = "10.5555/field-before-transfer";
+  const editionTitle = "Two editions from one publisher";
   const translationStarted = Promise.withResolvers();
   let publisherAddedDoi = false;
   let incompleteTranslation;
@@ -77,7 +78,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
         <meta name="citation_journal_title" content="Example Journal">
         ${publisherAddedDoi ? '<meta name="citation_doi" content="10.5555/added-doi"><meta name="citation_pdf_url" content="/field-19.pdf">' : ''}`);
     }
-    const field = route === "/art/19", transferred = route === "/art/transferred";
+    const field = route === "/art/19", transferred = route === "/art/transferred", edition = route.startsWith("/editions/");
     const pdf = route === "/art/foreign" ? "http://localhost:" + publisher.address().port + "/outside.pdf"
       : field || transferred ? "field-19.pdf?download=1" : route === "/art/redirect" ? "/redirect.pdf" : "/private.pdf";
     res.setHeader("content-type", "text/html");
@@ -85,12 +86,12 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     res.end(`<!doctype html><title>Publisher</title>
       <base href="/">
       <link rel="canonical" href="${route}">
-      <meta name="citation_title" content="${field ? "Field measurements" : "Different article"}">
+      <meta name="citation_title" content="${edition ? editionTitle : field ? "Field measurements" : "Different article"}">
       <meta name="citation_pdf_url" content="${pdf}">
       <meta name="citation_journal_title" content="Example Journal">
       <meta name="citation_author" content="A. First">
       <meta name="citation_author" content="B. Second">
-      <meta name="citation_doi" content="${transferred ? earlierDoi : "10.5555/" + (field ? "FIELD19" : route.at(-1))}">
+      <meta name="citation_doi" content="${transferred ? earlierDoi : "10.5555/" + (edition ? "same-editions" : field ? "FIELD19" : route.at(-1))}">
       <meta name="citation_publication_date" content="2021-08-31">
       <meta name="citation_firstpage" content="102">
       <meta name="citation_lastpage" content="111">`);
@@ -253,6 +254,23 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       contentType: "application/pdf", source: "browser-capture"}]);
     await missing.waitFor({state: "hidden"});
 
+    const versions = ["first", "revised"].map(version => ({
+      page: publisherOrigin + "/editions/" + version,
+      contents: Buffer.concat([bytes, Buffer.from("\n% Publisher edition " + version + "\n")])
+    }));
+    for (const version of versions) {
+      const url = version.page + "?access=do-not-display";
+      await source.goto(url);
+      version.receipt = await capturePage(url);
+      assert.equal(version.receipt.pdf, "unavailable");
+    }
+    assert.equal(versions[0].receipt.id, versions[1].receipt.id);
+    assert.equal(versions[1].receipt.created, false);
+    const editionRequests = () => settings.locator("#pdf-recoveries li").filter({hasText: editionTitle});
+    await editionRequests().nth(1).waitFor({timeout: 5000});
+    assert.equal(await editionRequests().count(), 2);
+    assert.equal(await editionRequests().filter({hasText: "do-not-display"}).count(), 0);
+
     const arxiv = "https://arxiv.org", number = "2401.12345", record = arxiv + "/abs/" + number;
     const oldPdf = Buffer.concat([bytes, Buffer.from("\n% Older revision\n")]);
     const arxivDownloads = [];
@@ -330,6 +348,19 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     await captureInProgress;
     incompleteTranslation.destroy();
     await openProfile();
+    await editionRequests().nth(1).waitFor();
+    const editionItem = versions[0].receipt.id;
+    const pendingEditions = settings.locator("#captures li").filter({hasText: editionTitle});
+    for (const {page, contents} of versions.toReversed()) {
+      const editionRequest = editionRequests().filter({hasText: page});
+      await editionRequest.locator('input[type="file"]').setInputFiles({name: "manuscript.pdf", mimeType: "application/pdf", buffer: contents});
+      await editionRequest.waitFor({state: "hidden"});
+      await pendingEditions.waitFor({state: "hidden"});
+    }
+    const versionFiles = (await db.get(editionItem)).data.attachments;
+    assert.deepEqual(versionFiles.map(({name, sha256}) => ({name, sha256})), versions.toReversed().map(({contents}) => ({
+      name: "manuscript.pdf", sha256: createHash("sha256").update(contents).digest("hex")
+    })));
     await settings.waitForFunction(async ({origin, scope, owner, title}) => {
       const response = await fetch(origin + "/v1/libraries/" + scope + "/items?q=" + encodeURIComponent(title),
         {headers: {authorization: "Bearer " + owner}});

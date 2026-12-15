@@ -116,8 +116,8 @@ export function queueCapture(draft, {translate, downloadPdf} = {}) {
     await stageCapture(draft);
     const translated = translate && await translate();
     if (translated) {
-      const {reference, pdfUnavailable, pdfNameHint} = translated;
-      await updateCapture({...draft, reference, pdfUnavailable, pdfNameHint});
+      const {reference, pdfUnavailable, pdfNameHint, recoverySource} = translated;
+      await updateCapture({...draft, reference, pdfUnavailable, pdfNameHint, recoverySource});
     }
     const fetchPdf = translated ? translated.downloadPdf : downloadPdf;
     const pdf = fetchPdf && await fetchPdf().catch(() => null);

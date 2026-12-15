@@ -64,12 +64,16 @@ function pdfName(url, title) {
   return tail && /\.pdf$/i.test(tail) ? tail : title + ".pdf";
 }
 
-function captureDetails(tab, page, direct, extracted) {
+async function captureDetails(tab, page, direct, extracted) {
   const details = {reference: extracted.reference, pdfUnavailable: Boolean(extracted.pdf || extracted.pdfAdvertised)};
-  if (!extracted.pdf) return details;
+  if (!details.pdfUnavailable) return details;
   let pdf;
-  try { pdf = new URL(extracted.pdf); }
-  catch { return details; }
+  try { if (extracted.pdf) pdf = new URL(extracted.pdf); } catch {}
+  // Use the full source URLs for matching and show only the page's origin and path.
+  const urls = [page.href, pdf?.href].map(url => url?.split("#", 1)[0]);
+  const fingerprint = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(urls)));
+  details.recoverySource = {page: page.origin + page.pathname, key: btoa(String.fromCharCode(...new Uint8Array(fingerprint)))};
+  if (!pdf) return details;
   details.pdfNameHint = pdfFilename(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title));
   if (pdf.origin !== page.origin || pdf.username || pdf.password ||
       !(pdf.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(pdf.hostname))) return details;
@@ -92,7 +96,7 @@ export async function captureTab(tab, config) {
     extracted = frame?.result;
   }
   if (!extracted?.reference?.title || extracted.origin !== page.origin) throw new Error("No reference metadata was found on this page.");
-  const {downloadPdf: fetchPdf, ...metadata} = captureDetails(tab, page, direct, extracted);
+  const {downloadPdf: fetchPdf, ...metadata} = await captureDetails(tab, page, direct, extracted);
   const draft = {scope: target.scope, id: crypto.randomUUID(), createdAt: Date.now(), ...metadata};
   if (config.zoteroTranslation !== true || direct || page.protocol !== "https:" || extracted.extractor === "arxiv") {
     return queueCapture(draft, {downloadPdf: fetchPdf});
@@ -107,7 +111,7 @@ export async function captureTab(tab, config) {
         const reference = translated.reference.type === "webpage"
           ? {...translated.reference, ...extracted.reference}
           : {...extracted.reference, ...translated.reference};
-        return captureDetails(tab, page, direct, {...extracted, reference, pdf: extracted.pdf ?? translated.pdf});
+        return await captureDetails(tab, page, direct, {...extracted, reference, pdf: extracted.pdf ?? translated.pdf});
       } catch { /* The queued page metadata remains usable during a translator outage. */ }
     }
   });

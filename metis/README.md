@@ -628,6 +628,8 @@ For a PDF opened directly in Firefox's built-in viewer, the connector saves the 
 
 When the publisher PDF can't be downloaded, open **Metis Connector settings → PDFs to attach** and choose a PDF you've already saved. If the reference is still queued, choose the file beside it under **Pending captures**. Metis uses the original capture to attach the file to the same reference and queues the upload if the library is offline. The connector remembers the 16 most recent requests for a PDF across restarts, separately from pending uploads. A file can be attached only through the original server, library, and credential.
 
+PDF requests show the captured page and time. Different publisher page or download URLs get separate requests even when they share a reference and filename. Recapturing the same page with the same download URL refreshes its existing request. The connector uses a local fingerprint to distinguish URL parameters and leaves them out of the displayed page address.
+
 On an arXiv abstract page, the connector saves the stable preprint DOI and article URL, then uses the selected revision in the PDF link and filename. It reads the revision from the submission history when the page URL omits it. Repeated captures of different revisions share a reference and retain each distinct PDF. An older URL-only capture of the preprint can receive the PDFs with its existing metadata intact. [arXiv identifier guide](https://info.arxiv.org/help/arxiv_identifier.html)
 
 The translation API uses the same stable DOI and article URL for arXiv abstract pages, including when Zotero falls back to embedded metadata. A version in the requested abstract URL selects that version's PDF in the preview. [arXiv DOI guide](https://info.arxiv.org/help/doi.html)

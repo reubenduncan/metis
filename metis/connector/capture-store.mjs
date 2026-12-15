@@ -83,7 +83,8 @@ export async function rememberPdfRecovery(draft) {
       const retained = [];
       for (const recovery of saved) {
         if (recovery.scope === draft.scope && recovery.receipt.id === draft.receipt.id &&
-            recovery.pdfNameHint === draft.pdfNameHint && recovery.id !== draft.id) {
+            recovery.pdfNameHint === draft.pdfNameHint && recovery.id !== draft.id &&
+            draft.recoverySource?.key && recovery.recoverySource?.key === draft.recoverySource.key) {
           store.delete([recovery.scope, recovery.id]);
         } else if (recovery.id !== draft.id || recovery.scope !== draft.scope) retained.push(recovery);
       }
