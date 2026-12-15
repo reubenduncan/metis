@@ -15,6 +15,7 @@ import {_electron} from "playwright";
 import semver from "semver";
 import {desktopReferenceLinkUrl} from "../client/reference-links.mjs";
 import {nativeUpgrade, persistenceTest} from "./native-upgrade.mjs";
+import {installedDesktopPayload, verifyDesktopPayload} from "./package-payload.mjs";
 
 const exec = promisify(execFile);
 
@@ -319,6 +320,9 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
     if (upgrade) installed = await upgrade.installCandidate();
     else if (process.platform === "win32" && process.env.METIS_TEST_INSTALLER) {
       execFileSync(process.env.METIS_TEST_INSTALLER, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], {timeout: 90000});
+    }
+    if (!upgrade && process.env.METIS_PACKAGED_APP) {
+      await verifyDesktopPayload(installedDesktopPayload(process.env.METIS_PACKAGED_APP));
     }
     app = await launch(installed);
     window = await app.firstWindow();

@@ -3,6 +3,7 @@ import {mkdir, mkdtemp, rm, stat} from "node:fs/promises";
 import {extname, join, resolve} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {promisify} from "node:util";
+import {installedDesktopPayload, verifyDesktopPayload} from "./package-payload.mjs";
 
 const exec = promisify(execFile);
 const setupArgs = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"];
@@ -36,6 +37,11 @@ export async function nativeUpgrade(previous, candidate, root) {
   const images = await releaseImages(previous, candidate);
   const install = join(root, "Metis Installed");
   await mkdir(install);
+  async function installCandidate(installImage) {
+    const executable = await installImage(images[1]);
+    await verifyDesktopPayload(installedDesktopPayload(executable));
+    return executable;
+  }
   if (process.platform === "darwin") {
     for (const image of images) {
       await run("hdiutil", ["verify", image]);
@@ -58,7 +64,7 @@ export async function nativeUpgrade(previous, candidate, root) {
         await run("hdiutil", ["detach", volume]);
       }
     }
-    return {installPrevious: () => installImage(images[0]), installCandidate: () => installImage(images[1])};
+    return {installPrevious: () => installImage(images[0]), installCandidate: () => installCandidate(installImage)};
   }
 
   const verify = file => run(process.env.METIS_WIN_SIGNTOOL ?? "signtool.exe", ["verify", "/pa", "/tw", file]);
@@ -69,7 +75,7 @@ export async function nativeUpgrade(previous, candidate, root) {
     await verify(executable);
     return executable;
   }
-  return {installPrevious: () => runSetup(images[0]), installCandidate: () => runSetup(images[1]),
+  return {installPrevious: () => runSetup(images[0]), installCandidate: () => installCandidate(runSetup),
     async uninstall() {
       const uninstaller = join(install, "unins000.exe");
       try { await stat(uninstaller); }
