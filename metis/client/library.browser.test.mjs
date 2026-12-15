@@ -1519,8 +1519,21 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("link", {name: "Discovered publication"}).waitFor();
     assert.equal(await page.getByRole("link", {name: "DataCite", exact: true}).getAttribute("href"),
       "https://api.datacite.org/dois/10.5555%2Fbrowser.fixture");
-    await page.getByRole("button", {name: "Save to library"}).click();
+    const discoveryBase = new URL(page.url()).origin + "/v1/libraries/" + scope;
+    let savedKey;
+    await page.route(discoveryBase + "/discovery/save", async route => {
+      savedKey = route.request().headers()["idempotency-key"];
+      const committed = await route.fetch();
+      assert.equal(committed.status(), 201);
+      await route.abort("connectionreset");
+    }, {times: 1});
+    const [savedReceipt] = await Promise.all([
+      page.waitForResponse(response => response.url() === discoveryBase + "/receipts/" + savedKey),
+      page.getByRole("button", {name: "Save to library"}).click()
+    ]);
+    assert.equal(savedReceipt.status(), 200);
     await page.getByRole("button", {name: "Saved", exact: true}).waitFor();
+    assert.equal((await savedReceipt.json()).created, true);
     await page.getByRole("dialog", {name: "Discover sources"}).getByLabel("Research question").fill(question);
     const discoveryReads = [];
     await page.route(new URL(page.url()).origin + "/v1/libraries/" + scope + "/jobs/*", route => {

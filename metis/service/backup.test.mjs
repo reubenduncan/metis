@@ -92,6 +92,7 @@ test("cross-engine restore preserves source identities, note state, retry receip
   assert.deepEqual(await target.resolveReferenceLink(oldReference), {id, matchedBy: "alias"});
   assert.deepEqual(await target.resolveReferenceLink(randomUUID(), null, null, {doi: earlierDoi}), {id, matchedBy: "alias"});
   assert.deepEqual(await target.importReferencePackage(packageKey, "d".repeat(64), packageRecord, []), imported);
+  assert.deepEqual(await target.receipt(requestId), receipt);
   assert.deepEqual(await target.put(id, requestId, 0, data), receipt);
   assert.deepEqual(await target.note(noteId), await source.note(noteId));
   assert.deepEqual(await readFile(join(restoredFiles, scope, digest)), bytes);

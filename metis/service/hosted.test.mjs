@@ -1446,6 +1446,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual((await moved.list(null, "", {view: "trash"})).items.map(row => row.id), [item, duplicate].sort());
   await moved.setTrash(item, randomUUID(), {baseRevision: trashed.revision, trashed: false});
   assert.deepEqual(await moved.resolveReferenceLink(randomUUID(), null, null, {doi: earlierDoi}), {id: item, matchedBy: "alias"});
+  const recovered = await send("/receipts/" + tailKey, {token: editor.token});
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(await recovered.json(), receipt);
   assert.deepEqual(await moved.patch(item, tailKey, revision, tail), receipt);
   assert.equal((await moved.get(item)).data.title, tail.title);
   const archived = await moved.get(duplicate);

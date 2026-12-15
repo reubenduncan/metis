@@ -6,7 +6,7 @@ import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {randomUUID} from "node:crypto";
 import {annotations, annotationsToInsert, exportPackageAnnotations, insertMissingAnnotations} from "./annotations.mjs";
-import {libraryChange, priorLibraryChange, readChangePage} from "./changes.mjs";
+import {libraryChange, priorLibraryChange, readChangePage, readWriteReceipt} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata, findCaptureMatch, findTransferredCaptureMatch} from "./capture.mjs";
@@ -823,6 +823,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     async changes(after, audit = false) {
       return (await readChangePage(db, library, after, {audit})).changes;
     },
+    receipt: (requestId, actor) => readWriteReceipt(db, library, requestId, actor),
     changeWindow: (after, through) => readChangePage(db, library, after, {through}),
     put: (id, requestId, baseRevision, data, actor) => write(id, requestId, baseRevision, data, actor),
     patch: (id, requestId, baseRevision, fields, actor, removeFields) => write(id, requestId, baseRevision, fields, actor, "patch", removeFields),

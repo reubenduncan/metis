@@ -482,6 +482,7 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | POST /bibliography/parse/{format} | Send up to 16 MiB as UTF-8 `text/plain`, with `ris` or `bibtex` as the format. Returns converted `items` and a `report`. |
 | POST /bibliography/import | Send up to 100 CSL JSON references in `items` with an Idempotency-Key UUID. Returns an `imported`, `present`, or `trashed` status per reference. |
 | GET /changes?after=0 | Returns up to 100 change receipts in cursor order. Supply an inclusive `through` checkpoint to page through a fixed window with `next`. A `bibliography-import` receipt groups a batch's reference IDs and statuses. |
+| GET /receipts/{idempotencyKey} | Returns the committed library change receipt for the original `Idempotency-Key`. Owners and editors can look up receipts in their library. A capture credential can look up its own receipts. |
 | POST /citations/export | Send version 1, style, styleVersion, locale, localeVersion and clusters. Each cluster has an occurrence id and ordered references to item IDs. Returns a portable ASCII marker with bibliographic snapshots. |
 | GET /citations/styles | Discover the installed CSL styles, locales and bundle revisions. |
 | POST /citations/render | Send a transfer marker with installed bundle revisions and receive ordered citation strings and bibliography entries. |
@@ -489,6 +490,8 @@ Prefix all routes with `/v1/libraries/{METIS_LIBRARY_ID}`. Send a bearer token. 
 | POST /citations/relink | Send the same markers to the receiving library. Returns updated markers and a status for each source. |
 | PUT or GET /blobs/{sha256} | Upload or download immutable attachment bytes in this library. |
 | POST /citations/decode | Send a marker. Returns its validated manifest without fetching source items. |
+
+Look up a receipt after losing a write response, including when a library restore replaces the owner credential that signed a discovery offer. HTTP 404 means no committed receipt is visible to the caller at the time of the lookup. An in-flight write may still commit. When retrying the original request, reuse its key and supply any evidence it still requires. Use `GET /jobs/{id}` for the current status of a research job.
 
 ### Search references
 
@@ -800,6 +803,8 @@ Set these environment variables for the launched process.
 Stdio clients using MCP 2026-07-28 can use the same `subscriptions/listen` resource. Clients using the 2025 protocol can use `resources/subscribe` and `resources/unsubscribe` on the same URI. The stdio process shares one live connection across its subscriptions and signals clients to catch up after a temporary API disconnect. Losing library access ends a subscribed stdio connection. [MCP resource subscriptions](https://ts.sdk.modelcontextprotocol.io/v2/servers/resources)
 
 Agents can search references and PDFs, read shared notes and page annotations, render or relink citations, and inspect research history. Editor tools also capture or edit references, add them to collections, append to shared notes, start research and apply reviewed metadata proposals. Tool calls return structured results. Writers reuse the same idempotency key if the same request needs a retry. Use `library_info` to discover which research modes the installation supports.
+
+Call `get_write_receipt` with the original `idempotencyKey` to recover a committed library change after a lost response. Owners and editors can look up receipts in their library. Capture credentials can look up their own receipts.
 
 Editors and owners can save a finding on a PDF page with `write_page_annotation`. Use the reference ID, attachment SHA-256, and page returned by `search_pdf_text` or the research job. Create a page note with `content.kind` set to `page-note`, `content.comment`, a new `annotationId` UUID, and `baseRevision` set to `0`. To edit a mark or call `delete_page_annotation`, use its ID and current revision from `list_page_annotations`. Changes appear in the shared PDF reader and library change feed.
 

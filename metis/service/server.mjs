@@ -145,7 +145,8 @@ export function apiServer(resolveLibrary, {
       }
       const method = req.method;
       const translateCapture = resource === "capture" && id === "translate" && !rest.length && method === "POST";
-      const captureAccess = capturePdf || translateCapture || (!id && ((method === "GET" && resource === "session") ||
+      const writeReceipt = resource === "receipts" && id && !rest.length && method === "GET";
+      const captureAccess = capturePdf || translateCapture || writeReceipt || (!id && ((method === "GET" && resource === "session") ||
         (method === "POST" && resource === "capture")));
       if (actor.role === "capture" && !captureAccess) {
         throw new ApiError(403, "This credential is limited to browser capture");
@@ -433,6 +434,8 @@ export function apiServer(resolveLibrary, {
         output = checkpoints.length ? await library.changeWindow(after, checkpoints[0]) : {changes: await library.changes(after)};
       } else if (resource === "changes" && id === "head" && method === "GET") {
         output = {cursor: await library.changeCursor()};
+      } else if (writeReceipt) {
+        output = await library.receipt(id, actor);
       } else if (resource === "citations" && id === "export" && req.method === "POST") {
         const body = await readBody(req);
         if (!Array.isArray(body.clusters) || body.clusters.length > 1000 ||

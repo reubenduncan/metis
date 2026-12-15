@@ -172,7 +172,7 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const readTools = (await viewer.listTools()).tools;
   assert.ok(readTools.some(tool => tool.name === "read_shared_note"));
   assert.ok(readTools.every(tool => tool.annotations.readOnlyHint));
-  assert.deepEqual((await capturer.listTools()).tools.map(tool => tool.name), ["capture_reference", "attach_pdf"]);
+  assert.deepEqual((await capturer.listTools()).tools.map(tool => tool.name), ["get_write_receipt", "capture_reference", "attach_pdf"]);
   const {resources: [{uri}]} = await subscriber.listResources();
   const {resources: [{uri: foreignUri}]} = await isolated.listResources();
   assert.equal(uri, "metis://libraries/" + main.id + "/changes");

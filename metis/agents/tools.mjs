@@ -93,6 +93,9 @@ export function libraryTools(request, actor, changes) {
   const empty = z.strictObject({});
 
   if (actor.role !== "reader") {
+    tool("get_write_receipt", "Recover the committed library change receipt for an idempotency key, for example after losing the write response. Capture credentials can recover their own receipts.",
+      z.strictObject({idempotencyKey: uuid.describe("The UUID sent with the original write.")}),
+      ({idempotencyKey: key}, call) => call("/receipts/" + key));
     tool("capture_reference", "Save CSL metadata from an external source or reuse the unique DOI or URL match. Returns the reference ID.",
       z.strictObject({data: metadata, idempotencyKey}),
       ({data, idempotencyKey: key}, call) => call("/capture", {method: "POST", body: data, key}), {write: true});

@@ -8,6 +8,10 @@ const client = createMetisClient({origin, library, token});
 
 const {data: session} = await client.GET("/session");
 if (session?.mcpEndpoint !== process.env.METIS_SMOKE_MCP) throw new Error("The typed client did not get the library MCP endpoint");
+const {data: recovered} = await client.GET("/receipts/{idempotencyKey}", {params: {path: {idempotencyKey: process.env.METIS_SMOKE_RECEIPT}}});
+if (!recovered || !("id" in recovered) || recovered.id !== id || !("created" in recovered) || !recovered.created) {
+  throw new Error("The typed client did not recover the capture receipt");
+}
 const {data: head} = await client.GET("/changes/head");
 if (!head?.cursor || !/^\d+$/.test(head.cursor)) throw new Error("The typed client did not get a change cursor");
 const {data: replay} = await client.GET("/changes", {params: {query: {after: head.cursor, through: head.cursor}}});

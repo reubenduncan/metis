@@ -72,6 +72,7 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.ok(readerTools.every(tool => tool.annotations.readOnlyHint));
   assert.ok(readerTools.some(tool => tool.name === "render_citations"));
   assert.ok(readerTools.some(tool => tool.name === "list_duplicate_group_references"));
+  assert.ok(readerTools.every(tool => tool.name !== "get_write_receipt"));
   const captureTools = (await capturer.listTools()).tools.map(tool => tool.name);
   assert.ok(captureTools.includes("capture_reference"));
   assert.ok(captureTools.includes("attach_pdf"));
@@ -88,11 +89,15 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   const key = randomUUID();
   const received = await call(capturer, "capture_reference", {data: candidate.data, idempotencyKey: key});
   assert.deepEqual(await call(capturer, "capture_reference", {data: candidate.data, idempotencyKey: key}), received);
+  assert.deepEqual(await call(capturer, "get_write_receipt", {idempotencyKey: key}), received);
   assert.deepEqual((await call(reviewer, "search_references", {q: "Coastal atlas"})).items.map(row => row.id), [received.id]);
   const save = {candidate, idempotencyKey: randomUUID()};
   const recorded = await call(writer, "save_discovery_result", save);
   assert.equal(recorded.id, received.id);
   assert.deepEqual(await call(writer, "save_discovery_result", save), recorded);
+  assert.deepEqual(await call(writer, "get_write_receipt", {idempotencyKey: save.idempotencyKey}), recorded);
+  const privateReceipt = await capturer.callTool({name: "get_write_receipt", arguments: {idempotencyKey: save.idempotencyKey}});
+  assert.equal(JSON.parse(privateReceipt.content[0].text).status, 404);
   assert.deepEqual((await call(reviewer, "get_reference", {id: received.id})).data.catalogueEvidence, {doi, sources: [candidate.evidence]});
 
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));

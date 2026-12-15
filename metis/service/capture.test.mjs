@@ -188,7 +188,7 @@ test("Crossref discovery and capture preserve existing references, retries and p
 test("saving a discovery records provenance without refetching or replacing edited metadata", async t => {
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const db = await openLibrary(process.env.DATABASE_URL, scope);
-  const context = libraryContext(db, scope, tokenDigest(token), tmpdir());
+  let context = libraryContext(db, scope, tokenDigest(token), tmpdir());
   const reader = await db.members.issue({name: "Catalogue reader", role: "reader"});
   const capture = await db.members.issue({name: "Browser capture", role: "capture"});
   await db.put(id, randomUUID(), 0, {title: "Curated atlas", type: "book", DOI: doi.toUpperCase(), publisher: "Local press"});
@@ -243,6 +243,20 @@ test("saving a discovery records provenance without refetching or replacing edit
   assert.equal(redirected.status, 200);
   assert.equal((await redirected.json()).id, retained);
   assert.deepEqual((await db.get(retained)).data, {...withoutDoi, id: retained, catalogueEvidence: evidence});
+
+  const newOwner = randomUUID();
+  context = libraryContext(db, scope, tokenDigest(newOwner), tmpdir());
+  assert.equal((await save(expired, key, newOwner)).status, 400);
+  const recover = (requestId, credential = newOwner) => fetch(base + "/receipts/" + requestId,
+    {headers: {authorization: "Bearer " + credential}});
+  const atRotation = await db.changeCursor();
+  assert.deepEqual(await (await recover(key)).json(), receipt);
+  assert.equal((await recover(key, token)).status, 401);
+  assert.equal((await recover(key, reader.token)).status, 403);
+  assert.equal((await recover(key, capture.token)).status, 404);
+  assert.equal((await recover(randomUUID())).status, 404);
+  assert.equal((await recover("invalid")).status, 400);
+  assert.equal(await db.changeCursor(), atRotation);
 });
 
 test("live Crossref resolves a known DOI when enabled for integration testing", {

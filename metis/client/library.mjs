@@ -2027,7 +2027,15 @@ async function showDiscovery(run) {
           save.disabled = true;
           try {
             const result = await json(offer ? "/discovery/save" : "/capture", {method: "POST", headers: {"idempotency-key": id},
-              body: JSON.stringify(offer ? {data, evidence, sources, offer} : data)});
+              body: JSON.stringify(offer ? {data, evidence, sources, offer} : data)}).catch(async error => {
+              const uncertain = libraryReadUnavailable(error) || error instanceof SyntaxError || error.status === 500;
+              const invalidOffer = offer && [400, 410].includes(error.status);
+              if (session !== active || (!uncertain && !invalidOffer)) throw error;
+              const receipt = await json("/receipts/" + id).catch(() => null);
+              if (typeof receipt?.id !== "string" || typeof receipt.created !== "boolean") throw error;
+              return receipt;
+            });
+            if (session !== active) return;
             save.textContent = result.created ? "Saved" : "Already in library";
             const open = document.createElement("button");
             open.textContent = "Open reference";
@@ -2038,7 +2046,11 @@ async function showDiscovery(run) {
             });
             row.append(open);
             void browse(false, true).catch(() => {});
-          } catch (error) { status.textContent = error.message; save.disabled = false; }
+          } catch (error) {
+            if (session !== active) return;
+            status.textContent = error.message;
+            save.disabled = false;
+          }
         };
         row.append(save);
       }

@@ -18,6 +18,8 @@ with connect() as api:
     session = api.current_session()
     assert session.role == "editor"
     assert str(session.mcp_endpoint) == os.environ["METIS_SMOKE_MCP"]
+    captured = api.get_write_receipt(UUID(os.environ["METIS_SMOKE_RECEIPT"])).actual_instance
+    assert captured.id == item and captured.created is True
     policy = api.get_research_policy()
     assert policy.policy.inference == "local" and policy.usage.remaining == 0
     indexed = ResearchInput(IndexedAnalysisInput(mode="analyse", question="What do the indexed PDFs say?",

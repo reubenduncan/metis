@@ -62,6 +62,16 @@ export async function appendReceipt(tx, library, clock, requestId, digest, actor
 
 function payloadDigest(payload) { return createHash("sha256").update(JSON.stringify(payload)).digest("hex"); }
 
+export async function readWriteReceipt(db, library, requestId, actor) {
+  const capture = actor?.role === "capture";
+  await assertEditor(db, library, actor, capture);
+  const query = db("metis_changes").where({library, request_id: uuid(requestId)});
+  if (capture) query.where({actor: actor.id});
+  const receipt = await query.first("result");
+  if (!receipt) throw new ApiError(404, "Write receipt not found");
+  return JSON.parse(receipt.result);
+}
+
 async function readReceipt(connection, library, requestId, digest, actor, capture) {
   const prior = await connection("metis_changes").where({library, request_id: requestId}).first();
   if (!prior) return null;

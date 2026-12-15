@@ -470,6 +470,7 @@ components:
         revision: {type: integer}
         cursor: {type: string, pattern: '^[0-9]+$'}
         actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+        created: {type: boolean, description: Whether the operation created a new record when it could also reuse an existing one.}
         trashed: {type: boolean}
         duplicateOf: {type: [string, 'null'], format: uuid, description: Retained reference or null when a duplicate is restored.}
         retainedRevision: {type: integer, minimum: 1, description: Revision of the retained PDF owner in a change event that archives a capture.}
@@ -1515,6 +1516,21 @@ paths:
                 required: [cursor]
                 properties:
                   cursor: {type: string, pattern: '^[0-9]{1,19}$'}
+        default: {$ref: '#/components/responses/Error'}
+  /receipts/{idempotencyKey}:
+    get:
+      operationId: getWriteReceipt
+      description: Recover a committed library change using its original idempotency key. Editors and owners can read receipts in their library. Capture credentials can read their own receipts. A 404 means no committed receipt with this key is visible to the caller.
+      parameters:
+        - {name: idempotencyKey, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: The committed library change receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChangeReceipt'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /blobs/{sha256}:
     parameters: [{$ref: '#/components/parameters/digest'}]
