@@ -6,13 +6,14 @@ import {text} from "node:stream/consumers";
 import {pipeline} from "node:stream/promises";
 import {parseArgs} from "node:util";
 import {parse} from "yaml";
+import {watchChanges} from "./change-watch.mjs";
 import {libraryConnection} from "./connection.mjs";
 
 const methods = ["get", "head", "post", "put", "patch", "delete"];
 const options = {
   path: {type: "string", multiple: true}, query: {type: "string", multiple: true},
   header: {type: "string", multiple: true}, json: {type: "string"},
-  input: {type: "string"}, output: {type: "string"}, help: {type: "boolean"}, list: {type: "boolean"}
+  input: {type: "string"}, output: {type: "string"}, follow: {type: "boolean"}, help: {type: "boolean"}, list: {type: "boolean"}
 };
 
 function argumentsFor(allowed, values, kind) {
@@ -31,6 +32,31 @@ function argumentsFor(allowed, values, kind) {
   return supplied;
 }
 
+async function followChanges(connection, values) {
+  const query = argumentsFor([{name: "after", required: true}, {name: "wait"}], values.query, "query");
+  if (values.path || values.header || values.input || values.json) throw new Error("Use listChanges --help for follow options.");
+  const wait = query.get("wait") ?? "25";
+  if (!/^\d{1,2}$/.test(wait)) throw new RangeError("Wait must be an integer from 1 to 25 seconds.");
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  const output = values.output ? createWriteStream(values.output) : process.stdout;
+  output.once("close", cancel);
+  process.once("SIGINT", cancel);
+  process.once("SIGTERM", cancel);
+  async function* lines() {
+    for await (const receipt of watchChanges(connection, {after: query.get("after"), wait: Number(wait), signal: stop.signal})) {
+      yield JSON.stringify(receipt) + "\n";
+    }
+  }
+  try { await pipeline(lines(), output); }
+  finally {
+    cancel();
+    output.off("close", cancel);
+    process.off("SIGINT", cancel);
+    process.off("SIGTERM", cancel);
+  }
+}
+
 async function run() {
   const {values, positionals: [name, ...extra]} = parseArgs({options, allowPositionals: true});
   const spec = parse(await readFile(new URL("../openapi.yaml", import.meta.url), "utf8"));
@@ -42,6 +68,7 @@ async function run() {
     }
   }
   if (extra.length || (name && !operations.has(name))) throw new Error("Choose one operation from metis --list.");
+  if (values.follow && name !== "listChanges") throw new Error("Use --follow with listChanges.");
   if (values.list) {
     for (const [id, {method, path}] of operations) console.log(`${id}\t${method} ${path}`);
     return;
@@ -74,11 +101,13 @@ async function run() {
       console.log(`  --${param.in} ${param.name}=value${param.required ? " (required)" : ""}`);
     }
     if (contentType) console.log(`  --${contentType === "application/json" ? "json" : "input"} file|- (${contentType})`);
+    if (name === "listChanges") console.log("  --follow --query after=cursor    Stream one JSON receipt per line and retry interruptions.");
     return;
   }
 
-  const {base, authorization} = libraryConnection({origin: process.env.METIS_API_ORIGIN,
-    library: process.env.METIS_LIBRARY_ID, token: process.env.METIS_TOKEN});
+  const connection = {origin: process.env.METIS_API_ORIGIN, library: process.env.METIS_LIBRARY_ID, token: process.env.METIS_TOKEN};
+  if (values.follow) return followChanges(connection, values);
+  const {base, authorization} = libraryConnection(connection);
   const params = kind => argumentsFor([...parameters.values()].filter(param => param.in === kind), values[kind], kind);
   const pathValues = params("path");
   const url = new URL(base + path.replace(/\{([^}]+)\}/g, (_, key) => {

@@ -910,6 +910,35 @@ For a finite HTTP replay while edits continue, read `GET /changes/head` and use 
 
 To follow live changes over ordinary HTTP, pass your last applied cursor as `after` and set `wait` to 1–25 seconds. Use `listChanges --query after="$CURSOR" --query wait=25` in the CLI, the `wait` query parameter in the TypeScript SDK, or `list_changes(after=cursor, wait=25)` in Python. Supply either `wait` or `through`. A backlog returns immediately, and an idle wait returns an empty `changes` array. Apply the receipts in order and save the last applied cursor before requesting more. Reuse that cursor after an empty page or a disconnect. Hosted gateways count held requests against the same live connection limits as WebSocket and MCP subscriptions. A full gateway returns HTTP 429, and a draining gateway returns HTTP 503. Retry after the number of seconds in `Retry-After`. Configure the HTTP client's timeout above the requested wait.
 
+For a continuous feed, the CLI writes one JSON receipt per line. Stop it with Ctrl+C.
+
+```sh
+npm run -s cli -- listChanges --follow --query after="$CURSOR"
+```
+
+The TypeScript and Python packages expose `watchChanges` and `watch_changes` as iterators. These retry temporary connection and gateway failures from the last delivered cursor, honor `Retry-After`, and verify whole pages before delivering receipts. Access errors and missing cursors stop iteration. Save each cursor after applying its receipt so the next process can resume there.
+
+```ts
+import {watchChanges} from "@metis-reference/client";
+
+for await (const receipt of watchChanges({origin, library, token}, {after: cursor, signal})) {
+  await applyChange(receipt);
+  await saveCursor(receipt.cursor);
+}
+```
+
+```python
+from metis_client import connect, watch_changes
+
+with connect() as api:
+    for change in watch_changes(api, after=cursor):
+        receipt = change.actual_instance
+        apply_change(receipt)
+        save_cursor(receipt.cursor)
+```
+
+Abort the TypeScript signal to cancel a held wait. In Python, pass a `threading.Event` as `stop` to end iteration when the current HTTP request completes.
+
 The browser uses receipts to refresh the reference list, collections, open reference and PDF annotation page. Reference and PDF search results stay live after **Load more**. An edit refreshes the pages it affects, followed by any pages whose starting cursor changed. The browser keeps the reader’s scroll position and keyboard focus when the displayed reference still matches. A clean metadata form picks up bibliographic changes alongside its ongoing shared-note session. The shared desktop app saves the refreshed reference with its kept PDFs. If another window receives an older response from a request already in progress, the saved copy keeps the newer revision. An open draft retains its edits and follows the ordinary conflict workflow. Capture credentials cannot subscribe. Expired and revoked members are disconnected. Use GET /events.schema.json for the frame schema and GET /openapi.yaml for the HTTP contract.
 
 Include `"heartbeat":true` in the auth frame on either live channel to receive `{"type":"heartbeat","intervalMs":15000}` on authentication and about every 15 seconds afterward. The browser starts monitoring for silence when it receives this frame from the gateway. After 35 seconds without an application frame, it schedules reconnection and resumes the last applied change cursor once connected. Reconnection attempts use randomized backoff so clients recover at different times after a gateway outage.

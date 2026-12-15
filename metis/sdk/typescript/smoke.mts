@@ -1,4 +1,4 @@
-import {createMetisClient} from "@metis-reference/client";
+import {createMetisClient, watchChanges} from "@metis-reference/client";
 
 // The test runner installs the archive in a standalone consumer project.
 declare const process: {env: Record<string, string>};
@@ -108,3 +108,13 @@ let refused = false;
 try { await client.GET("/session", {baseUrl: origin + "/v1/libraries/00000000-0000-0000-0000-000000000000"}); }
 catch (error) { refused = error instanceof Error && error.message.includes("configured Metis library"); }
 if (!refused) throw new Error("The typed client allowed a request outside its library");
+
+const stop = new AbortController();
+const expected: string[] = JSON.parse(process.env.METIS_SMOKE_WATCHED);
+const watched: string[] = [];
+for await (const receipt of watchChanges({origin: process.env.METIS_SMOKE_WATCH_ORIGIN, library, token},
+  {after: process.env.METIS_SMOKE_AFTER, wait: 1, signal: stop.signal})) {
+  watched.push(receipt.cursor);
+  if (watched.length === expected.length) stop.abort();
+}
+if (JSON.stringify(watched) !== JSON.stringify(expected)) throw new Error("The typed follower lost receipts while recovering");

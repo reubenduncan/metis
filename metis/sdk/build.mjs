@@ -58,7 +58,9 @@ try {
     ], {encoding: "utf8"});
     for (const line of log.split("\n")) if (/\b(?:ERROR|WARN)\b/.test(line)) console.error(line);
     await cp(new URL("./python/connection.py", import.meta.url), join(output, "metis_client", "connection.py"));
-    await appendFile(join(output, "metis_client", "__init__.py"), "\nfrom metis_client.connection import connect\n");
+    await cp(new URL("./python/change_watch.py", import.meta.url), join(output, "metis_client", "change_watch.py"));
+    await appendFile(join(output, "metis_client", "__init__.py"),
+      "\nfrom metis_client.connection import connect\nfrom metis_client.change_watch import watch_changes\n");
     await cp(license, join(output, "LICENSE"));
     execFileSync("uv", ["build", "--wheel", "--out-dir", destination, output], {stdio: "inherit"});
   }

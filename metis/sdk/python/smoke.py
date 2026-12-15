@@ -2,9 +2,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from threading import Event
 from uuid import UUID, uuid4
 
-from metis_client import DefaultApi, connect
+from metis_client import DefaultApi, connect, watch_changes
 from metis_client.exceptions import ConflictException, ServiceException
 from metis_client.models import (BibliographyReference, CaptureMetadata, IndexedAnalysisInput, PatchItemFieldsRequest,
                                  ResearchInput, ResearchJob, ResearchSourceSearch, ReuseBlobRequest, SaveDiscoveryResultRequest)
@@ -95,6 +96,14 @@ with connect() as api:
 
 with connect(token=os.environ["METIS_SMOKE_OWNER"]) as owner_api:
     assert owner_api.list_research_webhooks().webhooks == []
+
+with connect(origin=os.environ["METIS_SMOKE_WATCH_ORIGIN"]) as edge:
+    stop = Event()
+    expected = json.loads(os.environ["METIS_SMOKE_WATCHED"])
+    feed = watch_changes(edge, after=os.environ["METIS_SMOKE_AFTER"], wait=1, stop=stop)
+    assert [next(feed).actual_instance.cursor for _ in expected] == expected
+    stop.set()
+    assert next(feed, None) is None
 
 # Keep the wider OpenAPI surface and known polymorphic fields in the generated client.
 assert len([name for name in vars(DefaultApi) if name.endswith("_with_http_info")]) == int(os.environ["METIS_SMOKE_OPERATIONS"])

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import {execFile} from "node:child_process";
+import {execFile, spawn} from "node:child_process";
 import {createHash, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {cp, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {createInterface} from "node:readline";
 import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
@@ -16,6 +18,48 @@ import {api} from "../service/server.mjs";
 const exec = promisify(execFile);
 const local = path => fileURLToPath(new URL(path, import.meta.url));
 const {version} = JSON.parse(await readFile(local("../package.json"), "utf8"));
+
+async function changeEdge(t, env) {
+  const attempts = [];
+  let retryAt;
+  const edge = createServer(async (request, response) => {
+    const url = new URL(request.url, env.METIS_API_ORIGIN);
+    if (request.method !== "GET" || url.origin !== env.METIS_API_ORIGIN ||
+        url.pathname !== `/v1/libraries/${env.METIS_LIBRARY_ID}/changes` ||
+        request.headers.authorization !== "Bearer " + env.METIS_TOKEN) {
+      response.writeHead(403).end();
+      return;
+    }
+    const step = attempts.length;
+    attempts.push({after: url.searchParams.get("after"), started: Date.now()});
+    if (step === 0) return response.writeHead(429, {"Retry-After": "1"}).end("Capacity is busy");
+    if (step === 1) return request.socket.destroy();
+    if (step === 3) {
+      const header = new Date(Date.now() + 1600).toUTCString();
+      retryAt = Date.parse(header);
+      return response.writeHead(503, {"Retry-After": header, "Content-Type": "text/html"}).end("<p>Gateway unavailable</p>");
+    }
+    if (step === 4 || step >= 6) return response.writeHead(200, {"Content-Type": "application/json"}).end('{"changes":[]}');
+    try {
+      const upstream = await fetch(url, {headers: {authorization: request.headers.authorization}});
+      assert.equal(upstream.status, 200);
+      const {changes} = await upstream.json();
+      assert.ok(changes.length);
+      response.writeHead(200, {"Content-Type": "application/json"}).end(JSON.stringify({changes: changes.slice(0, 1)}));
+    } catch (error) { response.writeHead(500).end(error.message); }
+  });
+  edge.listen(0, "127.0.0.1");
+  await once(edge, "listening");
+  t.after(() => new Promise(resolve => { edge.close(resolve); edge.closeAllConnections(); }));
+  return {
+    origin: "http://127.0.0.1:" + edge.address().port,
+    verified(after, next) {
+      assert.deepEqual(attempts.slice(0, 6).map(attempt => attempt.after), [after, after, after, next, next, next]);
+      assert.ok(attempts[1].started - attempts[0].started >= 950, "The follower retried before Retry-After elapsed");
+      assert.ok(attempts[4].started >= retryAt, "The follower ignored an HTTP-date Retry-After");
+    }
+  };
+}
 
 test("the installed SDKs and CLI share authenticated reference workflows and owner controls", {timeout: 90000}, async t => {
   const consumer = await mkdtemp(join(tmpdir(), "metis-sdk-consumer-"));
@@ -151,8 +195,34 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     result: {findings: [{claim: "Scan evidence", evidence: [evidence]}]}}, randomUUID(),
     {findingIndex: 0, evidenceIndex: 0}, undefined, async () => {});
   env.METIS_SMOKE_OCR_NOTE = note.id;
-  await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")], {env, cwd: consumer});
-  await exec(process.execPath, [join(consumer, "smoke.mjs")], {env, cwd: consumer});
+  const watchAfter = String(BigInt(firstChange.cursor) - 1n);
+  const watched = (await library.changes(watchAfter)).slice(0, 2);
+  assert.equal(watched.length, 2);
+  const watchEnv = {...env, METIS_SMOKE_AFTER: watchAfter, METIS_SMOKE_WATCHED: JSON.stringify(watched.map(receipt => receipt.cursor))};
+  const pythonEdge = await changeEdge(t, env);
+  await exec("uv", ["run", "--no-project", "--with", wheel, "python", local("./python/smoke.py")],
+    {env: {...watchEnv, METIS_SMOKE_WATCH_ORIGIN: pythonEdge.origin}, cwd: consumer});
+  pythonEdge.verified(watchAfter, firstChange.cursor);
+  const typescriptEdge = await changeEdge(t, env);
+  await exec(process.execPath, [join(consumer, "smoke.mjs")],
+    {env: {...watchEnv, METIS_SMOKE_WATCH_ORIGIN: typescriptEdge.origin}, cwd: consumer});
+  typescriptEdge.verified(watchAfter, firstChange.cursor);
+
+  const cliEdge = await changeEdge(t, env);
+  const follower = spawn(process.execPath, [cliEntry, "listChanges", "--follow", "--query", "after=" + watchAfter, "--query", "wait=1"],
+    {env: {...env, METIS_API_ORIGIN: cliEdge.origin}, stdio: ["ignore", "pipe", "inherit"]});
+  const exited = once(follower, "exit");
+  const lines = createInterface({input: follower.stdout});
+  const receipts = [];
+  try {
+    for await (const line of lines) {
+      receipts.push(JSON.parse(line));
+      if (receipts.length === watched.length) break;
+    }
+  } finally { follower.kill("SIGINT"); }
+  assert.deepEqual(await exited, [0, null]);
+  assert.deepEqual(receipts, watched);
+  cliEdge.verified(watchAfter, firstChange.cursor);
   const {data: updated} = await library.get(env.METIS_SMOKE_ITEM);
   assert.equal(updated.publisher, "Verified publisher");
   assert.deepEqual(updated.attachments.map(file => file.name), ["Agent copy.pdf"]);

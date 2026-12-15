@@ -1,6 +1,8 @@
 import createClient from "openapi-fetch";
 import {libraryConnection} from "../../agents/connection.mjs";
 
+export {watchChanges} from "../../agents/change-watch.mjs";
+
 export function createMetisClient(options) {
   const {base, origin, path, authorization} = libraryConnection(options);
   const client = createClient({baseUrl: base, fetch: options.fetch, redirect: "error",

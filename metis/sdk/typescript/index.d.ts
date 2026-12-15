@@ -1,5 +1,5 @@
 import type {Client} from "openapi-fetch";
-import type {paths} from "./schema.js";
+import type {components, paths} from "./schema.js";
 
 export type {components, operations, paths} from "./schema.js";
 
@@ -11,3 +11,11 @@ export interface MetisConnection {
 }
 
 export function createMetisClient(options: MetisConnection): Client<paths>;
+
+export interface WatchChangesOptions {
+  after: string;
+  wait?: number;
+  signal?: AbortSignal;
+}
+
+export function watchChanges(connection: MetisConnection, options: WatchChangesOptions): AsyncGenerator<components["schemas"]["ChangeReceipt"], void, unknown>;
