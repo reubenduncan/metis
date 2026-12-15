@@ -609,6 +609,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       });
       referenceTransfer.indexedDuringOutage = true;
       await transferProbe.verify(secondary, secondRegion);
+      resumeCursor = await transferProbe.recapture(edge, secondRegion, resumeCursor);
+      referenceTransfer.recapturedDuringOutage = true;
       await verifyCopies("outage", [outageFile, transferProbe.attachment], firstRegion, performance.now() + maxRecoveryMs,
         "verifying the transferred PDF and outage attachment on a write quorum");
       referenceTransfer.verifiedOnSurvivor = true;

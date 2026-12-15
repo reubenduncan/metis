@@ -55,7 +55,7 @@ async function readMatches(tx, library, sought, trashed = false) {
   return indexed;
 }
 
-async function readHistoricalMatches(tx, library, sought) {
+async function readHistoricalMatches(tx, library, sought, {requireTransfer = false} = {}) {
   const indexed = new Map();
   const pageSize = 128;
 
@@ -104,16 +104,28 @@ async function readHistoricalMatches(tx, library, sought) {
         .select({value: valueColumn}, "keys.item", "copies.duplicate_of");
       if (kind !== "isbn") archived.where("keys.kind", kind);
       if (kind === "url") archived.select({type: referenceTypeValue(tx, "copies.payload")});
-      await collect(archived, kind, valueColumn, "keys.item", "duplicate");
-
       const transferred = tx(aliasIdentifierTable + " as keys").where({"keys.library": library, "keys.kind": kind})
         .join(aliasTable + " as aliases", join => join.on("aliases.library", "keys.library").on("aliases.id", "keys.reference_alias"))
         .whereIn("keys.fingerprint", batch)
         .select("keys.fingerprint as value", "keys.item_type as type", "aliases.id as item", "aliases.item as duplicate_of");
-      await collect(transferred, kind, "keys.fingerprint", "keys.id", "alias");
+      if (requireTransfer) {
+        const previous = indexed.size;
+        await collect(transferred, kind, "keys.fingerprint", "keys.id", "alias");
+        if (indexed.size === previous) continue;
+      }
+      await collect(archived, kind, valueColumn, "keys.item", "duplicate");
+      if (!requireTransfer) await collect(transferred, kind, "keys.fingerprint", "keys.id", "alias");
     }
   }
   return indexed;
+}
+
+export async function findTransferredReference(tx, library, {kind, digest, type}) {
+  const entry = {kind, value: digest, type};
+  const identifierKey = key(entry);
+  const matches = await readHistoricalMatches(tx, library, new Map([[identifierKey, entry]]), {requireTransfer: true});
+  const match = matches.get(identifierKey);
+  if (match?.count === 1) return match.item;
 }
 
 async function readSnapshots(tx, library, ids, project = bibliographicSnapshot) {

@@ -28,16 +28,25 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
   zip.end();
   const bytes = await buffer(zip.outputStream);
   const capture = {method: "POST", key: randomUUID(), credential, body: {type, title, DOI: doi}};
+  const earlierCapture = {method: "POST", key: randomUUID(), credential, body: {type, title: "Earlier publisher capture", DOI: earlierDoi}};
+  const upload = {method: "PUT", key: randomUUID(), credential, media: "application/pdf", body: pdf};
+  const uploadPath = `/capture/${earlierCapture.key}/pdf/${sha256}`;
   const transfer = {method: "POST", key: randomUUID(), media: "application/zip", body: bytes};
   const legacyPdf = `/items/${legacyId}/link?` + new URLSearchParams({doi: earlierDoi, attachment: sha256});
   const locator = {locator: "12", label: "page"};
-  let captureReceipt, transferReceipt, marker;
+  let captureReceipt, transferReceipt, earlierReceipt, uploadReceipt, marker;
 
   async function read(origin, region, path, options, status = 200) {
     const response = await request(origin, path, options);
     assert.equal(response.status, status, `Regional reference transfer expected HTTP ${status} for ${path}`);
     assert.equal(response.headers.get(regionHeader), region);
     return response.json();
+  }
+
+  async function verifyArchivedCapture(origin, region) {
+    const archive = await read(origin, region, "/items/" + earlierReceipt.id);
+    assert.equal(archive.trashed, true);
+    assert.equal(archive.duplicateOf, captureReceipt.id);
   }
 
   return {
@@ -70,6 +79,17 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
       assert.deepEqual(change.attachments, [{itemId: captureReceipt.id, sha256}]);
       return change.cursor;
     },
+    async recapture(origin, region, after) {
+      earlierReceipt = await read(origin, region, "/capture", earlierCapture, 201);
+      assert.equal(earlierReceipt.created, true);
+      assert.notEqual(earlierReceipt.id, captureReceipt.id);
+      assert.equal(BigInt(earlierReceipt.cursor), BigInt(after) + 1n);
+      uploadReceipt = await read(origin, region, uploadPath, upload);
+      assert.deepEqual(uploadReceipt, {id: earlierReceipt.id, revision: transferReceipt.revision,
+        cursor: String(BigInt(earlierReceipt.cursor) + 1n), sha256, attached: false, attachmentItem: captureReceipt.id});
+      await verifyArchivedCapture(origin, region);
+      return uploadReceipt.cursor;
+    },
     async verify(origin, region) {
       const {id} = captureReceipt;
       const path = "/items/" + id;
@@ -77,11 +97,12 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
       const pdfLink = "/items/" + earlierId + "/link?attachment=" + sha256;
       assert.deepEqual(await read(origin, region, link), {id, matchedBy: "alias"});
       assert.deepEqual(await read(origin, region, pdfLink), {id, matchedBy: "alias", attachmentAvailable: true});
-      assert.deepEqual(await read(origin, region, legacyPdf), {id, matchedBy: "alias", attachmentAvailable: true});
+      const historicalMatch = uploadReceipt ? "duplicate" : "alias";
+      assert.deepEqual(await read(origin, region, legacyPdf), {id, matchedBy: historicalMatch, attachmentAvailable: true});
       assert.deepEqual(await read(origin, region, link + "?attachment=" + sha256 + "&annotation=" + annotationId),
         {id, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotationId, page: 1}});
       const relinked = await read(origin, region, "/citations/relink", {method: "POST", body: {markers: [marker]}});
-      assert.deepEqual(relinked.sources, [{sourceId: legacyId, status: "linked", itemId: id, matchedBy: "alias"}]);
+      assert.deepEqual(relinked.sources, [{sourceId: legacyId, status: "linked", itemId: id, matchedBy: historicalMatch}]);
       const citation = decodeTransfer(relinked.occurrences[0].marker);
       assert.deepEqual(citation.items, [{id, type, title, DOI: doi}]);
       assert.deepEqual(citation.clusters, [{id: "earlier-citation", references: [{id, ...locator}]}]);
@@ -97,6 +118,11 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
       await checkAttachment(origin, pdf, "/blobs/" + sha256, sha256, region);
       assert.deepEqual(await read(origin, region, "/capture", capture, 201), captureReceipt);
       assert.deepEqual(await read(origin, region, "/reference-packages", transfer), transferReceipt);
+      if (uploadReceipt) {
+        await verifyArchivedCapture(origin, region);
+        assert.deepEqual(await read(origin, region, "/capture", earlierCapture, 201), earlierReceipt);
+        assert.deepEqual(await read(origin, region, uploadPath, upload), uploadReceipt);
+      }
     }
   };
 }

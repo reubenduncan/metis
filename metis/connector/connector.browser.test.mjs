@@ -25,6 +25,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
   let untrustedPdfRequests = 0;
   const external = "https://press.example.org";
   const translations = [];
+  const earlierDoi = "10.5555/field-before-transfer";
   const translationStarted = Promise.withResolvers();
   let publisherAddedDoi = false;
   let incompleteTranslation;
@@ -76,9 +77,9 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
         <meta name="citation_journal_title" content="Example Journal">
         ${publisherAddedDoi ? '<meta name="citation_doi" content="10.5555/added-doi"><meta name="citation_pdf_url" content="/field-19.pdf">' : ''}`);
     }
-    const field = route === "/art/19";
+    const field = route === "/art/19", transferred = route === "/art/transferred";
     const pdf = route === "/art/foreign" ? "http://localhost:" + publisher.address().port + "/outside.pdf"
-      : field ? "field-19.pdf?download=1" : route === "/art/redirect" ? "/redirect.pdf" : "/private.pdf";
+      : field || transferred ? "field-19.pdf?download=1" : route === "/art/redirect" ? "/redirect.pdf" : "/private.pdf";
     res.setHeader("content-type", "text/html");
     res.setHeader("set-cookie", "publisher_session=example; Path=/; SameSite=Lax");
     res.end(`<!doctype html><title>Publisher</title>
@@ -89,7 +90,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       <meta name="citation_journal_title" content="Example Journal">
       <meta name="citation_author" content="A. First">
       <meta name="citation_author" content="B. Second">
-      <meta name="citation_doi" content="10.5555/${field ? "FIELD19" : route.at(-1)}">
+      <meta name="citation_doi" content="${transferred ? earlierDoi : "10.5555/" + (field ? "FIELD19" : route.at(-1))}">
       <meta name="citation_publication_date" content="2021-08-31">
       <meta name="citation_firstpage" content="102">
       <meta name="citation_lastpage" content="111">`);
@@ -199,6 +200,21 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       const response = await fetch(url, {headers: {authorization: "Bearer " + owner}});
       return response.ok && (await response.json()).hits.some(hit => hit.page === 2 && hit.method === "ocr");
     }, {origin: "http://127.0.0.1:" + server.address().port, scope, owner});
+
+    const alias = randomUUID();
+    const imported = await db.importReferencePackage(randomUUID(), createHash("sha256").update(alias).digest("hex"),
+      {id: randomUUID(), title: "Earlier transfer", type: "article-journal", DOI: "10.5555/field19"}, [], undefined, {
+        aliases: [alias], aliasIdentifiers: [{id: alias, kind: "doi", value: createHash("sha256").update(earlierDoi).digest("hex")}]
+      });
+    assert.equal(imported.id, receipt.id);
+    const transferredUrl = publisherOrigin + "/art/transferred";
+    await source.goto(transferredUrl);
+    const reused = await capturePage(transferredUrl);
+    assert.equal(reused.pdf, "existing");
+    assert.equal(reused.attachmentItem, receipt.id);
+    assert.equal((await db.get(reused.id)).duplicateOf, receipt.id);
+    assert.deepEqual((await db.get(receipt.id)).data.attachments.map(file => file.sha256), [sha256]);
+
     const enrichedUrl = publisherOrigin + "/art/enriched";
     await source.goto(enrichedUrl);
     const plain = await capturePage(enrichedUrl);

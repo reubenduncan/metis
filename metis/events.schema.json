@@ -146,6 +146,7 @@
         "deleted": {"type": "boolean"},
         "trashed": {"type": "boolean"},
         "duplicateOf": {"type": ["string", "null"], "format": "uuid"},
+        "retainedRevision": {"type": "integer", "minimum": 1, "description": "Revision of the retained PDF owner when a capture is archived after a verified upload."},
         "metadataApproval": {"type": "object", "required": ["jobId", "findings"], "properties": {
           "jobId": {"type": "string", "format": "uuid"},
           "findings": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,

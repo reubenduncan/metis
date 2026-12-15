@@ -553,6 +553,87 @@ test("a capture PDF follows the retained reference at commit and keeps its origi
   assert.equal((await upload(later, randomUUID())).status, 409);
 });
 
+test("a capture PDF confirms a transferred reference while preserving independent or edited captures", async t => {
+  const [scope, owner, retained, competing] = Array.from({length: 4}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-capture-transfer-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const capturer = await library.members.issue({name: "Capture", role: "capture"});
+  const server = api(library, scope, owner, root, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+  const base = `http://127.0.0.1:${server.address().port}/v1/libraries/${scope}`;
+  const type = "article-journal";
+  const firstDoi = "10.5555/transferred-original", changedDoi = "10.5555/transferred-edited";
+  const differentDoi = "10.5555/transferred-different", sharedDoi = "10.5555/transferred-ambiguous";
+  const competingDoi = "10.5555/transferred-concurrent", earlierUrl = "https://publisher.example/earlier";
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  async function importReference(id, title, previousDois, url) {
+    const aliasIdentifiers = previousDois.map(DOI => ({id: randomUUID(), kind: "doi", value: digest(DOI)}));
+    if (url) aliasIdentifiers.push({id: randomUUID(), kind: "url", value: digest(url), type});
+    await library.importReferencePackage(randomUUID(), digest(id), {id, title, type, DOI: "10.5555/retained-" + id}, [], undefined,
+      {aliases: aliasIdentifiers.map(({id}) => id), aliasIdentifiers});
+  }
+  await importReference(retained, "Transferred record", [firstDoi, changedDoi, differentDoi, sharedDoi, competingDoi], earlierUrl);
+  await importReference(competing, "Separately transferred record", [sharedDoi]);
+  const pdf = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const anotherPdf = Buffer.concat([pdf, Buffer.from("\n% Different PDF bytes\n")]);
+  const sha256 = digest(pdf);
+  function upload(path, bytes, token, key = randomUUID()) {
+    return fetch(base + path + "/pdf/" + digest(bytes), {method: "PUT", body: bytes,
+      headers: {authorization: "Bearer " + token, "content-type": "application/pdf", "idempotency-key": key}});
+  }
+  assert.equal((await upload("/items/" + retained, pdf, owner)).status, 201);
+  await library.patch(retained, randomUUID(), 2, {publisher: "Curated contributor"});
+  const original = await library.get(retained);
+  async function capture(identifiers, key = randomUUID()) {
+    const response = await fetch(base + "/capture", {method: "POST", headers: {
+      authorization: "Bearer " + capturer.token, "content-type": "application/json", "idempotency-key": key
+    }, body: JSON.stringify({type, title: "Publisher copy", ...identifiers})});
+    assert.ok(response.ok);
+    return {key, ...(await response.json())};
+  }
+  const first = await capture({DOI: firstDoi});
+  assert.equal(first.created, true);
+  const uploadKey = randomUUID();
+  const sendProof = () => upload("/capture/" + first.key, pdf, capturer.token, uploadKey);
+  const confirmed = await sendProof();
+  assert.equal(confirmed.status, 200);
+  const receipt = await confirmed.json();
+  assert.deepEqual(receipt, {id: first.id, revision: original.revision, cursor: receipt.cursor,
+    attached: false, sha256, attachmentItem: retained});
+  assert.deepEqual(await (await sendProof()).json(), receipt);
+  assert.deepEqual(await capture({DOI: firstDoi}, first.key), first);
+  assert.deepEqual(await library.get(retained), original);
+  const archived = await library.get(first.id);
+  assert.equal(archived.trashed, true);
+  assert.equal(archived.duplicateOf, retained);
+  assert.equal(archived.data.attachments, undefined);
+  assert.deepEqual(await library.resolveReferenceLink(first.id, sha256), {id: retained, matchedBy: "duplicate", attachmentAvailable: true});
+  const archivedChange = (await library.changes(first.cursor)).find(change => change.cursor === receipt.cursor);
+  assert.deepEqual([archivedChange.id, archivedChange.revision, archivedChange.trashed, archivedChange.duplicateOf],
+    [first.id, archived.revision, true, retained]);
+  assert.equal((await capture({DOI: firstDoi})).id, retained);
+
+  const website = await capture({URL: earlierUrl});
+  const matchedUrl = await upload("/capture/" + website.key, pdf, capturer.token);
+  assert.equal(matchedUrl.status, 200);
+  assert.equal((await matchedUrl.json()).attachmentItem, retained);
+  assert.equal((await library.get(website.id)).duplicateOf, retained);
+
+  for (const [DOI, bytes] of [[changedDoi, pdf], [differentDoi, anotherPdf], [sharedDoi, pdf], [competingDoi, pdf]]) {
+    const copy = await capture({DOI});
+    if (DOI === changedDoi) await library.appendNote(copy.id, randomUUID(), "A collaborator worked on this capture.");
+    if (DOI === competingDoi) await library.put(randomUUID(), randomUUID(), 0, {type, title: "New direct match", DOI});
+    const result = await upload("/capture/" + copy.key, bytes, capturer.token);
+    assert.equal(result.status, 201);
+    assert.equal((await result.json()).id, copy.id);
+    const saved = await library.get(copy.id);
+    assert.equal(saved.duplicateOf, undefined);
+    assert.equal(saved.data.attachments[0].sha256, digest(bytes));
+  }
+});
+
 test("new captures reuse the retained reference when matching historical DOI or URL metadata", async t => {
   const [scope, owner, first, second, retained] = Array.from({length: 5}, randomUUID);
   const library = await openLibrary(process.env.DATABASE_URL, scope);

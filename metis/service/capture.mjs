@@ -1,7 +1,9 @@
 import {ApiError} from "./errors.mjs";
+import {findTransferredReference} from "./citation-links.mjs";
 import {duplicateTargets} from "./duplicates.mjs";
 import {identifiers, normalizedDoi, normalizedUrl, referenceTypeValue} from "./identifiers.mjs";
 import {bookIsbns} from "./isbns.mjs";
+import {managedPdfDigests} from "./pdf-search.mjs";
 
 const textFields = ["container-title", "publisher", "volume", "issue", "page", "ISBN", "ISSN", "language", "number", "genre", "version"];
 const types = new Set(["article", "article-journal", "article-magazine", "article-newspaper", "book", "chapter", "dataset",
@@ -80,11 +82,14 @@ async function uniqueCaptureMatch(tx, library, query, {compatibleArchived, compa
   return match;
 }
 
-export async function findCaptureMatch(tx, library, data) {
-  const [primary, url] = identifiers(data);
-  const find = ({kind, digest}) => tx("metis_item_identifiers as identifiers")
+function captureIdentifierMatches(tx, library, {kind, digest}) {
+  return tx("metis_item_identifiers as identifiers")
     .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
     .where({"identifiers.library": library, "identifiers.kind": kind, "identifiers.digest": digest});
+}
+
+export async function findCaptureMatch(tx, library, data) {
+  const [primary, url] = identifiers(data);
   // Older arXiv captures used generic types for the same stable preprint URL.
   const arxiv = "https://arxiv.org/abs/";
   const arxivAlias = data.URL?.startsWith(arxiv) && data.DOI === "10.48550/arxiv." + data.URL.slice(arxiv.length).toLowerCase();
@@ -100,12 +105,31 @@ export async function findCaptureMatch(tx, library, data) {
   }
   const historicalUrl = primary.kind === "url"
     ? {compatibleArchived: compatibleUrlReference, compatibleRetained: compatibleUrlReference} : undefined;
-  const direct = await uniqueCaptureMatch(tx, library, find(primary), historicalUrl);
+  const direct = await uniqueCaptureMatch(tx, library, captureIdentifierMatches(tx, library, primary), historicalUrl);
   if (direct || !url) return direct;
 
   function doiFreeUrlReference(query, alias) {
     return compatibleUrlReference(query, alias).whereNotExists(tx("metis_item_identifiers as doi")
       .where({"doi.library": library, "doi.kind": "doi"}).whereColumn("doi.item", alias + ".id"));
   }
-  return uniqueCaptureMatch(tx, library, doiFreeUrlReference(find(url), "items"), {compatibleRetained: doiFreeUrlReference});
+  return uniqueCaptureMatch(tx, library, doiFreeUrlReference(captureIdentifierMatches(tx, library, url), "items"),
+    {compatibleRetained: doiFreeUrlReference});
+}
+
+export async function findTransferredCaptureMatch(tx, library, data, sha256) {
+  const [identifier] = identifiers(data);
+  if (!identifier) return;
+  const id = await findTransferredReference(tx, library, {...identifier, type: data.type});
+  if (!id || id === data.id) return;
+  const retained = await tx("metis_items").where({library, id, trashed: false}).first("id", "revision", "payload");
+  if (!retained) return;
+  const saved = JSON.parse(retained.payload);
+  if (saved.type !== data.type || !managedPdfDigests(saved).has(sha256)) return;
+  const capturedIsbns = bookIsbns(data), retainedIsbns = new Set(bookIsbns(saved));
+  if (capturedIsbns.length && retainedIsbns.size && !capturedIsbns.some(isbn => retainedIsbns.has(isbn))) return;
+
+  const competing = captureIdentifierMatches(tx, library, identifier).where("items.trashed", false)
+    .whereNotIn("items.id", [data.id, id]);
+  if (identifier.kind === "url") competing.where(referenceTypeValue(tx, "items.payload"), data.type);
+  if (!await competing.first("items.id")) return retained;
 }

@@ -731,6 +731,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   }
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
+  assert.equal(result.referenceTransfer.recapturedDuringOutage, true);
   assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
   const transferredPdf = result.referenceTransfer.attachment.digest;
   const {outage, restored} = result.attachmentReplicas;

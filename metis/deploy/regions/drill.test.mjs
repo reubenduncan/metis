@@ -158,7 +158,7 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   assert.ok(result.mcp.primaryNotificationMs >= 0);
   assert.ok(result.mcp.failbackNotificationMs >= 0);
   assert.deepEqual(transferStages, {capturedBeforeOutage: true, importedDuringOutage: true, indexedDuringOutage: true,
-    verifiedOnSurvivor: true, verifiedOnReturningGateway: true, verifiedAfterFailback: true});
+    recapturedDuringOutage: true, verifiedOnSurvivor: true, verifiedOnReturningGateway: true, verifiedAfterFailback: true});
   const members = await west.members.list();
   for (const [name, expectedRole] of [["Regional MCP drill reader", "reader"], ["Regional drill browser capture", "capture"]]) {
     const probeMembers = members.filter(member => member.name === name);

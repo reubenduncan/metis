@@ -9,7 +9,7 @@ import {annotations, annotationsToInsert, exportPackageAnnotations, insertMissin
 import {libraryChange, priorLibraryChange, readChangePage} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
-import {captureMetadata, findCaptureMatch} from "./capture.mjs";
+import {captureMetadata, findCaptureMatch, findTransferredCaptureMatch} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
 import {citationLinks, findIndependentReference, findReferenceByIdentifiers} from "./citation-links.mjs";
 import {addAliasIdentifiers, addReferenceAliases, aliasTable, currentAliasIdentifiers, exportedAliasIdentifiers,
@@ -213,14 +213,42 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     }
     return revision;
   }
-  async function capturedReference(connection, requestId, actor) {
+  async function captureReceipt(connection, requestId, actor) {
     uuid(requestId);
     const row = await connection("metis_changes").where({library, request_id: requestId, actor: actor.id}).first("result");
     const receipt = row && JSON.parse(row.result);
     if (typeof receipt?.created !== "boolean") throw new ApiError(404, "Capture receipt not found");
-    return receipt.id;
+    return receipt;
   }
-  async function appendPdf(tx, requestedId, file, publish, recordChanged, source) {
+  async function publishPdf(tx, sha256, publish, recordChanged) {
+    const added = await commitAttachment(tx, library, sha256, publish);
+    recordChanged("blobs", sha256);
+    if (added) {
+      const requeued = await refreshPdfIndexOnUpload(tx, library, sha256);
+      if (requeued) recordChanged("jobs", requeued);
+    }
+  }
+  async function archiveDuplicate(tx, id, target, baseRevision) {
+    // Only an active copy can be archived, which keeps the redirect graph acyclic.
+    const revision = baseRevision + 1;
+    await tx("metis_items").where({library, id}).update({trashed: true, duplicate_of: target, revision});
+    return {id, revision, trashed: true, duplicateOf: target};
+  }
+  async function confirmTransferredCapture(tx, existing, data, file, publish, recordChanged) {
+    const {id, revision} = existing;
+    const retained = await findTransferredCaptureMatch(tx, library, data, file.sha256);
+    if (!retained) return;
+    // Notes, collection assignments and reviewed redirects can change without a metadata revision.
+    if (await tx("metis_notes").where({library, id}).first("id") ||
+        await tx("metis_collection_items").where({library, item: id}).first("id") ||
+        await tx(aliasTable).where({library, item: id}).first("id") ||
+        await tx("metis_items").where({library, duplicate_of: id}).first("id")) return;
+
+    await publishPdf(tx, file.sha256, publish, recordChanged);
+    const archived = await archiveDuplicate(tx, id, retained.id, revision);
+    return {...archived, retainedRevision: retained.revision, sha256: file.sha256, attached: false};
+  }
+  async function appendPdf(tx, requestedId, file, publish, recordChanged, {source, capture} = {}) {
     const item = id => tx("metis_items").where({library, id}).first();
     let existing = await item(requestedId);
     if (source === "browser-capture" && existing?.duplicate_of) {
@@ -231,6 +259,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
     const id = existing.id;
     const previous = JSON.parse(existing.payload);
+    if (capture?.created && capture.revision === 1 && existing.revision === 1 && id === requestedId && !previous.catalogueEvidence) {
+      const confirmation = await confirmTransferredCapture(tx, existing, previous, file, publish, recordChanged);
+      if (confirmation) return confirmation;
+    }
     if (file.pmc && normalizedDoi(previous.DOI) !== file.pmc.doi) throw new ApiError(409, "The reference DOI changed. Look up PubMed Central versions again.");
     const arxiv = file.arxivVersions?.[0];
     const arxivId = arxiv && arxivIdentifier(arxiv.versionedId)?.id;
@@ -238,12 +270,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       throw new ApiError(409, "The reference arXiv identifier changed. Look up its PDF again.");
     }
     const files = Array.isArray(previous.attachments) ? previous.attachments : [];
-    const added = await commitAttachment(tx, library, file.sha256, publish);
-    recordChanged("blobs", file.sha256);
-    if (added === true) {
-      const requeued = await refreshPdfIndexOnUpload(tx, library, file.sha256);
-      if (requeued) recordChanged("jobs", requeued);
-    }
+    await publishPdf(tx, file.sha256, publish, recordChanged);
     const duplicate = files.findIndex(entry => entry?.sha256 === file.sha256);
     if (duplicate !== -1) {
       const prior = files[duplicate];
@@ -494,7 +521,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     presence: referencePresence(db, library),
     tags: after => listTags(db, library, after),
     searchPdfs: (query, options) => searchPdfs(db, library, query, options),
-    checkCapture: (receiptId, actor) => capturedReference(db, receiptId, actor),
+    async checkCapture(receiptId, actor) { return (await captureReceipt(db, receiptId, actor)).id; },
     attachPdf(id, requestId, file, actor, publish) {
       uuid(id);
       return libraryChange(db, library, requestId, ["attach-pdf", id, file.sha256, file.name], actor,
@@ -505,21 +532,25 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     },
     attachPmcPdf(id, requestId, selection, file, actor, publish) {
       return libraryChange(db, library, requestId, pmcPdfCommand(id, selection), actor,
-        (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged, "pubmed-central"));
+        (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged, {source: "pubmed-central"}));
     },
     priorArxivPdf(id, requestId, selection) {
       return priorLibraryChange(db, library, requestId, arxivPdfCommand(id, selection));
     },
     attachArxivPdf(id, requestId, selection, file, actor, publish) {
       return libraryChange(db, library, requestId, arxivPdfCommand(id, selection), actor,
-        (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged, "arxiv"));
+        (tx, recordChanged) => appendPdf(tx, id, file, publish, recordChanged, {source: "arxiv"}));
     },
-    attachCapturedPdf(receiptId, requestId, file, actor, publish) {
-      return libraryChange(db, library, requestId,
+    async attachCapturedPdf(receiptId, requestId, file, actor, publish) {
+      const result = await libraryChange(db, library, requestId,
         ["capture-pdf", receiptId, file.sha256, file.name], actor, async (tx, recordChanged) => {
-          const id = await capturedReference(tx, receiptId, actor);
-          return appendPdf(tx, id, file, publish, recordChanged, "browser-capture");
+          const capture = await captureReceipt(tx, receiptId, actor);
+          return appendPdf(tx, capture.id, file, publish, recordChanged, {source: "browser-capture", capture});
         }, {capture: true});
+      if (!result.retainedRevision) return result;
+      // Change feeds report the archived copy. The upload response describes the reference holding the PDF.
+      return {id: result.id, revision: result.retainedRevision, cursor: result.cursor, sha256: result.sha256,
+        attached: result.attached, attachmentItem: result.duplicateOf};
     },
     async queuePdfBackfill(after, actor) {
       if (after != null) uuid(after);
@@ -624,10 +655,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         if (archived.trashed || retained.trashed || archived.revision !== baseRevision || retained.revision !== targetRevision) {
           throw new ApiError(409, "The references changed. Review the current copies before archiving a duplicate");
         }
-        // An active reference cannot have an outgoing redirect. This keeps the graph acyclic.
-        const revision = baseRevision + 1;
-        await tx("metis_items").where({library, id}).update({trashed: true, duplicate_of: target, revision});
-        return {id, revision, trashed: true, duplicateOf: target};
+        return archiveDuplicate(tx, id, target, baseRevision);
       });
     },
     async list(after, search, {collection, tag, mode = "title", view = "active"} = {}) {
