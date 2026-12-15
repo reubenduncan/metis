@@ -1,0 +1,40 @@
+x-region: &region
+  image: ${METIS_REGION_IMAGE:?Choose a Metis server image}
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 60s
+  env_file:
+    - path: ${METIS_REGION_RUNTIME_ENV:?Set the path to this region's runtime environment file}
+      format: raw
+  volumes:
+    - type: bind
+      source: ${METIS_REGION_TOPOLOGY:?Set the path to this region's topology file}
+      target: /etc/metis/topology.json
+      read_only: true
+      bind:
+        create_host_path: false
+
+x-region-environment: &region-environment
+  METIS_TOPOLOGY_FILE: /etc/metis/topology.json
+  METIS_REQUIRE_OBJECT_STORAGE: "1"
+
+services:
+  api:
+    <<: *region
+    command: [node, service/server.mjs]
+    environment:
+      <<: *region-environment
+      METIS_GATEWAY_REGION: ${METIS_GATEWAY_REGION:?Set a distinct gateway region label}
+      METIS_BIND: 0.0.0.0
+      PORT: "8091"
+    ports:
+      - "${METIS_REGION_LISTEN_IP:-127.0.0.1}:${METIS_REGION_LISTEN_PORT-8091}:8091"
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8091/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  worker:
+    <<: *region
+    command: [node, service/worker.mjs]
+    environment: *region-environment

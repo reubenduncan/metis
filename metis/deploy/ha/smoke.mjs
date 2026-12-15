@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {execFile} from "node:child_process";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once, on} from "node:events";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {request as streamRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -161,7 +161,110 @@ async function init() {
     await provision(shard, id, token);
   }
   const address = await compose(["port", "api", "8091"]);
-  return {http: "http://" + address, edge, eastEdge, west, east};
+  return {http: "http://" + address, edge, eastEdge, west, east, fixtureEnv: env};
+}
+
+async function verifyRegionalDeployment(fixtureEnv) {
+  const regionalDefinition = fileURLToPath(new URL("../hosted-region.compose.yaml", import.meta.url));
+  const topologyPath = join(root, "regional-stack-topology.json");
+  const networkOverride = join(root, "regional-stack-network.json");
+  const topology = JSON.parse(await readFile(new URL("./topology.json", import.meta.url), "utf8"));
+  await writeFile(topologyPath, JSON.stringify({...topology, shards: topology.shards.filter(({id}) => id === "west")}));
+  // Attach both app projects to the disposable fixture's SQL and S3 network.
+  await writeFile(networkOverride, JSON.stringify({
+    services: {api: {networks: ["default", "fixture"]}, worker: {networks: ["default", "fixture"]}},
+    networks: {fixture: {external: true, name: project + "_default"}}
+  }));
+  const runtimePath = join(root, "regional-stack.env");
+  const sql = "postgresql://metis:" + fixtureEnv.METIS_HA_SQL_PASSWORD + "@router:";
+  const literal = "raw-$value # retained";
+  await writeFile(runtimePath, [
+    "METIS_DIRECTORY_URL=" + sql + "5432/metis?connect_timeout=3",
+    "METIS_WEST_URL=" + sql + "5433/metis?connect_timeout=3",
+    "METIS_OBJECT_ENDPOINT=http://objects:9000",
+    "METIS_OBJECT_SECONDARY_ENDPOINT=http://objects-secondary:9000",
+    "METIS_OBJECT_TERTIARY_ENDPOINT=http://objects-tertiary:9000",
+    "AWS_ACCESS_KEY_ID=METISHAOBJECTS",
+    "AWS_SECRET_ACCESS_KEY=" + fixtureEnv.METIS_HA_OBJECT_PASSWORD,
+    "METIS_WORKER_SHARDS=west",
+    "METIS_RUNTIME_FIXTURE=" + literal,
+    ""
+  ].join("\n"), {mode: 0o600});
+
+  async function regionalCompose(region, args, env = {}) {
+    const {stdout} = await execute("docker", ["compose", "--progress", "plain", "-p", project + "-app-" + region,
+      "--env-file", envFile, "-f", regionalDefinition, "-f", networkOverride, ...args], {
+      env: {...composeEnv, METIS_REGION_IMAGE: project + "-api", METIS_REGION_TOPOLOGY: topologyPath,
+        METIS_REGION_RUNTIME_ENV: runtimePath, METIS_REGION_LISTEN_PORT: "", METIS_GATEWAY_REGION: region, ...env},
+      timeout: 90000, maxBuffer: 4 * 1024 * 1024
+    });
+    return stdout.trim();
+  }
+  const scope = randomUUID(), token = randomBytes(32).toString("hex"), id = randomUUID(), itemPath = "/items/" + id;
+  const regions = ["west", "east"];
+  try {
+    await regionalCompose("west", ["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
+    await regionalCompose("west", ["run", "--rm", "--no-deps", "-e", "METIS_TOKEN", "api", "node", "service/hosted.mjs",
+      "provision", scope, "west"], {METIS_TOKEN: token});
+    for (const region of regions) await regionalCompose(region, ["up", "-d", "--wait", "--wait-timeout", "35", "api"]);
+    const [west, east] = await Promise.all(regions.map(async region =>
+      "http://" + await regionalCompose(region, ["port", "api", "8091"])));
+    assert.equal(await regionalCompose("east", ["exec", "-T", "api", "node", "-p", "process.env.METIS_RUNTIME_FIXTURE"]), literal);
+    for (const [region, origin] of [["west", west], ["east", east]]) {
+      const ready = await fetch(origin + "/ready/shards/west", {signal: AbortSignal.timeout(5000)});
+      assert.equal(ready.status, 200);
+      assert.equal(ready.headers.get("x-metis-gateway-region"), region);
+      await ready.body?.cancel();
+    }
+
+    async function request(origin, path, {method = "GET", body, type = "application/json", key = randomUUID()} = {}) {
+      return fetch(origin + "/v1/libraries/" + scope + path, {method, signal: AbortSignal.timeout(8000),
+        headers: {authorization: "Bearer " + token, "content-type": type, "idempotency-key": key},
+        body: Buffer.isBuffer(body) ? body : JSON.stringify(body)});
+    }
+    const added = await request(west, itemPath, {method: "PUT", body: {baseRevision: 0, data: {
+      type: "report", title: "Reference saved through the regional deployment"
+    }}});
+    assert.equal(added.status, 200);
+    await added.body?.cancel();
+    const pdf = await readFile(new URL("../../../test/tests/data/test.pdf", import.meta.url));
+    const sha256 = createHash("sha256").update(pdf).digest("hex");
+    const uploaded = await request(west, itemPath + "/pdf/" + sha256, {method: "PUT", body: pdf, type: "application/pdf"});
+    assert.equal(uploaded.status, 201);
+    const {revision} = await uploaded.json();
+
+    await regionalCompose("west", ["stop", "api"]);
+    const served = await request(east, "/blobs/" + sha256);
+    assert.equal(served.status, 200);
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()), pdf);
+    await regionalCompose("east", ["up", "-d", "--wait", "worker"]);
+    await eventually("waiting for the separately deployed worker to index the PDF", async () => {
+      const results = await request(east, "/search?q=research+sources");
+      assert.equal(results.status, 200);
+      return (await results.json()).hits.some(hit => hit.itemId === id && hit.sha256 === sha256 && hit.page === 1);
+    }, 20);
+    const edit = {method: "PATCH", key: randomUUID(), body: {baseRevision: revision, fields: {title: "Edited in the surviving deployment"}}};
+    const changed = await request(east, itemPath, edit);
+    assert.equal(changed.status, 200);
+    const receipt = await changed.json();
+    await regionalCompose("west", ["up", "-d", "--wait", "--wait-timeout", "35", "api"]);
+    const returning = "http://" + await regionalCompose("west", ["port", "api", "8091"]);
+    const replayed = await request(returning, itemPath, edit);
+    assert.equal(replayed.status, 200);
+    assert.deepEqual(await replayed.json(), receipt);
+    const restored = await request(returning, itemPath);
+    assert.equal(restored.status, 200);
+    assert.equal((await restored.json()).data.title, edit.body.fields.title);
+    console.log(JSON.stringify({regionalProjects: regions.length, sharedAttachmentVerified: true, survivingWorkerIndexedPdf: true,
+      writeReceiptPreservedAfterRestart: true}));
+  } finally {
+    for (const result of await Promise.allSettled(regions.map(region => regionalCompose(region, ["down"])))) {
+      if (result.status === "rejected") {
+        console.error("Regional app fixture cleanup failed", result.reason.message);
+        process.exitCode = 1;
+      }
+    }
+  }
 }
 
 async function regionalResearch({edge, secondary}) {
@@ -675,6 +778,7 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
 
 try {
   const fixture = await init();
+  await verifyRegionalDeployment(fixture.fixtureEnv);
   await verify(fixture);
   const secondary = await verifyRegionLoss(fixture);
   await verifyObjectStoreLoss(secondary, fixture.west);

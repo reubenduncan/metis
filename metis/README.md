@@ -135,6 +135,51 @@ The sample uses a local Docker network. Use the HA fixture to exercise automatic
 
 When upgrading a shard across migration 016 or 017, pause writes to that shard until the migrations finish and its gateways are running the updated version. These migrations build the ISBN and reference search indexes from existing records. Library restores rebuild both indexes from the archive.
 
+### Deploy gateways and workers on separate hosts
+
+The regional configuration uses Docker Compose 2.30 or later. It runs the gateway and background worker against an existing placement directory, library shards, and shared object stores. Build the server image from the repository root with `docker build -f metis/deploy/Dockerfile -t metis-server .` after initializing the CSL submodules. Deploy the same image digest from your registry on each host. [Regional Compose configuration](deploy/hosted-region.compose.yaml) · [Compose runtime environment files](https://docs.docker.com/reference/compose-file/container-spec/#env_file)
+
+Put per-host settings in `/etc/metis/region.compose.env`. The gateway binds to loopback by default for a local HTTPS proxy. Use `METIS_REGION_LISTEN_IP` and `METIS_REGION_LISTEN_PORT` to listen on a different private address or port.
+
+```dotenv
+METIS_REGION_IMAGE=registry.example.org/metis/server@sha256:IMAGE_DIGEST
+METIS_REGION_TOPOLOGY=/etc/metis/topology.json
+METIS_REGION_RUNTIME_ENV=/etc/metis/runtime.env
+METIS_GATEWAY_REGION=west
+```
+
+The topology file is mounted read-only and must be readable by the image's `node` user. Use `objectStorage` on every shard so files written by one gateway are available to the other gateways and workers. Use the same shard IDs, directory, and storage destinations in each region. The database and storage environment variables can point to region-local routers for those same resources. This example defines one shard. Use replicated storage and a write quorum to accept uploads during a store outage. [Shared object storage configuration](#shared-object-storage-for-hosted-attachments)
+
+```json
+{
+  "directoryEnv": "METIS_DIRECTORY_URL",
+  "shards": [{
+    "id": "west",
+    "region": "west",
+    "databaseEnv": "METIS_WEST_URL",
+    "objectStorage": {
+      "bucket": "metis-attachments",
+      "region": "us-west-2",
+      "prefix": "west",
+      "endpointEnv": "METIS_OBJECT_ENDPOINT"
+    }
+  }]
+}
+```
+
+Put the database URLs, storage endpoints and credentials, and any AI or identity settings in the private `runtime.env` file. Compose passes these values literally, so use unquoted `KEY=value` lines. Give each region a distinct gateway label and use the same public `METIS_MCP_ORIGIN` at the edge. Include the shard in the worker configuration for each region that should continue indexing and research after a failover.
+
+From the repository root, run migrations once against the deployment before starting the new image in each region. Set `LIBRARY_ID` and `OWNER_TOKEN` to the UUID and a random 64-character hexadecimal owner token if creating a new library.
+
+```sh
+regional() { docker compose --env-file /etc/metis/region.compose.env -f metis/deploy/hosted-region.compose.yaml "$@"; }
+regional run --rm api node service/hosted.mjs migrate
+METIS_TOKEN="$OWNER_TOKEN" regional run --rm -e METIS_TOKEN api node service/hosted.mjs provision "$LIBRARY_ID" west
+regional up -d --wait
+```
+
+The HA test starts two independent Compose app projects on one host using this configuration. It stops one app project’s gateway, verifies the other can read the uploaded PDF and index it, and replays an acknowledged edit through the returning gateway. The regional drill exercises the infrastructure on separate hosts. [Regional drill](#regional-gateway-failover)
+
 ### Attachment upload capacity
 
 Each hosted gateway reserves staging space before it reads an attachment body. The same limits cover raw blob uploads, PDFs attached to references, and browser captures. Reservations remain active until validation, publication, and temporary-file cleanup finish. Uploads with a known `Content-Length` reserve that many bytes. Uploads without a length reserve the smaller of the endpoint size limit and the configured staging budgets.

@@ -86,6 +86,18 @@ function distinctWorkerShards() {
   return {west: "workers-west-" + suffix, east: "workers-east-" + suffix};
 }
 
+test("regional topology validation rejects any shard using private file storage", async t => {
+  const root = await mkdtemp(join(tmpdir(), "metis-regional-storage-"));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const path = join(root, "topology.json");
+  await writeFile(path, JSON.stringify({directoryEnv: "DATABASE_URL", shards: [
+    {id: "object", region: "west", databaseEnv: "DATABASE_URL", objectStorage: {bucket: "shared-attachments", region: "us-east-1"}},
+    {id: "local", region: "east", databaseEnv: "DATABASE_URL", blobRoot: root}
+  ]}));
+  await assert.rejects(openHosted(path, {DATABASE_URL: "postgresql://metis@127.0.0.1:1/metis", METIS_REQUIRE_OBJECT_STORAGE: "1"}),
+    /Configure shared objectStorage for regional shard local/);
+});
+
 test("hosted Crossref requests share pacing and upstream cooldown across gateways", requiresShards, async t => {
   const {hosted, replica, leftUrl} = await hostedFixture(t);
   const {hosted: peer} = await replica();

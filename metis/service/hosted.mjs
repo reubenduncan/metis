@@ -46,6 +46,9 @@ function validate({directoryEnv, shards}, env) {
     if (!fileStorage && !remoteStorage) {
       throw new Error("Configure one absolute blobRoot or objectStorage for each shard");
     }
+    if (fileStorage && env.METIS_REQUIRE_OBJECT_STORAGE === "1") {
+      throw new Error("Configure shared objectStorage for regional shard " + id);
+    }
     const storageConfig = objectConfig === undefined ? blobRoot : objectStorageConfig(objectConfig, env);
     seen.add(id);
     return {id, region, url: environment(env, databaseEnv), storageConfig, maxConnections};
