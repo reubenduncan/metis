@@ -73,10 +73,10 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     await Promise.all(monitoring);
     if (probes) return {reference: probes.reference.report(), attachment: probes.attachment.report()};
   }
-  async function checkRecoveredReads() {
-    await eventually("waiting for post-recovery canary reads", performance.now() + 8000, () => {
+  async function checkCanaryReads(region, since, stage) {
+    await eventually(`waiting for canary reads ${stage}`, performance.now() + 8000, () => {
       if (readFailure) throw readFailure;
-      return probes.reference.healthyAfterWrite() && probes.attachment.healthyAfterWrite();
+      return Object.values(probes).every(probe => probe.healthySince(region, since));
     });
   }
   const fetchOptions = {redirect: "error", cache: "no-store"};
@@ -333,25 +333,30 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const survivingNote = await connect(secondary, notePath, {credential});
     const checkpoint = await survivingNote.frame("snapshot");
     assert.deepEqual(checkpoint, {type: "snapshot", ...expectedNote});
-    await checkRecoveredReads();
-    await finishReadProbes();
-    if (readFailure) throw readFailure;
-    const routeStarted = performance.now();
+    await checkCanaryReads(secondRegion, phase.writeAcknowledged, "before failback");
+    phase.returningRegion = firstRegion;
+    const routeStarted = phase.routeStarted = performance.now();
     await routePrimary();
-    await eventually("waiting for the edge to route back to the returning gateway", routeStarted + restoreWaitMs,
-      async () => await ready(edge) === firstRegion);
-    const edgeSwitchMs = Math.round(performance.now() - routeStarted);
+    await eventually("waiting for the edge to route back to the returning gateway", routeStarted + restoreWaitMs, async () => {
+      if (readFailure) throw readFailure;
+      return await ready(edge) === firstRegion;
+    });
+    phase.routeConfirmed = performance.now();
+    const edgeSwitchMs = Math.round(phase.routeConfirmed - routeStarted);
 
     const returnedAgent = mcp && await openAgent(firstRegion);
     if (returnedAgent) assert.equal(returnedAgent.cursor, resumeCursor);
     const write = {method: "PATCH", key: randomUUID(), credential, body: {baseRevision: expectedRecord.revision,
       fields: {title: "Updated after the original gateway returned"}}};
+    phase.returning = {record: {...expectedRecord, revision: expectedRecord.revision + 1,
+      data: {...expectedRecord.data, ...write.body.fields}}};
     const writeStarted = performance.now();
     const response = await request(edge, itemPath, write);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get(regionHeader), firstRegion);
     const receipt = await response.json();
-    assert.equal(receipt.revision, expectedRecord.revision + 1);
+    assert.equal(receipt.revision, phase.returning.record.revision);
+    phase.returning.acknowledged = performance.now();
     if (returnedAgent) {
       mcp.failbackNotificationMs = await returnedAgent.notificationMs(writeStarted);
       assert.deepEqual(await returnedAgent.replay(resumeCursor), [receipt]);
@@ -377,6 +382,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       await transferProbe.verify(edge, firstRegion);
       referenceTransfer.verifiedAfterFailback = true;
     }
+    await checkCanaryReads(firstRegion, phase.returning.acknowledged, "after the failback edit");
     return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, attachmentsVerified: 2,
       credentialChangesVerified: 2, noteRevision: ack.revision, crossGatewayUpdatesVerified: true};
   }
@@ -573,7 +579,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     }
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
     if (dependencies) assert.ok(await dependencies.outage(), "Regional dependencies changed before restoration");
-    await checkRecoveredReads();
+    await checkCanaryReads(secondRegion, phase.writeAcknowledged, "after recovery");
     const failback = restorePrimary && await verifyFailback({firstRegion, secondRegion, expectedRecord: updatedRecord,
       expectedNote: collaboration.snapshot, receipts: [[write, original], [edit, changed]], resumeCursor,
       duringFile: {bytes: next, path: nextPath, hash: nextDigest}});

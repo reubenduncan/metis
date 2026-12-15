@@ -129,6 +129,10 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   assert.equal(result.offlineEditsReplayed, 3);
   assert.equal(result.failback.noteRevision, 39);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
+  for (const {failback} of Object.values(result.readContinuity)) {
+    assert.ok(failback.returnedGatewayReads > 0);
+    assert.ok(failback.firstReturnedReadMs >= 0);
+  }
   assert.equal(result.mcp.replayedReceipts, 1);
   assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
   assert.ok(result.mcp.primaryNotificationMs >= 0);

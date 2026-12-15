@@ -8,10 +8,15 @@ export function referenceCanary(original, updated, phase) {
   let latest = original.revision;
   return (bytes, _response, started) => {
     const record = JSON.parse(bytes.toString("utf8"));
-    const minimum = started >= (phase.writeAcknowledged ?? Infinity) ? updated.revision : latest;
+    const returning = phase.returning;
+    let minimum = latest;
+    if (started >= (phase.writeAcknowledged ?? Infinity)) minimum = Math.max(minimum, updated.revision);
+    if (started >= (returning?.acknowledged ?? Infinity)) minimum = Math.max(minimum, returning.record.revision);
     assert.ok(record.revision >= minimum, "The reference read regressed to an earlier revision");
     if (record.revision === original.revision) assert.deepEqual(record, original, "The acknowledged reference changed");
-    else {
+    else if (record.revision === returning?.record.revision) {
+      assert.deepEqual(record, returning.record, "Reference content did not match the failback edit");
+    } else {
       assert.ok(phase.writeStarted !== undefined, "The reference changed before the drill sent an edit");
       assert.deepEqual(record, updated, "Reference content did not match the known edit");
     }
@@ -34,12 +39,21 @@ export function readSummary(samples, phase, secondary) {
   for (const {failure} of unavailable) failures[failure] = (failures[failure] ?? 0) + 1;
   const ends = [...successful.map(sample => sample.finished), samples.at(-1)?.finished];
   const gaps = ends.slice(1).map((end, index) => end - ends[index]);
+  let failback;
+  if (phase.routeStarted !== undefined) {
+    const routed = samples.filter(sample => sample.started >= phase.routeStarted);
+    const returned = routed.filter(sample => sample.region === phase.returningRegion);
+    failback = {attempts: routed.length, unavailable: routed.filter(sample => sample.failure).length,
+      returnedGatewayReads: returned.length,
+      firstReturnedReadMs: returned.length ? Math.round(returned[0].finished - phase.routeStarted) : null};
+  }
   return {attempts: samples.length, unavailable: unavailable.length, failures,
     unavailableAfterWriteRecovery: phase.writeAcknowledged === undefined ? null
       : unavailable.filter(sample => sample.started >= phase.writeAcknowledged).length,
     survivingGatewayReads: successful.filter(sample => sample.region === secondary).length,
     recoveryMs: restored ? Math.round(restored.finished - phase.primaryLost) : null,
-    longestReadGapMs: successful.length ? Math.round(Math.max(...gaps)) : null};
+    longestReadGapMs: successful.length ? Math.round(Math.max(...gaps)) : null,
+    ...(failback && {failback})};
 }
 
 export function readProbe({name, request, status, verify, primary, secondary, phase}) {
@@ -63,7 +77,9 @@ export function readProbe({name, request, status, verify, primary, secondary, ph
         const region = response.headers.get(regionHeader);
         try {
           assert.ok(region === primary || region === secondary, `${name} omitted a known gateway region`);
-          if (started >= (phase.primaryLost ?? Infinity)) {
+          if (started >= (phase.routeConfirmed ?? Infinity)) {
+            assert.equal(region, primary, `${name} used the surviving gateway after the edge routed back`);
+          } else if (started >= (phase.primaryLost ?? Infinity) && started < (phase.routeStarted ?? Infinity)) {
             assert.equal(region, secondary, `${name} used the primary gateway after its outage was detected`);
           }
           verify(Buffer.from(bytes), response, started);
@@ -89,9 +105,9 @@ export function readProbe({name, request, status, verify, primary, secondary, ph
         });
       }
     },
-    healthyAfterWrite() {
+    healthySince(region, since) {
       const last = samples.at(-1);
-      return last?.region === secondary && last.started >= phase.writeAcknowledged;
+      return last?.region === region && last.started >= since;
     },
     report: () => readSummary(samples, phase, secondary)
   };

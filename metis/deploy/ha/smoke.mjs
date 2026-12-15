@@ -720,6 +720,8 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId, buil
   const survivingMetrics = await scrape("api-secondary");
   const {reference, attachment} = result.readContinuity;
   assert.ok(reference.unavailable > 0 && attachment.unavailable > 0, "The continuous reads missed the simulated outage");
+  assert.ok(reference.failback.returnedGatewayReads > 0 && attachment.failback.returnedGatewayReads > 0,
+    "The continuous reads did not verify the return to the original gateway");
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >=
     result.readSamples + result.concurrentReadSamples + reference.survivingGatewayReads);
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);

@@ -24,6 +24,19 @@ test("a request started after the write acknowledgement must see the new revisio
   verify(json(updated), null, 151);
 });
 
+test("reference reads verify the failback edit and require it once acknowledged", () => {
+  const record = {...updated, revision: 3, data: {...updated.data, title: "Returned"}};
+  const phase = {writeStarted: 100, writeAcknowledged: 150};
+  const verify = referenceCanary(original, updated, phase);
+  verify(json(updated), null, 151);
+  assert.throws(() => verify(json(record), null, 152), /did not match the known edit/);
+  phase.returning = {record, acknowledged: 200};
+  verify(json(updated), null, 199);
+  assert.throws(() => verify(json(updated), null, 200), /regressed to an earlier revision/);
+  assert.throws(() => verify(json({...record, data: updated.data}), null, 201), /did not match the failback edit/);
+  verify(json(record), null, 202);
+});
+
 test("a successful read from the departed gateway fails the outage probe", async () => {
   const phase = {};
   const controller = new AbortController();
@@ -34,6 +47,21 @@ test("a successful read from the departed gateway fails the outage probe", async
   phase.primaryLost = performance.now();
   await assert.rejects(probe.run(controller.signal), /used the primary gateway after/);
   assert.deepEqual(probe.report().failures, {invalidResponse: 1});
+});
+
+test("a surviving gateway response fails once the edge has routed back", async () => {
+  const phase = {primaryLost: 0, routeStarted: 1, returningRegion: "west"};
+  const controller = new AbortController();
+  let region = "west";
+  const probe = readProbe({name: "Reference read", status: 200, primary: "west", secondary: "east", phase,
+    request: async () => new Response(json(original), {headers: {[regionHeader]: region}}),
+    verify: referenceCanary(original, updated, phase)});
+  await probe.baseline(controller.signal);
+  assert.equal(probe.report().failback.returnedGatewayReads, 1);
+  phase.routeConfirmed = performance.now();
+  region = "east";
+  await assert.rejects(probe.run(controller.signal), /used the surviving gateway after the edge routed back/);
+  assert.equal(probe.report().failback.unavailable, 1);
 });
 
 test("attachment range reads verify their bytes as well as the digest and range headers", () => {
@@ -59,6 +87,9 @@ test("the continuity report counts failures through recovery and records later i
     attempts: 6, unavailable: 3, failures: {http503: 2, transport: 1}, unavailableAfterWriteRecovery: 1,
     survivingGatewayReads: 2, recoveryMs: 210, longestReadGapMs: 350
   });
+  samples.push({started: 650, finished: 710, region: "west"});
+  assert.deepEqual(readSummary(samples, {primaryLost: 150, writeAcknowledged: 400, routeStarted: 425, returningRegion: "west"}, "east").failback,
+    {attempts: 3, unavailable: 1, returnedGatewayReads: 1, firstReturnedReadMs: 285});
 });
 
 test("a failed recovery retains the read attempts and the observed gap", () => {
