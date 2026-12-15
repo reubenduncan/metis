@@ -153,7 +153,7 @@ async function openPackagedReferenceLink(executable, profile, url) {
   return exec(executable, [...flags, "--", url], options);
 }
 
-test("packaged desktop opens a PDF link on cold start and in its existing window", {
+test("packaged desktop imports a PDF and opens its links after restart", {
   skip: !process.env.METIS_PACKAGED_APP && "Requires packaged Metis", timeout: 90000
 }, async t => {
   const profile = await mkdtemp(join(tmpdir(), "metis-desktop-reference-link-"));
@@ -165,18 +165,27 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
   await page.getByRole("heading", {name: "Library", exact: true}).waitFor();
   const {library, token} = await page.evaluate(() => window.metisDesktop.session());
   const origin = new URL(page.url()).origin;
-  const reference = randomUUID();
   const doi = "10.5100/linked-field-notes";
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const attachment = createHash("sha256").update(bytes).digest("hex");
   const items = origin + "/v1/libraries/" + library + "/items/";
-  const path = items + reference;
   const send = (url, body, type, method = "PUT") => fetch(url, {method, body, headers: {authorization: "Bearer " + token,
     "content-type": type, "idempotency-key": randomUUID()}});
-  assert.equal((await send(path, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Linked field notes", DOI: doi}}), "application/json")).status, 200);
-  const uploaded = await send(path + "/pdf/" + attachment, bytes, "application/pdf");
-  assert.equal(uploaded.status, 201);
-  const {revision} = await uploaded.json();
+  await page.getByRole("button", {name: "Import PDF", exact: true}).click();
+  const importer = page.getByRole("dialog", {name: "Import PDF", exact: true});
+  await importer.getByLabel("PDF to import").setInputFiles({name: "Linked field notes.pdf", mimeType: "application/pdf", buffer: bytes});
+  const [uploaded] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "PUT" && new URL(response.url()).pathname.includes("/pdf-imports/")),
+    importer.getByRole("button", {name: "Create reference", exact: true}).click()
+  ]);
+  assert.equal(uploaded.status(), 201);
+  const {id: reference, revision: importedRevision, sha256, attached} = await uploaded.json();
+  assert.deepEqual({importedRevision, sha256, attached}, {importedRevision: 1, sha256: attachment, attached: true});
+  await page.getByRole("button", {name: "Read Linked field notes.pdf", exact: true}).waitFor();
+  const path = items + reference;
+  const identified = await send(path, JSON.stringify({baseRevision: importedRevision, fields: {type: "book", DOI: doi}}), "application/json", "PATCH");
+  assert.equal(identified.status, 200);
+  const {revision} = await identified.json();
   const annotation = randomUUID();
   const comment = "Open the linked note on page two";
   assert.equal((await send(path + "/annotations/" + annotation, JSON.stringify({baseRevision: 0, attachment, page: 2,
