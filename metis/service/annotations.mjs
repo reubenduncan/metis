@@ -3,6 +3,8 @@ import {libraryChange, priorLibraryChange} from "./changes.mjs";
 import {managedPdfDigests} from "./pdf-search.mjs";
 import {uuidFromText} from "./identifiers.mjs";
 import {validPdfRects} from "./pdf-locations.mjs";
+import {duplicateTargets} from "./duplicates.mjs";
+import {referenceAliases} from "./reference-aliases.mjs";
 
 const digest = /^[a-f0-9]{64}$/;
 const pageNumber = value => Number.isSafeInteger(value) && value > 0 && value <= 1_000_000;
@@ -30,15 +32,16 @@ function content(input) {
 }
 
 function researchOrigin(input) {
-  const {jobId, findingIndex, evidenceIndex, method, start, end, quote, model, ocrRects} = input ?? {};
+  const {jobId, findingIndex, evidenceIndex, method, start, end, quote, model, ocrRects, sourceItem} = input ?? {};
   if (!isUuid(jobId) || !index(findingIndex) || findingIndex >= 64 || !index(evidenceIndex) ||
       !["pdf-text", "ocr"].includes(method) || !index(start) || !index(end) ||
       typeof quote !== "string" || !quote.trim() || quote.length > 10000 || end - start !== quote.length ||
       (ocrRects !== undefined && (method !== "ocr" || !validPdfRects(ocrRects))) ||
-      (model !== undefined && (typeof model !== "string" || model.length > 500))) {
+      (model !== undefined && (typeof model !== "string" || model.length > 500)) || (sourceItem !== undefined && !isUuid(sourceItem))) {
     throw new ApiError(400, "Invalid research evidence provenance");
   }
-  return {jobId, findingIndex, evidenceIndex, method, start, end, quote, ...(model && {model}), ...(ocrRects && {ocrRects})};
+  return {jobId, findingIndex, evidenceIndex, method, start, end, quote,
+    ...(model && {model}), ...(ocrRects && {ocrRects}), ...(sourceItem && {sourceItem})};
 }
 
 function portableContent(input) {
@@ -157,7 +160,23 @@ function zoteroAnnotation(mark, attachment) {
 
 export function annotations(db, library) {
   const rows = () => db("metis_annotations").where({library});
-  const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed", "revision");
+  const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed", "revision", "duplicate_of");
+
+  async function evidenceTarget(tx, item, attachment) {
+    const source = await reference(tx, item);
+    if (source && !source.trashed && hasAttachment(source, attachment)) return item;
+    let retained;
+    if (source?.duplicate_of) retained = (await duplicateTargets(tx, library, [[item, source.duplicate_of]])).get(item);
+    else if (!source) retained = (await referenceAliases(tx, library, [item])).get(item);
+    if (retained) {
+      const current = await reference(tx, retained);
+      if (current && !current.trashed && hasAttachment(current, attachment)) return retained;
+    }
+    if (!source) throw new ApiError(404, "Reference not found");
+    if (source.trashed) throw new ApiError(409, "Restore this reference from Trash before saving evidence");
+    throw new ApiError(409, "The cited PDF version is no longer attached");
+  }
+
   return {
     saveResearchEvidence(job, requestId, {findingIndex, evidenceIndex}, actor, ensureFile) {
       if (!index(findingIndex) || findingIndex >= 64 || !index(evidenceIndex)) throw new ApiError(400, "Choose a finding and its evidence index");
@@ -170,30 +189,28 @@ export function annotations(db, library) {
           !job.input.sources.some(source => source.itemId === item && source.sha256 === attachment)) {
         throw new ApiError(422, "Research evidence is missing its pinned PDF page");
       }
-      const origin = researchOrigin({...evidence, jobId: job.id, findingIndex, evidenceIndex,
+      const origin = researchOrigin({...evidence, jobId: job.id, findingIndex, evidenceIndex, sourceItem: undefined,
         model: typeof job.result.model === "string" ? job.result.model.slice(0, 500) : undefined});
-      const data = {...content({kind: "page-note", comment: finding.claim}), researchEvidence: origin};
+      const data = content({kind: "page-note", comment: finding.claim});
       const command = ["research-evidence", job.id, findingIndex, evidenceIndex];
       const id = uuidFromText("metis:research-evidence:v1", JSON.stringify(command.slice(1)));
       return libraryChange(db, library, requestId, command, actor, async (tx, recordChanged) => {
-        const source = await reference(tx, item);
-        if (!source) throw new ApiError(404, "Reference not found");
-        if (source.trashed) throw new ApiError(409, "Restore this reference from Trash before saving evidence");
-        if (!hasAttachment(source, attachment)) throw new ApiError(409, "The cited PDF version is no longer attached");
         const existing = await tx("metis_annotations").where({library, id}).first();
-        const receipt = {kind: "annotation", id, item, attachment, page};
         if (existing) {
           const saved = JSON.parse(existing.payload).researchEvidence;
-          if (existing.item !== item || existing.attachment !== attachment || existing.page !== page ||
+          if (existing.attachment !== attachment || existing.page !== page || (saved?.sourceItem ?? existing.item) !== item ||
               saved?.jobId !== job.id || saved.findingIndex !== findingIndex || saved.evidenceIndex !== evidenceIndex) {
             throw new ApiError(409, "Annotation ID is in use by another note");
           }
-          return {...receipt, revision: existing.revision, created: false, ...(existing.deleted && {deleted: true})};
+          return {kind: "annotation", ...annotationAnchor(existing), created: false, ...(existing.deleted && {deleted: true})};
         }
+        const target = await evidenceTarget(tx, item, attachment);
         await ensureFile(attachment);
-        await tx("metis_annotations").insert({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(data)});
+        const researchEvidence = target === item ? origin : {...origin, sourceItem: item};
+        const note = {id, item: target, attachment, page, revision: 1};
+        await tx("metis_annotations").insert({library, ...note, payload: JSON.stringify({...data, researchEvidence})});
         recordChanged("annotations", id);
-        return {...receipt, revision: 1, created: true};
+        return {kind: "annotation", ...note, created: true};
       }, {journal: null});
     },
     async importZotero(item, requestId, actor, checkPdf) {

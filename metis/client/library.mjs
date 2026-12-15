@@ -256,12 +256,35 @@ async function readPdf(record, file, page = 1, {exactPage = false, annotation, a
     annotation, readOnly: attachmentRecord !== record, copyPdfLink: pdfLinkCopier(record, file, attachmentRecord)});
 }
 
-async function readResearchEvidence(evidence, title) {
+async function readResearchEvidence(evidence, title, {keepReference = false} = {}) {
   const active = session;
-  const [record, {openReader}] = await Promise.all([
-    json("/items/" + evidence.itemId), import(new URL("/reader.mjs", location.origin).href)
+  const recordPath = "/items/" + encodeURIComponent(evidence.itemId);
+  let [record, {openReader}] = await Promise.all([
+    json(recordPath).catch(error => {
+      if (keepReference || error.status !== 404) throw error;
+      return null;
+    }), import(new URL("/reader.mjs", location.origin).href)
   ]);
-  const attachment = objectList(record.data.attachments).find(file => file.sha256 === evidence.sha256);
+  if (session !== active) return;
+  const pinnedPdf = reference => objectList(reference?.data.attachments).find(file => file.sha256 === evidence.sha256);
+  let attachment = pinnedPdf(record);
+  if (!attachment && !keepReference) {
+    const link = {library: active.library, reference: evidence.itemId, attachment: evidence.sha256, page: evidence.page};
+    const resolved = await resolveLinkedTarget(active, link, recordPath + "/link?" + new URLSearchParams({attachment: evidence.sha256}))
+      .catch(error => {
+        if (![404, 409].includes(error.status) && !(active.cache && !error.status)) throw error;
+      });
+    if (session !== active) return;
+    if (resolved?.attachmentAvailable && ["duplicate", "alias"].includes(resolved.matchedBy)) {
+      const related = await json("/items/" + encodeURIComponent(resolved.id));
+      const exact = pinnedPdf(related);
+      if (exact) {
+        record = related;
+        attachment = exact;
+      }
+    }
+  }
+  if (!record) throw new Error("The reference for this evidence is unavailable in this library.");
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
   if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment,
     exactPage: true, evidence,
@@ -1217,7 +1240,7 @@ async function renderAnnotationDrafts(active) {
     if (permitted) {
       const open = document.createElement("button");
       open.textContent = "Open annotated page";
-      open.onclick = action(() => readResearchEvidence({itemId: entry.item, sha256: entry.attachment, page: entry.page}, entry.file));
+      open.onclick = action(() => readResearchEvidence({itemId: entry.item, sha256: entry.attachment, page: entry.page}, entry.file, {keepReference: true}));
       row.append(open);
     }
     const save = document.createElement("button");

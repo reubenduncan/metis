@@ -283,7 +283,10 @@ test("indexed analysis selects distinct PDF versions with filters and replays th
   assert.equal((await request("/jobs", "POST", {...body, question: "Different question"}, key)).status, 409);
   const record = await db.get(itemId);
   await db.patch(itemId, randomUUID(), record.revision, {attachments: []});
-  assert.equal((await request(savePath, "POST", selection)).status, 409);
+  const detached = await request(savePath, "POST", selection);
+  assert.equal(detached.status, 200);
+  const {id: detachedId, created: createdAgain, deleted} = await detached.json();
+  assert.deepEqual({detachedId, createdAgain, deleted}, {detachedId: saved.id, createdAgain: false, deleted: true});
 });
 
 test("research jobs use a policy-approved embedding request and fall back with the final inference slot", {timeout: 30000}, async t => {

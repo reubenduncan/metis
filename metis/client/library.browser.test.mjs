@@ -861,13 +861,55 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await reviewer.getByRole("button", {name: "Research workspace", exact: true}).click();
     await opened.click();
     await workspace(reviewer).getByText(comparison, {exact: false}).waitFor();
-    const [guide] = records;
+    const [guide, archive] = records;
     await db.patch(guide.id, randomUUID(), 1, {attachments: []});
     await workspace(researcher).getByRole("button", {name: /^Read Reference guide, page /}).click();
     const pdf = researcher.getByRole("dialog", {name: "Reference guide"});
     await pdf.locator("#readerSheet").waitFor({state: "visible"});
     await pdf.locator("#readerEvidenceMarks span").first().waitFor();
     assert.equal(await pdf.getByRole("button", {name: "Add page note"}).count(), 0);
+    await pdf.getByRole("button", {name: "Close reader"}).click();
+
+    async function saveFromHistory(evidenceIndex) {
+      return fetch(`${origin}/v1/libraries/${scope}/jobs/${history.jobs[0].id}/annotations`, {
+        method: "POST", headers: {authorization: "Bearer " + owner, "content-type": "application/json", "idempotency-key": randomUUID()},
+        body: JSON.stringify({findingIndex: 0, evidenceIndex})
+      });
+    }
+    const retainedGuide = randomUUID();
+    await db.put(retainedGuide, randomUUID(), 0, {type: "document", title: "Current guide",
+      attachments: [{sha256: guide.sha256, name: "Retained guide.pdf", contentType: "application/pdf"}]});
+    await db.markDuplicate(guide.id, randomUUID(), {baseRevision: 2, target: retainedGuide, targetRevision: 1});
+    await workspace(researcher).getByRole("button", {name: /^Read Reference guide, page /}).click();
+    const retainedReader = researcher.getByRole("dialog", {name: "Retained guide.pdf", exact: true});
+    await retainedReader.locator("#readerEvidenceMarks span").first().waitFor();
+    assert.equal(await retainedReader.locator("#readerEvidenceQuote").textContent(), printedQuote);
+    await retainedReader.getByRole("button", {name: "Copy PDF page link", exact: true}).waitFor();
+    await retainedReader.getByRole("button", {name: "Close reader", exact: true}).click();
+    const keptNote = await saveFromHistory(0);
+    assert.equal(keptNote.status, 200);
+    const kept = await keptNote.json();
+    assert.deepEqual({id: kept.id, item: kept.item, created: kept.created}, {id: note.id, item: guide.id, created: false});
+
+    const retainedArchive = randomUUID();
+    await db.patch(archive.id, randomUUID(), 1, {attachments: []});
+    await db.put(retainedArchive, randomUUID(), 0, {type: "document", title: "Current archive scan",
+      attachments: [{sha256: archive.sha256, name: "Retained scan.pdf", contentType: "application/pdf"}]});
+    assert.equal((await saveFromHistory(2)).status, 409, "Identical bytes on an unrelated reference do not move an evidence note");
+    await db.markDuplicate(archive.id, randomUUID(), {baseRevision: 2, target: retainedArchive, targetRevision: 1});
+    const savedResponse = await saveFromHistory(2);
+    assert.equal(savedResponse.status, 200);
+    const saved = await savedResponse.json();
+    assert.deepEqual({item: saved.item, attachment: saved.attachment, page: saved.page, created: saved.created},
+      {item: retainedArchive, attachment: archive.sha256, page: 2, created: true});
+    const {annotations: [moved]} = await db.annotations.list(retainedArchive, {attachment: archive.sha256, page: 2});
+    assert.equal(moved.researchEvidence.sourceItem, archive.id);
+    assert.equal(moved.researchEvidence.quote, partialScanQuote);
+    await db.setTrash(archive.id, randomUUID(), {baseRevision: 3, trashed: false});
+    const repeated = await saveFromHistory(2);
+    assert.equal(repeated.status, 200);
+    const {id: savedAgain, created} = await repeated.json();
+    assert.deepEqual({savedAgain, created}, {savedAgain: saved.id, created: false});
   } finally {
     publication.resolve();
     await browser.close();
