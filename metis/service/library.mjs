@@ -29,7 +29,7 @@ import {attachmentDigest} from "./blobs.mjs";
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {duplicatePath, duplicateReview, duplicateTargets} from "./duplicates.mjs";
 import {referencePresence} from "./presence.mjs";
-import {exportedZoteroLinks, indexZoteroLinks, mergeZoteroLinks, resolveZoteroLink} from "./zotero-links.mjs";
+import {exportedZoteroLinks, indexZoteroLinks, mergeZoteroLinks, preserveDetachedZoteroLinks, resolveZoteroLink} from "./zotero-links.mjs";
 import {activeCredentialRows, actorsWithAccess, assertEditor, memberAccessKey, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
@@ -184,6 +184,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     }
   }
   async function saveItem(trx, id, existing, previous, next, state, recordChanged) {
+    preserveDetachedZoteroLinks(previous, next);
     const tagsChanged = !isDeepStrictEqual(previous.tags, next.tags);
     const tags = tagsChanged && next.tags !== undefined ? tagRows(library, id, next.tags, {strict: true}) : [];
     if (tagsChanged && next.tags !== undefined) next.tags = tags.map(({label}) => label);

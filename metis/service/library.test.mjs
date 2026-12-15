@@ -763,6 +763,23 @@ test("Zotero group links use the public group ID and cannot resolve to a persona
   await assert.rejects(library.zoteroLink("zotero://select/groups/7/items/ITEM0123"), {status: 404});
   await assert.rejects(library.zoteroLink("zotero://open-pdf/groups/82571/items/FILE0001?annotation=MARK0001&annotation=MARK0002"), {status: 400});
   await assert.rejects(library.zoteroLink("https://example.org/library/items/ITEM0123"), {status: 400});
+
+  const holder = randomUUID();
+  const file = {sha256: attachment, name: "Moved PDF.pdf", contentType: "application/pdf"};
+  await library.put(holder, randomUUID(), 0, {type: "book", title: "Reference holding the imported file", attachments: [file]});
+  const {revision} = await library.get(groupItem.id);
+  await library.patch(groupItem.id, randomUUID(), revision, {attachments: []});
+  const pageLink = "zotero://open-pdf/groups/82571/items/FILE0001?page=1";
+  const markLink = pageLink + "&annotation=MARK0001";
+  const target = {library: scope, reference: groupItem.id, attachment, page: 1};
+  assert.deepEqual(await library.zoteroLink(pageLink), target);
+  assert.deepEqual(await library.zoteroLink(markLink), {...target, annotation: mark.id});
+  assert.deepEqual(await library.resolveReferenceLink(groupItem.id, attachment, mark.id), {id: groupItem.id, matchedBy: "annotation",
+    attachmentAvailable: true, annotation: {id: mark.id, page: 1}, attachmentItem: holder});
+  await library.patch(holder, randomUUID(), 1, {zotero: {...data.zotero, origin: randomUUID()},
+    attachments: [{...file, key: "FILE0001"}]});
+  assert.deepEqual(await library.zoteroLink(pageLink), {...target, reference: holder});
+  assert.deepEqual(await library.zoteroLink(markLink), {...target, annotation: mark.id});
 });
 
 test("HTTP note merges are durable and idempotent with scoped credentials", async t => {

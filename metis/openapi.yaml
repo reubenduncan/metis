@@ -1286,7 +1286,7 @@ paths:
   /zotero-links:
     get:
       operationId: resolveZoteroLink
-      description: Convert a Zotero item, PDF page or annotation link to stable Metis identifiers in the authorized library. Resolve the resulting reference and attachment through GET /items/{id}/link to follow duplicate redirects and check current availability.
+      description: Convert a Zotero item, PDF page or annotation link to stable Metis identifiers in the authorized library. A saved PDF or annotation fingerprint can resolve after the file moves to another reference. Resolve the resulting identifiers through GET /items/{id}/link to follow redirects and find the exact PDF.
       parameters:
         - {name: url, in: query, required: true, schema: {type: string, maxLength: 512}, description: A copied zotero://select or zotero://open-pdf link.}
       responses:

@@ -52,10 +52,20 @@ function importedLinks(data, pdfs) {
   return links;
 }
 
-function referenceLinks(data) {
+export function preserveDetachedZoteroLinks(previous, next) {
+  if (!previous.zotero || isDeepStrictEqual(previous.attachments, next.attachments)) return;
+  const remaining = managedPdfDigests(next);
+  const detached = new Set([...managedPdfDigests(previous)].filter(attachment => !remaining.has(attachment)));
+  if (!detached.size) return;
+  const links = importedLinks(previous, detached).filter(link => link.attachment);
+  if (links.length) next.zoteroLinks = mergeZoteroLinks(next.zoteroLinks, links);
+}
+
+function referenceLinks(data, includeDetached = true) {
   if (!data.zotero && !data.zoteroLinks) return [];
   const pdfs = managedPdfDigests(data);
-  return mergeZoteroLinks(data.zoteroLinks, importedLinks(data, pdfs)).filter(link => !link.attachment || pdfs.has(link.attachment));
+  const links = mergeZoteroLinks(data.zoteroLinks, importedLinks(data, pdfs));
+  return includeDetached ? links : links.filter(link => !link.attachment || pdfs.has(link.attachment));
 }
 
 export async function indexZoteroLinks(tx, library, item, data, {previous, replace = false} = {}) {
@@ -76,9 +86,9 @@ async function insertZoteroRows(tx, rows) {
   for (let offset = 0; offset < rows.length; offset += 500) await tx(table).insert(rows.slice(offset, offset + 500));
 }
 
-export async function reindexZoteroBatch(tx, rows) {
+export async function reindexZoteroBatch(tx, rows, includeDetached) {
   await tx(table).whereIn(["library", "item"], rows.map(row => [row.library, row.id])).delete();
-  await insertZoteroRows(tx, rows.flatMap(row => zoteroRows(row.library, row.id, referenceLinks(JSON.parse(row.payload)))));
+  await insertZoteroRows(tx, rows.flatMap(row => zoteroRows(row.library, row.id, referenceLinks(JSON.parse(row.payload), includeDetached))));
 }
 
 function eligible(link, pdfs, marks) {
@@ -128,13 +138,16 @@ export async function resolveZoteroLink(db, library, value) {
     const ambiguous = () => new ApiError(409, "This Zotero link matches multiple references or PDF versions in this library");
     if (rows.length > 128) throw ambiguous();
     const targets = await duplicateTargets(tx, library, rows.filter(row => row.duplicate_of).map(row => [row.item, row.duplicate_of]));
-    const candidates = new Map();
+    const attached = new Map(), detached = new Map();
     for (const row of rows) {
-      if (!referenceLinks(JSON.parse(row.payload)).some(saved => bindingOf(saved) === row.binding)) continue;
+      const data = JSON.parse(row.payload);
+      if (!referenceLinks(data).some(saved => bindingOf(saved) === row.binding)) continue;
       const target = [targets.get(row.item) ?? row.item, row.attachment, row.annotation].join("/");
+      const candidates = !row.attachment || managedPdfDigests(data).has(row.attachment) ? attached : detached;
       if (!candidates.has(target)) candidates.set(target, row);
-      if (candidates.size > 1) throw ambiguous();
     }
+    const candidates = attached.size ? attached : detached;
+    if (candidates.size > 1) throw ambiguous();
     const [match] = candidates.values();
     if (!match) throw new ApiError(404, "This Zotero reference, PDF or annotation is unavailable in this library");
     return {library, reference: match.item, ...(match.attachment && {attachment: match.attachment, page: link.page}),

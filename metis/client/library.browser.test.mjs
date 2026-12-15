@@ -3232,7 +3232,8 @@ test("the desktop reader keeps a transferred annotation available offline after 
   });
 
   const metadata = {type: "book", DOI: "10.5555/shared-offline"};
-  await source.put(sourceItem, randomUUID(), 0, {...metadata, title: "Published PDF"});
+  await source.put(sourceItem, randomUUID(), 0, {...metadata, title: "Published PDF",
+    zotero: {origin: randomUUID(), library: 1, key: "MOVEPDF1"}});
   await target.put(retained, randomUUID(), 0, {...metadata, title: "Receiving reference"});
   await target.put(pdfHolder, randomUUID(), 0, {type: "book", title: "Reference holding the moved PDF"});
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
@@ -3256,6 +3257,9 @@ test("the desktop reader keeps a transferred annotation available offline after 
   randomUUID(), {findingIndex: 0, evidenceIndex: 0}, undefined, blobs.describe);
   await source.annotations.write(sourceItem, neighbor, randomUUID(), {baseRevision: 0,
     attachment, page: 2, kind: "page-note", comment: "Another note on page two"});
+  const original = await source.get(sourceItem);
+  await source.patch(sourceItem, randomUUID(), original.revision, {attachments: original.data.attachments.map(file =>
+    ({...file, key: "MOVEFILE", annotations: [{id: annotation, key: "MOVEMARK"}]}))});
 
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -3286,6 +3290,7 @@ test("the desktop reader keeps a transferred annotation available offline after 
   const cacheSource = await readFile(new URL("./hosted-cache.mjs", import.meta.url), "utf8");
   await context.route(cacheModule, route => route.fulfill({body: cacheSource, contentType: "text/javascript"}));
   const originalLink = origin + "/#" + new URLSearchParams({library: sourceScope, reference: sourceItem, attachment, page: 2, annotation});
+  const zoteroLink = "zotero://open-pdf/library/items/MOVEFILE?page=2&annotation=MOVEMARK";
   const neighborLink = origin + "/#" + new URLSearchParams({library: sourceScope, reference: sourceItem, attachment, page: 2, annotation: neighbor});
   const form = page.getByRole("dialog", {name: "Reference link", exact: true});
   const reader = page.getByRole("dialog", {name: "Shared.pdf", exact: true});
@@ -3322,7 +3327,7 @@ test("the desktop reader keeps a transferred annotation available offline after 
     assert.equal(result, true);
   }
   await page.goto(origin);
-  await openLink();
+  await openLink(zoteroLink);
   await focused.waitFor();
   const evidenceHighlight = reader.locator("#readerEvidenceMarks span").first();
   await evidenceHighlight.waitFor();

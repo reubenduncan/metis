@@ -15,6 +15,7 @@ import {libraryContext} from "./context.mjs";
 import {database} from "./database.mjs";
 import {libraryStore, openLibrary} from "./library.mjs";
 import {tokenDigest} from "./members.mjs";
+import detachedZoteroLinks from "./migrations/039_zotero_detached_links.cjs";
 import {addReferenceAliases, aliasTable} from "./reference-aliases.mjs";
 import {apiServer} from "./server.mjs";
 
@@ -279,6 +280,22 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual(await (await link(otherId, alias, sha(pdf))).json(), {id: alias, matchedBy: "id", attachmentAvailable: true});
   assert.deepEqual(await (await link(otherId, alias, sha(version))).json(), {id, matchedBy: "duplicate", attachmentAvailable: true});
   assert.deepEqual(await (await link(otherId, alias, "0".repeat(64))).json(), {id, matchedBy: "duplicate", attachmentAvailable: false});
+
+  const recipient = await other.get(id);
+  await other.patch(id, randomUUID(), recipient.revision, {attachments: recipient.data.attachments.filter(file => file.sha256 !== sha(pdf))});
+  const annotationTarget = {library: otherId, reference: id, ...annotation, page: 2};
+  assert.deepEqual(await (await request(otherId, zoteroMark)).json(), annotationTarget);
+  const receivingDb = database(restoreUrl);
+  try {
+    // A gateway before the backfill removed the index entries on detachment.
+    await receivingDb("metis_zotero_links").where({library: otherId, item: id, attachment: sha(pdf)}).delete();
+    assert.equal((await request(otherId, zoteroMark)).status, 404);
+    await detachedZoteroLinks.up(receivingDb);
+    await detachedZoteroLinks.up(receivingDb);
+    assert.deepEqual(await (await request(otherId, zoteroMark)).json(), annotationTarget);
+    assert.deepEqual(await (await annotationLink(otherId, id, annotation)).json(), {id, matchedBy: "annotation",
+      attachmentAvailable: true, annotation: {id: highlightId, page: 2}, attachmentItem: alias});
+  } finally { await receivingDb.destroy(); }
 
   const [mergedScope, retainedId] = Array.from({length: 2}, randomUUID);
   async function prepareMerge(scope) {
