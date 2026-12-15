@@ -38,7 +38,7 @@ test("headless client edits, retries and exports a portable citation across rest
     const [handler] = server.listeners("request");
     server.removeListener("request", handler);
     server.on("request", (req, res) => {
-      if (legacyZoteroGateway && req.method === "POST" && req.url.endsWith("/annotations/zotero")) {
+      if (legacyZoteroGateway && req.method === "POST" && (req.url.endsWith("/annotations/zotero") || req.url.endsWith("/reuse"))) {
         res.writeHead(404, {"content-type": "application/json"}).end(JSON.stringify({error: "Unknown route"}));
         return;
       }
@@ -245,7 +245,7 @@ test("Zotero import retries transient gateway failures and replays committed wri
   };
   const report = await run();
   assert.deepEqual([report.accepted, report.failed, report.collections, report.memberships, report.sharedAnnotations], [1, 0, 2, 1, 1]);
-  assert.equal(paths.size, 6);
+  assert.equal(paths.size, 7);
   for (const [path, requests] of paths) {
     assert.equal(requests.length, 2, path);
     assert.deepEqual(requests[0], requests[1], path);
@@ -262,8 +262,10 @@ test("Zotero import retries transient gateway failures and replays committed wri
 
   await library.patch(item.id, randomUUID(), item.revision, {title: "Reviewed after import"});
   const checkpoint = await library.changeCursor();
+  const uploadPath = [...paths.keys()].find(path => path.endsWith("/blobs/" + pdf.sha256));
   injectFailures = false;
   assert.deepEqual(await run(), report);
+  assert.equal(paths.get(uploadPath).length, 2);
   assert.equal(await library.changeCursor(), checkpoint);
   assert.deepEqual((await library.list(null, "")).items.map(({id, title}) => ({id, title})), [{id: item.id, title: "Reviewed after import"}]);
 });
@@ -351,9 +353,27 @@ with sqlite3.connect(sys.argv[1]) as db:
   await library.patch(imported.id, randomUUID(), imported.revision, {title: "Reviewed source"});
   const checkpoint = await library.changeCursor();
   assert.deepEqual(await run(), report);
+  assert.equal(files, 4, "a repeat import sends no attachment bodies already verified at the destination");
   assert.equal(await library.changeCursor(), checkpoint);
   assert.deepEqual((await library.list(null, "", {collection: child.id})).items, before.items.map(item =>
     item.id === imported.id ? {...item, title: "Reviewed source", revision: item.revision + 1} : item));
+
+  const {data} = await library.get(imported.id);
+  const [{sha256, size}] = data.attachments;
+  const file = join(managed, scope, sha256);
+  const url = `http://127.0.0.1:${server.address().port}${base}/blobs/${sha256}/reuse`;
+  const confirm = (bytes = size, credential = token) => fetch(url, {method: "POST",
+    headers: {authorization: "Bearer " + credential, "content-type": "application/json"}, body: JSON.stringify({size: bytes})});
+  const reader = await library.members.issue({name: "Read only", role: "reader"});
+  assert.equal((await confirm(size, reader.token)).status, 403);
+  assert.equal((await confirm(size + 1)).status, 409);
+  assert.deepEqual(await (await confirm()).json(), {digest: sha256, size, reused: true});
+  const contents = await readFile(file);
+  const corrupted = Buffer.from(contents);
+  corrupted[0] ^= 0xff;
+  await writeFile(file, corrupted);
+  assert.equal((await confirm()).status, 409, "matching length is insufficient to reuse a damaged PDF");
+  await writeFile(file, contents);
 
   denyWrites = true;
   await assert.rejects(run(), error => {

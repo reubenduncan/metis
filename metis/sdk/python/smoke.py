@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from metis_client import DefaultApi, connect
 from metis_client.exceptions import ConflictException, ServiceException
 from metis_client.models import (BibliographyReference, CaptureMetadata, IndexedAnalysisInput, PatchItemFieldsRequest,
-                                 ResearchInput, ResearchJob, ResearchSourceSearch, SaveDiscoveryResultRequest)
+                                 ResearchInput, ResearchJob, ResearchSourceSearch, ReuseBlobRequest, SaveDiscoveryResultRequest)
 
 
 item = UUID(os.environ["METIS_SMOKE_ITEM"])
@@ -66,6 +66,8 @@ with connect() as api:
     exported = api.export_formatted_bibliography("bibtex")
     assert str(item) in "".join(exported.parts)
     assert api.upload_blob(digest, pdf).digest == digest
+    reused = api.reuse_blob(digest, ReuseBlobRequest(size=len(pdf)))
+    assert reused.reused and reused.digest == digest and reused.size == len(pdf)
     attachment = api.attach_pdf(idempotency_key=uuid4(), id=item, sha256=digest, body=pdf)
     assert attachment.sha256 == digest and attachment.attached is False
     annotation_id = UUID(os.environ["METIS_SMOKE_OCR_NOTE"])

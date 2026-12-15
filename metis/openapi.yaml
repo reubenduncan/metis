@@ -1623,6 +1623,35 @@ paths:
             ETag: {schema: {type: string}}
             Accept-Ranges: {schema: {type: string}}
         default: {description: Attachment unavailable.}
+  /blobs/{sha256}/reuse:
+    parameters: [{$ref: '#/components/parameters/digest'}]
+    post:
+      operationId: reuseBlob
+      description: Verify the length and checksum of a stored attachment in the current library. Hosted storage requires a verified write quorum. A successful reuse registers any remaining replica repairs and records the attachment for a live library move. Requires editor or owner access.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [size]
+              properties:
+                size: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Reuse verification result. Upload the bytes when reused is false.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [digest, size, reused]
+                properties:
+                  digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+                  size: {type: integer, minimum: 0}
+                  reused: {type: boolean}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
   /citations/styles:
     get:
       operationId: listStyles

@@ -99,6 +99,11 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--header", "Idempotency-Key=" + randomUUID(),
     "--header", "X-Metis-Filename=Agent%20copy.pdf", "--input", pdf);
   assert.equal(JSON.parse(attached.stdout).attached, true);
+  const reuseBody = join(consumer, "reuse.json");
+  const size = (await readFile(pdf)).length;
+  await writeFile(reuseBody, JSON.stringify({size}));
+  const reuse = await cli("reuseBlob", "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--json", reuseBody);
+  assert.deepEqual(JSON.parse(reuse.stdout), {digest: env.METIS_SMOKE_DIGEST, size, reused: true});
   const annotation = join(consumer, "annotation.json");
   await writeFile(annotation, JSON.stringify({baseRevision: 0, attachment: env.METIS_SMOKE_DIGEST,
     page: 1, kind: "page-note", comment: "Portable CLI annotation"}));

@@ -142,14 +142,15 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
         return {size, stream: signal ? addAbortSignal(signal, result.Body) : result.Body, ...(resolved && {range: resolved})};
       }
 
-      async function verifyExisting(digest, signal, readHeaders = false) {
+      async function verifyExisting(digest, signal, readHeaders = false, size) {
         const checksum = Buffer.from(digest, "hex").toString("base64");
         const result = await send(new HeadObjectCommand({Bucket: bucket, Key: key(digest), ChecksumMode: "ENABLED"}),
           {missing: true, signal, readHeaders});
+        if (size !== undefined && result.ContentLength !== size) throw new ApiError(409, "Stored attachment length mismatch");
         if (result.ChecksumSHA256) {
           if (result.ChecksumSHA256 !== checksum) throw new ApiError(409, "Stored attachment checksum mismatch");
         } else {
-          const {stream} = await get(digest, {readHeaders: false, signal});
+          const {stream} = await get(digest, {readHeaders: false, signal, size});
           try { await verifyAttachment(stream, digest); }
           catch (error) {
             if (error instanceof ApiError) throw error;
@@ -345,8 +346,8 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         return true;
       }
       return {list, repair,
-        async replicationStatus(digest) {
-          const states = await copyStates(copy => copy.verifyExisting(digest, undefined, true));
+        async replicationStatus(digest, {size, signal} = {}) {
+          const states = await copyStates(copy => copy.verifyExisting(digest, signal, true, size), signal);
           const verified = states.filter(state => state === "present").length;
           return {hasQuorum: verified >= writeQuorum, degraded: verified < copies.length};
         },

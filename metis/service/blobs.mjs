@@ -57,7 +57,7 @@ export function fileBlobs(root, scope) {
     try {
       const info = await stat(file);
       if (!info.isFile()) throw new ApiError(404, "Attachment not found");
-      return {size: info.size, stream: range => createReadStream(file, range)};
+      return {size: info.size, stream: options => createReadStream(file, options)};
     } catch (error) {
       if (error.code === "ENOENT") throw new ApiError(404, "Attachment not found");
       throw error;
@@ -93,6 +93,17 @@ export function fileBlobs(root, scope) {
       }, maxBytes);
     },
     describe,
+    async replicationStatus(digest, {size, signal} = {}) {
+      try {
+        const file = await describe(digest);
+        if (size !== undefined && file.size !== size) throw new ApiError(409, "Stored attachment length mismatch");
+        await verifyAttachment(file.stream({signal}), digest);
+        return {hasQuorum: true, degraded: false};
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 404) throw error;
+        return {hasQuorum: false, degraded: true};
+      }
+    },
     async open(digest, {range} = {}) {
       const file = await describe(digest);
       const resolved = range && resolveByteRange(range, file.size);

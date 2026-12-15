@@ -114,12 +114,16 @@ test("independent object stores serve verified attachment reads and gate publica
   const keys = async copy => (await copy.s3.send(new ListObjectsV2Command({Bucket: copy.bucket}))).Contents?.map(object => object.Key) ?? [];
   // Existing deployments initially have attachments only in the original store.
   await primary.s3.send(new PutObjectCommand({Bucket: primary.bucket, Key: key, Body: pdf}));
+  const reuse = () => request("/blobs/" + digest + "/reuse", {method: "POST", body: JSON.stringify({size: pdf.length}),
+    headers: {"content-type": "application/json"}});
+  assert.deepEqual(await (await reuse()).json(), {digest, size: pdf.length, reused: false});
   const {stdout} = await execute(process.execPath, [fileURLToPath(new URL("./hosted.mjs", import.meta.url)),
     "reconcile-attachments", scope], {env, timeout: 8000});
   assert.deepEqual(JSON.parse(stdout), {checked: 1, repaired: 1});
   assert.deepEqual(await hosted.reconcileAttachments(scope), {checked: 1, repaired: 0});
   assert.deepEqual(await keys(primary), [key]);
   assert.deepEqual(await keys(secondary), [key]);
+  assert.deepEqual(await (await reuse()).json(), {digest, size: pdf.length, reused: true});
 
   const context = await hosted.resolveLibrary(scope);
   const capture = await context.library.members.issue({name: "Mirror browser", role: "capture"});
@@ -478,7 +482,14 @@ test("hosted workers fill replica gaps left by uploads, annotated transfers and 
     const pdf = Buffer.from("%PDF-1.7\nFile uploaded atomically while a replica is down\n%%EOF");
     const snapshot = Buffer.from("Copied from the filesystem in the move snapshot");
     const tail = Buffer.from("Copied from the filesystem in the move journal");
+    const reused = Buffer.from("An existing attachment without a recorded replica repair");
     assert.equal((await upload(a, token, raw)).status, 200);
+    for (const copy of [primary, secondary]) {
+      await copy.s3.send(new PutObjectCommand({Bucket: copy.bucket, Key: "west/libraries/" + a + "/" + hash(reused), Body: reused}));
+    }
+    const existing = await send(a, token, "/blobs/" + hash(reused) + "/reuse", JSON.stringify({size: reused.length}), "POST", "application/json");
+    assert.equal(existing.status, 200);
+    assert.deepEqual(await existing.json(), {digest: hash(reused), size: reused.length, reused: true});
     const item = "/items/" + randomUUID();
     assert.equal((await send(a, token, item, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Quorum test", zotero: {origin: randomUUID()}}}),
       "PUT", "application/json")).status, 200);
@@ -520,7 +531,7 @@ test("hosted workers fill replica gaps left by uploads, annotated transfers and 
     assert.equal(retry.status, 200);
     const repeated = await retry.json();
     assert.deepEqual([repeated.addedFiles, repeated.addedAnnotations, repeated.existingAnnotations], [0, 0, 1]);
-    const files = [[a, raw], [a, pdf], [b, snapshot], [b, tail], [b, pdf]];
+    const files = [[a, raw], [a, pdf], [a, reused], [b, snapshot], [b, tail], [b, pdf]];
     const repairs = () => sql("metis_attachment_repairs").whereIn("library", [a, b]);
     assert.deepEqual(new Set((await repairs().select("digest")).map(row => row.digest)), new Set(files.map(([, bytes]) => hash(bytes))));
 

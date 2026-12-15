@@ -274,7 +274,7 @@ def records(db, library_id, origin, source_scope):
         yield key, data, None, membership
 
 
-def transfer_attachments(data, args, opener, token, upload_slot):
+def transfer_attachments(data, args, opener, token, upload_slot, reuse_supported):
     storage = args.profile.resolve().parent / "storage"
     for entry in data["attachments"]:
         path = entry.pop("path") or ""
@@ -324,11 +324,13 @@ def transfer_attachments(data, args, opener, token, upload_slot):
             sha256 = digest.hexdigest()
             url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{sha256}"
             try:
-                # A single upload per importer leaves room in small staging budgets.
-                with upload_slot:
-                    upload_attachment(opener, url, token, source, size, sha256)
+                if not reuse_attachment(args, opener, token, sha256, size, reuse_supported):
+                    # A single upload per importer leaves room in small staging budgets.
+                    with upload_slot:
+                        upload_attachment(opener, url, token, source, size, sha256)
             except HTTPError as error:
-                issue = {413: "file exceeds the destination upload limit",
+                issue = {409: "the destination has conflicting stored file contents",
+                         413: "file exceeds the destination upload limit",
                          422: "the destination could not verify the file checksum"}.get(error.code)
                 if not issue:
                     raise
@@ -400,15 +402,37 @@ def upload_attachment(opener, url, token, source, size, digest):
         raise ValueError("Unexpected attachment receipt")
 
 
-def api_json(args, opener, token, path, method="GET", data=None, identity=None):
+def api_json(args, opener, token, path, method="GET", data=None, identity=None, *, retryable=False):
     payload = None if data is None else json.dumps(data, separators=(",", ":")).encode()
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     if identity is not None:
         headers["Idempotency-Key"] = str(uuid.uuid5(identity, hashlib.sha256(payload or b"").hexdigest()))
     url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}{path}"
     request = Request(url, data=payload, method=method, headers=headers)
-    retries = 2 if method == "GET" or identity is not None else 0
+    retries = 2 if method == "GET" or identity is not None or retryable else 0
     return request_json(opener, request, 30, retries=retries)
+
+
+def reuse_attachment(args, opener, token, digest, size, supported):
+    if not supported.is_set():
+        return False
+    try:
+        receipt = api_json(args, opener, token, f"/blobs/{digest}/reuse", "POST", {"size": size}, retryable=True)
+    except HTTPError as error:
+        if error.code in (404, 405):
+            supported.clear()
+        elif error.code not in (429, 502, 503, 504):
+            raise
+        error.close()
+        return False
+    except OSError as error:
+        if not temporary_reply_failure(error):
+            raise
+        return False
+    except ValueError:
+        return False
+    return (isinstance(receipt, dict) and receipt.get("reused") is True and
+            receipt.get("digest") == digest and receipt.get("size") == size)
 
 
 def send_item(args, opener, token, data):
@@ -511,13 +535,13 @@ def extends_archive(previous, current, extensions):
     return raw_previous == raw_current and all(previous[key] == current.get(key) for key in previous.keys() & extensions)
 
 
-def import_record(record, args, opener, token, collection_ids, shared_annotations, stopped, upload_slot):
+def import_record(record, args, opener, token, collection_ids, shared_annotations, stopped, upload_slot, reuse_supported):
     key, data, reason, memberships = record
     counts, issues = Counter(), []
     if reason:
         return Counter(skipped=1), [{"key": key, "skipped": reason}]
     try:
-        for issue in transfer_attachments(data, args, opener, token, upload_slot):
+        for issue in transfer_attachments(data, args, opener, token, upload_slot, reuse_supported):
             issues.append(issue)
             counts["failed" if "failed" in issue else "skipped"] += 1
         if args.dry_run:
@@ -556,11 +580,13 @@ def import_record(record, args, opener, token, collection_ids, shared_annotation
 
 def import_records(rows, args, token, collection_ids, shared_annotations, stopped):
     workers, upload_slot, thread = 4, Lock(), local()
+    reuse_supported = Event()
+    reuse_supported.set()
 
     def process(row):
         if not hasattr(thread, "opener"):
             thread.opener = build_opener(NoRedirect)
-        return import_record(row, args, thread.opener, token, collection_ids, shared_annotations, stopped, upload_slot)
+        return import_record(row, args, thread.opener, token, collection_ids, shared_annotations, stopped, upload_slot, reuse_supported)
 
     if args.dry_run:
         yield from map(process, rows)

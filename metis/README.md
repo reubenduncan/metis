@@ -446,6 +446,8 @@ Preview checks which attachment files can be opened. Import computes and verifie
 
 The importer creates the collection hierarchy first, then processes up to four independent references at a time. Each import sends one file upload at a time to leave room in the gateway's upload staging budget. References keep their stable Zotero-derived IDs across retries.
 
+On repeat imports, Metis hashes each source file and reuses a destination copy after verifying its length and digest. Hosted storage verifies the configured write quorum and queues repairs for any remaining replicas. Missing copies are uploaded, and checksum conflicts appear in the import report. Earlier gateways use the regular upload path. [Attachment reuse contract](openapi.yaml)
+
 ### Import from the command line
 
 Make a consistent profile backup with Zotero closed. Assign the source profile a UUID and reuse it across imports, including after moving the backup to another machine. List source libraries with `python3 importers/zotero.py /path/to/copy/zotero.sqlite --list-libraries`.

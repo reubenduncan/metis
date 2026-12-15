@@ -134,13 +134,14 @@ export function apiServer(resolveLibrary, {
       const appendNote = resource === "notes" && id && rest.length === 1 && rest[0] === "append";
       const capturePdf = resource === "capture" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
       const itemPdf = resource === "items" && id && rest.length === 2 && rest[0] === "pdf" && rest[1] && req.method === "PUT";
+      const blobReuse = resource === "blobs" && id && rest.length === 1 && rest[0] === "reuse" && req.method === "POST";
       const pmcPdfs = resource === "items" && id && rest.length === 1 && rest[0] === "pmc-pdfs" && ["GET", "POST"].includes(req.method);
       const arxivPdf = resource === "items" && id && rest.length === 1 && rest[0] === "arxiv-pdf" && ["GET", "POST"].includes(req.method);
       const itemPackage = resource === "items" && id && rest.length === 1 && rest[0] === "package" && req.method === "GET";
       const bibliographyFormat = resource === "bibliography" && ["parse", "export"].includes(id) && rest.length === 1;
       if (rest.length && !membership && !itemCollections && !itemTrash && !itemDuplicate &&
           !itemMetadata && !itemLink && !itemAnnotations && !retryJob && !researchNote && !researchPages && !retryWebhook && !appendNote && !capturePdf && !itemPdf &&
-          !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat) {
+          !pmcPdfs && !arxivPdf && !itemPackage && !bibliographyFormat && !blobReuse) {
         throw new ApiError(404, "Unknown route");
       }
       const method = req.method;
@@ -364,6 +365,22 @@ export function apiServer(resolveLibrary, {
         output = await library.queuePdfBackfill(url.searchParams.get("after"), actor);
         worker?.wake();
         res.statusCode = 202;
+      } else if (blobReuse) {
+        const digest = attachmentDigest(id);
+        const {size} = await readBody(req, 1024);
+        if (!Number.isSafeInteger(size) || size < 0) throw new ApiError(400, "Expected an attachment size in bytes");
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        res.once("close", cancel);
+        try {
+          // Verification uses an upload slot but has no staging body.
+          output = await admitUpload(scope, 0, blobUploadLimit, async () => {
+            const state = await blobs.replicationStatus(digest, {size, signal: controller.signal});
+            controller.signal.throwIfAborted();
+            if (state.hasQuorum) await library.publishBlob(actor, () => state, digest);
+            return {digest, size, reused: state.hasQuorum};
+          });
+        } finally { res.off("close", cancel); }
       } else if (resource === "blobs" && id && req.method === "PUT") {
         const sha256 = attachmentDigest(id);
         if (Number(req.headers["content-length"]) > blobUploadLimit) {

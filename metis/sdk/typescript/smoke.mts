@@ -75,6 +75,8 @@ if (hex !== sha256) throw new Error("The binary response digest did not match th
 const uploaded = await client.PUT("/blobs/{sha256}", {params: {path: {sha256}}, body: blob,
   headers: {"Content-Type": "application/octet-stream"}});
 if (uploaded.data?.digest !== sha256) throw new Error("The typed client did not upload the attachment");
+const {data: reused} = await client.POST("/blobs/{sha256}/reuse", {params: {path: {sha256}}, body: {size: blob.size}});
+if (!reused?.reused || reused.digest !== sha256 || reused.size !== blob.size) throw new Error("The typed client did not reuse the attachment");
 const attached = await client.PUT("/items/{id}/pdf/{sha256}", {params: {path: {id, sha256},
   header: {"Idempotency-Key": crypto.randomUUID()}}, body: blob, headers: {"Content-Type": "application/pdf"}});
 if (attached.data?.sha256 !== sha256 || attached.data.attached !== false) throw new Error("The typed client duplicated the attachment");
