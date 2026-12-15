@@ -9,6 +9,7 @@ const assets = new Map([
   ["/library.css", [new URL("library.css", client), "text/css"]],
   ["/library.mjs", [new URL("build/library.mjs", client), "text/javascript"]],
   ["/reader.mjs", [new URL("reader.mjs", client), "text/javascript"]],
+  ["/pdf-ranges.mjs", [new URL("pdf-ranges.mjs", client), "text/javascript"]],
   ["/pdfjs/pdf.min.mjs", [new URL("legacy/build/pdf.min.mjs", pdfjs), "text/javascript"]],
   ["/pdfjs/pdf.worker.min.mjs", [new URL("legacy/build/pdf.worker.min.mjs", pdfjs), "text/javascript"]]
 ]);

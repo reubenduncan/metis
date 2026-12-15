@@ -1,4 +1,5 @@
 import {getDocument, GlobalWorkerOptions, AnnotationMode, TextLayer} from "/pdfjs/pdf.min.mjs";
+import {openPdfRanges, pdfRangeSize} from "/pdf-ranges.mjs";
 
 GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
 const el = id => document.getElementById(id);
@@ -66,7 +67,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
   const dialog = el("readerDialog");
   if (dialog.open) return;
   const data = await session.cache?.file(file.sha256).then(saved => saved?.arrayBuffer()).catch(() => undefined);
-  if (dialog.open) return;
+  if (dialog.open || session.notesController.signal.aborted) return;
   const writable = !readOnly && session.actor.role !== "reader" && !record.trashed;
   const outbox = session.annotations;
   const path = "/items/" + record.id + "/annotations";
@@ -81,7 +82,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
   const form = el("annotationForm");
   const abort = new AbortController();
   const {signal} = abort;
-  let doc, viewport, page = 1, selected, draft, painting = false, writing = false, next;
+  let task, ranges, doc, viewport, page = 1, selected, draft, painting = false, writing = false, next;
   let renderTask, textLayer, interval, visible = [], rendered, citation = evidence?.quote ? evidence : null;
   let focusedAnnotation, jumpToAnnotation, focusOnce = Boolean(linkedId);
   const linkedPage = () => linkedId && page === startPage;
@@ -103,16 +104,26 @@ export async function openReader({record, file, session, json, startPage = 1, re
   closeDraft();
   dialog.showModal();
 
-  const source = data ? {data: new Uint8Array(data)}
-    : {url: session.base + "/blobs/" + encodeURIComponent(file.sha256), httpHeaders: session.headers};
-  const task = getDocument({
-    ...source,
-    disableAutoFetch: true, disableStream: true, rangeChunkSize: 131072, useWasm: false,
-    cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/"
-  });
-
   function announce(message) {
     if (!signal.aborted) status.textContent = message;
+  }
+
+  async function waitForPdf(work) {
+    const {signal: pending} = ranges ?? abort;
+    const {promise, reject} = Promise.withResolvers();
+    const interrupted = () => reject(pending.reason);
+    pending.addEventListener("abort", interrupted, {once: true});
+    if (pending.aborted) interrupted();
+    try { return await Promise.race([work, promise]); }
+    finally { pending.removeEventListener("abort", interrupted); }
+  }
+
+  function releasePdf() {
+    clearInterval(interval);
+    renderTask?.cancel();
+    textLayer?.cancel();
+    void task?.destroy().catch(() => {});
+    task = undefined;
   }
 
   function clearSelection() {
@@ -342,8 +353,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
   }
 
   function updateControls() {
-    el("previousPage").disabled = painting || page <= 1;
-    el("nextPage").disabled = painting || page >= (doc?.numPages ?? 1);
+    el("previousPage").disabled = painting || !doc || page <= 1;
+    el("nextPage").disabled = painting || !doc || page >= doc.numPages;
     el("readerPage").disabled = painting || !doc;
     el("readerZoom").disabled = painting || !doc;
     el("copyPageLink").disabled = painting || !viewport;
@@ -381,7 +392,7 @@ export async function openReader({record, file, session, json, startPage = 1, re
     el("moreAnnotations").hidden = true;
     announce("Rendering page " + page + "…");
     try {
-      const current = await doc.getPage(page);
+      const current = await waitForPdf(doc.getPage(page));
       if (signal.aborted) return;
       const initial = current.getViewport({scale: 1});
       const zoom = el("readerZoom").value;
@@ -400,23 +411,27 @@ export async function openReader({record, file, session, json, startPage = 1, re
       canvas.height = Math.max(1, Math.floor(viewport.height * pixels));
       renderTask = current.render({canvas, viewport, transform: [pixels, 0, 0, pixels, 0, 0], annotationMode: AnnotationMode.DISABLE});
       textLayer = new TextLayer({textContentSource: current.streamTextContent(), container: text, viewport});
-      await Promise.all([renderTask.promise, textLayer.render()]);
+      await waitForPdf(Promise.all([renderTask.promise, textLayer.render()]));
       if (signal.aborted) return;
       sheet.hidden = false;
       pane.scrollTop = 0;
       revealCitation();
       announce("");
       await refresh();
-    } catch (error) { announce(error.message); }
+    } catch (error) {
+      if (!signal.aborted && ranges?.signal.aborted) {
+        sheet.hidden = true;
+        viewport = doc = undefined;
+        releasePdf();
+      }
+      announce(error.message);
+    }
     finally { painting = false; if (!signal.aborted) updateControls(); }
   }
 
   function close() {
     abort.abort();
-    clearInterval(interval);
-    renderTask?.cancel();
-    textLayer?.cancel();
-    void task.destroy().catch(() => {});
+    releasePdf();
     closeDraft();
   }
   const requestClose = () => {
@@ -494,7 +509,17 @@ export async function openReader({record, file, session, json, startPage = 1, re
   updateControls();
   announce("Opening PDF…");
   try {
-    doc = await task.promise;
+    const source = data ? {data: new Uint8Array(data)}
+      : await openPdfRanges(session.base + "/blobs/" + encodeURIComponent(file.sha256), {
+        headers: session.headers, digest: file.sha256, signal, waiting: () => announce("Waiting for the PDF connection…")
+      });
+    if (signal.aborted) return;
+    ranges = source.range;
+    task = getDocument({
+      ...source, disableAutoFetch: true, disableStream: true, rangeChunkSize: pdfRangeSize, useWasm: false,
+      cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/"
+    });
+    doc = await waitForPdf(task.promise);
     if (signal.aborted) return;
     el("readerPage").max = doc.numPages;
     el("readerPageTotal").textContent = "of " + doc.numPages;
@@ -502,11 +527,16 @@ export async function openReader({record, file, session, json, startPage = 1, re
       throw new Error("This PDF version has no page " + startPage + ".");
     }
     await renderPage(startPage);
-    if (signal.aborted) return;
+    if (signal.aborted || !doc) return;
     interval = setInterval(() => {
       if (!painting && !writing && !next && !signal.aborted && viewport) {
         void refresh().catch(error => { if (error.status === 401 || error.status === 403) announce(error.message); });
       }
     }, 2000);
-  } catch (error) { announce(error.message); }
+  } catch (error) {
+    doc = undefined;
+    releasePdf();
+    if (!signal.aborted) updateControls();
+    announce(error.message);
+  }
 }

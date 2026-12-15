@@ -208,11 +208,15 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   const ranged = await window.evaluate(async digest => {
     const session = await window.metisDesktop.session();
     const response = await fetch(session.base + "/blobs/" + digest, {headers: {
-      authorization: "Bearer " + session.token, range: "bytes=0-4"
+      authorization: "Bearer " + session.token, range: "bytes=0-4", "if-range": '"' + digest + '"'
     }});
-    return {status: response.status, text: await response.text()};
+    const stale = await fetch(session.base + "/blobs/" + digest, {headers: {
+      authorization: "Bearer " + session.token, range: "bytes=0-4", "if-range": '"stale"'
+    }});
+    await stale.body.cancel();
+    return {status: response.status, etag: response.headers.get("etag"), text: await response.text(), stale: stale.status};
   }, sha256);
-  assert.deepEqual(ranged, {status: 206, text: "%PDF-"});
+  assert.deepEqual(ranged, {status: 206, etag: '"' + sha256 + '"', text: "%PDF-", stale: 200});
   await window.getByRole("button", {name: "Keep Wonderland.pdf offline"}).click();
   await window.getByRole("button", {name: "Remove offline copy of Wonderland.pdf"}).waitFor();
   const readPdf = async () => {
