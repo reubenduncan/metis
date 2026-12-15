@@ -160,6 +160,10 @@ export function apiServer(resolveLibrary, {
       } else if (resource === "capture" && !id && method === "POST") {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
+      } else if (resource === "zotero-links" && !id && method === "GET") {
+        const values = url.searchParams.getAll("url");
+        if (values.length !== 1) throw new ApiError(400, "Supply one Zotero link");
+        output = await library.zoteroLink(values[0]);
       } else if (itemLink && method === "GET") {
         const {searchParams} = url;
         const keys = ["doi", "isbn", "urlDigest", "type"];

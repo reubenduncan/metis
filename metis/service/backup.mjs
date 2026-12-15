@@ -15,6 +15,7 @@ import {indexItem} from "./identifiers.mjs";
 import {lockWritableLibrary} from "./fence.mjs";
 import {indexExtractedPages, updatePdfLinks} from "./pdf-search.mjs";
 import {indexReference} from "./reference-search.mjs";
+import {indexZoteroLinks} from "./zotero-links.mjs";
 import {validArchivedResearchControls} from "./research-controls.mjs";
 import {archivedWebhook} from "./webhooks.mjs";
 import {commitAttachment} from "./attachment-repairs.mjs";
@@ -64,6 +65,7 @@ export async function indexRestoredItem(tx, scope, row, {replace = false} = {}) 
   const data = JSON.parse(row.payload);
   await indexItem(tx, scope, row.id, data, {replace});
   await indexReference(tx, scope, row.id, data, {replace});
+  await indexZoteroLinks(tx, scope, row.id, data, {replace});
   const tags = tagRows(scope, row.id, data.tags);
   if (tags.length) await tx("metis_item_tags").insert(tags);
   await updatePdfLinks(tx, scope, row.id, data, replace ? undefined : {});

@@ -154,7 +154,7 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   const linkDialog = to.getByRole("dialog", {name: "Reference link", exact: true});
   await linkDialog.getByLabel("Link").fill(pageLink.replace(origin, "https://user:example@another-library.invalid"));
   await linkDialog.getByRole("button", {name: "Open in this library"}).click();
-  await linkDialog.getByText("Enter a Metis reference, PDF page, or annotation link.", {exact: true}).waitFor();
+  await linkDialog.getByText("Enter a Metis or Zotero reference, PDF page, or annotation link.", {exact: true}).waitFor();
   await linkDialog.getByLabel("Link").fill(noteLink.replace(origin, "https://another-library.invalid"));
   await linkDialog.getByRole("button", {name: "Open in this library"}).click();
   await to.locator("#annotationList [aria-current='true']").getByText("Verify the page evidence", {exact: true}).waitFor();

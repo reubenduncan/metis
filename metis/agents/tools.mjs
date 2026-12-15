@@ -138,6 +138,8 @@ export function libraryTools(request, actor, changes) {
       isbn: z.string().regex(/^\d{13}(?:,\d{13}){0,7}$/).optional().describe("Comma-separated canonical ISBN-13 values from the link."),
       urlDigest: digest.optional(), type: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional()}),
     ({id, ...query}, call) => call("/items/" + id + "/link", {query}));
+  tool("resolve_zotero_link", "Convert a Zotero item, PDF page, or annotation URL to stable Metis identifiers in the current library.",
+    z.strictObject({url: z.string().trim().min(1).max(512)}), (query, call) => call("/zotero-links", {query}));
   tool("search_pdf_text", "Search text or OCR from the library's PDFs. Results give an item ID, attachment digest, page and excerpt.",
     z.strictObject({q: z.string().trim().min(1).max(300), ...requestFilters}), (query, call) => call("/search", {query}));
   tool("list_collections", "List collections and parent IDs. Use a collection ID to scope a search.",

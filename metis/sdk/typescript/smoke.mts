@@ -8,6 +8,8 @@ const client = createMetisClient({origin, library, token});
 
 const {data: session} = await client.GET("/session");
 if (session?.mcpEndpoint !== process.env.METIS_SMOKE_MCP) throw new Error("The typed client did not get the library MCP endpoint");
+const {data: zotero} = await client.GET("/zotero-links", {params: {query: {url: process.env.METIS_SMOKE_ZOTERO_LINK}}});
+if (zotero?.reference !== id || zotero.library !== library) throw new Error("The typed client did not resolve the imported Zotero link");
 const {data: recovered} = await client.GET("/receipts/{idempotencyKey}", {params: {path: {idempotencyKey: process.env.METIS_SMOKE_RECEIPT}}});
 if (!recovered || !("id" in recovered) || recovered.id !== id || !("created" in recovered) || !recovered.created) {
   throw new Error("The typed client did not recover the capture receipt");

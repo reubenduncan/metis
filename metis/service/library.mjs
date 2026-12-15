@@ -29,6 +29,7 @@ import {attachmentDigest} from "./blobs.mjs";
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {duplicatePath, duplicateReview, duplicateTargets} from "./duplicates.mjs";
 import {referencePresence} from "./presence.mjs";
+import {exportedZoteroLinks, indexZoteroLinks, mergeZoteroLinks, resolveZoteroLink} from "./zotero-links.mjs";
 import {activeCredentialRows, actorsWithAccess, assertEditor, memberAccessKey, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
 
@@ -200,6 +201,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     }
     await indexItem(trx, library, id, next, {previous: existing ? previous : undefined});
     await indexReference(trx, library, id, next, {previous: existing ? previous : undefined});
+    await indexZoteroLinks(trx, library, id, next, {previous: existing ? previous : undefined});
     if (tagsChanged) {
       if (existing) await trx("metis_item_tags").where({library, item: id}).delete();
       if (tags.length) await trx("metis_item_tags").insert(tags);
@@ -427,10 +429,11 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (patch) {
       if (!Array.isArray(removeFields) || new Set(removeFields).size !== removeFields.length ||
           removeFields.some(field => typeof field !== "string" || !field.trim() ||
-            ["id", "title", "type", "catalogueEvidence"].includes(field) || Object.hasOwn(data, field))) {
+            ["id", "title", "type", "catalogueEvidence", "zoteroLinks"].includes(field) || Object.hasOwn(data, field))) {
         throw new ApiError(400, "Expected distinct optional fields to remove");
       }
-      if ((!approval && !Object.keys(data).length && !removeFields.length) || Object.hasOwn(data, "id") || Object.hasOwn(data, "catalogueEvidence")) {
+      if ((!approval && !Object.keys(data).length && !removeFields.length) ||
+          ["id", "catalogueEvidence", "zoteroLinks"].some(field => Object.hasOwn(data, field))) {
         throw new ApiError(400, "Expected one or more fields other than the item ID");
       }
     }
@@ -505,6 +508,8 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       const evidence = catalogue?.evidence ?? previous.catalogueEvidence;
       if (evidence) next.catalogueEvidence = evidence;
       else delete next.catalogueEvidence;
+      if (previous.zoteroLinks) next.zoteroLinks = previous.zoteroLinks;
+      else delete next.zoteroLinks;
       if (typeof next.type !== "string" || !next.type.trim() ||
           typeof next.title !== "string" || !next.title.trim()) {
         throw new ApiError(400, "Expected bibliographic data with type and title");
@@ -685,6 +690,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         ...(canonical && {duplicateOf: canonical})};
     },
     resolveReferenceLink,
+    zoteroLink: value => resolveZoteroLink(db, library, value),
     async bibliography(after) {
       const query = db("metis_items").where({library, trashed: false}).orderBy("id").limit(bibliographyPageSize + 1);
       if (after != null) query.where("id", ">", uuid(after));
@@ -768,7 +774,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           }
         }
         const marks = includeAnnotations ? await exportPackageAnnotations(tx, library, annotationItems, pdfs, bibliographyBatchBytes) : undefined;
-        return {data, files, pdfs, aliases, aliasIdentifiers, annotations: marks};
+        const zoteroLinks = await exportedZoteroLinks(tx, library, [id, ...archived], files, marks);
+        for (const link of zoteroLinks) if (link.attachment) pdfs.add(link.attachment);
+        return {data, files, pdfs, aliases, aliasIdentifiers, zoteroLinks, annotations: marks};
       }, {isolationLevel: "repeatable read"});
     },
     referencePackageTarget(reference, aliases = [], marks = []) {
@@ -778,7 +786,8 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         return target;
       }, {isolationLevel: "repeatable read"});
     },
-    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = [], aliasIdentifiers = [], verifiedPdfs = []} = {}) {
+    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = [], aliasIdentifiers = [],
+      verifiedPdfs = [], zoteroLinks = []} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
         const {existing, matchedBy, missingAliases, knownAliases} = await packageTarget(tx, reference, aliases);
         const id = existing?.id ?? reference.id;
@@ -805,6 +814,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         if (evidence && (!previous.DOI || normalizedDoi(previous.DOI) === evidence.doi)) {
           next.catalogueEvidence = mergeCatalogueEvidence(previous.catalogueEvidence, evidence);
           changed ||= !isDeepStrictEqual(next.catalogueEvidence, previous.catalogueEvidence);
+        }
+        if (zoteroLinks.length) {
+          next.zoteroLinks = mergeZoteroLinks(previous.zoteroLinks, zoteroLinks);
+          changed ||= !isDeepStrictEqual(next.zoteroLinks, previous.zoteroLinks);
         }
         const revision = existing && !added.length && !changed ? existing.revision :
           await saveItem(tx, id, existing, previous, next, fieldState(existing), recordChanged);

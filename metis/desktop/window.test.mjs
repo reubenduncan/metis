@@ -91,9 +91,12 @@ test("desktop imports a Zotero copy and repairs moved files using the same refer
     assert.deepEqual(Buffer.from(await (await request("/blobs/" + linkedFile.sha256)).arrayBuffer()), shifted);
     assert.deepEqual(await readFile(source), originalBytes);
     await dialog.getByRole("button", {name: "Close", exact: true}).click();
-    await page.getByRole("button", {name: "Curated local title", exact: true}).click();
-    await page.getByRole("button", {name: "Read Windows.pdf", exact: true}).click();
+    await page.getByRole("button", {name: "Open reference link"}).click();
+    const link = page.getByRole("dialog", {name: "Reference link"});
+    await link.getByLabel("Link", {exact: true}).fill("zotero://open-pdf/library/items/ABS00001?page=1&annotation=MARK0002");
+    await link.getByRole("button", {name: "Open in this library"}).click();
     await page.locator("#annotationList").getByText("Keep this highlight", {exact: true}).waitFor();
+    await page.locator("#annotationList [aria-current='true']").getByText("Keep this highlight", {exact: true}).waitFor();
     await page.locator("#readerHighlights span").waitFor();
 
     await app.close();

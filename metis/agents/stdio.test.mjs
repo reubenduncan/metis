@@ -77,6 +77,7 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.ok(captureTools.includes("capture_reference"));
   assert.ok(captureTools.includes("attach_pdf"));
   assert.ok(!captureTools.includes("search_references") && !captureTools.includes("get_reference"));
+  assert.ok(!captureTools.includes("resolve_zotero_link"));
 
   async function call(client, name, args = {}) {
     const response = await client.callTool({name, arguments: args});
@@ -116,8 +117,10 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
     assert.equal(invalid.isError, true);
     assert.equal(JSON.parse(invalid.content[0].text).status, status);
   }
-  const record = {id, data: {type: "book", title: "Reading copy", publisher: "Field Society"}, idempotencyKey: randomUUID()};
+  const record = {id, data: {type: "book", title: "Reading copy", publisher: "Field Society",
+    zotero: {origin: randomUUID(), library: 1, key: "AGENT001"}}, idempotencyKey: randomUUID()};
   assert.equal((await call(writer, "create_reference", record)).revision, 1);
+  assert.deepEqual(await call(reviewer, "resolve_zotero_link", {url: "zotero://select/library/items/AGENT001"}), {library: scope, reference: id});
   const edit = {id, baseRevision: 1, fields: {title: "Reviewed reading copy"}, idempotencyKey: randomUUID()};
   const saved = await call(writer, "edit_reference", edit);
   assert.deepEqual(await call(writer, "edit_reference", edit), saved);

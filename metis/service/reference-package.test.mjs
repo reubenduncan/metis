@@ -68,7 +68,8 @@ test("portable packages carry verified files and keep citation links and metadat
   const doi = "10.5555/research-atlas";
   const original = {id, type: "book", title: "Research atlas", author: [{family: "Ali", given: "Sam"}], DOI: doi};
   const catalogue = {doi, sources: [{provider: "Crossref", url: "https://api.crossref.org/works/" + encodeURIComponent(doi)}]};
-  await source.put(id, randomUUID(), 0, {...original, zotero: {notes: [{text: "Internal note"}], key: "PRIVATE1"}});
+  await source.put(id, randomUUID(), 0, {...original, zotero: {origin: randomUUID(), library: 7, libraryType: "group",
+    groupId: "78512", notes: [{text: "Internal note"}], key: "PRIVATE1"}});
   await source.saveDiscovery(randomUUID(), {data: {title: original.title, type: original.type, DOI: doi},
     evidence: catalogue, expiresAt: Date.now() + 60000});
   await target.put(id, randomUUID(), 0, {...original, title: "Team's edited atlas"});
@@ -96,7 +97,13 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await writeMark(targetId, highlightId, {...highlight, comment: "Team's edited observation"})).status, 200);
   const stored = await source.get(id);
   const [first, second] = stored.data.attachments;
-  await source.patch(id, randomUUID(), stored.revision, {attachments: [first, {...second, name: "C:\\Users\\Private\\edited.pdf"}]});
+  await source.patch(id, randomUUID(), stored.revision, {attachments: [
+    {...first, key: "PRIVATE2", annotations: [{id: highlightId, key: "PRIVATE3"}]},
+    {...second, name: "C:\\Users\\Private\\edited.pdf"}
+  ]});
+  const zoteroPdf = "/zotero-links?" + new URLSearchParams({url: "zotero://open-pdf/groups/78512/items/PRIVATE2?page=2"});
+  const zoteroMark = zoteroPdf + encodeURIComponent("&annotation=PRIVATE3");
+  const zoteroItem = "/zotero-links?" + new URLSearchParams({url: "zotero://select/groups/78512/items/PRIVATE1"});
   const reader = await source.members.issue({name: "Export reader", role: "reader"});
   const restricted = await target.members.issue({name: "Import reader", role: "reader"});
   const response = await request(sourceId, paper + "/package", {credential: reader.token});
@@ -110,6 +117,8 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual(manifest.reference, original);
   assert.deepEqual(manifest.catalogueEvidence, catalogue);
   assert.equal(manifest.annotations, undefined);
+  assert.equal(manifest.zoteroLinks.length, 3);
+  assert.doesNotMatch(files.get("reference.json").toString(), /PRIVATE[123]|78512|Internal note/);
   assert.equal(manifest.files[1].name, "edited.pdf");
   assert.deepEqual(files.get("files/" + sha(pdf)), pdf);
   const send = (scope, body, options) => request(scope, "/reference-packages", {method: "POST", body, media: "application/zip", ...options});
@@ -126,9 +135,13 @@ test("portable packages carry verified files and keep citation links and metadat
   const annotatedFiles = await entries(annotatedZip);
   const annotatedManifest = JSON.parse(annotatedFiles.get("reference.json"));
   assert.equal(annotatedManifest.version, 2);
+  assert.equal(annotatedManifest.zoteroLinks.length, 4);
   assert.deepEqual(annotatedManifest.annotations, [{id: highlightId, ...highlight}, {id: noteId, ...pageNote, researchEvidence}]);
-  const withMetadata = (changes, archive = annotatedFiles) =>
-    zip(new Map(archive).set("reference.json", Buffer.from(JSON.stringify({...annotatedManifest, ...changes}))));
+  const withMetadata = (changes, archive = annotatedFiles) => {
+    const manifest = {...annotatedManifest, ...changes};
+    if (changes.annotations) manifest.zoteroLinks = annotatedManifest.zoteroLinks.filter(link => !link.annotation);
+    return zip(new Map(archive).set("reference.json", Buffer.from(JSON.stringify(manifest))));
+  };
   for (const bad of [[{id: highlightId, ...highlight, attachment: "0".repeat(64)}],
     [{id: highlightId, ...highlight, rects: [[20, 40, 15, 45]]}],
     [{id: noteId, ...pageNote, researchEvidence: {...researchEvidence, ocrRects: [[140, 100, 20, 112]]}}],
@@ -174,6 +187,10 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await send(targetId, await zip(corrupted), {key})).status, 409);
   assert.equal((await (await send(targetId, exported)).json()).addedFiles, 0);
   assert.equal((await target.get(id)).data.title, "Team's edited atlas");
+  assert.deepEqual(await (await request(targetId, zoteroItem, {credential: restricted.token})).json(), {library: targetId, reference: id});
+  assert.deepEqual(await (await request(targetId, zoteroPdf)).json(), {library: targetId, reference: id, attachment: sha(pdf), page: 2});
+  assert.equal((await request(targetId, zoteroMark)).status, 404);
+  assert.equal((await request(targetId, zoteroItem.replace("78512", "78513"))).status, 404);
   assert.deepEqual((await target.get(id)).data.catalogueEvidence, catalogue);
   assert.deepEqual(Buffer.from(await (await request(targetId, "/blobs/" + sha(version))).arrayBuffer()), version);
   const before = await target.get(id);
@@ -188,6 +205,13 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual(await target.changes(cursor), [marksReceipt]);
   assert.deepEqual(await (await send(targetId, annotatedZip, {key: marksKey})).json(), marksReceipt);
   assert.equal((await readMarks(targetId, sha(pdf)))[0].comment, "Team's edited observation");
+  assert.deepEqual(await (await request(targetId, zoteroMark)).json(),
+    {library: targetId, reference: id, attachment: sha(pdf), page: 2, annotation: highlightId});
+  const mergedReference = await target.get(id);
+  const {zoteroLinks: ignored, ...replacementMetadata} = mergedReference.data;
+  await target.put(id, randomUUID(), mergedReference.revision, replacementMetadata);
+  assert.deepEqual(await (await request(targetId, zoteroMark)).json(),
+    {library: targetId, reference: id, attachment: sha(pdf), page: 2, annotation: highlightId});
   const [transferredNote] = await readMarks(targetId, sha(version));
   assert.equal(transferredNote.id, noteId);
   assert.deepEqual(transferredNote.researchEvidence, researchEvidence);

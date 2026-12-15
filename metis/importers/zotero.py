@@ -192,7 +192,7 @@ def attachment_title(path):
     return name.strip() if valid_parts((name,)) else ""
 
 
-def records(db, library_id, origin):
+def records(db, library_id, origin, source_scope):
     items = db.execute("""
         SELECT i.itemID, i.key, t.typeName FROM items i JOIN itemTypesCombined t USING (itemTypeID)
         WHERE i.libraryID = ? AND NOT EXISTS (SELECT 1 FROM deletedItems d WHERE d.itemID = i.itemID)
@@ -236,7 +236,7 @@ def records(db, library_id, origin):
         """, (item_id,))]
         data = {"id": stable_id(key), "type": TYPES.get(kind, "document"), "zotero": {
             "origin": str(origin), "library": library_id, "key": key, "type": kind,
-            "fields": fields, "creators": creators}}
+            "fields": fields, "creators": creators, **source_scope}}
         if notes:
             data["zotero"]["notes"] = notes
         raw_tags = item_tags(db, item_id)
@@ -472,7 +472,7 @@ def repair_attachment(before, after):
 
 def repair_fields(previous, current):
     old_source, new_source = previous.get("zotero"), current["zotero"]
-    if not extends_archive(old_source, new_source, {"tags", "notes"}):
+    if not extends_archive(old_source, new_source, {"tags", "notes", "libraryType", "groupId"}):
         raise OSError("Existing Zotero metadata differs from this profile")
     old_files = previous.get("attachments")
     if not isinstance(old_files, list):
@@ -596,8 +596,16 @@ def run(args):
         counts["sharedAnnotations"] = 0
     try:
         db.execute("BEGIN")
-        if not db.execute("SELECT 1 FROM libraries WHERE libraryID = ?", (args.library,)).fetchone():
+        source_library = db.execute("SELECT type FROM libraries WHERE libraryID = ?", (args.library,)).fetchone()
+        if not source_library:
             raise ValueError("Source library does not exist")
+        source_scope = {"libraryType": source_library[0]}
+        if source_library[0] == "group" and db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='groups'"
+        ).fetchone():
+            group = db.execute("SELECT groupID FROM groups WHERE libraryID = ?", (args.library,)).fetchone()
+            if group:
+                source_scope["groupId"] = str(group[0])
         collection_ids = {}
         for (number, key, name, parent), issue in source_collections(db, args.library):
             if issue or (parent is not None and parent not in collection_ids):
@@ -617,7 +625,7 @@ def run(args):
                 if isinstance(error, HTTPError) and error.code in (401, 403):
                     stopped.set()
                     break
-        rows = records(db, args.library, args.origin)
+        rows = records(db, args.library, args.origin, source_scope)
         results = import_records(rows, args, token, collection_ids, shared_annotations, stopped)
         for scanned, (record_counts, issues) in enumerate(results, 1):
             if args.progress and scanned % 25 == 0:

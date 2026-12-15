@@ -1397,7 +1397,8 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   // context can still commit until the shard lock installs the fence.
   await control("metis_library_placements").where({id}).update({state: "moving"});
   assert.equal((await send("/items/" + item)).status, 503);
-  const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau"};
+  const tailKey = randomUUID(), tail = {title: "Committed just before the fence", ISBN: "9780804429573", publisher: "Gulf Coast Bureau",
+    zotero: {origin: randomUUID(), library: 1, key: "MOVELAST"}};
   const receipt = await source.patch(item, tailKey, revision, tail);
   const tailAlias = randomUUID(), earlierAlias = randomUUID(), earlierDoi = "10.1000/before-online-move";
   await source.importReferencePackage(randomUUID(), digestOf("package after snapshot"),
@@ -1449,6 +1450,9 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   const recovered = await send("/receipts/" + tailKey, {token: editor.token});
   assert.equal(recovered.status, 200);
   assert.deepEqual(await recovered.json(), receipt);
+  const movedLink = await send("/zotero-links?" + new URLSearchParams({url: "zotero://select/library/items/MOVELAST"}), {token: editor.token});
+  assert.equal(movedLink.status, 200);
+  assert.deepEqual(await movedLink.json(), {library: id, reference: item});
   assert.deepEqual(await moved.patch(item, tailKey, revision, tail), receipt);
   assert.equal((await moved.get(item)).data.title, tail.title);
   const archived = await moved.get(duplicate);

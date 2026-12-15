@@ -16,6 +16,7 @@ import {normalizedDoi} from "./identifiers.mjs";
 import {managedPdfDigests} from "./pdf-search.mjs";
 import {catalogueEvidence} from "./discovery-evidence.mjs";
 import {packagedAliasIdentifiers} from "./reference-aliases.mjs";
+import {packageZoteroLinks} from "./zotero-links.mjs";
 
 const archiveLimit = 128 * 1024 * 1024;
 const zipDirectoryAllowance = 64_000;
@@ -57,7 +58,8 @@ function readReference(input) {
 }
 
 export async function exportReferencePackage(library, blobs, id, res, {includeAnnotations = false, includeArchivedPdfs = false} = {}) {
-  const {data, files, pdfs, aliases, aliasIdentifiers, annotations} = await library.referencePackageContents(id, {includeAnnotations, includeArchivedPdfs, fileLimit});
+  const {data, files, pdfs, aliases, aliasIdentifiers, zoteroLinks, annotations} =
+    await library.referencePackageContents(id, {includeAnnotations, includeArchivedPdfs, fileLimit});
   const reference = readReference(bibliographyRecord({...data, id}, {forExport: true}));
   const metadata = [], sources = [];
   let total = 0;
@@ -73,7 +75,7 @@ export async function exportReferencePackage(library, blobs, id, res, {includeAn
   const evidence = catalogueEvidence(data.catalogueEvidence);
   const contents = {version: includeAnnotations ? 2 : 1, reference, files: metadata, ...(evidence && {catalogueEvidence: evidence}),
     ...(aliases.length && {referenceAliases: aliases}), ...(aliasIdentifiers.length && {referenceAliasIdentifiers: aliasIdentifiers}),
-    ...(includeAnnotations && {annotations})};
+    ...(zoteroLinks.length && {zoteroLinks}), ...(includeAnnotations && {annotations})};
   const manifest = Buffer.from(JSON.stringify(contents, null, 2));
   if (manifest.length > bibliographyBatchBytes || total + manifest.length > archiveLimit - zipDirectoryAllowance) {
     throw new ApiError(413, "The reference package exceeds 128 MiB");
@@ -148,6 +150,7 @@ async function openPackage(path, budget) {
     }
     const pdfs = managedPdfDigests({attachments: [...files.values()]});
     const annotations = parsed.version === 2 ? packagedAnnotations(parsed.annotations, pdfs) : undefined;
+    const zoteroLinks = packageZoteroLinks(parsed.zoteroLinks, pdfs, annotations);
     const annotated = new Set(annotations?.map(mark => mark.attachment));
     const verifiedPdfs = new Set();
     for (const [sha256, file] of files) {
@@ -168,7 +171,8 @@ async function openPackage(path, budget) {
         verifiedPdfs.add(sha256);
       }
     }
-    return {reference, files, annotations, aliases, aliasIdentifiers, verifiedPdfs, zip, entries};
+    return {reference, files, annotations, aliases, aliasIdentifiers, verifiedPdfs, zip, entries,
+      zoteroLinks: zoteroLinks.filter(link => !link.attachment || verifiedPdfs.has(link.attachment))};
   } catch (error) {
     zip.close();
     throw error instanceof ApiError ? error : invalidZip();
@@ -188,7 +192,7 @@ export async function importReferencePackage({scope, library, blobs, req, actor,
       await withCheckedUpload(work, undefined, req.iterator({destroyOnReturn: false}), async (path, _size, digest) => {
         result = await library.priorReferencePackage(key, digest);
         if (result) return;
-        const {reference, files, annotations, aliases, aliasIdentifiers, verifiedPdfs, zip, entries} = await openPackage(path, budget);
+        const {reference, files, annotations, aliases, aliasIdentifiers, verifiedPdfs, zoteroLinks, zip, entries} = await openPackage(path, budget);
         try {
           await library.referencePackageTarget(reference, aliases, annotations);
           for (const [sha256, file] of files) {
@@ -196,7 +200,7 @@ export async function importReferencePackage({scope, library, blobs, req, actor,
               publish => library.publishBlob(actor, publish, sha256), file.size);
           }
           result = await library.importReferencePackage(key, digest, reference, [...files.values()], actor,
-            {annotations, aliases, aliasIdentifiers, verifiedPdfs});
+            {annotations, aliases, aliasIdentifiers, zoteroLinks, verifiedPdfs});
         } finally { zip.close(); }
       }, budget);
     } finally { await rmdir(work); }

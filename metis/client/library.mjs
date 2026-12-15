@@ -19,6 +19,7 @@ import {zoteroImportDialog} from "./zotero-import.mjs";
 import {desktopReferenceLinkUrl, readDesktopReferenceLink, readReferenceLink, referenceLinkUrl} from "./reference-links.mjs";
 import {arxivIdentifier, arxivOrigin, arxivReference} from "../citations/arxiv-identifier.mjs";
 import {copyReferenceIdentifiers} from "../citations/reference-identifiers.mjs";
+import {readZoteroLink} from "../citations/zotero-links.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let pmcPdfsEnabled = false, arxivPdfsEnabled = false;
@@ -525,14 +526,17 @@ el("closeReferenceLink").onclick = () => el("referenceLinkDialog").close();
 el("copyReferenceLink").onclick = action(() => copyReferenceLink(selected, el("status")));
 el("referenceLinkForm").onsubmit = async event => {
   event.preventDefault();
-  const link = readReferenceLink(el("referenceLinkField").value);
+  const active = session;
+  const value = el("referenceLinkField").value.trim();
+  const link = readReferenceLink(value);
   const status = el("referenceLinkStatus"), submit = el("resolveReferenceLink");
-  if (!link) { status.textContent = "Enter a Metis reference, PDF page, or annotation link."; return; }
+  if (!link && !readZoteroLink(value)) { status.textContent = "Enter a Metis or Zotero reference, PDF page, or annotation link."; return; }
   if (submit.disabled) return;
   submit.disabled = true;
   try {
-    if (await openLinkedReference(link)) el("referenceLinkDialog").close();
-  } catch (error) { status.textContent = error.message; }
+    const target = link ?? await json("/zotero-links?" + new URLSearchParams({url: value}), {signal: active.notesController.signal});
+    if (session === active && await openLinkedReference(target)) el("referenceLinkDialog").close();
+  } catch (error) { if (session === active) status.textContent = error.message; }
   finally { submit.disabled = false; }
 };
 window.addEventListener("hashchange", () => void openAddressReference());

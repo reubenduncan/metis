@@ -106,8 +106,11 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
     "--header", "Idempotency-Key=" + randomUUID(), "--json", annotation);
   const {data: savedReference, revision} = await library.get(env.METIS_SMOKE_ITEM);
   const archivedAnnotation = {id: randomUUID(), type: 2, comment: "Imported through the CLI", position: '{"pageIndex":0}'};
-  await library.patch(env.METIS_SMOKE_ITEM, randomUUID(), revision, {zotero: {origin: randomUUID()},
+  await library.patch(env.METIS_SMOKE_ITEM, randomUUID(), revision, {zotero: {origin: randomUUID(), library: 1, key: "SDKREF01"},
     attachments: savedReference.attachments.map(file => ({...file, annotations: [archivedAnnotation]}))});
+  env.METIS_SMOKE_ZOTERO_LINK = "zotero://select/library/items/SDKREF01";
+  const zotero = await cli("resolveZoteroLink", "--query", "url=" + env.METIS_SMOKE_ZOTERO_LINK);
+  assert.deepEqual(JSON.parse(zotero.stdout), {library: scope, reference: env.METIS_SMOKE_ITEM});
   const shared = await cli("importZoteroAnnotations", "--path", "id=" + env.METIS_SMOKE_ITEM,
     "--header", "Idempotency-Key=" + randomUUID());
   assert.equal(JSON.parse(shared.stdout).addedAnnotations, 1);

@@ -9,7 +9,7 @@ import sys
 def create_fixture(path):
     schema = (Path(__file__).resolve().parents[2] / "resource/schema/userdata.sql").read_text()
     with sqlite3.connect(path) as db:
-        for table in ["libraries", "items", "itemTypesCombined", "deletedItems", "fieldsCombined",
+        for table in ["libraries", "groups", "items", "itemTypesCombined", "deletedItems", "fieldsCombined",
                       "itemData", "itemDataValues", "itemCreators", "creators", "creatorTypes", "itemAttachments",
                       "collections", "deletedCollections", "collectionItems", "tags", "itemTags", "itemNotes", "itemAnnotations"]:
             statement = re.search(r"CREATE TABLE " + table + r"\s*\(.*?\);", schema, re.S)
@@ -82,6 +82,12 @@ if __name__ == "__main__":
     create_fixture(sys.argv[1])
     if sys.argv[2:] == ["--standalone"]:
         add_standalone(Path(sys.argv[1]))
+    if sys.argv[2:] == ["--group"]:
+        with sqlite3.connect(sys.argv[1]) as db:
+            db.execute("INSERT INTO libraries(libraryID,type,editable,filesEditable) VALUES(7,'group',1,1)")
+            db.execute("INSERT INTO groups(groupID,libraryID,name,description,version) VALUES(82571,7,'Collaborators','',1)")
+            db.execute("UPDATE items SET libraryID=7 WHERE libraryID=1")
+            db.execute("UPDATE collections SET libraryID=7 WHERE libraryID=1")
     if sys.argv[2:] == ["--linked"]:
         path = Path(sys.argv[1])
         attachments = {

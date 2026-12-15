@@ -20,6 +20,8 @@ with connect() as api:
     assert str(session.mcp_endpoint) == os.environ["METIS_SMOKE_MCP"]
     captured = api.get_write_receipt(UUID(os.environ["METIS_SMOKE_RECEIPT"])).actual_instance
     assert captured.id == item and captured.created is True
+    zotero = api.resolve_zotero_link(url=os.environ["METIS_SMOKE_ZOTERO_LINK"])
+    assert zotero.reference == item and zotero.library == UUID(os.environ["METIS_LIBRARY_ID"])
     policy = api.get_research_policy()
     assert policy.policy.inference == "local" and policy.usage.remaining == 0
     indexed = ResearchInput(IndexedAnalysisInput(mode="analyse", question="What do the indexed PDFs say?",

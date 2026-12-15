@@ -137,6 +137,11 @@ test("headless client edits, retries and exports a portable citation across rest
   const {annotations} = await (await request("items/" + record.id + "/annotations?attachment=" + hash)).json();
   assert.deepEqual(annotations, [{id: annotation.id, item: record.id, attachment: hash, page: 1,
     revision: 1, kind: "highlight", quote: "Selected passage", comment: "Field remark", rects: [[1, 2, 10, 15]]}]);
+  const zoteroItem = "zotero-links?" + new URLSearchParams({url: "zotero://select/library/items/ITEM0123"});
+  const zoteroMark = "zotero-links?" + new URLSearchParams({url: "zotero://open-pdf/library/items/FILE0001?page=2&annotation=MARK0001"});
+  assert.deepEqual(await (await request(zoteroItem)).json(), {library: scope, reference: record.id});
+  assert.deepEqual(await (await request(zoteroMark)).json(),
+    {library: scope, reference: record.id, attachment: hash, page: 2, annotation: annotation.id});
   const download = await request("blobs/" + hash);
   assert.equal(download.status, 200);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), pdf);
@@ -165,11 +170,13 @@ test("headless client edits, retries and exports a portable citation across rest
   previous.id = legacyId;
   previous.title = "Locally corrected title";
   previous.zotero.origin = legacyOrigin;
+  delete previous.zotero.libraryType;
   delete previous.zotero.notes;
   delete previous.zotero.tags;
   previous.tags = ["Local tag"];
   for (const attachment of previous.attachments) delete attachment.annotations;
   assert.equal((await request("items/" + legacyId, "PUT", {baseRevision: 0, data: previous}, randomUUID())).status, 200);
+  assert.equal((await request(zoteroItem)).status, 409);
   const legacyArgs = args.map((value, index) => args[index - 1] === "--origin" ? legacyOrigin : value);
   for (let i = 0; i < 2; i++) {
     const result = (await exec("python3", [...legacyArgs], {env})).stdout.trim().split("\n");
@@ -457,6 +464,10 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   assert.equal(repaired.data.attachments.find(file => file.key === "ABS00001").annotations[0].comment, "Keep this highlight");
   const shared = await db.annotations.list(item.id, {attachment: digest(linked.ABS00001[1])});
   assert.equal(shared.annotations[0].comment, "Keep this highlight");
+  const zoteroPdfUrl = "zotero://open-pdf/library/items/ABS00001?annotation=MARK0002";
+  const resolvedZoteroPdf = {library: scope, reference: item.id, attachment: digest(linked.ABS00001[1]), page: 1,
+    annotation: shared.annotations[0].id};
+  assert.deepEqual(await db.zoteroLink(zoteroPdfUrl), resolvedZoteroPdf);
   assert.equal(await db.annotations.list(item.id, {attachment: digest(linked.LATE0001[1])}).then(result => result.annotations.length), 0);
   assert.ok(repaired.data.attachments.every(file => !Object.hasOwn(file, "path")));
   assert.doesNotMatch(JSON.stringify(repaired), /OldMac|[dD]:\\\\Lab|linked base/);
@@ -491,6 +502,7 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
     const copy = await openLibrary(process.env.RESTORE_DATABASE_URL, scope);
     try {
       assert.deepEqual(await copy.get(item.id), restoredFiles);
+      assert.deepEqual(await copy.zoteroLink(zoteroPdfUrl), resolvedZoteroPdf);
       for (const [, bytes] of Object.values(linked)) {
         assert.deepEqual(await readFile(join(destination, scope, digest(bytes))), bytes);
       }
@@ -604,6 +616,43 @@ test("standalone Zotero notes and files survive collaborative edits, reimport an
       }
     } finally { await copy.close(); }
   }
+});
+
+test("Zotero group links use the public group ID and cannot resolve to a personal-library copy", async t => {
+  const [scope, token, sourceId] = Array.from({length: 3}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-zotero-group-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), join(root, "files"));
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await server.shutdown();
+    await library.close();
+    await rm(root, {recursive: true, force: true});
+  });
+  const apiOrigin = "http://127.0.0.1:" + server.address().port;
+  const exec = promisify(execFile);
+  const importer = name => fileURLToPath(new URL("../importers/" + name, import.meta.url));
+  const profile = join(root, "zotero.sqlite");
+  await exec("python3", [importer("test_profile.py"), profile, "--group"]);
+  const imported = await exec("python3", [importer("zotero.py"), profile, "--origin", sourceId, "--library", "7", "--destination", scope,
+    "--api", apiOrigin], {env: {...process.env, METIS_TOKEN: token}});
+  assert.equal(JSON.parse(imported.stdout.trim().split("\n").at(-1)).accepted, 1);
+  const [groupItem] = (await library.list(null, "")).items;
+  const {data} = await library.get(groupItem.id);
+  assert.deepEqual([data.zotero.library, data.zotero.libraryType, data.zotero.groupId], [7, "group", "82571"]);
+  const personalItem = randomUUID();
+  await library.put(personalItem, randomUUID(), 0, {type: "book", title: "Private copy",
+    zotero: {origin: randomUUID(), library: 1, key: data.zotero.key}});
+  const {sha256: attachment, annotations: [mark]} = data.attachments.find(entry => entry.sha256);
+  assert.deepEqual(await library.zoteroLink("zotero://select/library/items/ITEM0123"), {library: scope, reference: personalItem});
+  assert.deepEqual(await library.zoteroLink("zotero://select/groups/82571/items/ITEM0123"), {library: scope, reference: groupItem.id});
+  assert.deepEqual(await library.zoteroLink("zotero://open-pdf/groups/82571/items/FILE0001?annotation=MARK0001"),
+    {library: scope, reference: groupItem.id, attachment, page: 1, annotation: mark.id});
+  await assert.rejects(library.zoteroLink("zotero://select/groups/7/items/ITEM0123"), {status: 404});
+  await assert.rejects(library.zoteroLink("zotero://open-pdf/groups/82571/items/FILE0001?annotation=MARK0001&annotation=MARK0002"), {status: 400});
+  await assert.rejects(library.zoteroLink("https://example.org/library/items/ITEM0123"), {status: 400});
 });
 
 test("HTTP note merges are durable and idempotent with scoped credentials", async t => {
