@@ -16,7 +16,7 @@ import {addAliasIdentifiers, addReferenceAliases, aliasTable, currentAliasIdenti
   referenceAliases, referenceTransferHistory} from "./reference-aliases.mjs";
 import {indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
-import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
+import {activePdfReferences, managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
 import {databaseNotifications} from "./notifications.mjs";
 import {bibliographyBatchBytes, bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
@@ -354,27 +354,6 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
       }
 
-      async function activeReferencesWithPdf(limit) {
-        const copies = [];
-        const pageSize = 32;
-        let after;
-        for (;;) {
-          const query = tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": false})
-            .join("metis_items as items", join => join.on("items.library", "file.library").on("items.id", "file.item"))
-            .select("items.id", "items.payload").orderBy("file.item").limit(pageSize);
-          if (after) query.where("file.item", ">", after);
-          const batch = await query;
-          for (const row of batch) {
-            // The digest index also includes files recorded as non-PDF attachments.
-            if (!hasPdf(row)) continue;
-            copies.push(row.id);
-            if (copies.length === limit) return copies;
-          }
-          if (batch.length < pageSize) return copies;
-          after = batch.at(-1).id;
-        }
-      }
-
       async function archivedReferenceWithPdf(retained) {
         const pageSize = 128;
         let after;
@@ -412,7 +391,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
         // The annotation identifies the reference and page. An active copy
         // with the same digest can supply the bytes even outside that record.
-        const [attachmentItem] = await activeReferencesWithPdf(1);
+        const [attachmentItem] = await activePdfReferences(tx, library, attachment, 1);
         if (attachmentItem) return {...result, attachmentItem};
         throw new ApiError(409, "The PDF version linked to this annotation is unavailable");
       }
@@ -440,7 +419,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         if (archivedItem) return {...identified, id: archivedItem, attachmentAvailable: true};
       }
       if (attachment) {
-        const copies = await activeReferencesWithPdf(2);
+        const copies = await activePdfReferences(tx, library, attachment, 2);
         if (copies.length > 1) throw new ApiError(409, "This PDF version is attached to multiple references in this library");
         if (copies.length) return {id: copies[0], matchedBy: "attachment", attachmentAvailable: true};
       }

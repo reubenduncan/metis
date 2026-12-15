@@ -353,26 +353,29 @@ async function readResearchEvidence(evidence, title, {keepReference = false} = {
   const recordPath = "/items/" + encodeURIComponent(evidence.itemId);
   let [record, {openReader}] = await Promise.all([
     json(recordPath).catch(error => {
-      if (keepReference || error.status !== 404) throw error;
+      if (keepReference || (error.status !== 404 && !(active.cache && libraryReadUnavailable(error)))) throw error;
       return null;
     }), import(new URL("/reader.mjs", location.origin).href)
   ]);
   if (session !== active) return;
   const pinnedPdf = reference => objectList(reference?.data.attachments).find(file => file.sha256 === evidence.sha256);
   let attachment = pinnedPdf(record);
+  let offlineLink;
   if (!attachment && !keepReference) {
     const link = {library: active.library, reference: evidence.itemId, attachment: evidence.sha256, page: evidence.page};
-    const resolved = await resolveLinkedTarget(active, link, recordPath + "/link?" + new URLSearchParams({attachment: evidence.sha256}))
+    const path = recordPath + "/link?" + new URLSearchParams({attachment: evidence.sha256});
+    const resolved = await resolveLinkedTarget(active, link, path)
       .catch(error => {
         if (![404, 409].includes(error.status) && !(active.cache && !error.status)) throw error;
       });
     if (session !== active) return;
-    if (resolved?.attachmentAvailable && ["duplicate", "alias"].includes(resolved.matchedBy)) {
-      const related = await json("/items/" + encodeURIComponent(resolved.id));
-      const exact = pinnedPdf(related);
+    if (resolved?.attachmentAvailable) {
+      const holder = await json("/items/" + encodeURIComponent(resolved.id));
+      const exact = pinnedPdf(holder);
       if (exact) {
-        record = related;
+        record = holder;
         attachment = exact;
+        offlineLink = {path, data: {resolved}};
       }
     }
   }
@@ -380,7 +383,7 @@ async function readResearchEvidence(evidence, title, {keepReference = false} = {
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
   if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment,
     exactPage: true, evidence,
-    copyPdfLink: attachment && pdfLinkCopier(record, file), offlinePdf: attachment && readerOfflinePdf(file, active, record)});
+    copyPdfLink: attachment && pdfLinkCopier(record, file), offlinePdf: attachment && readerOfflinePdf(file, active, record, undefined, offlineLink)});
 }
 
 function showReferenceLink(value = "", message = "") {

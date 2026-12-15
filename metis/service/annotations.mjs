@@ -1,6 +1,6 @@
 import {ApiError, isUuid, uuid} from "./errors.mjs";
 import {libraryChange, priorLibraryChange} from "./changes.mjs";
-import {managedPdfDigests} from "./pdf-search.mjs";
+import {activePdfReferences, managedPdfDigests} from "./pdf-search.mjs";
 import {uuidFromText} from "./identifiers.mjs";
 import {validPdfRects} from "./pdf-locations.mjs";
 import {duplicateTargets} from "./duplicates.mjs";
@@ -221,6 +221,9 @@ export function annotations(db, library) {
       const current = await reference(tx, retained);
       if (current && !current.trashed && hasAttachment(current, attachment)) return retained;
     }
+    const copies = await activePdfReferences(tx, library, attachment, 2);
+    if (copies.length > 1) throw new ApiError(409, "The cited PDF is attached to multiple active references");
+    if (copies.length) return copies[0];
     if (!source) throw new ApiError(404, "Reference not found");
     if (source.trashed) throw new ApiError(409, "Restore this reference from Trash before saving evidence");
     throw new ApiError(409, "The cited PDF version is no longer attached");

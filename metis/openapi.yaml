@@ -2074,7 +2074,7 @@ paths:
       - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
     post:
       operationId: saveResearchEvidenceNote
-      description: Save a finding and selected evidence from a completed job as a shared note on its pinned PDF page. A retained duplicate can receive the note when it holds the same PDF. Repeat saves preserve the existing note and its edits or deletion. Requires editor or owner access.
+      description: Save a finding and selected evidence from a completed job as a shared note on its pinned PDF page. The original reference or its retained duplicate takes precedence. A unique active reference holding the exact PDF can also receive the note and its original source ID. Repeat saves preserve the existing note and its edits or deletion. Requires editor or owner access.
       requestBody:
         required: true
         content:

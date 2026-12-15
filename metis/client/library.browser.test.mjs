@@ -1066,18 +1066,27 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     const kept = await keptNote.json();
     assert.deepEqual({id: kept.id, item: kept.item, created: kept.created}, {id: note.id, item: guide.id, created: false});
 
-    const retainedArchive = randomUUID();
+    const [archiveHolder, anotherCopy] = Array.from({length: 2}, randomUUID);
     await db.patch(archive.id, randomUUID(), 1, {attachments: []});
-    await db.put(retainedArchive, randomUUID(), 0, {type: "document", title: "Current archive scan",
-      attachments: [{sha256: archive.sha256, name: "Retained scan.pdf", contentType: "application/pdf"}]});
-    assert.equal((await saveFromHistory(2)).status, 409, "Identical bytes on an unrelated reference do not move an evidence note");
-    await db.markDuplicate(archive.id, randomUUID(), {baseRevision: 2, target: retainedArchive, targetRevision: 1});
+    const scanFile = {sha256: archive.sha256, name: "Moved scan.pdf", contentType: "application/pdf"};
+    await db.put(archiveHolder, randomUUID(), 0, {type: "document", title: "Current archive scan", attachments: [scanFile]});
+    await db.put(anotherCopy, randomUUID(), 0, {type: "document", title: "Another copy of the scan", attachments: [scanFile]});
+    const ambiguous = await saveFromHistory(2);
+    assert.equal(ambiguous.status, 409);
+    assert.match((await ambiguous.json()).error, /multiple active references/);
+    await db.setTrash(anotherCopy, randomUUID(), {baseRevision: 1, trashed: true});
+    await workspace(researcher).getByRole("button", {name: "Read Archive scan, page 2", exact: true}).last().click();
+    const movedReader = researcher.getByRole("dialog", {name: "Moved scan.pdf", exact: true});
+    await movedReader.getByText("OCR evidence. Compare the quote with the scan.").waitFor();
+    assert.equal(await movedReader.locator("#readerEvidenceQuote").textContent(), partialScanQuote);
+    await movedReader.getByRole("button", {name: "Copy PDF page link", exact: true}).waitFor();
+    await movedReader.getByRole("button", {name: "Close reader", exact: true}).click();
     const savedResponse = await saveFromHistory(2);
     assert.equal(savedResponse.status, 200);
     const saved = await savedResponse.json();
     assert.deepEqual({item: saved.item, attachment: saved.attachment, page: saved.page, created: saved.created},
-      {item: retainedArchive, attachment: archive.sha256, page: 2, created: true});
-    const {annotations: [moved]} = await db.annotations.list(retainedArchive, {attachment: archive.sha256, page: 2});
+      {item: archiveHolder, attachment: archive.sha256, page: 2, created: true});
+    const {annotations: [moved]} = await db.annotations.list(archiveHolder, {attachment: archive.sha256, page: 2});
     assert.equal(moved.researchEvidence.sourceItem, archive.id);
     assert.equal(moved.researchEvidence.quote, partialScanQuote);
     await reopenNote.nth(2).waitFor();
@@ -1088,14 +1097,14 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
       return response.json();
     };
     const {savedEvidence} = await readJob();
-    assert.deepEqual(savedEvidence[2], {findingIndex: 0, evidenceIndex: 2, id: moved.id, item: retainedArchive,
+    assert.deepEqual(savedEvidence[2], {findingIndex: 0, evidenceIndex: 2, id: moved.id, item: archiveHolder,
       attachment: archive.sha256, page: 2, revision: 1});
-    await db.setTrash(archive.id, randomUUID(), {baseRevision: 3, trashed: false});
+    await db.patch(archive.id, randomUUID(), 2, {attachments: [scanFile]});
     const repeated = await saveFromHistory(2);
     assert.equal(repeated.status, 200);
     const {id: savedAgain, created} = await repeated.json();
     assert.deepEqual({savedAgain, created}, {savedAgain: saved.id, created: false});
-    const removed = await fetch(`${origin}/v1/libraries/${scope}/items/${retainedArchive}/annotations/${moved.id}`, {
+    const removed = await fetch(`${origin}/v1/libraries/${scope}/items/${archiveHolder}/annotations/${moved.id}`, {
       method: "DELETE", headers: {authorization: "Bearer " + owner, "content-type": "application/json", "idempotency-key": randomUUID()},
       body: JSON.stringify({baseRevision: moved.revision})
     });
@@ -2949,8 +2958,8 @@ test("a remembered shared library recovers from a cold start during a gateway ou
   assert.deepEqual([...new Set(keys)], [keys[0]]);
 });
 
-test("a shared desktop reopens saved research and its exact PDF evidence offline", {timeout: 30000}, async t => {
-  const [scope, owner, item, job, draftKey] = Array.from({length: 5}, randomUUID);
+test("a shared desktop reopens saved research and its moved PDF evidence offline", {timeout: 30000}, async t => {
+  const [scope, owner, item, holder, job, draftKey] = Array.from({length: 6}, randomUUID);
   const files = await mkdtemp(join(tmpdir(), "metis-offline-research-"));
   const db = await openLibrary(process.env.DATABASE_URL, scope);
   const server = api(db, scope, owner, files, null, null);
@@ -2979,6 +2988,9 @@ test("a shared desktop reopens saved research and its exact PDF evidence offline
     {claim: "A second finding", evidence: [evidence]}]});
   const note = await db.annotations.saveResearchEvidence(await db.jobs.job(job), randomUUID(), {findingIndex: 0, evidenceIndex: 0},
     undefined, async () => {});
+  await db.put(holder, randomUUID(), 0, {type: "report", title: "Reference holding the moved guide",
+    attachments: [{sha256, name: "Guide.pdf", contentType: "application/pdf"}]});
+  await db.patch(item, randomUUID(), 2, {attachments: []});
 
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
@@ -3006,13 +3018,23 @@ test("a shared desktop reopens saved research and its exact PDF evidence offline
     assert.equal(await reader.getByLabel("Page", {exact: true}).inputValue(), "1");
     assert.equal(await reader.locator("#readerEvidenceQuote").textContent(), quote);
   }
+  async function openFinding() {
+    await workspace.getByRole("button", {name: "Read Field guide, page 1", exact: true}).first().click();
+    await reader.locator("#readerSheet").waitFor({state: "visible"});
+    assert.equal(await reader.locator("#readerEvidenceQuote").textContent(), quote);
+  }
   await page.goto(origin);
-  await page.getByRole("button", {name: title, exact: true}).click();
-  await page.getByRole("button", {name: "Keep Guide.pdf offline", exact: true}).click();
-  await page.getByRole("button", {name: "Remove offline copy of Guide.pdf", exact: true}).waitFor();
   await openHistory();
+  await openFinding();
+  await reader.getByRole("button", {name: "Keep Guide.pdf offline", exact: true}).click();
+  await reader.getByRole("button", {name: "Remove offline copy of Guide.pdf", exact: true}).waitFor();
+  await reader.getByRole("button", {name: "Close reader", exact: true}).click();
   await openSavedNote();
   await reader.getByRole("button", {name: "Close reader", exact: true}).click();
+  await page.evaluate(async ({draftKey, item, holder, sha256}) => {
+    const recent = await caches.open("metis-shared-metadata-" + draftKey);
+    for (const path of [item, holder, item + "/link?attachment=" + sha256]) await recent.delete("/_offline/items/" + path);
+  }, {draftKey, item, holder, sha256});
 
   offline = true;
   await page.reload();
@@ -3021,6 +3043,8 @@ test("a shared desktop reopens saved research and its exact PDF evidence offline
   await workspace.getByText("Showing research saved on this device.", {exact: true}).waitFor();
   await workspace.getByText("A second finding", {exact: false}).waitFor();
   assert.equal(await workspace.getByRole("button", {name: "Save as page note", exact: true}).count(), 0);
+  await openFinding();
+  await reader.getByRole("button", {name: "Close reader", exact: true}).click();
   await openSavedNote();
   await reader.getByRole("button", {name: "Close reader", exact: true}).click();
 

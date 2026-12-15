@@ -31,6 +31,27 @@ export function managedPdfDigests(data) {
   return result;
 }
 
+export async function activePdfReferences(tx, library, attachment, limit) {
+  const copies = [];
+  const pageSize = 32;
+  let after;
+  for (;;) {
+    const query = tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": false})
+      .join("metis_items as items", join => join.on("items.library", "file.library").on("items.id", "file.item"))
+      .select("items.id", "items.payload").orderBy("file.item").limit(pageSize);
+    if (after) query.where("file.item", ">", after);
+    const batch = await query;
+    for (const row of batch) {
+      // The digest index also includes files recorded as non-PDF attachments.
+      if (!managedPdfDigests(JSON.parse(row.payload)).has(attachment)) continue;
+      copies.push(row.id);
+      if (copies.length === limit) return copies;
+    }
+    if (batch.length < pageSize) return copies;
+    after = batch.at(-1).id;
+  }
+}
+
 function attachmentDigests(data) {
   if (!Array.isArray(data.attachments)) return new Set();
   return new Set(data.attachments.map(file => file?.sha256).filter(hash => typeof hash === "string" && digestFormat.test(hash)));
