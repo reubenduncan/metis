@@ -2297,7 +2297,7 @@ test("saved annotation links and offline drafts survive edits and deletions from
   assert.equal(await page.locator("#readerDialog").isVisible(), false);
 });
 
-test("the desktop reader keeps a transferred PDF offline when its annotation and file have different owners", {timeout: 30000}, async t => {
+test("the desktop reader keeps a transferred PDF and its link available after recent metadata is evicted", {timeout: 30000}, async t => {
   const [sourceScope, scope, owner, sourceItem, retained, archived, annotation, draftKey] = Array.from({length: 8}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-offline-transfer-"));
   const source = await openLibrary(process.env.DATABASE_URL, sourceScope);
@@ -2353,6 +2353,9 @@ test("the desktop reader keeps a transferred PDF offline when its annotation and
   let offline = false;
   await context.route(`${base}/**`, route => offline
     ? route.fulfill({status: 503, json: {error: "Gateway unavailable"}}) : route.continue());
+  const cacheModule = `${origin}/__test/hosted-cache.mjs`;
+  const cacheSource = await readFile(new URL("./hosted-cache.mjs", import.meta.url), "utf8");
+  await context.route(cacheModule, route => route.fulfill({body: cacheSource, contentType: "text/javascript"}));
   const originalLink = origin + "/#" + new URLSearchParams({library: sourceScope, reference: sourceItem, attachment, page: 2, annotation});
   const form = page.getByRole("dialog", {name: "Reference link", exact: true});
   const reader = page.getByRole("dialog", {name: "Shared.pdf", exact: true});
@@ -2361,6 +2364,32 @@ test("the desktop reader keeps a transferred PDF offline when its annotation and
     await page.getByRole("button", {name: "Open reference link", exact: true}).click();
     await form.getByLabel("Link").fill(originalLink);
     await form.getByRole("button", {name: "Open in this library"}).click();
+  }
+  async function evictRecentViews() {
+    const result = await page.evaluate(async ({module, draftKey, attachment, annotation, retained, archived}) => {
+      const {hostedCache} = await import(module);
+      const store = hostedCache(draftKey);
+      const recent = await caches.open("metis-shared-metadata-" + draftKey);
+      const keep = [];
+      for (const request of await recent.keys()) {
+        const url = new URL(request.url);
+        const path = url.pathname.replace(/^\/_offline/, "");
+        if (url.searchParams.get("q")?.startsWith("other-reference-")) continue;
+        if (["/session", "/research/capabilities", "/collections", "/items"].includes(path)) {
+          const value = await recent.match(request);
+          keep.push([path + url.search, await value.json()]);
+        }
+      }
+      for (let index = 100; index < 120; index++) {
+        await store.save(`/items/${retained}/annotations?attachment=${attachment}&page=${index}`, {annotations: [], next: null});
+      }
+      for (let index = 0; index < 256; index++) await store.save(`/items?q=other-reference-${index}`, {items: []});
+      for (const [path, value] of keep) await store.save(path, value);
+      const paths = (await recent.keys()).map(request => new URL(request.url).pathname);
+      return [`/_offline/annotation-links/${attachment}/${annotation}`, `/_offline/items/${retained}`, `/_offline/items/${archived}`]
+        .every(path => !paths.includes(path));
+    }, {module: cacheModule, draftKey, attachment, annotation, retained, archived});
+    assert.equal(result, true);
   }
   await page.goto(origin);
   await openLink();
@@ -2382,6 +2411,7 @@ test("the desktop reader keeps a transferred PDF offline when its annotation and
   await remove.waitFor();
   await reader.getByRole("button", {name: "Close reader"}).click();
 
+  await evictRecentViews();
   offline = true;
   await page.reload();
   await page.getByText("Showing saved library data.", {exact: false}).waitFor();
@@ -2392,8 +2422,39 @@ test("the desktop reader keeps a transferred PDF offline when its annotation and
   await keep.waitFor();
   await reader.getByRole("button", {name: "Close reader"}).click();
   await openLink();
-  await form.getByText("This PDF has no offline copy.", {exact: true}).waitFor();
+  await form.getByText("This link is unavailable offline.", {exact: true}).waitFor();
   assert.equal(await reader.isVisible(), false);
+  await form.getByRole("button", {name: "Close", exact: true}).click();
+
+  offline = false;
+  await openLink();
+  await focused.waitFor();
+  await keep.click();
+  await remove.waitFor();
+  await reader.getByRole("button", {name: "Close reader"}).click();
+  await target.annotations.write(retained, annotation, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+  const missing = form.getByText("The linked annotation is unavailable in this library", {exact: true});
+  await openLink();
+  await missing.waitFor();
+  await form.getByRole("button", {name: "Close", exact: true}).click();
+  await evictRecentViews();
+  offline = true;
+  await page.reload();
+  await openLink();
+  await missing.waitFor();
+  assert.equal(await reader.isVisible(), false);
+  await form.getByRole("button", {name: "Close", exact: true}).click();
+
+  offline = false;
+  await context.route(url => url.pathname === `/v1/libraries/${scope}/items/${sourceItem}/link`,
+    route => route.fulfill({status: 401, json: {error: "Shared library access ended"}}));
+  await openLink();
+  await form.getByText("Shared library access ended", {exact: true}).waitFor();
+  assert.deepEqual(await page.evaluate(async ({draftKey, attachment}) => {
+    const names = await caches.keys();
+    return names.filter(name => ["metis-shared-metadata-" + draftKey, "metis-shared-files-" + draftKey,
+      "metis-shared-pdf-views-" + draftKey + "-" + attachment].includes(name));
+  }, {draftKey, attachment}), []);
 });
 
 test("desktop links resume after a transient lookup failure and yield to a newer selection", {timeout: 30000}, async t => {
@@ -2437,6 +2498,7 @@ test("desktop links resume after a transient lookup failure and yield to a newer
   await page.goto(origin);
   const current = page.getByRole("button", {name: "Current selection", exact: true});
   const reader = page.getByRole("dialog", {name: "Linked.pdf", exact: true});
+  const retryPending = page.getByText("The link will open when the shared library is reachable.", {exact: true});
   await current.click();
   async function sendLink(status, annotation) {
     const response = page.waitForResponse(response => response.url().includes(path + "/link") && response.status() === status);
@@ -2445,6 +2507,7 @@ test("desktop links resume after a transient lookup failure and yield to a newer
   }
 
   await sendLink(503);
+  await retryPending.waitFor();
   unavailable = false;
   await page.clock.runFor(10_000);
   assert.equal(attempts, 1);
@@ -2456,6 +2519,7 @@ test("desktop links resume after a transient lookup failure and yield to a newer
 
   unavailable = true;
   await sendLink(503);
+  await retryPending.waitFor();
   await current.click();
   await page.getByRole("heading", {name: "Current selection", exact: true}).waitFor();
   unavailable = false;

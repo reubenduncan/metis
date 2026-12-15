@@ -321,6 +321,14 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await window.getByLabel("Collection", {exact: true}).selectOption({label: offlineChild});
   await window.getByRole("button", {name: "Created while offline", exact: true}).waitFor();
   await window.getByRole("button", {name: "Hosted notes", exact: true}).waitFor();
+  assert.ok(await window.evaluate(async item => {
+    const {draftKey} = await window.metisDesktop.session();
+    const cache = await caches.open("metis-shared-metadata-" + draftKey);
+    const path = "/_offline/items/" + item;
+    const requests = (await cache.keys()).filter(entry => [path, path + "/annotations"].includes(new URL(entry.url).pathname));
+    for (const request of requests) await cache.delete(request);
+    return requests.length;
+  }, item) >= 2);
   await app.close();
   app = null;
 

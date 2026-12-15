@@ -93,6 +93,7 @@ async function json(path, options) {
   } catch (error) {
     if (session !== active || !cache || options?.signal?.aborted) throw error;
     if (error.status === 401) await cache.invalidate().catch(() => {});
+    if (save && [403, 404, 409].includes(error.status)) await cache.forgetRead(path).catch(() => {});
     if (save && libraryReadUnavailable(error)) {
       const value = await cache.load(path).catch(() => undefined);
       if (value !== undefined && active === session && !options?.signal?.aborted) {
@@ -251,7 +252,7 @@ function pdfLinkCopier(record, file, attachmentRecord = record) {
     copyReferenceLink(annotation ? record : attachmentRecord, status, file.sha256, page, annotation);
 }
 
-function configureOfflinePdf(button, file, active, signal, announce) {
+function configureOfflinePdf(button, file, active, signal, announce, context) {
   const {cache} = active;
   const {sha256} = file;
   const name = file.name ?? "attachment";
@@ -277,13 +278,16 @@ function configureOfflinePdf(button, file, active, signal, announce) {
   offlinePdfChanges.addEventListener(sha256, ({detail}) => {
     if (detail.cache === cache) label(detail.saved);
   }, {signal});
-  void isSaved().then(pinned => { if (saved === undefined) label(pinned); }).catch(() => {});
+  void isSaved().then(async pinned => {
+    if (pinned && current()) await cache.rememberFileRecords(sha256, context.records).catch(() => {});
+    if (saved === undefined) label(pinned);
+  }).catch(() => {});
   button.addEventListener("click", async () => {
     if (!current() || button.disabled) return;
     button.disabled = true;
     try {
       if (saved) await cache.removeFile(sha256);
-      else await cache.saveFile(sha256, await api("/blobs/" + encodeURIComponent(sha256), {signal: active.notesController.signal}));
+      else await cache.saveFile(sha256, await api("/blobs/" + encodeURIComponent(sha256), {signal: active.notesController.signal}), context);
       offlinePdfChanges.dispatchEvent(new CustomEvent(sha256, {detail: {cache, saved: await isSaved()}}));
     } catch (error) {
       if (error.status === 401) await cache.invalidate().catch(() => {});
@@ -292,18 +296,19 @@ function configureOfflinePdf(button, file, active, signal, announce) {
   }, {signal});
 }
 
-function readerOfflinePdf(file, active) {
+function readerOfflinePdf(file, active, record, attachmentRecord = record, link) {
   if (active.cache && pdfAttachment(file)) {
-    return (button, signal, announce) => configureOfflinePdf(button, file, active, signal, announce);
+    const records = attachmentRecord === record ? [record] : [record, attachmentRecord];
+    return (button, signal, announce) => configureOfflinePdf(button, file, active, signal, announce, {records, link});
   }
 }
 
-async function readPdf(record, file, page = 1, {exactPage = false, annotation, attachmentRecord = record} = {}) {
+async function readPdf(record, file, page = 1, {exactPage = false, annotation, attachmentRecord = record, link} = {}) {
   const active = session;
   const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
   if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page, exactPage,
     annotation, readOnly: attachmentRecord !== record, copyPdfLink: pdfLinkCopier(record, file, attachmentRecord),
-    offlinePdf: readerOfflinePdf(file, active)});
+    offlinePdf: readerOfflinePdf(file, active, record, attachmentRecord, link)});
 }
 
 async function readResearchEvidence(evidence, title, {keepReference = false} = {}) {
@@ -338,7 +343,7 @@ async function readResearchEvidence(evidence, title, {keepReference = false} = {
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
   if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment,
     exactPage: true, evidence,
-    copyPdfLink: attachment && pdfLinkCopier(record, file), offlinePdf: attachment && readerOfflinePdf(file, active)});
+    copyPdfLink: attachment && pdfLinkCopier(record, file), offlinePdf: attachment && readerOfflinePdf(file, active, record)});
 }
 
 function showReferenceLink(value = "", message = "") {
@@ -362,10 +367,14 @@ async function copyReferenceLink(record, status, attachment, page, annotation) {
   } catch { showReferenceLink(url, "Link selected. Use your device’s copy shortcut."); }
 }
 
+function linkCachePath(link, path) {
+  return link.annotation ? `/annotation-links/${link.attachment}/${link.annotation}` : path;
+}
+
 async function resolveLinkedTarget(active, link, path) {
   const cache = active.cache;
   if (!cache) return json(path);
-  const savedPath = link.annotation ? `/annotation-links/${link.attachment}/${link.annotation}` : path;
+  const savedPath = linkCachePath(link, path);
   try {
     const resolved = await (await api(path)).json();
     if (session === active) await cache.save(savedPath, {resolved}).catch(() => {});
@@ -413,8 +422,9 @@ async function openLinkedReference(link) {
   const stillOpening = () => session === active && Boolean(active?.actor) && ticket === selection && attempt === linkAttempt;
   const query = new URLSearchParams();
   for (const key of ["attachment", "annotation", "doi", "isbn", "urlDigest", "type"]) if (link[key]) query.set(key, link[key]);
+  const path = "/items/" + link.reference + "/link" + (query.size ? "?" + query : "");
   try {
-    const resolved = await resolveLinkedTarget(active, link, "/items/" + link.reference + "/link" + (query.size ? "?" + query : ""));
+    const resolved = await resolveLinkedTarget(active, link, path);
     if (!stillOpening()) return false;
     if (link.annotation && resolved.annotation?.id !== link.annotation) throw new Error("The linked annotation is unavailable in this library.");
     if (el("readerDialog").open) el("closeReader").click();
@@ -427,7 +437,8 @@ async function openLinkedReference(link) {
       const attachmentRecord = resolved.attachmentItem ? await json("/items/" + encodeURIComponent(resolved.attachmentItem)) : record;
       if (!stillOpening() || selected !== record) return false;
       const file = objectList(attachmentRecord.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
-      if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page, {exactPage: true, annotation: resolved.annotation?.id, attachmentRecord});
+      if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page,
+        {exactPage: true, annotation: resolved.annotation?.id, attachmentRecord, link: {path: linkCachePath(link, path), data: {resolved}}});
       else el("status").textContent = "The linked PDF version is unavailable in this library.";
     }
     return true;
@@ -844,7 +855,7 @@ function inspect(record, pending = null, focus = true) {
       if (session.cache) {
         const pin = document.createElement("button");
         pin.type = "button";
-        configureOfflinePdf(pin, file, session, signal, message => { el("status").textContent = message; });
+        configureOfflinePdf(pin, file, session, signal, message => { el("status").textContent = message; }, {records: [record]});
         row.append(pin);
       }
     }

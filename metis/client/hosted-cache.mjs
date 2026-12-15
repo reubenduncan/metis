@@ -1,7 +1,12 @@
 const metadataLimit = 512 * 1024;
 const fileLimit = 32 * 1024 * 1024;
 const uuid = "[a-f0-9-]{36}";
+const digestPattern = /^[a-f0-9]{64}$/;
 const cachedPath = new RegExp(`^/(?:session|research/capabilities|collections|items(?:/${uuid}(?:/collections|/annotations)?)?)(?:\\?.*)?$`);
+const itemView = new RegExp(`^/items/${uuid}$`);
+const pdfView = new RegExp(`^/items/${uuid}/(annotations|link)$`);
+const annotationLink = new RegExp(`^/annotation-links/([a-f0-9]{64})/${uuid}$`);
+const viewLimits = {reference: 8, link: 8, focusedPage: 8, page: 16};
 
 export function cacheableLibraryRead(path, method) {
   return (!method || method === "GET") && cachedPath.test(path);
@@ -9,6 +14,24 @@ export function cacheableLibraryRead(path, method) {
 
 export function libraryReadUnavailable(error) {
   return error instanceof TypeError || [502, 503, 504].includes(error.status);
+}
+
+function keptView(path) {
+  if (itemView.test(path)) return {kind: "reference"};
+  const annotation = annotationLink.exec(path);
+  if (annotation) return {kind: "link", digest: annotation[1]};
+  if (!path.startsWith("/items/")) return;
+  const url = new URL(path, location.origin);
+  const view = pdfView.exec(url.pathname);
+  const digest = url.searchParams.get("attachment");
+  if (!view || !digestPattern.test(digest ?? "")) return;
+  if (view[1] === "link") return {kind: "link", digest};
+  return {kind: url.searchParams.has("focus") ? "focusedPage" : "page", digest};
+}
+
+function cachedRequestPath(request) {
+  const url = new URL(request.url);
+  return url.pathname.slice("/_offline".length) + url.search;
 }
 
 async function savedAnnotationFocus(path, read) {
@@ -32,21 +55,110 @@ async function savedAnnotationFocus(path, read) {
 export function hostedCache(scope) {
   const metadata = "metis-shared-metadata-" + scope;
   const files = "metis-shared-files-" + scope;
+  const views = "metis-shared-pdf-views-" + scope + "-";
   const key = path => new URL("/_offline" + path, location.origin).href;
   const fileKey = digest => key("/pdf/" + digest);
+  const viewName = digest => views + digest;
   let invalidated = false;
 
-  async function retain(name, path, response, limit, evict = true) {
+  async function retain(name, path, response, limit) {
     if (invalidated) return;
     await navigator.locks.request(name, async () => {
       if (invalidated) return;
       const cache = await caches.open(name);
       await cache.delete(path);
       const keys = await cache.keys();
-      if (!evict && keys.length >= limit) throw new Error("Remove an offline PDF before saving another.");
       for (const entry of keys.slice(0, Math.max(0, keys.length + 1 - limit))) await cache.delete(entry);
       await cache.put(path, response);
     });
+  }
+
+  async function keptDigests() {
+    const entries = await (await caches.open(files)).keys();
+    return entries.map(entry => cachedRequestPath(entry).slice("/pdf/".length));
+  }
+
+  async function keptResponse(path) {
+    const view = keptView(path);
+    if (!view || invalidated) return;
+    const digests = await keptDigests();
+    for (const digest of digests) {
+      if (view.digest && view.digest !== digest) continue;
+      const name = viewName(digest);
+      if (!await caches.has(name)) continue;
+      const result = await (await caches.open(name)).match(key(path));
+      if (result) return result;
+    }
+  }
+
+  async function retainView(cache, path, response, kind) {
+    const address = key(path);
+    // A focused page or a reference link keeps its own allowance as someone reads more pages.
+    const matching = (await cache.keys()).filter(entry => entry.url !== address && keptView(cachedRequestPath(entry))?.kind === kind);
+    await cache.delete(address);
+    await cache.put(address, response);
+    for (const entry of matching.slice(0, Math.max(0, matching.length + 1 - viewLimits[kind]))) await cache.delete(entry);
+  }
+
+  function encode(data) {
+    const value = JSON.stringify(data);
+    return new Blob([value]).size <= metadataLimit ? value : undefined;
+  }
+
+  async function updateViews(path, data, view) {
+    await navigator.locks.request(files, async () => {
+      if (invalidated) return;
+      const digests = await keptDigests();
+      for (const digest of digests) {
+        if (view.digest && digest !== view.digest) continue;
+        const name = viewName(digest);
+        // An ordinary reference read only refreshes records already saved with a kept PDF.
+        if (!view.digest && !await caches.has(name)) continue;
+        const cache = await caches.open(name);
+        if (view.digest || (await cache.keys(key(path))).length) {
+          await retainView(cache, path, new Response(data), view.kind);
+        }
+      }
+    });
+  }
+
+  async function save(path, data) {
+    if (invalidated) return;
+    const view = keptView(path);
+    const value = encode(data);
+    if (value === undefined && !view) return;
+    const current = value ?? "null";
+    try { await retain(metadata, key(path), new Response(current), 256); }
+    finally { if (view) await updateViews(path, current, view); }
+  }
+
+  async function keepRecords(cache, recent, records) {
+    for (const record of records) {
+      const path = "/items/" + record.id;
+      const current = await recent.match(key(path));
+      if (current) await retainView(cache, path, current, "reference");
+      else if (!(await cache.keys(key(path))).length) {
+        const value = encode(record);
+        if (value !== undefined) await retainView(cache, path, new Response(value), "reference");
+      }
+    }
+  }
+
+  async function keepRecentViews(cache, recent, digest) {
+    const chosen = [], counts = new Map();
+    for (const entry of (await recent.keys()).reverse()) {
+      const path = cachedRequestPath(entry);
+      const view = keptView(path);
+      if (view?.digest !== digest) continue;
+      const count = counts.get(view.kind) ?? 0;
+      if (count >= viewLimits[view.kind]) continue;
+      counts.set(view.kind, count + 1);
+      chosen.push({entry, path, kind: view.kind});
+    }
+    for (const {entry, path, kind} of chosen.reverse()) {
+      const data = await recent.match(entry);
+      if (data) await retainView(cache, path, data, kind);
+    }
   }
 
   return {
@@ -55,21 +167,28 @@ export function hostedCache(scope) {
       const cache = await caches.open(metadata);
       async function read(path) {
         if (invalidated) return;
-        const response = await cache.match(key(path));
+        const response = await cache.match(key(path)) ?? await keptResponse(path);
         const value = await response?.json();
         if (!invalidated) return value;
       }
-      return (await read(path)) ?? await savedAnnotationFocus(path, read);
+      const value = await read(path);
+      return value === undefined ? savedAnnotationFocus(path, read) : value ?? undefined;
     },
-    async save(path, data) {
-      const encoded = JSON.stringify(data);
-      if (new Blob([encoded]).size <= metadataLimit) await retain(metadata, key(path), new Response(encoded), 256);
+    save,
+    async forgetRead(path) {
+      if (keptView(path)) await save(path, null);
+    },
+    async rememberFileRecords(digest, records) {
+      await navigator.locks.request(files, async () => {
+        if (invalidated || !(await (await caches.open(files)).keys(fileKey(digest))).length) return;
+        await keepRecords(await caches.open(viewName(digest)), await caches.open(metadata), records);
+      });
     },
     async file(digest) {
       if (invalidated) return undefined;
       return (await caches.open(files)).match(fileKey(digest));
     },
-    async saveFile(digest, response) {
+    async saveFile(digest, response, {records = [], link} = {}) {
       const size = Number(response.headers.get("content-length"));
       if (!(size > 0) || size > fileLimit) {
         await response.body?.cancel();
@@ -81,16 +200,52 @@ export function hostedCache(scope) {
       if (Array.from(actual, value => value.toString(16).padStart(2, "0")).join("") !== digest) {
         throw new Error("The shared PDF did not match its saved digest.");
       }
-      await retain(files, fileKey(digest), new Response(bytes, {headers: {"content-type": "application/pdf"}}), 8, false);
+      await navigator.locks.request(files, async () => {
+        if (invalidated) return;
+        const saved = await caches.open(files);
+        const digests = await keptDigests();
+        const alreadySaved = digests.includes(digest);
+        if (!alreadySaved && digests.length >= 8) throw new Error("Remove an offline PDF before saving another.");
+        const keptNames = new Set(digests.map(viewName));
+        const orphaned = (await caches.keys()).filter(name => name.startsWith(views) && !keptNames.has(name));
+        await Promise.all(orphaned.map(name => caches.delete(name)));
+        const name = viewName(digest);
+        const cache = await caches.open(name);
+        try {
+          const recent = await caches.open(metadata);
+          await keepRecords(cache, recent, records);
+          await keepRecentViews(cache, recent, digest);
+          if (link) {
+            const current = await recent.match(key(link.path));
+            if (current) await retainView(cache, link.path, current, "link");
+            else if (!(await cache.keys(key(link.path))).length) {
+              const value = encode(link.data);
+              if (value !== undefined) await retainView(cache, link.path, new Response(value), "link");
+            }
+          }
+          await saved.put(fileKey(digest), new Response(bytes, {headers: {"content-type": "application/pdf"}}));
+        } catch (error) {
+          if (!alreadySaved) await caches.delete(name);
+          throw error;
+        }
+      });
     },
     async removeFile(digest) {
       await navigator.locks.request(files, async () => {
-        if (!invalidated) await (await caches.open(files)).delete(fileKey(digest));
+        if (invalidated) return;
+        await (await caches.open(files)).delete(fileKey(digest));
+        await caches.delete(viewName(digest));
       });
     },
     async invalidate() {
       invalidated = true;
-      await Promise.all([metadata, files].map(name => navigator.locks.request(name, () => caches.delete(name))));
+      await Promise.all([
+        navigator.locks.request(metadata, () => caches.delete(metadata)),
+        navigator.locks.request(files, async () => {
+          const names = (await caches.keys()).filter(name => name === files || name.startsWith(views));
+          await Promise.all(names.map(name => caches.delete(name)));
+        })
+      ]);
     }
   };
 }
