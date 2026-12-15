@@ -8,6 +8,7 @@ const digest = /^[a-f0-9]{64}$/;
 const pageNumber = value => Number.isSafeInteger(value) && value > 0 && value <= 1_000_000;
 const index = value => Number.isSafeInteger(value) && value >= 0;
 export const packageAnnotationLimit = 1000;
+const annotationBatchSize = 250;
 
 function attachmentVersion(value) {
   if (typeof value !== "string" || !digest.test(value)) throw new ApiError(400, "Expected an attachment SHA-256 digest");
@@ -78,19 +79,33 @@ export function packagedAnnotations(input, pdfs) {
   });
 }
 
-export async function insertMissingAnnotations(tx, library, item, annotations, recordChanged) {
-  // Keep existing UUIDs, including tombstones, across repeated imports and shard moves.
-  let count = 0;
-  for (let offset = 0; offset < annotations.length; offset += 250) {
-    const batch = annotations.slice(offset, offset + 250);
-    const existing = new Set(await tx("metis_annotations").where({library}).whereIn("id", batch.map(({id}) => id)).pluck("id"));
-    const added = batch.filter(({id}) => !existing.has(id)).map(({id, attachment, page, ...payload}) =>
-      ({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(payload)}));
-    if (added.length) await tx("metis_annotations").insert(added);
-    for (const {id} of added) recordChanged("annotations", id);
-    count += added.length;
+export async function annotationsToInsert(tx, library, annotations, {verifyAnchors = false} = {}) {
+  const missing = [];
+  for (let offset = 0; offset < annotations.length; offset += annotationBatchSize) {
+    const batch = annotations.slice(offset, offset + annotationBatchSize);
+    const rows = await tx("metis_annotations").where({library}).whereIn("id", batch.map(({id}) => id)).select("id", "attachment", "page");
+    const existing = new Map(rows.map(row => [row.id, row]));
+    for (const annotation of batch) {
+      const saved = existing.get(annotation.id);
+      if (!saved) missing.push(annotation);
+      else if (verifyAnchors && (saved.attachment !== annotation.attachment || saved.page !== annotation.page)) {
+        throw new ApiError(409, "A packaged annotation ID is already used for another PDF or page", saved);
+      }
+    }
   }
-  return count;
+  return missing;
+}
+
+export async function insertMissingAnnotations(tx, library, item, annotations, recordChanged, options) {
+  // Keep existing UUIDs, including tombstones, across repeated imports and shard moves.
+  const missing = await annotationsToInsert(tx, library, annotations, options);
+  for (let offset = 0; offset < missing.length; offset += annotationBatchSize) {
+    const added = missing.slice(offset, offset + annotationBatchSize).map(({id, attachment, page, ...payload}) =>
+      ({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(payload)}));
+    await tx("metis_annotations").insert(added);
+    for (const {id} of added) recordChanged("annotations", id);
+  }
+  return missing.length;
 }
 
 export async function exportPackageAnnotations(tx, library, pdfsByItem, byteLimit) {

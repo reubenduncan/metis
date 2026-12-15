@@ -147,6 +147,24 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await request(otherId, paper)).status, 404);
   assert.equal((await request(otherId, "/blobs/" + sha(pdf))).status, 404);
 
+  const marksKey = randomUUID();
+  const beforeConflict = await target.changeCursor();
+  const saved = await target.get(id);
+  for (const anchor of [{attachment: sha(version)}, {page: 1}]) {
+    const conflicting = await send(targetId, await withMetadata({annotations: [{id: highlightId, ...highlight, ...anchor}]}), {key: marksKey});
+    assert.equal(conflicting.status, 409);
+    assert.deepEqual((await conflicting.json()).details, {id: highlightId, attachment: sha(pdf), page: 2});
+    assert.equal(await target.changeCursor(), beforeConflict);
+    assert.deepEqual(await target.get(id), saved);
+    assert.equal((await request(targetId, "/blobs/" + sha(version))).status, 404);
+    assert.equal((await readMarks(targetId, sha(pdf)))[0].comment, "Team's edited observation");
+  }
+  // The write still rejects an annotation collision if it occurs after preflight.
+  await assert.rejects(target.importReferencePackage(marksKey, sha(annotatedZip), original, annotatedManifest.files, undefined,
+    {annotations: [{id: highlightId, ...highlight, page: 1}]}), {status: 409});
+  assert.equal(await target.changeCursor(), beforeConflict);
+  assert.deepEqual(await target.get(id), saved);
+
   const key = randomUUID();
   const merged = await send(targetId, exported, {key});
   assert.equal(merged.status, 200);
@@ -163,7 +181,6 @@ test("portable packages carry verified files and keep citation links and metadat
     {...file, contentType: "application/octet-stream", name: "Team's original file"} : file);
   await target.patch(id, randomUUID(), before.revision, {attachments: existing});
   const cursor = await target.changeCursor();
-  const marksKey = randomUUID();
   const annotatedMerge = await send(targetId, annotatedZip, {key: marksKey});
   assert.equal(annotatedMerge.status, 200);
   const marksReceipt = await annotatedMerge.json();
@@ -289,6 +306,8 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await send(otherId, forwardedZip)).status, 201);
   assert.deepEqual(await (await link(otherId, publishedId)).json(), {id: localId, matchedBy: "alias"});
   assert.deepEqual(await (await link(otherId, previousId, sha(pdf))).json(), {id: localId, matchedBy: "alias", attachmentAvailable: true});
+  assert.deepEqual(await (await annotationLink(otherId, publishedId, {attachment: sha(pdf), annotation: newMark})).json(),
+    {id: localId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
   const bad = new Map(forwardedFiles).set("reference.json", Buffer.from(JSON.stringify({...forwarded, referenceAliases: [publishedId, id]})));
   assert.equal((await send(otherId, await zip(bad))).status, 409);
   assert.deepEqual(await (await link(otherId, id)).json(), {id, matchedBy: "id"});

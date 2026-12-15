@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {randomUUID} from "node:crypto";
-import {annotations, exportPackageAnnotations, insertMissingAnnotations} from "./annotations.mjs";
+import {annotations, annotationsToInsert, exportPackageAnnotations, insertMissingAnnotations} from "./annotations.mjs";
 import {libraryChange, priorLibraryChange, readChangePage} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
@@ -712,7 +712,13 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         return {data, files, pdfs, aliases, annotations: marks};
       }, {isolationLevel: "repeatable read"});
     },
-    referencePackageTarget: (reference, aliases = []) => db.transaction(tx => packageTarget(tx, reference, aliases), {isolationLevel: "repeatable read"}),
+    referencePackageTarget(reference, aliases = [], marks = []) {
+      return db.transaction(async tx => {
+        const target = await packageTarget(tx, reference, aliases);
+        await annotationsToInsert(tx, library, marks, {verifyAnchors: true});
+        return target;
+      }, {isolationLevel: "repeatable read"});
+    },
     importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = []} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
         const {existing, matchedBy, missingAliases} = await packageTarget(tx, reference, aliases);
@@ -746,7 +752,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         await addReferenceAliases(tx, library, id, missingAliases, recordChanged);
         const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length, ...(matchedBy && {matchedBy})};
         if (!marks) return receipt;
-        const addedAnnotations = await insertMissingAnnotations(tx, library, id, marks, recordChanged);
+        const addedAnnotations = await insertMissingAnnotations(tx, library, id, marks, recordChanged, {verifyAnchors: true});
         return {...receipt, addedAnnotations, existingAnnotations: marks.length - addedAnnotations};
       });
     },

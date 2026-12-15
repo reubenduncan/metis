@@ -1206,7 +1206,7 @@ paths:
   /reference-packages:
     post:
       operationId: importReferencePackage
-      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Keep existing metadata and annotation IDs and add files and new PDF annotations. Preserve incoming reference IDs as aliases of the receiving reference. Requires editor or owner access.
+      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Keep existing metadata and annotations and add files and new PDF annotations. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs as aliases of the receiving reference. Requires editor or owner access.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
