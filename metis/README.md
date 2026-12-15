@@ -885,6 +885,8 @@ Agents can call GET /search with `q`, `collection`, `tag`, and `after`. Results 
 
 The browser saves each shared note edit in IndexedDB before sending it. It retries pending edits after sign-in and reconnection, including for notes that stay closed. When an open note reconnects, the browser combines the new snapshot with its saved edits and retries their delivery. Open an older cached note once to bring its local edits into the queue. **Pending shared notes** offers plain-text downloads. If access was revoked, enter the original library ID and credential to recover drafts stored in that browser profile. Server acknowledgments clear the queued updates.
 
+When you use an input method editor, Metis waits for you to finish composing before saving the text and merging incoming edits.
+
 Agents can read a snapshot with GET /notes/{id} and merge a base64-encoded Yjs v1 update with PUT /notes/{id}. A successful merge returns the durable revision. Resending the same bytes after a lost response is safe. A single update can contain up to 256 KiB of decoded data. [Yjs document updates](https://docs.yjs.dev/api/document-updates)
 
 To append plain text, POST `{"text":"\nA finding to review."}` to /notes/{id}/append with an Idempotency-Key UUID and an editor credential. Metis adds the text through Yjs, so concurrent and offline edits can merge. The receipt identifies the note revision and appears in the library change feed with kind `note-append`.

@@ -42,18 +42,20 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
   const url = new URL(base + "/notes/" + itemId, location.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   let retrySave, collecting, saving = false, reconnecting = false;
+  let composing = false, compositionTimer, deferredCheckpoint;
   const unsaved = [];
 
   function message(text) { if (!signal.aborted) status.textContent = text; }
   function apply(update) {
     const start = Y.createRelativePositionFromTypeIndex(body, editor.selectionStart, -1);
     const end = Y.createRelativePositionFromTypeIndex(body, editor.selectionEnd, -1);
+    const direction = editor.selectionDirection;
     Y.applyUpdate(doc, update, "remote");
     const value = body.toString();
     if (value === editor.value) return;
     const resolve = position => Y.createAbsolutePositionFromRelativePosition(position, doc)?.index ?? 0;
     editor.value = value;
-    editor.setSelectionRange(resolve(start), resolve(end));
+    editor.setSelectionRange(resolve(start), resolve(end), direction);
   }
 
   doc.on("update", (update, origin) => { if (origin === "edit") collecting.push(update); });
@@ -77,18 +79,44 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
       if (!signal.aborted) retrySave = setTimeout(persist, 2000);
     });
   }
-  function input() {
+  function stageEditorText() {
     collecting = [];
     editText(doc, body, editor.value);
     const updates = collecting;
     collecting = null;
     if (!updates.length) return;
     unsaved.push(...updates);
-    status.dataset.saving = "true";
-    message("Saving on this device…");
+    if (!signal.aborted) {
+      status.dataset.saving = "true";
+      message("Saving on this device…");
+    }
     persist();
   }
-  if (editable) editor.addEventListener("input", input);
+  function finishComposition() {
+    clearTimeout(compositionTimer);
+    compositionTimer = undefined;
+    composing = false;
+    // Stage the committed text against the document the user composed into.
+    stageEditorText();
+    if (deferredCheckpoint && !signal.aborted) apply(deferredCheckpoint);
+    deferredCheckpoint = undefined;
+  }
+
+  if (editable) {
+    editor.addEventListener("compositionstart", () => {
+      if (compositionTimer !== undefined) finishComposition();
+      composing = true;
+    }, {signal});
+    editor.addEventListener("compositionend", () => {
+      // The final input can arrive on either side of compositionend.
+      if (composing && compositionTimer === undefined) compositionTimer = setTimeout(finishComposition, 0);
+    }, {signal});
+    editor.addEventListener("input", event => {
+      if (event.isComposing) return;
+      if (compositionTimer !== undefined) finishComposition();
+      else if (!composing) stageEditorText();
+    }, {signal});
+  }
   function handlers(channel) {
     let checkpoint, revision, firstSnapshot = true;
     return frame => {
@@ -103,7 +131,8 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
         checkpoint = Y.mergeUpdates([checkpoint, update]);
       } else return;
       revision = frame.revision;
-      apply(update);
+      if (composing) deferredCheckpoint = checkpoint;
+      else apply(update);
       editor.disabled = !editable;
       if (firstSnapshot) {
         firstSnapshot = false;
@@ -127,7 +156,7 @@ export async function sharedNote({base, token, sessionId, itemId, title, outbox,
   signal.addEventListener("abort", () => {
     live.close();
     clearTimeout(retrySave);
-    editor.removeEventListener("input", input);
+    if (compositionTimer !== undefined) finishComposition();
     doc.destroy();
   }, {once: true});
   if (migrated || updates.length) changed();

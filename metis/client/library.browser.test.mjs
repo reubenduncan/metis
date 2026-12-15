@@ -1797,6 +1797,98 @@ test("offline reference drafts update another tab without replacing its unsaved 
   assert.equal((await library.get(item)).revision, 1);
 });
 
+test("shared notes merge remote edits around committed IME composition", {timeout: 30000}, async t => {
+  const [scope, owner, id] = Array.from({length: 3}, randomUUID);
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const remote = new Y.Doc();
+  let server, browser;
+  t.after(async () => {
+    remote.destroy();
+    await browser?.close();
+    if (server?.listening) await server.shutdown();
+    await db.close();
+  });
+  const title = "Shared source in Japanese", original = "A note at the archive";
+  const body = remote.getText("body");
+  body.insert(0, original);
+  await db.put(id, randomUUID(), 0, {type: "book", title});
+  await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(remote)));
+  const member = await db.members.issue({name: "Note collaborator", role: "editor"});
+  server = api(db, scope, owner, undefined, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const notePath = `/v1/libraries/${scope}/notes/${id}`;
+  browser = await chromium.launch();
+  const writer = await browser.newPage(), peer = await browser.newPage();
+  const writes = [];
+  writer.on("request", request => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === notePath) writes.push(request);
+  });
+  await writer.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, ...key) {
+      if (this.name === "notes" && Number.isInteger(value?.revision)) window.metisReceivedNoteRevision = value.revision;
+      return put.call(this, value, ...key);
+    };
+  });
+  async function openNote(page, token) {
+    page.setDefaultTimeout(5000);
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(token);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("button", {name: title, exact: true}).click();
+    await page.getByText("Connected", {exact: true}).waitFor();
+  }
+  await Promise.all([openNote(writer, owner), openNote(peer, member.token)]);
+  const note = writer.getByLabel("Shared note", {exact: true});
+  const input = await writer.context().newCDPSession(writer);
+  const compose = text => input.send("Input.imeSetComposition", {text, selectionStart: text.length, selectionEnd: text.length});
+  const waitForRemote = revision => writer.waitForFunction(expected => window.metisReceivedNoteRevision >= expected, revision);
+  await note.evaluate(editor => { editor.focus(); editor.setSelectionRange(2, 6); });
+  await compose("よや");
+  assert.equal(await note.inputValue(), "A よや at the archive");
+  body.insert(0, "Peer: ");
+  const first = await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(remote)));
+  await waitForRemote(first);
+  assert.equal(await note.inputValue(), "A よや at the archive");
+  body.insert(body.length, "!");
+  const second = await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(remote)));
+  await waitForRemote(second);
+  await peer.waitForFunction(() => document.getElementById("note").value === "Peer: A note at the archive!");
+  assert.equal(writes.length, 0);
+  await input.send("Input.insertText", {text: "予約"});
+  const committed = "Peer: A 予約 at the archive!";
+  await peer.waitForFunction(text => document.getElementById("note").value === text, committed);
+  assert.equal(await note.inputValue(), committed);
+  assert.equal(await note.evaluate(editor => editor.selectionStart), committed.indexOf(" at the archive"));
+  assert.equal(writes.length, 1);
+
+  await compose("かき");
+  const afterCommit = await db.note(id);
+  Y.applyUpdate(remote, Buffer.from(afterCommit.snapshot, "base64"));
+  body.insert(body.length, " Confirmed.");
+  const third = await db.mergeNote(id, Buffer.from(Y.encodeStateAsUpdate(remote)));
+  await waitForRemote(third);
+  assert.equal(await note.inputValue(), "Peer: A 予約かき at the archive!");
+  await compose("");
+  await writer.waitForFunction(text => document.getElementById("note").value === text, committed + " Confirmed.");
+  assert.equal((await db.note(id)).revision, third);
+  assert.equal(writes.length, 1);
+
+  await writer.context().setOffline(true);
+  await note.evaluate(editor => editor.setSelectionRange(editor.value.length, editor.value.length));
+  await compose(" ちょうさ");
+  await input.send("Input.insertText", {text: " 調査"});
+  await writer.getByRole("heading", {name: "Pending shared notes"}).waitFor();
+  assert.equal(await peer.getByLabel("Shared note", {exact: true}).inputValue(), committed + " Confirmed.");
+  await writer.context().setOffline(false);
+  await writer.evaluate(() => window.dispatchEvent(new Event("online")));
+  await peer.waitForFunction(text => document.getElementById("note").value === text, committed + " Confirmed. 調査");
+  await writer.getByRole("heading", {name: "Pending shared notes"}).waitFor({state: "hidden"});
+});
+
 test("silent live connections resume missed changes and sync a queued note", {timeout: 35000}, async t => {
   const [scope, owner, id] = Array.from({length: 3}, randomUUID);
   const db = await openLibrary(process.env.DATABASE_URL, scope);
