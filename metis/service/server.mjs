@@ -452,12 +452,14 @@ export function apiServer(resolveLibrary, {
     } catch (error) {
       if (res.headersSent || res.destroyed) return res.destroy();
       const known = error instanceof ApiError;
+      const details = known ? error.details : undefined;
       const storageOutage = !known && databaseUnavailable(error);
       res.statusCode = known ? error.status : storageOutage ? 503 : 500;
-      if (storageOutage) res.setHeader("retry-after", "1");
+      if (storageOutage || res.statusCode === 503 && details?.retryAfter) {
+        res.setHeader("retry-after", String(details?.retryAfter ?? 1));
+      }
       const message = known ? error.message
         : storageOutage ? "Library database is temporarily unavailable" : "Internal service error";
-      const details = error instanceof ApiError ? error.details : undefined;
       if (res.statusCode === 429 && details?.retryAfter) {
         res.setHeader("retry-after", String(details.retryAfter));
         if (details.capacity) res.setHeader("connection", "close");

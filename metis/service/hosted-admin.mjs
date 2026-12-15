@@ -62,7 +62,9 @@ export function hostedAdminServer(hosted, token) {
       const known = error instanceof ApiError;
       const unavailable = !known && databaseUnavailable(error);
       res.statusCode = known ? error.status : unavailable ? 503 : 500;
-      if (unavailable) res.setHeader("retry-after", "1");
+      if (unavailable || res.statusCode === 503 && error.details?.retryAfter) {
+        res.setHeader("retry-after", String(known ? error.details.retryAfter : 1));
+      }
       res.end(JSON.stringify({error: known ? error.message : unavailable ? "Hosted database is temporarily unavailable" : "Operator request failed"}));
     }
   });

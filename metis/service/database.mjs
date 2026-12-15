@@ -1,3 +1,5 @@
+import {readdirSync} from "node:fs";
+import {extname} from "node:path";
 import knex from "knex";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
@@ -22,29 +24,54 @@ export function databasePoolStats(db, pool) {
     capacity: connections.max};
 }
 
-export function writerReadiness(db, table) {
+const migrationFiles = new Map();
+const unavailable = {writable: false, schema: false};
+
+export function databaseReadiness(db, table) {
+  const {directory, tableName, loadExtensions} = db.client.config.migrations;
+  let expected = migrationFiles.get(directory);
+  if (!expected) {
+    expected = readdirSync(directory).filter(name => loadExtensions.includes(extname(name)));
+    if (!expected.length) throw new Error("The server image has no database migrations for " + table);
+    migrationFiles.set(directory, expected);
+  }
   const writable = db.client.config.client === "pg"
     ? "not pg_is_in_recovery() and current_setting('transaction_read_only') = 'off'"
     : "not (@@global.read_only or @@global.super_read_only or @@session.transaction_read_only or @@global.innodb_read_only)";
-  let healthy = false, expires = 0, pending, response;
+  let state = unavailable, expires = 0, schemaExpires = 0, pending, response;
 
-  return function probe() {
-    if (!pending && performance.now() >= expires) {
-      // Probe the application's connection pool and a schema table. An empty
-      // shard is ready once the schema and SQL writer are available.
-      pending = db.select(db.raw(`(${writable}) as writable`), db(table).select("id").limit(1).as("schema_check"))
-        .first().timeout(1000).then(row => row?.writable === true || Number(row?.writable) === 1, () => false)
-        .then(value => {
-          healthy = value;
-          expires = performance.now() + 500;
+  function probe(recheck = false) {
+    if (!pending && (recheck || performance.now() >= expires)) {
+      // Read the ledger directly so probes never run migrations or require
+      // a newer schema's extra migrations to exist in an older image.
+      const applied = db(tableName).whereIn("name", expected).countDistinct("name").as("applied_migrations");
+      pending = db.select(db.raw(`(${writable}) as writable`), db(table).select("id").limit(1).as("schema_check"), applied)
+        .first().timeout(1000).then(row => ({
+          writable: row?.writable === true || Number(row?.writable) === 1,
+          schema: Number(row?.applied_migrations) === expected.length
+        }), () => unavailable).then(result => {
+          state = result;
+          const now = performance.now();
+          expires = now + 500;
+          schemaExpires = result.schema ? now + 10_000 : 0;
           pending = undefined;
-          return healthy;
+          return state;
         });
       // A busy pool can take longer than the edge's health budget. Concurrent
       // checks share the result and the pending acquire stays bounded to one.
-      response = Promise.race([pending, delay(1000, false, {ref: false})]);
+      response = Promise.race([pending, delay(1000, unavailable, {ref: false})]);
     }
-    return pending ? response : Promise.resolve(healthy);
+    return pending ? response : Promise.resolve(state);
+  }
+  return {
+    async writer() {
+      const result = await probe();
+      return result.writable && result.schema;
+    },
+    async schema({recheck = false} = {}) {
+      if (!recheck && performance.now() < schemaExpires) return true;
+      return (await probe(recheck)).schema;
+    }
   };
 }
 

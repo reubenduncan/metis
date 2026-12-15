@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {isAbsolute} from "node:path";
 import {pathToFileURL} from "node:url";
-import {database, databasePoolStats, writerReadiness} from "./database.mjs";
+import {database, databasePoolStats, databaseReadiness} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {libraryStore} from "./library.mjs";
 import {libraryContext} from "./context.mjs";
@@ -61,7 +61,7 @@ export async function openHosted(topologyFile, env = process.env) {
   const researchConcurrency = configuredResearchConcurrency(env, true);
   const control = database(directory, {directory: "./directory-migrations/", tableName: "metis_placement_migrations",
     acquireConnectionTimeout: 5000});
-  const directoryWriter = writerReadiness(control, placements);
+  const directoryReadiness = databaseReadiness(control, placements);
   const shards = new Map();
   const placementReads = new Map();
   let closing;
@@ -79,15 +79,20 @@ export async function openHosted(topologyFile, env = process.env) {
       const storage = typeof shard.storageConfig === "string" ? shard.storageConfig : objectStorage(shard.storageConfig);
       shards.set(shard.id, {...shard, db, storage, signals: databaseNotifications(db, shard.url, env),
         authenticateMember: memberAuthenticator(db),
-        writerReady: writerReadiness(db, "metis_libraries")});
+        readiness: databaseReadiness(db, "metis_libraries")});
     }
   } catch (error) {
     await close();
     throw error;
   }
 
+  async function requireSchema(readiness) {
+    if (!await readiness.schema()) throw new ApiError(503, "The hosted database schema is not ready", {retryAfter: 1});
+  }
+
   async function resolveLibrary(id) {
     if (typeof id !== "string" || !validId.test(id)) return null;
+    await requireSchema(directoryReadiness);
     let pending = placementReads.get(id);
     if (!pending) {
       // A burst for one library shares a directory read. Later requests still
@@ -101,6 +106,7 @@ export async function openHosted(topologyFile, env = process.env) {
     if (!["active", "copying"].includes(placement.state)) throw new ApiError(503, "Library placement is temporarily unavailable");
     const shard = shards.get(placement.shard);
     if (!shard) throw new ApiError(503, "Library placement is unavailable");
+    await requireSchema(shard.readiness);
     const library = libraryStore(shard.db, id, {signals: shard.signals, researchConcurrency, authenticateMember: shard.authenticateMember});
     return {...libraryContext(library, id, placement.owner_digest, shard.storage), shard: shard.id};
   }
@@ -141,6 +147,7 @@ export async function openHosted(topologyFile, env = process.env) {
     }
     const shard = shards.get(target);
     if (!shard) throw new ApiError(400, "Unknown destination shard");
+    await Promise.all([requireSchema(directoryReadiness), requireSchema(shard.readiness)]);
     const owner_digest = tokenDigest(token);
     // Commit the insert before reading the reservation. On MySQL, concurrent
     // inserts that hit a duplicate can otherwise deadlock upgrading their locks.
@@ -226,6 +233,8 @@ export async function openHosted(topologyFile, env = process.env) {
       const shard = shards.get(id);
       let after;
       return {id, async claim(capabilities) {
+        const schemas = await Promise.all([directoryReadiness.schema(), shard.readiness.schema()]);
+        if (!schemas.every(Boolean)) return null;
         const start = after;
         let wrapped = false;
         // The directory can advance while a move activates its local worker index entry.
@@ -283,7 +292,7 @@ export async function openHosted(topologyFile, env = process.env) {
   async function readyShard(id) {
     const shard = shards.get(id);
     if (!shard) throw new ApiError(404, "Unknown shard");
-    const checks = await Promise.all([directoryWriter(), shard.writerReady()]);
+    const checks = await Promise.all([directoryReadiness.writer(), shard.readiness.writer()]);
     return checks.every(Boolean);
   }
 
@@ -294,10 +303,8 @@ export async function openHosted(topologyFile, env = process.env) {
     backup: (id, directory) => archive(id, directory, backup),
     restore: (id, directory) => archive(id, directory, restore),
     move: (id, target) => moveLibrary(control, shards, id, target),
-    prepareMove: (id, target) => moveLibrary(control, shards, id, target, {prepareOnly: true}), ready: async () => {
-    await control(placements).first("id");
-    return true;
-  }};
+    prepareMove: (id, target) => moveLibrary(control, shards, id, target, {prepareOnly: true}),
+    ready: () => directoryReadiness.schema({recheck: true})};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

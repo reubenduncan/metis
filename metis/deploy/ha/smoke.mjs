@@ -39,8 +39,8 @@ async function compose(args, env = {}) {
   return stdout.trim();
 }
 
-async function provision(shard, id, token) {
-  await compose(["exec", "-T", "-e", "METIS_TOKEN", "api", "node", "service/hosted.mjs", "provision", id, shard],
+async function provision(shard, id, token, command = ["exec", "-T"]) {
+  await compose([...command, "-e", "METIS_TOKEN", "api", "node", "service/hosted.mjs", "provision", id, shard],
     {METIS_TOKEN: token});
 }
 
@@ -140,11 +140,50 @@ async function init() {
   await compose(["up", "-d", "router", "east", "objects", "objects-secondary", "objects-tertiary"]);
   await compose(["run", "--rm", "--no-deps", "db-init"]);
   await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
+  const env = Object.fromEntries((await readFile(envFile, "utf8")).trim().split("\n").map(line => line.split("=")));
+  const west = {id: randomUUID(), token: env.METIS_HA_WEST_TOKEN};
+  const east = {id: randomUUID(), token: env.METIS_HA_EAST_TOKEN};
+  for (const [shard, {id, token}] of [["west", west], ["east", east]]) {
+    await provision(shard, id, token, ["run", "--rm", "--no-deps"]);
+  }
+  // Keep both placements while putting east on an earlier schema before startup.
+  await compose(["run", "--rm", "--no-deps", "api", "node", "--input-type=module", "-e", `
+    import {database} from "./service/database.mjs";
+    const east = database(process.env.METIS_EAST_URL);
+    try {
+      await east.migrate.down();
+      await east.migrate.down();
+    } finally { await east.destroy(); }
+  `]);
   await compose(["up", "-d", "--no-deps", "edge"]);
   const edge = "http://" + await compose(["port", "edge", "8080"]);
   const eastEdge = "http://" + await compose(["port", "edge", "8081"]);
   composeEnv.METIS_MCP_ORIGIN = edge;
   await compose(["up", "-d", "--wait", "api"]);
+  const http = "http://" + await compose(["port", "api", "8091"]);
+  async function shardStatus(shard) {
+    const response = await fetch(http + "/ready/shards/" + shard, {signal: AbortSignal.timeout(5000)});
+    await response.body?.cancel();
+    return response.status;
+  }
+  assert.deepEqual(await Promise.all(["west", "east"].map(shardStatus)), [200, 503]);
+  async function librarySession({id, token}) {
+    return fetch(http + "/v1/libraries/" + id + "/session", {
+      headers: {authorization: "Bearer " + token}, signal: AbortSignal.timeout(5000)
+    });
+  }
+  const [serving, restricted] = await Promise.all([librarySession(west), librarySession(east)]);
+  assert.equal(serving.status, 200);
+  assert.equal((await serving.json()).role, "owner");
+  assert.equal(restricted.status, 503);
+  assert.equal(restricted.headers.get("retry-after"), "1");
+  await restricted.body?.cancel();
+  await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
+  await eventually("waiting for the candidate to admit the migrated east shard", async () => await shardStatus("east") === 200, 15);
+  const upgraded = await librarySession(east);
+  assert.equal(upgraded.status, 200);
+  assert.equal((await upgraded.json()).role, "owner");
+  console.log(JSON.stringify({olderShardWithheld: true, neighboringShardServedTraffic: true, admittedAfterMigration: true}));
   await compose(["exec", "-T", "api", "node", "--input-type=module", "-e", `
     import {S3Client, CreateBucketCommand} from "@aws-sdk/client-s3";
     for (const endpoint of [process.env.METIS_OBJECT_ENDPOINT, process.env.METIS_OBJECT_SECONDARY_ENDPOINT,
@@ -154,14 +193,7 @@ async function init() {
       finally { client.destroy(); }
     }
   `]);
-  const env = Object.fromEntries((await readFile(envFile, "utf8")).trim().split("\n").map(line => line.split("=")));
-  const west = {id: randomUUID(), token: env.METIS_HA_WEST_TOKEN};
-  const east = {id: randomUUID(), token: env.METIS_HA_EAST_TOKEN};
-  for (const [shard, {id, token}] of [["west", west], ["east", east]]) {
-    await provision(shard, id, token);
-  }
-  const address = await compose(["port", "api", "8091"]);
-  return {http: "http://" + address, edge, eastEdge, west, east, fixtureEnv: env};
+  return {http, edge, eastEdge, west, east, fixtureEnv: env};
 }
 
 async function verifyRegionalDeployment(fixtureEnv) {

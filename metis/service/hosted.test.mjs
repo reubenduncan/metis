@@ -10,7 +10,7 @@ import {Readable} from "node:stream";
 import {setTimeout as delay} from "node:timers/promises";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
-import {database, databaseEpochMs, databasePoolStats, writerReadiness} from "./database.mjs";
+import {database, databaseEpochMs, databasePoolStats, databaseReadiness} from "./database.mjs";
 import {backup, restore} from "./backup.mjs";
 import {fileBlobs} from "./blobs.mjs";
 import {openHosted} from "./hosted.mjs";
@@ -161,7 +161,7 @@ test("shard readiness checks SQL writers and shares concurrent probes", requires
 
   const sql = database(leftUrl, {maxConnections: 1});
   t.after(() => sql.destroy());
-  const probe = writerReadiness(sql, "metis_libraries");
+  const {writer: probe, schema} = databaseReadiness(sql, "metis_libraries");
   const pg = sql.client.config.client === "pg";
   let queries = 0;
   sql.on("query", ({sql}) => { if (sql.includes("schema_check")) queries++; });
@@ -170,6 +170,7 @@ test("shard readiness checks SQL writers and shares concurrent probes", requires
   await sql.raw(pg ? "set default_transaction_read_only = on" : "set session transaction read only");
   await delay(550);
   assert.equal(await probe(), false);
+  assert.equal(await schema({recheck: true}), true);
   await sql.raw(pg ? "set default_transaction_read_only = off" : "set session transaction read write");
   await delay(550);
   assert.equal(await probe(), true);
@@ -189,6 +190,87 @@ test("shard readiness checks SQL writers and shares concurrent probes", requires
     release.resolve();
     await blocker;
   }
+});
+
+test("a candidate serves migrated shards and waits for every required migration on an older shard", requiresShards, async t => {
+  const {west, east} = distinctWorkerShards();
+  const {hosted, replica, gateway, rightUrl} = await hostedFixture(t, {west, east});
+  const [current, upgrading] = await Promise.all([west, east].map(async shard => {
+    const id = randomUUID(), token = randomBytes(32).toString("hex");
+    await hosted.provision(id, shard, token);
+    return {id, token};
+  }));
+  const {library} = await hosted.resolveLibrary(upgrading.id);
+  const {id: job} = await library.jobs.submit(randomUUID(), {mode: "discover", question: "Find a source after the shard upgrade"});
+  const writer = database(rightUrl);
+  t.after(() => writer.destroy());
+  const ledger = () => writer("metis_migrations");
+  const missing = await ledger().where({name: "032_reference_aliases.cjs"}).first();
+  assert.ok(missing);
+  const future = "999_" + randomUUID() + ".cjs";
+  await writer.transaction(async tx => {
+    await tx("metis_migrations").where({id: missing.id}).delete();
+    await tx("metis_migrations").insert({name: future, batch: missing.batch, migration_time: new Date()});
+  });
+  try {
+    const candidate = await replica();
+    const origin = await gateway();
+    assert.equal((await fetch(origin + "/ready")).status, 200);
+    assert.equal((await fetch(origin + "/ready/shards/" + west)).status, 200);
+    assert.equal((await fetch(origin + "/ready/shards/" + east)).status, 503);
+    const blocked = await request(origin, upgrading.id, "/items", {token: upgrading.token});
+    assert.equal(blocked.status, 503);
+    assert.equal(blocked.headers.get("retry-after"), "1");
+    assert.equal((await request(origin, current.id, "/items", {token: current.token})).status, 200);
+    await assert.rejects(candidate.hosted.provision(randomUUID(), east, randomBytes(32).toString("hex")), {status: 503});
+    const [queue] = candidate.hosted.researchQueues([east]);
+    assert.equal(await queue.claim({canDiscover: true}), null);
+    assert.equal((await library.jobs.job(job)).state, "queued");
+
+    // The candidate accepts a newer ledger once its own missing migration is present.
+    await ledger().insert(missing);
+    await delay(550);
+    assert.equal((await fetch(origin + "/ready/shards/" + east)).status, 200);
+    assert.equal((await request(origin, upgrading.id, "/items", {token: upgrading.token})).status, 200);
+    const resumed = await queue.claim({canDiscover: true});
+    assert.equal(resumed.claim.id, job);
+    await resumed.jobs.finish(resumed.claim, {candidates: []});
+  } finally {
+    await writer.transaction(async tx => {
+      await tx("metis_migrations").insert(missing).onConflict("id").ignore();
+      await tx("metis_migrations").where({name: future}).delete();
+    });
+  }
+});
+
+test("an incomplete placement schema keeps a new gateway out of rotation", requiresShards, async t => {
+  const {hosted, gateway, leftUrl} = await hostedFixture(t);
+  const id = randomUUID(), token = randomBytes(32).toString("hex");
+  await hosted.provision(id, "west", token);
+  const writer = database(leftUrl);
+  t.after(() => writer.destroy());
+  const ledger = () => writer("metis_placement_migrations");
+  const missing = await ledger().where({name: "005_crossref_requests.cjs"}).first();
+  assert.ok(missing);
+  const existing = await gateway();
+  const ready = await fetch(existing + "/ready");
+  assert.deepEqual(await ready.json(), {ready: true});
+  await ledger().where({id: missing.id}).delete();
+  try {
+    // Placement readiness must sample a fresh result even inside the probe cache window.
+    const stale = await fetch(existing + "/ready");
+    assert.equal(stale.status, 503);
+    assert.deepEqual(await stale.json(), {ready: false});
+    const origin = await gateway();
+    for (const path of ["/ready", "/ready/shards/west", "/ready/shards/east"]) {
+      const response = await fetch(origin + path);
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), {ready: false});
+    }
+    const blocked = await request(origin, id, "/items", {token});
+    assert.equal(blocked.status, 503);
+    assert.equal(blocked.headers.get("retry-after"), "1");
+  } finally { await ledger().insert(missing); }
 });
 
 async function runOperator(t, hosted, token) {
