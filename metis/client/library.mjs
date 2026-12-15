@@ -87,9 +87,8 @@ async function json(path, options) {
   const cache = active.cache;
   const save = cache && cacheableLibraryRead(path, options?.method);
   try {
-    const value = await (await api(path, options)).json();
-    if (save) await cache.save(path, value).catch(() => {});
-    return value;
+    const read = async () => (await api(path, options)).json();
+    return await (save ? cache.readOnline(path, read) : read());
   } catch (error) {
     if (session !== active || !cache || options?.signal?.aborted) throw error;
     if (error.status === 401) await cache.invalidate().catch(() => {});
@@ -376,9 +375,13 @@ async function resolveLinkedTarget(active, link, path) {
   if (!cache) return json(path);
   const savedPath = linkCachePath(link, path);
   try {
-    const resolved = await (await api(path)).json();
-    if (session === active) await cache.save(savedPath, {resolved}).catch(() => {});
-    return resolved;
+    const result = await cache.readOnline(savedPath, async () => {
+      const resolved = await (await api(path)).json();
+      active.notesController.signal.throwIfAborted();
+      return {resolved};
+    });
+    if (result.error) throw new Error(result.error);
+    return result.resolved;
   } catch (error) {
     if (session !== active) throw error;
     if (error.status === 401) await cache.invalidate().catch(() => {});
@@ -948,7 +951,10 @@ function trackLibrary(active) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
     const annotations = changes.filter(change => change.kind === "annotation" || change.addedAnnotations > 0);
-    if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
+    if (annotations.length) {
+      void active.cache?.removeDeletedAnnotations(annotations).catch(() => {});
+      window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
+    }
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
     if (changes.some(change => change.kind === "research-job")) research.refresh(changes);
     if (changes.some(change => change.kind === "research-policy")) void refreshResearchCapabilities(active).catch(() => {});

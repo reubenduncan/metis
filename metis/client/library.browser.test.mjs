@@ -2298,7 +2298,7 @@ test("saved annotation links and offline drafts survive edits and deletions from
 });
 
 test("the desktop reader keeps a transferred PDF and its link available after recent metadata is evicted", {timeout: 30000}, async t => {
-  const [sourceScope, scope, owner, sourceItem, retained, archived, annotation, draftKey] = Array.from({length: 8}, randomUUID);
+  const [sourceScope, scope, owner, sourceItem, retained, archived, annotation, neighbor, draftKey] = Array.from({length: 9}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-offline-transfer-"));
   const source = await openLibrary(process.env.DATABASE_URL, sourceScope);
   const target = await openLibrary(process.env.DATABASE_URL, scope);
@@ -2326,6 +2326,8 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   const comment = "The transferred annotation on page two";
   await source.annotations.write(sourceItem, annotation, randomUUID(), {baseRevision: 0,
     attachment, page: 2, kind: "page-note", comment});
+  await source.annotations.write(sourceItem, neighbor, randomUUID(), {baseRevision: 0,
+    attachment, page: 2, kind: "page-note", comment: "Another note on page two"});
 
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -2432,13 +2434,46 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   await keep.click();
   await remove.waitFor();
   await reader.getByRole("button", {name: "Close reader"}).click();
-  await target.annotations.write(retained, annotation, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+  await page.evaluate(annotation => {
+    window.addEventListener("metis-annotation-changes", ({detail}) => {
+      if (detail.some(change => change.id === annotation && change.deleted)) window.metisSawDeletion = true;
+    });
+  }, annotation);
+  const linkPath = url => url.pathname === `/v1/libraries/${scope}/items/${sourceItem}/link`;
+  const captured = Promise.withResolvers(), release = Promise.withResolvers();
+  const delayLink = async route => {
+    try {
+      const response = await route.fetch();
+      captured.resolve(await response.json());
+      await release.promise;
+      await route.fulfill({response});
+    } catch (error) { captured.reject(error); throw error; }
+  };
+  await context.route(linkPath, delayLink, {times: 1});
+  try {
+    await openLink();
+    const liveResponse = await captured.promise;
+    assert.equal(liveResponse.annotation.id, annotation);
+    await target.annotations.write(retained, annotation, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+    await page.waitForFunction(() => window.metisSawDeletion);
+    offline = true;
+    await evictRecentViews();
+    const saved = await page.evaluate(async ({module, draftKey, attachment, annotation, retained}) => {
+      const {hostedCache} = await import(module);
+      const store = hostedCache(draftKey);
+      const params = new URLSearchParams({attachment, page: 2, focus: annotation});
+      return {
+        link: await store.load(`/annotation-links/${attachment}/${annotation}`),
+        page: await store.load(`/items/${retained}/annotations?${params}`)
+      };
+    }, {module: cacheModule, draftKey, attachment, annotation, retained});
+    assert.equal(saved.link.error, "The linked annotation is unavailable in this library");
+    assert.equal(saved.page.focusedAnnotation, null);
+    assert.deepEqual(saved.page.annotations.map(mark => mark.id), [neighbor]);
+  } finally { release.resolve(); }
   const missing = form.getByText("The linked annotation is unavailable in this library", {exact: true});
-  await openLink();
   await missing.waitFor();
-  await form.getByRole("button", {name: "Close", exact: true}).click();
-  await evictRecentViews();
-  offline = true;
+  assert.equal(await reader.isVisible(), false);
   await page.reload();
   await openLink();
   await missing.waitFor();
@@ -2446,7 +2481,7 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   await form.getByRole("button", {name: "Close", exact: true}).click();
 
   offline = false;
-  await context.route(url => url.pathname === `/v1/libraries/${scope}/items/${sourceItem}/link`,
+  await context.route(linkPath,
     route => route.fulfill({status: 401, json: {error: "Shared library access ended"}}));
   await openLink();
   await form.getByText("Shared library access ended", {exact: true}).waitFor();
