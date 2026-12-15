@@ -17,6 +17,30 @@ import {ocrSettings} from "./extract.mjs";
 
 const mixedScan = new URL("../fixtures/mixed-scan.pdf", import.meta.url);
 
+test("interrupted research status reads return a retryable outage without exposing query details", async t => {
+  const scope = randomUUID(), token = randomUUID(), jobId = randomUUID();
+  let detail = "Connection terminated unexpectedly";
+  const library = {jobs: {async job() {
+    throw new Error(`select * from "metis_jobs" where "id" = '${jobId}' - ${detail}`);
+  }}};
+  const context = libraryContext(library, scope, tokenDigest(token), "/unused");
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null, translate: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.shutdown());
+  const url = `http://127.0.0.1:${server.address().port}/v1/libraries/${scope}/jobs/${jobId}`;
+  const request = () => fetch(url, {headers: {authorization: "Bearer " + token}});
+  const outage = await request();
+  assert.equal(outage.status, 503);
+  assert.equal(outage.headers.get("retry-after"), "1");
+  assert.deepEqual(await outage.json(), {error: "Library database is temporarily unavailable"});
+  detail = "relation does not exist";
+  const unexpected = await request();
+  assert.equal(unexpected.status, 500);
+  assert.equal(unexpected.headers.get("retry-after"), null);
+  assert.deepEqual(await unexpected.json(), {error: "Internal service error"});
+});
+
 test("shared research history pages stable summaries and emits only visible job state changes", async t => {
   const scope = randomUUID(), itemId = randomUUID(), token = randomUUID(), sha256 = "a".repeat(64);
   const library = await openLibrary(process.env.DATABASE_URL, scope);
