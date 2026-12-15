@@ -175,18 +175,19 @@ test("independent object stores serve verified attachment reads and gate publica
     await response.body?.cancel();
   }
   reads = undefined;
-  for (const fault of ["wrong-range", "reject-range", "offline-get", "stall-head", "offline"]) {
+  async function tryRange(fault) {
     mode = fault;
-    const response = await request("/blobs/" + freshDigest, {headers: {range: "bytes=4-19"}});
+    const response = await request(blob, {headers: {range: "bytes=4-19"}});
     assert.equal(response.status, 206, fault);
     assert.equal(response.headers.get("content-range"), `bytes 4-19/${fresh.length}`);
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), fresh.subarray(4, 20));
   }
-  mode = "reject-range";
+  await tryRange("wrong-range");
+  await tryRange("reject-range");
   const described = await context.blobs.describe(freshDigest);
   assert.equal(described.size, fresh.length);
   assert.deepEqual(await buffer(await described.stream({start: 4, end: 19})), fresh.subarray(4, 20));
-  mode = "offline";
+  for (const fault of ["offline-get", "stall-head", "offline"]) await tryRange(fault);
   assert.equal((await request("/blobs/" + "a".repeat(64))).status, 503);
   const archive = join(root, "archive");
   await hosted.backup(scope, archive);
@@ -196,8 +197,9 @@ test("independent object stores serve verified attachment reads and gate publica
 });
 
 function faultRelay(t, endpoint, fault) {
-  const relay = createServer((req, res) => {
-    const behavior = fault(req);
+  const relay = createServer(async (req, res) => {
+    const behavior = await fault(req);
+    if (res.destroyed) return;
     if (behavior === "reject-range") {
       req.resume();
       res.writeHead(416).end();
@@ -224,6 +226,92 @@ function faultRelay(t, endpoint, fault) {
   relay.listen(0, "127.0.0.1");
   return once(relay, "listening").then(() => "http://127.0.0.1:" + relay.address().port);
 }
+
+test("a slow attachment replica is bypassed across libraries and probed once before it serves reads again", {
+  skip: (!endpoint || !replicaEndpoint || endpoint === replicaEndpoint) && "Requires two independent S3-compatible endpoints",
+  timeout: 25000
+}, async t => {
+  const [primary, secondary] = await Promise.all([bucketFixture(t), bucketFixture(t, replicaEndpoint)]);
+  const libraries = [randomUUID(), randomUUID()];
+  const shared = Buffer.from("Page shared across replicas");
+  const older = Buffer.from("Page that predates replication");
+  for (const [library, bytes, copies] of [
+    ...libraries.map(library => [library, shared, [primary, secondary]]),
+    [libraries[0], older, [primary]]
+  ]) {
+    const Key = "west/libraries/" + library + "/" + hash(bytes);
+    await Promise.all(copies.map(copy => copy.s3.send(new PutObjectCommand({Bucket: copy.bucket, Key, Body: bytes}))));
+  }
+
+  const reached = Promise.withResolvers(), resume = Promise.withResolvers();
+  let mode = "healthy", primaryGets = 0, primaryHeads = 0;
+  const relay = await faultRelay(t, endpoint, req => {
+    if (req.method === "HEAD") {
+      primaryHeads++;
+      if (mode === "stall-head") return "stall";
+    }
+    if (req.method !== "GET") return;
+    primaryGets++;
+    if (mode === "stall") return "stall";
+    if (mode === "probe") {
+      reached.resolve();
+      return resume.promise;
+    }
+  });
+  t.after(resume.resolve);
+  const storage = objectStorage({...primary.config, endpoint: relay, replicas: [secondary.config]});
+  t.after(storage.close);
+  const range = {start: 2, end: 10};
+  async function read(library, bytes = shared) {
+    const {stream} = await storage.forLibrary(library).open(hash(bytes), {range});
+    assert.deepEqual(await buffer(stream), bytes.subarray(range.start, range.end + 1));
+  }
+  await assert.rejects(storage.forLibrary(libraries[0]).open("0".repeat(64), {range}), {status: 404});
+  const beforeHealthyRead = primaryGets;
+  await read(libraries[0]);
+  assert.equal(primaryGets, beforeHealthyRead + 1, "A missing attachment should leave the preferred store eligible");
+
+  mode = "stall";
+  await read(libraries[0]);
+  const failedGets = primaryGets;
+  assert.ok(failedGets > 0);
+  await Promise.all(libraries.flatMap(library => [read(library), read(library)]));
+  assert.equal(primaryGets, failedGets, "Later page reads should bypass the stalled store across libraries");
+  const described = await storage.forLibrary(libraries[1]).describe(hash(shared));
+  assert.equal(primaryHeads, 1, "A GET failure should leave HEAD requests eligible");
+  assert.deepEqual(await buffer(await described.stream(range)), shared.subarray(range.start, range.end + 1));
+  assert.equal(primaryGets, failedGets);
+
+  mode = "probe";
+  await delay(5100);
+  const probe = read(libraries[0]);
+  probe.catch(() => {});
+  try {
+    await Promise.race([reached.promise, probe.then(() => assert.fail("The preferred store was never probed"))]);
+    await Promise.all(libraries.flatMap(library => [read(library), read(library)]));
+    assert.equal(primaryGets, failedGets + 1, "Only one request should probe the recovering store");
+  } finally { resume.resolve(); }
+  await probe;
+  mode = "healthy";
+  await read(libraries[1]);
+  assert.equal(primaryGets, failedGets + 2, "A successful probe should restore the configured preference");
+
+  mode = "stall-head";
+  assert.equal((await storage.forLibrary(libraries[0]).describe(hash(shared))).size, shared.length);
+  const failedHeads = primaryHeads;
+  assert.ok(failedHeads > 1);
+  assert.equal((await storage.forLibrary(libraries[1]).describe(hash(shared))).size, shared.length);
+  assert.equal(primaryHeads, failedHeads, "Later metadata reads should bypass the stalled HEAD");
+  await read(libraries[0]);
+  assert.equal(primaryGets, failedGets + 3, "A HEAD failure should leave GET requests eligible");
+
+  mode = "stall";
+  await read(libraries[0]);
+  const beforeOlder = primaryGets;
+  mode = "healthy";
+  await read(libraries[0], older);
+  assert.equal(primaryGets, beforeOlder + 1, "A replica miss should still check a store that may hold the only copy");
+});
 
 test("a write quorum tolerates stalled optional copies and repairs them after recovery", {
   skip: (![endpoint, replicaEndpoint, tertiaryEndpoint].every(Boolean) ||

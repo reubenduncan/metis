@@ -12,6 +12,9 @@ import {attachmentDigest, verifyAttachment, withCheckedUpload} from "./blobs.mjs
 import {resolveByteRange} from "./blob-range.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 
+const unavailableRead = Symbol("unavailableRead");
+const replicaReadRetryMs = 5000;
+
 function setting(env, name) {
   if (typeof name !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(name) || !Object.hasOwn(env, name) || !env[name]) {
     throw new Error("Configure the object storage environment variable named by the topology");
@@ -109,7 +112,11 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
         throw new ApiError(404, "Attachment not found");
       }
       if (reportRangeError && status === 416) throw new ApiError(416, "Requested byte range is unavailable");
-      throw new ApiError(503, "Attachment storage is temporarily unavailable");
+      const failure = new ApiError(503, "Attachment storage is temporarily unavailable");
+      if (redundant && readHeaders && !signal?.aborted && (status === undefined || status === 408 || status === 429 || status >= 500)) {
+        failure[unavailableRead] = command instanceof GetObjectCommand ? "bytes" : "metadata";
+      }
+      throw failure;
     } finally { clearTimeout(timeout); }
   }
 
@@ -230,19 +237,44 @@ function objectDestination({bucket, prefix, ...options}, redundant) {
 
 export function objectStorage({replicas = [], writeQuorum = replicas.length + 1, ...primary}) {
   validateWriteQuorum(writeQuorum, replicas.length + 1);
-  const destinations = [primary, ...replicas].map(copy => objectDestination(copy, replicas.length > 0));
+  const destinations = [primary, ...replicas].map(copy => ({
+    storage: objectDestination(copy, replicas.length > 0),
+    // Library handles are recreated as requests resolve their shard placement.
+    readAvailability: {bytes: {retryAt: 0, probing: false}, metadata: {retryAt: 0, probing: false}}
+  }));
   return {
-    close: () => { for (const destination of destinations) destination.close(); },
+    close: () => { for (const {storage} of destinations) storage.close(); },
     forLibrary(scope) {
-      const copies = destinations.map(destination => destination.forLibrary(scope));
-      async function available(read, preferred = copies[0]) {
+      const copies = destinations.map(({storage, readAvailability}) => ({...storage.forLibrary(scope), readAvailability}));
+      async function available(read, {kind, preferred = copies[0], signal}) {
+        signal?.throwIfAborted();
+        if (copies.length === 1) return read(preferred);
+        const remaining = [preferred, ...copies.filter(candidate => candidate !== preferred)];
         let failure;
-        for (const copy of [preferred, ...copies.filter(candidate => candidate !== preferred)]) {
-          try { return await read(copy); }
-          catch (error) {
-            if (!(error instanceof ApiError) || ![404, 503].includes(error.status)) throw error;
-            if (!failure || error.status === 503) failure = error;
+        while (remaining.length) {
+          const now = performance.now();
+          const ready = remaining.findIndex(({readAvailability}) => {
+            const {retryAt, probing} = readAvailability[kind];
+            return retryAt <= now && !probing;
+          });
+          // A deferred replica can still hold the only copy of an older attachment.
+          const [copy] = remaining.splice(ready === -1 ? 0 : ready, 1);
+          const state = copy.readAvailability[kind];
+          const probe = state.retryAt !== 0 && !state.probing;
+          if (probe) state.probing = true;
+          try {
+            const result = await read(copy);
+            if (probe) state.retryAt = 0;
+            return result;
           }
+          catch (error) {
+            signal?.throwIfAborted();
+            if (!(error instanceof ApiError) || ![404, 503].includes(error.status)) throw error;
+            const unavailable = error[unavailableRead];
+            if (unavailable) copy.readAvailability[unavailable].retryAt = performance.now() + replicaReadRetryMs;
+            if (probe && unavailable !== kind) state.retryAt = 0;
+            if (!failure || error.status === 503) failure = error;
+          } finally { if (probe) state.probing = false; }
         }
         throw failure;
       }
@@ -320,11 +352,11 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         },
         put: (digest, input, publish = commit => commit(), maxBytes) => write(digest, input, publish, copies, writeQuorum, maxBytes),
         async describe(digest) {
-          const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}));
-          return {size, stream: async range => (await available(candidate => candidate.get(digest, {range, size}), copy)).stream};
+          const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}), {kind: "metadata"});
+          return {size, stream: async range => (await available(candidate => candidate.get(digest, {range, size}),
+            {kind: "bytes", preferred: copy})).stream};
         },
         open: (digest, {range, signal} = {}) => available(async copy => {
-          signal?.throwIfAborted();
           try { return await copy.get(digest, {range, signal}); }
           catch (error) {
             if (!(error instanceof ApiError) || error.status !== 416) throw error;
@@ -332,7 +364,7 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
             if (resolveByteRange(range, size)) throw new ApiError(503, "Attachment storage returned an invalid response");
             return {size};
           }
-        }),
+        }, {kind: "bytes", signal}),
         async reconcile(publish) {
           if (copies.length < 2) throw new Error("Configure at least one secondary attachment store");
           let checked = 0, repaired = 0;
