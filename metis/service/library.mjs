@@ -773,7 +773,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
             for (const row of rows) collect(row.id, JSON.parse(row.payload), true);
           }
         }
-        const marks = includeAnnotations ? await exportPackageAnnotations(tx, library, annotationItems, pdfs, bibliographyBatchBytes) : undefined;
+        const marks = includeAnnotations ? await exportPackageAnnotations(tx, library, id, annotationItems, pdfs, bibliographyBatchBytes) : undefined;
         const zoteroLinks = await exportedZoteroLinks(tx, library, [id, ...archived], files, marks);
         for (const link of zoteroLinks) if (link.attachment) pdfs.add(link.attachment);
         return {data, files, pdfs, aliases, aliasIdentifiers, zoteroLinks, annotations: marks};
@@ -825,7 +825,8 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         await addAliasIdentifiers(tx, library, knownAliases, [...currentAliasIdentifiers(reference), ...aliasIdentifiers], recordChanged);
         const receipt = {id, revision, status: existing ? "present" : "imported", addedFiles: added.length, ...(matchedBy && {matchedBy})};
         if (!marks) return receipt;
-        const addedAnnotations = await insertMissingAnnotations(tx, library, id, marks, recordChanged, {verifyAnchors: true});
+        const addedAnnotations = await insertMissingAnnotations(tx, library, id, marks, recordChanged,
+          {verifyAnchors: true, sourceItem: reference.id});
         return {...receipt, addedAnnotations, existingAnnotations: marks.length - addedAnnotations};
       });
     },

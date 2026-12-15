@@ -15,6 +15,7 @@ import {chromium} from "playwright";
 import * as Y from "yjs";
 import {decodeTransfer} from "../citations/manifest.mjs";
 import {libraryContext} from "../service/context.mjs";
+import {extractPdf, ocrSettings} from "../service/extract.mjs";
 import {openLibrary} from "../service/library.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
@@ -2809,7 +2810,7 @@ test("saved annotation links and offline drafts survive edits and deletions from
 });
 
 test("the desktop reader keeps a transferred PDF and its link available after recent metadata is evicted", {timeout: 30000}, async t => {
-  const [sourceScope, scope, owner, sourceItem, retained, archived, annotation, neighbor, draftKey] = Array.from({length: 9}, randomUUID);
+  const [sourceScope, scope, owner, sourceItem, retained, archived, neighbor, draftKey] = Array.from({length: 8}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-offline-transfer-"));
   const source = await openLibrary(process.env.DATABASE_URL, sourceScope);
   const target = await openLibrary(process.env.DATABASE_URL, scope);
@@ -2835,8 +2836,16 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   }
   await attach(sourceScope, sourceItem);
   const comment = "The transferred annotation on page two";
-  await source.annotations.write(sourceItem, annotation, randomUUID(), {baseRevision: 0,
-    attachment, page: 2, kind: "page-note", comment});
+  const quote = "Alice was beginning";
+  const blobs = contexts.get(sourceScope).blobs;
+  const {pages: [evidencePage]} = await extractPdf(blobs, attachment, AbortSignal.timeout(10000), ocrSettings(), {from: 2, to: 2});
+  const start = evidencePage.text.indexOf(quote);
+  assert.ok(start >= 0, "The published PDF must contain the quoted passage");
+  const evidence = {itemId: sourceItem, sha256: attachment, page: 2, method: evidencePage.method,
+    quote, start, end: start + quote.length};
+  const {id: annotation} = await source.annotations.saveResearchEvidence({id: randomUUID(), state: "succeeded", input: {sources: [evidence]},
+    result: {model: "transfer-fixture", findings: [{claim: comment, evidence: [evidence]}]}},
+  randomUUID(), {findingIndex: 0, evidenceIndex: 0}, undefined, blobs.describe);
   await source.annotations.write(sourceItem, neighbor, randomUUID(), {baseRevision: 0,
     attachment, page: 2, kind: "page-note", comment: "Another note on page two"});
 
@@ -2908,6 +2917,9 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   await page.goto(origin);
   await openLink();
   await focused.waitFor();
+  const evidenceHighlight = reader.locator("#readerEvidenceMarks span").first();
+  await evidenceHighlight.waitFor();
+  assert.equal(await reader.locator("#readerEvidenceQuote").textContent(), quote);
   assert.equal(await reader.getByRole("button", {name: "Add page note"}).isVisible(), false);
   const keep = reader.getByRole("button", {name: "Keep Shared.pdf offline", exact: true});
   const remove = reader.getByRole("button", {name: "Remove offline copy of Shared.pdf", exact: true});
@@ -2956,6 +2968,8 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   await openLink();
   await focused.waitFor();
   assert.equal(await reader.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await evidenceHighlight.waitFor();
+  assert.equal(await reader.locator("#readerEvidenceQuote").textContent(), quote);
   await remove.click();
   await keep.waitFor();
   await reader.getByRole("button", {name: "Close reader"}).click();

@@ -50,6 +50,12 @@ function portableContent(input) {
   return data;
 }
 
+function preserveEvidenceSource(note, source, target) {
+  const evidence = note.researchEvidence;
+  if (!evidence || evidence.sourceItem || !source || source === target) return note;
+  return {...note, researchEvidence: {...evidence, sourceItem: source}};
+}
+
 function annotationAnchor({id, item, attachment, page, revision}) {
   return {id, item, attachment, page, revision};
 }
@@ -58,11 +64,8 @@ function evidenceNoteId(jobId, findingIndex, evidenceIndex) {
   return uuidFromText("metis:research-evidence:v1", JSON.stringify([jobId, findingIndex, evidenceIndex]));
 }
 
-function matchesEvidenceNote(row, {itemId, sha256, page}, jobId, {findingIndex, evidenceIndex}) {
-  if (row.attachment !== sha256 || row.page !== page) return false;
-  const saved = JSON.parse(row.payload).researchEvidence;
-  return saved?.jobId === jobId && saved.findingIndex === findingIndex && saved.evidenceIndex === evidenceIndex &&
-    (saved.sourceItem ?? row.item) === itemId;
+function sameEvidencePassage(first, second) {
+  return first.method === second.method && first.start === second.start && first.end === second.end && first.quote === second.quote;
 }
 
 function view(row) {
@@ -113,19 +116,19 @@ export async function annotationsToInsert(tx, library, annotations, {verifyAncho
   return missing;
 }
 
-export async function insertMissingAnnotations(tx, library, item, annotations, recordChanged, options) {
+export async function insertMissingAnnotations(tx, library, item, annotations, recordChanged, {verifyAnchors, sourceItem} = {}) {
   // Keep existing UUIDs, including tombstones, across repeated imports and shard moves.
-  const missing = await annotationsToInsert(tx, library, annotations, options);
+  const missing = await annotationsToInsert(tx, library, annotations, {verifyAnchors});
   for (let offset = 0; offset < missing.length; offset += annotationBatchSize) {
     const added = missing.slice(offset, offset + annotationBatchSize).map(({id, attachment, page, ...payload}) =>
-      ({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(payload)}));
+      ({library, id, item, attachment, page, revision: 1, payload: JSON.stringify(preserveEvidenceSource(payload, sourceItem, item))}));
     await tx("metis_annotations").insert(added);
     for (const {id} of added) recordChanged("annotations", id);
   }
   return missing.length;
 }
 
-export async function exportPackageAnnotations(tx, library, items, pdfs, byteLimit) {
+export async function exportPackageAnnotations(tx, library, targetItem, items, pdfs, byteLimit) {
   if (!pdfs.size) return [];
   const result = [];
   const digests = [...pdfs];
@@ -137,9 +140,24 @@ export async function exportPackageAnnotations(tx, library, items, pdfs, byteLim
       const query = tx("metis_annotations").where({library, deleted: false}).whereIn("item", batch)
         .whereIn("attachment", digests).orderBy("id").limit(64);
       if (after) query.where("id", ">", after);
-      const rows = await query.select("id", "item", "attachment", "page", "payload");
-      for (const {id, item, attachment, page, payload} of rows) {
-        const entry = {id, attachment, page, ...portableContent(JSON.parse(payload))};
+      const rows = (await query.select("id", "item", "attachment", "page", "payload"))
+        .map(({payload, ...row}) => ({...row, note: portableContent(JSON.parse(payload))}));
+      const jobs = [...new Set(rows.flatMap(({note: {researchEvidence: evidence}}) =>
+        evidence && !evidence.sourceItem ? [evidence.jobId] : []))];
+      const localFindings = new Map();
+      if (jobs.length) {
+        const completed = await tx("metis_jobs").where({library, state: "succeeded"}).whereNotIn("mode", ["extract", "discover"])
+          .whereIn("id", jobs).select("id", "output");
+        for (const {id, output} of completed) localFindings.set(id, JSON.parse(output)?.findings);
+      }
+      for (const {id, item, attachment, page, note: original} of rows) {
+        const evidence = original.researchEvidence;
+        const pinned = evidence && localFindings.get(evidence.jobId)?.[evidence.findingIndex]?.evidence?.[evidence.evidenceIndex];
+        const source = isUuid(pinned?.itemId) && pinned.sha256 === attachment && pinned.page === page &&
+          sameEvidencePassage(evidence, pinned) && id === evidenceNoteId(evidence.jobId, evidence.findingIndex, evidence.evidenceIndex)
+          ? pinned.itemId : item;
+        const note = preserveEvidenceSource(original, source, targetItem);
+        const entry = {id, attachment, page, ...note};
         bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
         if (result.length === packageAnnotationLimit || bytes > byteLimit) {
           throw new ApiError(413, "The packaged PDF annotations exceed the reference package limits");
@@ -173,12 +191,32 @@ export function annotations(db, library) {
   const rows = () => db("metis_annotations").where({library});
   const reference = (tx, item) => tx("metis_items").where({library, id: item}).first("payload", "trashed", "revision", "duplicate_of");
 
+  async function retainedReference(tx, item, source) {
+    if (source?.duplicate_of) return (await duplicateTargets(tx, library, [[item, source.duplicate_of]])).get(item);
+    if (!source) return (await referenceAliases(tx, library, [item])).get(item);
+  }
+
+  async function matchesEvidenceNote(tx, row, evidence, jobId, {findingIndex, evidenceIndex}, transfers = new Map()) {
+    const {itemId, sha256, page} = evidence;
+    if (row.attachment !== sha256 || row.page !== page) return false;
+    const saved = JSON.parse(row.payload).researchEvidence;
+    if (saved?.jobId !== jobId || saved.findingIndex !== findingIndex || saved.evidenceIndex !== evidenceIndex) return false;
+    if ((saved.sourceItem ?? row.item) === itemId) return true;
+    if (saved.sourceItem || !sameEvidencePassage(saved, evidence)) return false;
+    // Earlier packages left the source implicit. Recover it through the saved reference relationship.
+    let target = transfers.get(itemId);
+    if (!target) {
+      target = tx("metis_items").where({library, id: itemId}).first("duplicate_of")
+        .then(source => retainedReference(tx, itemId, source));
+      transfers.set(itemId, target);
+    }
+    return await target === row.item;
+  }
+
   async function evidenceTarget(tx, item, attachment) {
     const source = await reference(tx, item);
     if (source && !source.trashed && hasAttachment(source, attachment)) return item;
-    let retained;
-    if (source?.duplicate_of) retained = (await duplicateTargets(tx, library, [[item, source.duplicate_of]])).get(item);
-    else if (!source) retained = (await referenceAliases(tx, library, [item])).get(item);
+    const retained = await retainedReference(tx, item, source);
     if (retained) {
       const current = await reference(tx, retained);
       if (current && !current.trashed && hasAttachment(current, attachment)) return retained;
@@ -199,11 +237,12 @@ export function annotations(db, library) {
       }
       const ids = [...candidates.keys()];
       const notes = [];
+      const transfers = new Map();
       for (let offset = 0; offset < ids.length; offset += annotationBatchSize) {
         const saved = await rows().whereIn("id", ids.slice(offset, offset + annotationBatchSize));
         for (const row of saved) {
           const {evidence, ...indexes} = candidates.get(row.id);
-          if (!matchesEvidenceNote(row, evidence, job.id, indexes)) continue;
+          if (!await matchesEvidenceNote(db, row, evidence, job.id, indexes, transfers)) continue;
           notes.push({...indexes, ...annotationAnchor(row), ...(row.deleted && {deleted: true})});
         }
       }
@@ -228,16 +267,16 @@ export function annotations(db, library) {
       return libraryChange(db, library, requestId, command, actor, async (tx, recordChanged) => {
         const existing = await tx("metis_annotations").where({library, id}).first();
         if (existing) {
-          if (!matchesEvidenceNote(existing, evidence, job.id, {findingIndex, evidenceIndex})) {
+          if (!await matchesEvidenceNote(tx, existing, evidence, job.id, {findingIndex, evidenceIndex})) {
             throw new ApiError(409, "Annotation ID is in use by another note");
           }
           return {kind: "annotation", ...annotationAnchor(existing), created: false, ...(existing.deleted && {deleted: true})};
         }
         const target = await evidenceTarget(tx, item, attachment);
         await ensureFile(attachment);
-        const researchEvidence = target === item ? origin : {...origin, sourceItem: item};
+        const payload = preserveEvidenceSource({...data, researchEvidence: origin}, item, target);
         const note = {id, item: target, attachment, page, revision: 1};
-        await tx("metis_annotations").insert({library, ...note, payload: JSON.stringify({...data, researchEvidence})});
+        await tx("metis_annotations").insert({library, ...note, payload: JSON.stringify(payload)});
         recordChanged("annotations", id);
         return {kind: "annotation", ...note, created: true};
       }, {journal: null});

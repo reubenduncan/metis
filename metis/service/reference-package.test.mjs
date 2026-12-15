@@ -86,9 +86,11 @@ test("portable packages carry verified files and keep citation links and metadat
   const quote = "Down the Rabbit-Hole";
   const evidence = {itemId: id, sha256: pageNote.attachment, page: 1, method: "ocr", start: 0, end: quote.length, quote,
     ocrRects: [[20, 100, 140, 112]]};
-  const {id: noteId} = await source.annotations.saveResearchEvidence({id: jobId, state: "succeeded", input: {sources: [evidence]},
-    result: {model: "research-fixture", findings: [{claim: pageNote.comment, evidence: [evidence]}]}}, randomUUID(),
-    {findingIndex: 0, evidenceIndex: 0}, undefined, libraries.get(sourceId).blobs.describe);
+  const selection = {findingIndex: 0, evidenceIndex: 0};
+  const evidenceJob = {id: jobId, state: "succeeded", input: {sources: [evidence]},
+    result: {model: "research-fixture", findings: [{claim: pageNote.comment, evidence: [evidence]}]}};
+  const {id: noteId} = await source.annotations.saveResearchEvidence(evidenceJob, randomUUID(), selection,
+    undefined, libraries.get(sourceId).blobs.describe);
   const researchEvidence = {jobId, findingIndex: 0, evidenceIndex: 0, method: evidence.method, start: evidence.start,
     end: evidence.end, quote, model: "research-fixture", ocrRects: evidence.ocrRects};
   assert.equal((await writeMark(sourceId, highlightId, highlight)).status, 200);
@@ -279,14 +281,81 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual(await (await link(otherId, alias, "0".repeat(64))).json(), {id, matchedBy: "duplicate", attachmentAvailable: false});
 
   const [mergedScope, retainedId] = Array.from({length: 2}, randomUUID);
-  const mergedLibrary = await open(mergedScope, restoreUrl);
-  await mergedLibrary.put(id, randomUUID(), 0, original);
-  await mergedLibrary.put(retainedId, randomUUID(), 0, {...original, id: retainedId, title: "Retained atlas"});
-  await mergedLibrary.markDuplicate(id, randomUUID(), {baseRevision: 1, target: retainedId, targetRevision: 1});
+  async function prepareMerge(scope) {
+    const library = await open(scope, restoreUrl);
+    await library.put(id, randomUUID(), 0, original);
+    await library.put(retainedId, randomUUID(), 0, {...original, id: retainedId, title: "Retained atlas"});
+    assert.equal((await request(scope, paper + "/pdf/" + sha(version),
+      {method: "PUT", body: version, media: "application/pdf"})).status, 201);
+    const {itemId, sha256} = evidence;
+    await library.jobs.submit(jobId, {mode: "summarise", sources: [{itemId, sha256}]}, undefined,
+      {provider: {url: new URL("http://127.0.0.1:1/chat"), model: "research-fixture"}});
+    const claim = await library.jobs.claim();
+    assert.equal(claim.id, jobId);
+    await library.jobs.finish(claim, evidenceJob.result);
+    return library;
+  }
+  const mergedLibrary = await prepareMerge(mergedScope);
+  const archivedJob = {...evidenceJob, id: randomUUID()};
+  const archivedMark = await mergedLibrary.annotations.saveResearchEvidence(archivedJob, randomUUID(), selection,
+    undefined, libraries.get(mergedScope).blobs.describe);
+  await mergedLibrary.markDuplicate(id, randomUUID(), {baseRevision: 2, target: retainedId, targetRevision: 1});
   assert.equal((await (await send(mergedScope, annotatedZip)).json()).id, retainedId);
   assert.deepEqual(await (await annotationLink(mergedScope, id, annotation)).json(), {
     id: retainedId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: highlightId, page: 2}
   });
+  const noteLink = await annotationLink(mergedScope, id, {attachment: evidence.sha256, annotation: noteId});
+  assert.deepEqual(await noteLink.json(), {id: retainedId, matchedBy: "annotation", attachmentAvailable: true,
+    annotation: {id: noteId, page: evidence.page}});
+  const focusedPath = `/items/${retainedId}/annotations?` + new URLSearchParams({attachment: evidence.sha256, page: evidence.page, focus: noteId});
+  const importedNote = await request(mergedScope, focusedPath);
+  assert.equal(importedNote.status, 200);
+  assert.deepEqual((await importedNote.json()).focusedAnnotation.researchEvidence, {...researchEvidence, sourceItem: id});
+  const jobPath = "/jobs/" + jobId;
+  const reopenedJob = await request(mergedScope, jobPath);
+  assert.equal(reopenedJob.status, 200);
+  const savedEvidence = [{...selection, id: noteId, item: retainedId,
+    attachment: evidence.sha256, page: evidence.page, revision: 1}];
+  assert.deepEqual((await reopenedJob.json()).savedEvidence, savedEvidence);
+  const savedAgain = await request(mergedScope, jobPath + "/annotations",
+    {method: "POST", media: "application/json", body: JSON.stringify(selection)});
+  assert.equal(savedAgain.status, 200);
+  const {id: savedId, item: noteOwner, created} = await savedAgain.json();
+  assert.deepEqual({savedId, noteOwner, created}, {savedId: noteId, noteOwner: retainedId, created: false});
+  const retainedPackage = await request(mergedScope, `/items/${retainedId}/package?annotations=true&archivedPdfs=true`);
+  assert.equal(retainedPackage.status, 200);
+  const retainedZip = await entries(Buffer.from(await retainedPackage.arrayBuffer()));
+  const retainedManifest = JSON.parse(retainedZip.get("reference.json"));
+  const packedMarks = retainedManifest.annotations;
+  assert.deepEqual(packedMarks.find(mark => mark.id === noteId).researchEvidence, {...researchEvidence, sourceItem: id});
+  assert.deepEqual(packedMarks.find(mark => mark.id === archivedMark.id).researchEvidence,
+    {...researchEvidence, jobId: archivedJob.id, sourceItem: id});
+
+  // Older packages could already name the retained item while leaving the research source implicit.
+  const legacyScope = randomUUID();
+  const legacy = await prepareMerge(legacyScope);
+  await legacy.markDuplicate(id, randomUUID(), {baseRevision: 2, target: retainedId, targetRevision: 1});
+  const legacyManifest = {...retainedManifest, annotations: packedMarks.map(mark => mark.id === noteId
+    ? {...mark, researchEvidence} : mark)};
+  const legacyZip = await zip(new Map(retainedZip).set("reference.json", Buffer.from(JSON.stringify(legacyManifest))));
+  assert.equal((await send(legacyScope, legacyZip)).status, 200);
+  const legacyNote = await request(legacyScope, focusedPath);
+  assert.equal(legacyNote.status, 200);
+  assert.deepEqual((await legacyNote.json()).focusedAnnotation.researchEvidence, researchEvidence);
+  const legacyJob = await request(legacyScope, jobPath);
+  assert.equal(legacyJob.status, 200);
+  assert.deepEqual((await legacyJob.json()).savedEvidence, savedEvidence);
+  const legacyReplay = await request(legacyScope, jobPath + "/annotations",
+    {method: "POST", media: "application/json", body: JSON.stringify(selection)});
+  assert.equal(legacyReplay.status, 200);
+  assert.equal((await legacyReplay.json()).created, false);
+  const reexport = await request(legacyScope, `/items/${retainedId}/package?annotations=true`);
+  assert.equal(reexport.status, 200);
+  const reexported = await entries(Buffer.from(await reexport.arrayBuffer()));
+  const reexportedMarks = JSON.parse(reexported.get("reference.json")).annotations;
+  assert.deepEqual(reexportedMarks.find(mark => mark.id === noteId).researchEvidence, {...researchEvidence, sourceItem: id});
+  assert.deepEqual(reexportedMarks.find(mark => mark.id === archivedMark.id).researchEvidence,
+    {...researchEvidence, jobId: archivedJob.id, sourceItem: id});
   const retained = await mergedLibrary.get(retainedId);
   await mergedLibrary.patch(retainedId, randomUUID(), retained.revision, {attachments: []});
   assert.equal((await annotationLink(mergedScope, id, annotation)).status, 409);

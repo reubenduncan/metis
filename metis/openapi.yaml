@@ -439,7 +439,7 @@ components:
       required: [jobId, findingIndex, evidenceIndex, method, start, end, quote]
       properties:
         jobId: {type: string, format: uuid}
-        sourceItem: {type: string, format: uuid, description: The original pinned reference when the note was saved on a related retained reference.}
+        sourceItem: {type: string, format: uuid, description: The original pinned reference when a related reference holds the note after saving or transfer.}
         findingIndex: {type: integer, minimum: 0, maximum: 63}
         evidenceIndex: {type: integer, minimum: 0}
         method: {enum: [pdf-text, ocr]}
