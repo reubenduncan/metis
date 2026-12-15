@@ -18,34 +18,46 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
       socket.close(1013, "Reconnect from the last cursor");
       return false;
     }
-    socket.send(JSON.stringify(message));
+    socket.send(typeof message === "string" ? message : JSON.stringify(message));
     return true;
   }
 
   async function sendChanges(group, ranges) {
-    // Round robin for distinct cursors keeps a deep replay from holding up
-    // current subscribers. Clients with the same cursor share a SQL query.
-    const cursors = [...ranges.keys()];
-    const count = Math.min(8, cursors.length);
-    group.replaying = cursors.length > count;
+    // Walk cursors in order so each validated page can serve every covered cursor.
+    // Rotate the starting point when replay requires more than eight SQL reads.
+    const cursors = [...ranges.keys()].map(after => ({after, offset: BigInt(after)}))
+      .sort((first, second) => Number(first.offset - second.offset));
     const start = group.offset % (cursors.length || 1);
-    group.offset = start + count;
-    for (let i = 0; i < count; i++) {
-      const after = cursors[(start + i) % cursors.length];
-      let events;
-      try { events = await group.library.changes(after); }
-      catch (error) {
-        if (!(error instanceof ApiError && error.status === 409)) throw error;
-        for (const socket of ranges.get(after)) socket.close(1012, "Change replay is temporarily unavailable");
-        continue;
+    let page, visited = 0, queries = 0;
+    group.replaying = false;
+    for (; visited < cursors.length; visited++) {
+      const {after, offset} = cursors[(start + visited) % cursors.length];
+      if (!page || offset < page.start || offset >= page.end) {
+        if (queries === 8) break;
+        queries++;
+        page = undefined;
+        let events;
+        try { events = await group.library.changes(after); }
+        catch (error) {
+          if (!(error instanceof ApiError && error.status === 409)) throw error;
+          for (const socket of ranges.get(after)) socket.close(1012, "Change replay is temporarily unavailable");
+          continue;
+        }
+        if (!events.length) continue;
+        if (events.length === changePageSize) group.replaying = true;
+        const cursor = events.at(-1).cursor;
+        page = {start: offset, end: BigInt(cursor), cursor, events};
       }
-      if (!events.length) continue;
-      if (events.length === changePageSize) group.replaying = true;
-      const cursor = events.at(-1).cursor;
+      const {cursor, events} = page;
+      const first = Number(offset - page.start);
+      const frame = JSON.stringify({type: "changes", cursor, changes: first ? events.slice(first) : events});
       for (const socket of ranges.get(after)) {
-        if (send(socket, {type: "changes", cursor, changes: events})) socket.cursor = cursor;
+        if (send(socket, frame)) socket.cursor = cursor;
       }
     }
+    const pending = visited < cursors.length;
+    group.offset = pending ? (start + visited) % cursors.length : 0;
+    group.replaying ||= pending;
   }
 
   async function notifyListeners(group, listeners, active) {
