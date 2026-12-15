@@ -18,20 +18,21 @@ function* words(text) {
   }
 }
 
-export function managedPdfDigests(data) {
-  const result = new Set();
-  if (!Array.isArray(data.attachments)) return result;
-  for (const attachment of data.attachments) {
-    if (typeof attachment?.sha256 === "string" && digestFormat.test(attachment.sha256) &&
-        ((typeof attachment.contentType === "string" && attachment.contentType.toLowerCase() === "application/pdf") ||
-          [attachment.name, attachment.path].some(value => typeof value === "string" && /\.pdf$/i.test(value)))) {
-      result.add(attachment.sha256);
-    }
-  }
-  return result;
+function isManagedPdf(file) {
+  return typeof file?.sha256 === "string" && digestFormat.test(file.sha256) &&
+    ((typeof file.contentType === "string" && file.contentType.toLowerCase() === "application/pdf") ||
+      [file.name, file.path].some(value => typeof value === "string" && /\.pdf$/i.test(value)));
 }
 
-export async function activePdfReferences(tx, library, attachment, limit) {
+export function managedPdfDigests(data) {
+  const digests = new Set();
+  if (Array.isArray(data.attachments)) {
+    for (const file of data.attachments) if (isManagedPdf(file)) digests.add(file.sha256);
+  }
+  return digests;
+}
+
+async function activePdfCopies(tx, library, attachment, limit) {
   const copies = [];
   const pageSize = 32;
   let after;
@@ -43,13 +44,23 @@ export async function activePdfReferences(tx, library, attachment, limit) {
     const batch = await query;
     for (const row of batch) {
       // The digest index also includes files recorded as non-PDF attachments.
-      if (!managedPdfDigests(JSON.parse(row.payload)).has(attachment)) continue;
-      copies.push(row.id);
+      const {attachments} = JSON.parse(row.payload);
+      const file = Array.isArray(attachments) && attachments.find(file => file?.sha256 === attachment && isManagedPdf(file));
+      if (!file) continue;
+      copies.push({id: row.id, file});
       if (copies.length === limit) return copies;
     }
     if (batch.length < pageSize) return copies;
     after = batch.at(-1).id;
   }
+}
+
+export async function activePdfReferences(tx, library, attachment, limit) {
+  return (await activePdfCopies(tx, library, attachment, limit)).map(({id}) => id);
+}
+
+export async function activePdfFile(tx, library, attachment) {
+  return (await activePdfCopies(tx, library, attachment, 1))[0]?.file;
 }
 
 function attachmentDigests(data) {

@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {randomUUID} from "node:crypto";
-import {annotations, annotationsToInsert, exportPackageAnnotations, insertMissingAnnotations} from "./annotations.mjs";
+import {annotations, annotationsToInsert, exportPackageAnnotations, insertMissingAnnotations, movedAnnotationDigests} from "./annotations.mjs";
 import {libraryChange, priorLibraryChange, readChangePage, readWriteReceipt} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
@@ -16,7 +16,7 @@ import {addAliasIdentifiers, addReferenceAliases, aliasTable, currentAliasIdenti
   referenceAliases, referenceTransferHistory} from "./reference-aliases.mjs";
 import {indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
-import {activePdfReferences, managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
+import {activePdfFile, activePdfReferences, managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
 import {databaseNotifications} from "./notifications.mjs";
 import {bibliographyBatchBytes, bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
@@ -778,6 +778,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         const {aliases, archived} = await referenceTransferHistory(tx, library, id);
         const aliasIdentifiers = await exportedAliasIdentifiers(tx, library, aliases, archived);
         const files = new Map(), pdfs = new Set(), annotationItems = [];
+        function addFile(file) {
+          files.set(file.sha256, file);
+          if (files.size > fileLimit) throw new ApiError(413, `A reference package supports up to ${fileLimit} managed files`);
+        }
         function collect(item, source, pdfOnly) {
           const linkedPdfs = managedPdfDigests(source);
           if (includeAnnotations) annotationItems.push(item);
@@ -785,8 +789,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           for (const file of Array.isArray(source.attachments) ? source.attachments : []) {
             const digest = file?.sha256;
             if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest) || (pdfOnly && !linkedPdfs.has(digest)) || files.has(digest)) continue;
-            files.set(digest, file);
-            if (files.size > fileLimit) throw new ApiError(413, `A reference package supports up to ${fileLimit} managed files`);
+            addFile(file);
           }
         }
         collect(id, data, false);
@@ -797,7 +800,16 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
             for (const row of rows) collect(row.id, JSON.parse(row.payload), true);
           }
         }
-        const marks = includeAnnotations ? await exportPackageAnnotations(tx, library, id, annotationItems, pdfs, bibliographyBatchBytes) : undefined;
+        let marks;
+        if (includeAnnotations) {
+          for await (const digest of movedAnnotationDigests(tx, library, annotationItems, pdfs)) {
+            const file = await activePdfFile(tx, library, digest);
+            if (!file) continue;
+            if (!files.has(digest)) addFile(file);
+            pdfs.add(digest);
+          }
+          marks = await exportPackageAnnotations(tx, library, id, annotationItems, pdfs, bibliographyBatchBytes);
+        }
         const zoteroLinks = await exportedZoteroLinks(tx, library, [id, ...archived], files, marks);
         for (const link of zoteroLinks) if (link.attachment) pdfs.add(link.attachment);
         return {data, files, pdfs, aliases, aliasIdentifiers, zoteroLinks, annotations: marks};

@@ -128,6 +128,26 @@ export async function insertMissingAnnotations(tx, library, item, annotations, r
   return missing.length;
 }
 
+export async function* movedAnnotationDigests(tx, library, items, packaged) {
+  const activeCopy = tx("metis_pdf_links as file").where("file.library", library)
+    .whereColumn("file.sha256", "marks.attachment")
+    .join("metis_items as holder", join => join.on("holder.library", "file.library").on("holder.id", "file.item"))
+    .where("holder.trashed", false).select("file.item");
+  for (let offset = 0; offset < items.length; offset += 64) {
+    const batch = items.slice(offset, offset + 64);
+    let after;
+    do {
+      const query = tx("metis_annotations as marks").where({"marks.library": library, "marks.deleted": false})
+        .whereIn("marks.item", batch).whereNotIn("marks.attachment", [...packaged]).whereExists(activeCopy)
+        .distinct("marks.attachment").orderBy("marks.attachment").limit(64);
+      if (after) query.where("marks.attachment", ">", after);
+      const rows = await query;
+      for (const {attachment} of rows) yield attachment;
+      after = rows.length === 64 ? rows.at(-1).attachment : null;
+    } while (after);
+  }
+}
+
 export async function exportPackageAnnotations(tx, library, targetItem, items, pdfs, byteLimit) {
   if (!pdfs.size) return [];
   const result = [];

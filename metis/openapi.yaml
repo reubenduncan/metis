@@ -1398,7 +1398,7 @@ paths:
         - name: annotations
           in: query
           schema: {type: boolean, default: false}
-          description: Include up to 1,000 active Metis PDF annotations for the packaged attachment versions. Selects package version 2.
+          description: Include up to 1,000 active Metis PDF annotations. If an annotated PDF moved to another active reference, include the exact version by digest. Selects package version 2.
         - name: archivedPdfs
           in: query
           schema: {type: boolean, default: false}

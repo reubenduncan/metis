@@ -606,15 +606,10 @@ async function downloadAttachment(file) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-function showPackageAnnotations() {
-  el("exportPackageAnnotationsOption").hidden = !el("exportPackageArchivedPdfs").checked &&
-    !objectList(selected?.data.attachments).some(file => file.sha256 && pdfAttachment(file));
-}
-el("exportPackageArchivedPdfs").onchange = showPackageAnnotations;
 el("exportReferencePackage").onclick = action(async event => {
   const button = event.currentTarget;
   const {id} = selected;
-  const includeAnnotations = !el("exportPackageAnnotationsOption").hidden && el("exportPackageAnnotations").checked;
+  const includeAnnotations = el("exportPackageAnnotations").checked;
   const includeArchivedPdfs = el("exportPackageArchivedPdfs").checked;
   const query = new URLSearchParams();
   if (includeAnnotations) query.set("annotations", "true");
@@ -1458,7 +1453,6 @@ function showEdit(entry) {
   el("source").hidden = !selected?.revision && !canAttach;
   el("attachPdf").hidden = !canAttach;
   el("referencePackageControls").hidden = !selected?.revision || Boolean(selected.trashed) || Boolean(entry);
-  showPackageAnnotations();
   showRepositoryPdfs();
   el("cite").hidden = !selected?.revision;
   const body = entry ? JSON.parse(entry.body) : {};

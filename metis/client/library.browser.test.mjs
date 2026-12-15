@@ -325,7 +325,7 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   const archivedPdfs = to.getByLabel("Include PDFs from archived duplicates", {exact: true});
   assert.equal(await archivedPdfs.isChecked(), false);
   const archivedMarks = to.getByLabel("Include PDF annotations", {exact: true});
-  assert.equal(await archivedMarks.isVisible(), false);
+  await archivedMarks.waitFor({state: "visible"});
   await archivedPdfs.check();
   await archivedMarks.check();
   const archivedDownload = to.waitForEvent("download");

@@ -557,6 +557,12 @@ test("portable packages carry verified files and keep citation links and metadat
       attachments: [{sha256: sha(pdf), name: "source.dat", contentType: "application/octet-stream"}]});
   }
   assert.equal((await annotationLink(receivingScope, previousId, savedLink)).status, 409);
+  const detachedPackage = "/items/" + currentId + "/package?annotations=true";
+  const genericExport = await request(receivingScope, detachedPackage);
+  assert.equal(genericExport.status, 200);
+  const genericFiles = await entries(Buffer.from(await genericExport.arrayBuffer()));
+  assert.equal(genericFiles.has("files/" + sha(pdf)), false);
+  assert.deepEqual(JSON.parse(genericFiles.get("reference.json")).annotations, []);
   await receiving.put(sibling, randomUUID(), 0, {...published, title: "Copy holding the exact PDF", attachments: [carriedPdf]});
   await receiving.put(newest, randomUUID(), 0, {...published, title: "Newest retained expedition guide"});
   assert.deepEqual(await (await link(receivingScope, previousId, sha(pdf))).json(),
@@ -567,6 +573,24 @@ test("portable packages carry verified files and keep citation links and metadat
   await receiving.put(unrelatedCopy, randomUUID(), 0, {type: "book", title: "Unrelated shared copy", attachments: [carriedPdf]});
   assert.equal((await link(receivingScope, previousId, sha(pdf))).status, 409);
   assert.deepEqual(await (await annotationLink(receivingScope, previousId, savedLink)).json(), anchored);
+  const detachedExport = await request(receivingScope, detachedPackage);
+  assert.equal(detachedExport.status, 200);
+  const detachedZip = Buffer.from(await detachedExport.arrayBuffer());
+  const detachedFiles = await entries(detachedZip);
+  const detachedManifest = JSON.parse(detachedFiles.get("reference.json"));
+  assert.equal(detachedManifest.reference.title, "Current expedition guide");
+  assert.deepEqual(detachedManifest.files.map(file => file.sha256).sort(), [sha(pdf), sha(version)].sort());
+  assert.deepEqual(detachedFiles.get("files/" + sha(pdf)), pdf);
+  assert.deepEqual(detachedManifest.annotations.map(({id, attachment, page}) => ({id, attachment, page})),
+    [{id: newMark, attachment: sha(pdf), page: 2}]);
+  const detachedScope = randomUUID();
+  await open(detachedScope, restoreUrl);
+  const detachedImport = await send(detachedScope, detachedZip);
+  assert.equal(detachedImport.status, 201);
+  assert.equal((await detachedImport.json()).addedAnnotations, 1);
+  assert.deepEqual(await (await annotationLink(detachedScope, previousId, savedLink)).json(),
+    {id: currentId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
+
   await receiving.markDuplicate(currentId, randomUUID(), {baseRevision: detached.revision, target: newest, targetRevision: 1});
   await receiving.markDuplicate(sibling, randomUUID(), {baseRevision: 1, target: newest, targetRevision: 1});
   const unrelatedArchive = "00000000-0000-4000-8000-000000000001";
