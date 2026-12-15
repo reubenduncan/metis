@@ -294,9 +294,16 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
     await window.getByRole("button", {name: "Next page"}).click();
     await window.getByRole("button", {name: "Add page note"}).click();
     assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "2");
-    await window.getByLabel("Comment", {exact: true}).fill("Saved locally on page two");
+    const comment = "Saved locally on page two";
+    await window.getByLabel("Comment", {exact: true}).fill(comment);
+    const saveAnnotation = window.waitForResponse(response => response.request().method() === "PUT" &&
+      new URL(response.url()).pathname.includes(`/items/${originalItem}/annotations/`));
     await window.getByRole("button", {name: "Save annotation"}).click();
-    await window.getByText("Saved locally on page two", {exact: true}).waitFor();
+    const annotationResponse = await saveAnnotation;
+    assert.equal(annotationResponse.status(), 200);
+    const annotation = new URL(annotationResponse.url()).pathname.split("/").at(-1);
+    assert.match(annotation, /^[a-f0-9-]{36}$/);
+    await window.getByText(comment, {exact: true}).waitFor();
     await window.getByRole("button", {name: "Close reader"}).click();
     const original = await settings();
     const ownerToken = async page => (await page.evaluate(() => window.metisDesktop.session())).token;
@@ -327,7 +334,11 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
     const savedButton = window.getByRole("button", {name: "Desktop persistence", exact: true});
     await savedButton.waitFor();
     const candidateVersion = upgrade && await app.evaluate(({app}) => app.getVersion());
-    if (upgrade) assert.ok(semver.gt(candidateVersion, initialVersion), "The candidate must be newer than the previous release");
+    if (upgrade) {
+      const {version} = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+      assert.equal(candidateVersion, version, "Check out the source used to build the candidate");
+      assert.ok(semver.gt(candidateVersion, initialVersion), "The candidate must be newer than the previous release");
+    }
     if (upgrading) {
       assert.ok(await ownerToken(window) === originalToken, "The local API credential changed during the upgrade");
       const bytes = await readFile(pdf);
@@ -343,8 +354,8 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
       const candidate = installed ?? process.env.METIS_PACKAGED_APP;
       if (candidate) {
         await openPackagedReferenceLink(candidate, profile,
-          desktopReferenceLinkUrl({library: original.library, reference: originalItem, attachment: hash, page: 2}));
-        await window.getByText("Saved locally on page two", {exact: true}).waitFor();
+          desktopReferenceLinkUrl({library: original.library, reference: originalItem, attachment: hash, page: 2, annotation}));
+        await window.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true}).waitFor();
         assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "2");
         assert.equal(app.windows().length, 1);
         await window.getByRole("button", {name: "Close reader"}).click();
@@ -456,7 +467,7 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
       if (upgrade) {
         assert.equal(await app.evaluate(({app}) => app.getVersion()), candidateVersion);
         console.log(JSON.stringify({platform: process.platform, previousVersion: initialVersion, candidateVersion,
-          protectedProfilePreserved: true, originalAttachmentVerified: true, originalPdfPageOpenedFromProtocol: true}));
+          protectedProfilePreserved: true, originalAttachmentVerified: true, originalAnnotationOpenedFromProtocol: true}));
       }
     }
   } finally {

@@ -56,15 +56,28 @@ For Mac release builds, set `METIS_MAC_SIGN_IDENTITY` before packaging and creat
 
 ### Verify a signed desktop upgrade
 
-On a disposable native desktop test account, run this from `metis` with `npm ci` already complete. Pass the previous release's installer and then the candidate's installer. Use `.dmg` files on Apple Silicon or `-setup.exe` files on Windows x64. On Windows, install the Visual C++ runtime and make Windows SDK SignTool available on `PATH` or through `METIS_WIN_SIGNTOOL`. The Windows setup updates the Metis application registration for the signed-in user.
+On a disposable native desktop test account, check out the source used to build the candidate and run this from `metis` with `npm ci` already complete. Pass the previous release's installer and then the candidate's installer. Use `.dmg` files on Apple Silicon or `-setup.exe` files on Windows x64. On Windows, install the Visual C++ runtime and make Windows SDK SignTool available on `PATH` or through `METIS_WIN_SIGNTOOL`. The Windows setup updates the Metis application registration for the signed-in user.
 
 ```sh
 node desktop/native-upgrade.mjs /path/to/previous-installer /path/to/candidate-installer
 ```
 
-The test checks Apple's notarization ticket and Gatekeeper assessment or Windows Authenticode signatures and timestamps. It installs the two releases in the same location and uses one private test profile. It requires the candidate to be newer and checks that the protected credentials, library and reference IDs, shared note, page annotation, and complete PDF bytes survive the upgrade. The candidate's installed link handler must open the original PDF at its saved annotation in the existing window. The candidate must also accept edits and reopen the library after a restart. [Apple disk image assessment](https://developer.apple.com/library/archive/technotes/tn2206/_index.html) · [Microsoft SignTool verification](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-verify-a-file-signature)
+The test checks Apple's notarization ticket and Gatekeeper assessment or Windows Authenticode signatures and timestamps. It installs the two releases in the same location and uses one private test profile. The candidate must be newer and its version must match the checkout. The test checks that the protected credentials, library and reference IDs, shared note, page annotation, and complete PDF bytes survive the upgrade. The candidate's installed link handler must select the exact saved annotation in the existing window. The candidate must also accept edits and reopen the library after a restart. [Apple disk image assessment](https://developer.apple.com/library/archive/technotes/tn2206/_index.html) · [Microsoft SignTool verification](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-verify-a-file-signature)
 
 Local verification covers Ubuntu ARM64 library creation, clean restart, busy API port, recovery after killing the private database, and upgrading an older packaged build to GNOME Keyring. The native CI jobs cover installation from the Mac disk image and Windows setup program, including Windows reinstall. Verification with signed release artifacts on both native platforms remains open.
+
+### Verify signed upgrades in GitHub Actions
+
+Once the **Metis signed release upgrade** workflow is on the default branch, dispatch it from the candidate release tag. The previous and candidate GitHub Releases must each expose one matching signed asset to the workflow. It looks for `Metis-*-arm64.dmg`, `Metis-*-x64-setup.exe`, or `*.xpi`, depending on the target. The native runners verify the installer signatures before installation. The Firefox runner starts its own disposable PostgreSQL database and verifies a permanent connector upgrade with a queued capture. [Manually running a GitHub workflow](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow) · [GitHub release asset download](https://cli.github.com/manual/gh_release_download)
+
+Run the workflow once per target. Set `CANDIDATE_TAG` and `PREVIOUS_TAG` to the corresponding source release tags.
+
+```sh
+gh workflow run metis-signed-upgrade.yml --ref "$CANDIDATE_TAG" \
+  -f target=macos-arm64 -f previous_release="$PREVIOUS_TAG" -f candidate_release="$CANDIDATE_TAG"
+```
+
+Use `windows-x64` or `firefox` for the other targets.
 
 ## Run the single-library service
 
