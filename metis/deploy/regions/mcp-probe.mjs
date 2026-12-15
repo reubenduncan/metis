@@ -31,9 +31,13 @@ export async function openAgentProbe({edge, library, credential, region, deadlin
   });
   try {
     await client.connect(transport, budget());
-    const {contents} = await client.readResource({uri}, {...budget(), cacheMode: "bypass"});
-    const cursor = JSON.parse(contents[0].text).cursor;
-    assert.match(cursor, /^\d+$/);
+    async function readCursor() {
+      const {contents} = await client.readResource({uri}, {...budget(), cacheMode: "bypass"});
+      const cursor = JSON.parse(contents[0].text).cursor;
+      assert.match(cursor, /^\d+$/);
+      return cursor;
+    }
+    const cursor = await readCursor();
     const subscription = await client.listen({resourceSubscriptions: [uri]}, budget());
     assert.deepEqual(subscription.honoredFilter.resourceSubscriptions, [uri]);
     return {
@@ -41,9 +45,25 @@ export async function openAgentProbe({edge, library, credential, region, deadlin
       closed: subscription.closed.then(() => performance.now()),
       close: () => client.close(),
       async replay(after) {
-        const result = await client.callTool({name: "list_library_changes", arguments: {after}}, undefined, budget());
-        assert.ok(!result.isError, "MCP change replay failed in " + region);
-        return result.structuredContent.changes;
+        const through = await readCursor();
+        const receipts = [];
+        let next = after;
+        while (next !== null) {
+          const result = await client.callTool({name: "list_library_changes", arguments: {after: next, through}}, undefined, budget());
+          assert.ok(!result.isError, "MCP change replay failed in " + region);
+          const page = result.structuredContent;
+          assert.equal(page.through, through);
+          let last = BigInt(next);
+          for (const change of page.changes) assert.equal(change.cursor, String(++last));
+          if (page.next === null) assert.equal(String(last), through);
+          else {
+            assert.ok(last > BigInt(next) && last < BigInt(through));
+            assert.equal(page.next, String(last));
+          }
+          receipts.push(...page.changes);
+          next = page.next;
+        }
+        return receipts;
       },
       async notificationMs(since) {
         const timeout = new AbortController();

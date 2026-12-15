@@ -1,6 +1,6 @@
 import {WebSocket, WebSocketServer} from "ws";
 import {ApiError, uuid} from "./errors.mjs";
-import {parseCursor} from "./changes.mjs";
+import {changePageSize, parseCursor} from "./changes.mjs";
 import {liveRecheckMs} from "./notifications.mjs";
 import {presenceFeed} from "./presence-feed.mjs";
 import {authenticateSocket, socketCredential} from "./context.mjs";
@@ -31,9 +31,15 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live) {
     group.offset = start + count;
     for (let i = 0; i < count; i++) {
       const after = cursors[(start + i) % cursors.length];
-      const events = await group.library.changes(after);
+      let events;
+      try { events = await group.library.changes(after); }
+      catch (error) {
+        if (!(error instanceof ApiError && error.status === 409)) throw error;
+        for (const socket of ranges.get(after)) socket.close(1012, "Change replay is temporarily unavailable");
+        continue;
+      }
       if (!events.length) continue;
-      if (events.length === 100) group.replaying = true;
+      if (events.length === changePageSize) group.replaying = true;
       const cursor = events.at(-1).cursor;
       for (const socket of ranges.get(after)) {
         if (send(socket, {type: "changes", cursor, changes: events})) socket.cursor = cursor;
@@ -179,7 +185,8 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live) {
           if (!actor || actor.role === "capture") throw new ApiError(401, "Unauthorized");
           const head = await context.library.changeCursor();
           const after = message.after ?? head;
-          if (parseCursor(after) > parseCursor(head)) throw new ApiError(400, "Change cursor is ahead of this library");
+          const cursor = parseCursor(after);
+          if (cursor > parseCursor(head)) return socket.close(1012, "Change cursor is ahead of this library");
           if (socket.readyState !== WebSocket.OPEN) return;
           if (slot && !slot.accept(libraryId)) return socket.close(1013, "Library live connections are busy");
           const presence = message.presence === true;
@@ -190,7 +197,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live) {
           socket.presence = presence;
           socket.acceptsHeartbeat = message.heartbeat === true;
           if (socket.acceptsHeartbeat) send(socket, heartbeatFrame);
-          socket.cursor = String(parseCursor(after));
+          socket.cursor = String(cursor);
           group = groupFor(context, libraryId);
           group.clients.add(socket);
           authenticated?.();

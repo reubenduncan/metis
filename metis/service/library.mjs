@@ -6,7 +6,7 @@ import {database, databasePoolStats} from "./database.mjs";
 import {isDeepStrictEqual} from "node:util";
 import {randomUUID} from "node:crypto";
 import {annotations, exportPackageAnnotations, insertMissingAnnotations} from "./annotations.mjs";
-import {libraryChange, parseCursor, priorLibraryChange} from "./changes.mjs";
+import {libraryChange, priorLibraryChange, readChangePage} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
@@ -33,7 +33,6 @@ export {ApiError, uuid} from "./errors.mjs";
 
 const MAX_NOTE_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 const bibliographyPageSize = 50;
-const changePageSize = 100;
 
 function pmcPdfCommand(id, {doi, versionedId, checksum}) { return ["pmc-pdf", uuid(id), doi, versionedId, checksum]; }
 const arxivPdfCommand = (id, {versionedId, licenseUrl}) => ["arxiv-pdf", uuid(id), versionedId, licenseUrl];
@@ -75,7 +74,6 @@ export async function openLibrary(connection, libraryId) {
 
 export function libraryStore(db, library, {close = async () => {}, signals, researchConcurrency, authenticateMember} = {}) {
   uuid(library);
-  const changeRows = after => db("metis_changes").where({library}).where("cursor", ">", after).orderBy("cursor").limit(changePageSize);
   async function readNotes(ids) {
     const rows = await db("metis_notes").where({library}).whereIn("id", ids.map(uuid))
       .select("id", "revision", "snapshot");
@@ -757,35 +755,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       return String(row.cursor);
     },
     async changes(after, audit = false) {
-      parseCursor(after);
-      const rows = await changeRows(after).select("result", "actor");
-      return rows.map(row => {
-        const receipt = JSON.parse(row.result);
-        return audit ? {...receipt, actor: row.actor} : receipt;
-      });
+      return (await readChangePage(db, library, after, {audit})).changes;
     },
-    async changeWindow(after, through) {
-      const start = parseCursor(after), end = parseCursor(through);
-      if (start > end) throw new ApiError(400, "The starting cursor must be at or before the change checkpoint");
-      const limit = start + BigInt(changePageSize);
-      const pageEnd = end < limit ? end : limit;
-      const page = changeRows(String(start)).where("cursor", "<=", String(pageEnd)).select("library", "cursor", "result").as("page");
-      // Read the head and page from one statement snapshot. A left join keeps
-      // the head available when the requested page is empty.
-      const rows = await db("metis_libraries as current").where("current.id", library)
-        .leftJoin(page, "page.library", "current.id").orderBy("page.cursor")
-        .select("current.cursor as head", "page.cursor", "page.result");
-      if (!rows.length) throw new ApiError(404, "Library not found");
-      if (end > BigInt(rows[0].head)) {
-        throw new ApiError(409, "The requested change checkpoint is ahead of this library", {cursor: String(rows[0].head)});
-      }
-      const receipts = rows[0].cursor === null ? [] : rows;
-      const last = receipts.length ? BigInt(receipts.at(-1).cursor) : start;
-      if (BigInt(receipts.length) !== pageEnd - start || last !== pageEnd) {
-        throw new ApiError(409, "The change window is missing a receipt", {after: String(start), through: String(end)});
-      }
-      return {changes: receipts.map(row => JSON.parse(row.result)), through: String(end), next: last < end ? String(last) : null};
-    },
+    changeWindow: (after, through) => readChangePage(db, library, after, {through}),
     put: (id, requestId, baseRevision, data, actor) => write(id, requestId, baseRevision, data, actor),
     patch: (id, requestId, baseRevision, fields, actor, removeFields) => write(id, requestId, baseRevision, fields, actor, "patch", removeFields),
     approveMetadata(id, requestId, {baseRevision, jobId, findings}, actor) {

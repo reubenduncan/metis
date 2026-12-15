@@ -64,7 +64,8 @@ test("live library events resume from a cursor across replicas and disconnect re
     assert.deepEqual(await stream.take(), {type: "changes", cursor: "4", changes: [collection]});
   }
   const invalid = await connect(token, "50");
-  assert.equal((await invalid.close)[0], 1008);
+  assert.equal((await invalid.close)[0], 1012);
+  assert.equal((await (await connect(token, "invalid")).close)[0], 1008);
   const denied = await connect(capture.token, "0");
   assert.equal((await denied.close)[0], 1008);
   await writer.members.revoke(subscriber.id);
@@ -105,13 +106,35 @@ test("live library events resume from a cursor across replicas and disconnect re
   const ahead = await get("?after=110&through=110");
   assert.equal(ahead.status, 409);
   assert.deepEqual((await ahead.json()).details, {cursor: "109"});
+  const aheadWithoutCheckpoint = await get("?after=9223372036854775807");
+  assert.equal(aheadWithoutCheckpoint.status, 409);
+  assert.deepEqual((await aheadWithoutCheckpoint.json()).details, {cursor: "109"});
 
   const sql = database(process.env.DATABASE_URL);
   t.after(() => sql.destroy());
-  await sql("metis_changes").where({library: scope, cursor: "106"}).delete();
-  const gap = await get("?after=105&through=108");
-  assert.equal(gap.status, 409);
-  assert.match((await gap.json()).error, /missing a receipt/i);
+  const missing = await sql("metis_changes").where({library: scope, cursor: "106"}).first();
+  const currentFeed = await connect(token, "109");
+  assert.deepEqual(await currentFeed.take(), {type: "ready", cursor: "109"});
+  try {
+    await sql("metis_changes").where({library: scope, cursor: "106"}).delete();
+    for (const query of ["?after=105&through=108", "?after=105"]) {
+      const gap = await get(query);
+      assert.equal(gap.status, 409);
+      assert.match((await gap.json()).error, /missing a receipt/i);
+    }
+    const broken = await connect(token, "105");
+    assert.deepEqual(await broken.take(), {type: "ready", cursor: "105"});
+    const outcome = await Promise.race([broken.close.then(([code]) => ({code})), broken.take()]);
+    assert.deepEqual(outcome, {code: 1012});
+    const newEdit = await writer.patch(item, randomUUID(), subsequent.revision, {title: "Current subscribers keep receiving edits"});
+    assert.deepEqual(await currentFeed.take(), {type: "changes", cursor: newEdit.cursor, changes: [newEdit]});
+  } finally { await sql("metis_changes").insert(missing); }
+
+  const repaired = await connect(token, "105");
+  assert.deepEqual(await repaired.take(), {type: "ready", cursor: "105"});
+  const replay = await repaired.take();
+  assert.equal(replay.cursor, "110");
+  assert.deepEqual(replay.changes.slice(0, 4), [...backlog.slice(100), subsequent]);
 });
 
 test("a directory stall during WebSocket authentication leaves both feeds reconnectable", {timeout: 10000}, async t => {

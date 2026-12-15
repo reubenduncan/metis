@@ -349,5 +349,9 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const afterDrain = await writer.listen({resourceSubscriptions: [uri]});
   assert.deepEqual(afterDrain.honoredFilter.resourceSubscriptions, [uri]);
   assert.deepEqual((await call(writer, "list_library_changes", {after: beforeOutage})).changes, [duringOutage]);
+  const ahead = await writer.callTool({name: "list_library_changes", arguments: {after: String(BigInt(duringOutage.cursor) + 1n)}});
+  assert.equal(ahead.isError, true);
+  assert.equal(JSON.parse(ahead.content[0].text).status, 409);
+  assert.deepEqual(JSON.parse(ahead.content[0].text).details, {cursor: duringOutage.cursor});
   await afterDrain.close();
 });

@@ -1422,7 +1422,7 @@ paths:
   /changes:
     get:
       operationId: listChanges
-      description: Read ordered receipts after a cursor. Supply through to drain a fixed window up to a saved library checkpoint. A checkpoint ahead of the library or a gap in the requested window returns 409.
+      description: Read consecutive receipts after a cursor. Supply through to drain a fixed window up to a saved library checkpoint. A starting cursor or checkpoint ahead of the library, or an incomplete page, returns 409.
       parameters:
         - {name: after, in: query, schema: {type: string, pattern: '^[0-9]{1,19}$', default: '0'}}
         - name: through
@@ -1939,7 +1939,7 @@ paths:
     get:
       operationId: listItemWriteReceipts
       parameters:
-        - {name: after, in: query, schema: {type: string, default: '0'}}
+        - {name: after, in: query, schema: {type: string, pattern: '^[0-9]{1,19}$', default: '0'}}
       responses:
         '200':
           description: Item write receipts and actor IDs visible to the installation owner.
@@ -1951,6 +1951,7 @@ paths:
                   changes:
                     type: array
                     items: {$ref: '#/components/schemas/ChangeReceipt'}
+        '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
 
   /capture:
