@@ -57,7 +57,8 @@ const bibliography = bibliographyDialog({json, download: downloadLocal, refresh:
 const duplicates = duplicateDialog({json, openReference: id => action(() => openReference(id))(), refresh: () => browse(false, true)});
 const reviewMetadata = metadataReview({json, label: metadata.label, describe: metadata.describe,
   openEvidence: readResearchEvidence, saved: receipt => { void refreshInspectedReference(receipt.id); }});
-const research = researchWorkspace({json, openPage: readResearchEvidence, reviewMetadata, saveEvidence: saveResearchEvidence, openDiscovery(result) {
+const research = researchWorkspace({json, openPage: readResearchEvidence, openSavedNote: openResearchNote, reviewMetadata,
+  saveEvidence: saveResearchEvidence, openDiscovery(result) {
   el("discoveryDialog").showModal();
   return showDiscovery(() => result);
 }});
@@ -303,10 +304,11 @@ function readerOfflinePdf(file, active, record, attachmentRecord = record, link)
   }
 }
 
-async function readPdf(record, file, page = 1, {exactPage = false, annotation, attachmentRecord = record, link} = {}) {
+async function readPdf(record, file, page = 1, {exactPage = false, annotation, attachmentRecord = record, link,
+  current = () => selected === record} = {}) {
   const active = session;
   const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
-  if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page, exactPage,
+  if (session === active && current()) await openReader({record, file, session: active, json, startPage: page, exactPage,
     annotation, readOnly: attachmentRecord !== record, copyPdfLink: pdfLinkCopier(record, file, attachmentRecord),
     offlinePdf: readerOfflinePdf(file, active, record, attachmentRecord, link)});
 }
@@ -419,7 +421,7 @@ async function resolveLinkedTarget(active, link, path) {
   }
 }
 
-async function openLinkedReference(link) {
+async function openLinkedReference(link, {selectReference = true} = {}) {
   const active = session;
   let ticket = selection;
   const attempt = ++linkAttempt;
@@ -433,16 +435,19 @@ async function openLinkedReference(link) {
     if (link.annotation && resolved.annotation?.id !== link.annotation) throw new Error("The linked annotation is unavailable in this library.");
     if (el("readerDialog").open) el("closeReader").click();
     if (el("readerDialog").open) return false;
-    const opening = openReference(resolved.id);
+    const opening = selectReference ? openReference(resolved.id) : json("/items/" + resolved.id);
     ticket = selection;
     const record = await opening;
     if (!record || !stillOpening()) return false;
     if (link.attachment) {
       const attachmentRecord = resolved.attachmentItem ? await json("/items/" + encodeURIComponent(resolved.attachmentItem)) : record;
-      if (!stillOpening() || selected !== record) return false;
+      const current = () => stillOpening() && (!selectReference || selected === record);
+      if (!current()) return false;
       const file = objectList(attachmentRecord.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
       if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page,
-        {exactPage: true, annotation: resolved.annotation?.id, attachmentRecord, link: {path: linkCachePath(link, path), data: {resolved}}});
+        {exactPage: true, annotation: resolved.annotation?.id, attachmentRecord, current,
+          link: {path: linkCachePath(link, path), data: {resolved}}});
+      else if (!selectReference) throw new Error("The linked PDF version is unavailable in this library.");
       else el("status").textContent = "The linked PDF version is unavailable in this library.";
     }
     return true;
@@ -450,6 +455,10 @@ async function openLinkedReference(link) {
     if (stillOpening()) throw error;
     return false;
   }
+}
+
+function openResearchNote({id, item, attachment, page}) {
+  return openLinkedReference({library: session.library, reference: item, attachment, page, annotation: id}, {selectReference: false});
 }
 
 async function openAddressReference(active = session) {
@@ -964,7 +973,7 @@ function trackLibrary(active, after) {
     const annotations = changes.filter(change => change.kind === "annotation" || change.addedAnnotations > 0);
     if (annotations.length) window.dispatchEvent(new CustomEvent("metis-annotation-changes", {detail: annotations}));
     const indexChanged = el("searchMode").value === "pdf" && changes.some(change => change.kind === "pdf-index");
-    if (changes.some(change => change.kind === "research-job")) research.refresh(changes);
+    if (annotations.length || changes.some(change => change.kind === "research-job")) research.refresh(changes);
     if (changes.some(change => change.kind === "research-policy")) void refreshResearchCapabilities(active).catch(() => {});
     const imported = changes.some(change => change.kind === "bibliography-import" &&
       change.items.some(item => item.status === "imported"));
@@ -1894,7 +1903,7 @@ el("researchForm").onsubmit = async event => {
       cancel.hidden = false;
       status.textContent = researchJobStatus(job);
     }});
-    renderResearchResult({job, status, findings: el("findings"), openPage: readResearchEvidence,
+    renderResearchResult({job, status, findings: el("findings"), openPage: readResearchEvidence, openSavedNote: openResearchNote,
       review: el("reviewInlineMetadata"), reviewMetadata: result => reviewMetadata(result, record.id), saveEvidence: saveResearchEvidence});
   } catch (error) {
     if (!signal.aborted) status.textContent = error.message;

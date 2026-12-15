@@ -290,6 +290,11 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     evidence: [{itemId: item.id, sha256, page: 1, method: "pdf-text", start: 0, end: quote.length, quote}]}]});
   const savedNote = await call(writer, "save_research_evidence_note", researchNote);
   assert.equal(savedNote.created, true);
+  const {savedEvidence: [savedAnchor]} = await call(viewer, "get_research_job", {id: analysis.id});
+  assert.deepEqual(savedAnchor, {findingIndex: 0, evidenceIndex: 0, id: savedNote.id, item: item.id,
+    attachment: sha256, page: 1, revision: 1});
+  assert.equal((await call(viewer, "resolve_reference_link", {id: savedAnchor.item, attachment: savedAnchor.attachment,
+    annotation: savedAnchor.id})).annotation.id, savedNote.id);
   const {annotations: [researchPageNote]} = await call(viewer, "list_page_annotations", anchor);
   assert.equal(researchPageNote.id, savedNote.id);
   assert.equal(researchPageNote.researchEvidence.quote, quote);

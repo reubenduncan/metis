@@ -54,6 +54,17 @@ function annotationAnchor({id, item, attachment, page, revision}) {
   return {id, item, attachment, page, revision};
 }
 
+function evidenceNoteId(jobId, findingIndex, evidenceIndex) {
+  return uuidFromText("metis:research-evidence:v1", JSON.stringify([jobId, findingIndex, evidenceIndex]));
+}
+
+function matchesEvidenceNote(row, {itemId, sha256, page}, jobId, {findingIndex, evidenceIndex}) {
+  if (row.attachment !== sha256 || row.page !== page) return false;
+  const saved = JSON.parse(row.payload).researchEvidence;
+  return saved?.jobId === jobId && saved.findingIndex === findingIndex && saved.evidenceIndex === evidenceIndex &&
+    (saved.sourceItem ?? row.item) === itemId;
+}
+
 function view(row) {
   return {...annotationAnchor(row), ...JSON.parse(row.payload)};
 }
@@ -178,6 +189,26 @@ export function annotations(db, library) {
   }
 
   return {
+    async researchEvidenceNotes(job) {
+      if (job.state !== "succeeded" || !Array.isArray(job.result?.findings)) return [];
+      const candidates = new Map();
+      for (const [findingIndex, finding] of job.result.findings.entries()) {
+        for (const [evidenceIndex, evidence] of (finding.evidence ?? []).entries()) {
+          candidates.set(evidenceNoteId(job.id, findingIndex, evidenceIndex), {findingIndex, evidenceIndex, evidence});
+        }
+      }
+      const ids = [...candidates.keys()];
+      const notes = [];
+      for (let offset = 0; offset < ids.length; offset += annotationBatchSize) {
+        const saved = await rows().whereIn("id", ids.slice(offset, offset + annotationBatchSize));
+        for (const row of saved) {
+          const {evidence, ...indexes} = candidates.get(row.id);
+          if (!matchesEvidenceNote(row, evidence, job.id, indexes)) continue;
+          notes.push({...indexes, ...annotationAnchor(row), ...(row.deleted && {deleted: true})});
+        }
+      }
+      return notes.sort((a, b) => a.findingIndex - b.findingIndex || a.evidenceIndex - b.evidenceIndex);
+    },
     saveResearchEvidence(job, requestId, {findingIndex, evidenceIndex}, actor, ensureFile) {
       if (!index(findingIndex) || findingIndex >= 64 || !index(evidenceIndex)) throw new ApiError(400, "Choose a finding and its evidence index");
       if (job.state !== "succeeded") throw new ApiError(409, "The research job must finish before saving evidence");
@@ -193,13 +224,11 @@ export function annotations(db, library) {
         model: typeof job.result.model === "string" ? job.result.model.slice(0, 500) : undefined});
       const data = content({kind: "page-note", comment: finding.claim});
       const command = ["research-evidence", job.id, findingIndex, evidenceIndex];
-      const id = uuidFromText("metis:research-evidence:v1", JSON.stringify(command.slice(1)));
+      const id = evidenceNoteId(job.id, findingIndex, evidenceIndex);
       return libraryChange(db, library, requestId, command, actor, async (tx, recordChanged) => {
         const existing = await tx("metis_annotations").where({library, id}).first();
         if (existing) {
-          const saved = JSON.parse(existing.payload).researchEvidence;
-          if (existing.attachment !== attachment || existing.page !== page || (saved?.sourceItem ?? existing.item) !== item ||
-              saved?.jobId !== job.id || saved.findingIndex !== findingIndex || saved.evidenceIndex !== evidenceIndex) {
+          if (!matchesEvidenceNote(existing, evidence, job.id, {findingIndex, evidenceIndex})) {
             throw new ApiError(409, "Annotation ID is in use by another note");
           }
           return {kind: "annotation", ...annotationAnchor(existing), created: false, ...(existing.deleted && {deleted: true})};

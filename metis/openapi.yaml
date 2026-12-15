@@ -270,6 +270,10 @@ components:
             - {$ref: '#/components/schemas/PinnedPdfResearchInput'}
             - {$ref: '#/components/schemas/SourceDiscoveryInput'}
         error: {type: [string, 'null']}
+        savedEvidence:
+          type: array
+          description: Live page note anchors included in an individual job read when a collaborator has saved evidence. Deleted entries retain their anchor and are marked deleted.
+          items: {$ref: '#/components/schemas/SavedResearchEvidence'}
         result:
           type: [object, 'null']
           properties:
@@ -450,6 +454,18 @@ components:
       maxItems: 64
       description: Optional locations for OCR evidence on the pinned page. Each rectangle is ordered x1, y1, x2, y2 in PDF coordinates.
       items: {type: array, minItems: 4, maxItems: 4, items: {type: number}}
+    SavedResearchEvidence:
+      type: object
+      required: [findingIndex, evidenceIndex, id, item, attachment, page, revision]
+      properties:
+        findingIndex: {type: integer, minimum: 0, maximum: 63}
+        evidenceIndex: {type: integer, minimum: 0}
+        id: {type: string, format: uuid, description: The annotation ID.}
+        item: {type: string, format: uuid, description: The reference that owns the annotation.}
+        attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+        page: {type: integer, minimum: 1, maximum: 1000000}
+        revision: {type: integer, minimum: 1}
+        deleted: {const: true}
     ResearchNoteReceipt:
       allOf:
         - {$ref: '#/components/schemas/Receipt'}
@@ -1863,6 +1879,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     get:
       operationId: getResearchJob
+      description: Read a shared research job, including its saved evidence notes and their current annotation anchors.
       parameters:
         - name: includePageText
           in: query

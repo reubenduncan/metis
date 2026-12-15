@@ -957,8 +957,10 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await reviewer.clock.resume();
     await reviewingPdf.locator("#annotationList").getByText("Research note", {exact: true}).waitFor();
     await reviewingPdf.locator("#annotationList").getByText(note.researchEvidence.quote, {exact: true}).waitFor();
+    const reopenNote = workspace(reviewer).getByRole("button", {name: "Open saved page note", exact: true});
     assert.equal(await marks.evaluateAll(rects => new Set(rects.map(rect => rect.style.top)).size), 2);
     await reviewingPdf.getByRole("button", {name: "Close reader"}).click();
+    await reopenNote.waitFor();
     const scanLinks = workspace(reviewer).getByRole("button", {name: "Read Archive scan, page 2", exact: true});
     await scanLinks.first().click();
     const scan = reviewer.getByRole("dialog", {name: "mixed-scan.pdf", exact: true});
@@ -1033,6 +1035,16 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     assert.equal(await retainedReader.locator("#readerEvidenceQuote").textContent(), printedQuote);
     await retainedReader.getByRole("button", {name: "Copy PDF page link", exact: true}).waitFor();
     await retainedReader.getByRole("button", {name: "Close reader", exact: true}).click();
+    await workspace(reviewer).getByRole("button", {name: "Close", exact: true}).click();
+    await open(reviewer, reader.token);
+    await reviewer.getByRole("button", {name: "Research workspace", exact: true}).click();
+    await opened.click();
+    await reopenNote.first().click();
+    const retainedReview = reviewer.getByRole("dialog", {name: "Retained guide.pdf", exact: true});
+    const currentNote = retainedReview.locator('#annotationList li[aria-current="true"]');
+    await currentNote.getByText(comparison).waitFor();
+    assert.equal(await retainedReview.locator("#readerEvidenceQuote").textContent(), printedQuote);
+    await retainedReview.getByRole("button", {name: "Close reader", exact: true}).click();
     const keptNote = await saveFromHistory(0);
     assert.equal(keptNote.status, 200);
     const kept = await keptNote.json();
@@ -1052,11 +1064,30 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     const {annotations: [moved]} = await db.annotations.list(retainedArchive, {attachment: archive.sha256, page: 2});
     assert.equal(moved.researchEvidence.sourceItem, archive.id);
     assert.equal(moved.researchEvidence.quote, partialScanQuote);
+    await reopenNote.nth(2).waitFor();
+    const jobUrl = `${origin}/v1/libraries/${scope}/jobs/${history.jobs[0].id}`;
+    const readJob = async () => {
+      const response = await fetch(jobUrl, {headers: {authorization: "Bearer " + reader.token}});
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const {savedEvidence} = await readJob();
+    assert.deepEqual(savedEvidence[2], {findingIndex: 0, evidenceIndex: 2, id: moved.id, item: retainedArchive,
+      attachment: archive.sha256, page: 2, revision: 1});
     await db.setTrash(archive.id, randomUUID(), {baseRevision: 3, trashed: false});
     const repeated = await saveFromHistory(2);
     assert.equal(repeated.status, 200);
     const {id: savedAgain, created} = await repeated.json();
     assert.deepEqual({savedAgain, created}, {savedAgain: saved.id, created: false});
+    const removed = await fetch(`${origin}/v1/libraries/${scope}/items/${retainedArchive}/annotations/${moved.id}`, {
+      method: "DELETE", headers: {authorization: "Bearer " + owner, "content-type": "application/json", "idempotency-key": randomUUID()},
+      body: JSON.stringify({baseRevision: moved.revision})
+    });
+    assert.equal(removed.status, 200);
+    const deletedNote = workspace(reviewer).getByRole("button", {name: "Page note was deleted", exact: true});
+    await deletedNote.waitFor();
+    assert.ok(await deletedNote.isDisabled());
+    assert.deepEqual((await readJob()).savedEvidence[2], {...savedEvidence[2], revision: 2, deleted: true});
   } finally {
     publication.resolve();
     await browser.close();

@@ -343,6 +343,8 @@ export function apiServer(resolveLibrary, {
         if (output.state === "succeeded" && output.input.mode === "discover" && output.result) {
           output = {...output, result: offerDiscoveryResults(output.result, scope, context.signDiscoveryOffer)};
         }
+        const savedEvidence = await library.annotations.researchEvidenceNotes(output);
+        if (savedEvidence.length) output.savedEvidence = savedEvidence;
       } else if (researchPages && method === "GET") {
         output = await library.jobs.pages(id, {sourceIndex: url.searchParams.get("sourceIndex"),
           after: url.searchParams.get("after"), limit: url.searchParams.get("limit")});

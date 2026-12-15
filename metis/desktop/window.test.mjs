@@ -618,6 +618,13 @@ test("desktop model settings start evidence-backed research and survive restart"
     try { await first.locator("#findings li").filter({hasText: "The archive opened in 1974."}).waitFor({timeout: 20000}); }
     catch (error) { throw new Error(await first.locator("#researchState").textContent(), {cause: error}); }
     await first.getByRole("button", {name: "Read PDF page 2", exact: true}).waitFor();
+    await first.locator("#findings").getByRole("button", {name: "Save as page note", exact: true}).click();
+    await first.locator("#findings").getByRole("button", {name: "Open saved page note", exact: true}).click();
+    const pdf = first.getByRole("dialog", {name: "mixed-scan.pdf", exact: true});
+    const activeNote = '#annotationList li[aria-current="true"]';
+    await pdf.locator(activeNote).getByText("The archive opened in 1974.", {exact: true}).waitFor();
+    assert.equal(await pdf.locator("#readerEvidenceQuote").textContent(), quote);
+    await pdf.getByRole("button", {name: "Close reader", exact: true}).click();
     assert.deepEqual(calls, [{url: "/v1/chat/completions", model: configuredModel, reasoningEffort: "low",
       key: useKey ? "Bearer " + secret : undefined}]);
 
@@ -636,6 +643,13 @@ test("desktop model settings start evidence-backed research and survive restart"
     await after.getByText("Model removed.", {exact: true}).waitFor();
     assert.equal(await after.getByLabel("Completion endpoint").inputValue(), "");
     await assert.rejects(readFile(join(profile, "research-provider.json")), {code: "ENOENT"});
+    await after.getByRole("button", {name: "Close", exact: true}).click();
+    const workspace = reopened.getByRole("dialog", {name: "Research workspace"});
+    await workspace.getByRole("button", {name: "Summarise · Model settings evidence", exact: true}).click();
+    await workspace.getByRole("button", {name: "Open saved page note", exact: true}).click();
+    const saved = reopened.getByRole("dialog", {name: "mixed-scan.pdf", exact: true});
+    await saved.locator(activeNote).getByText("The archive opened in 1974.", {exact: true}).waitFor();
+    assert.equal(await saved.locator("#readerEvidenceQuote").textContent(), quote);
   } finally {
     if (app) await app.close();
     await new Promise(resolve => provider.close(resolve));

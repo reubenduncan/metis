@@ -3,6 +3,7 @@ const modeNames = {extract: "Extract text", find: "Find passages", parse: "Extra
   summarise: "Summarise", analyse: "Analyse", discover: "Discover sources"};
 const pending = job => job?.state === "queued" || job?.state === "running";
 const sourceKey = ({itemId, sha256}) => itemId + "/" + sha256;
+const evidenceKey = (findingIndex, evidenceIndex) => findingIndex + "/" + evidenceIndex;
 export const researchReconnectMessage = "Waiting for the library to reconnect…";
 export const researchJobStatus = job => job.error ?? (job.retryAt ? "Waiting to retry the model…" : job.state);
 
@@ -56,7 +57,8 @@ function button(label, onclick) {
   return element;
 }
 
-export function renderResearchResult({job, status, findings, openPage, openDiscovery, review, reviewMetadata, saveEvidence, showSources = false}) {
+export function renderResearchResult({job, status, findings, openPage, openDiscovery, openSavedNote, review, reviewMetadata, saveEvidence,
+  showSources = false}) {
   findings.replaceChildren();
   const {input, result} = job;
   review.hidden = job.state !== "succeeded" || !reviewMetadata || !result?.metadataProposals?.length;
@@ -64,6 +66,7 @@ export function renderResearchResult({job, status, findings, openPage, openDisco
   status.textContent = researchJobStatus(job);
   if (job.state !== "succeeded" || !result) return;
   const titles = new Map(input.sources.map(source => [sourceKey(source), source.title]));
+  const notes = new Map(job.savedEvidence?.map(note => [evidenceKey(note.findingIndex, note.evidenceIndex), note]));
   const pageLink = (row, evidence) => {
     const title = titles.get(sourceKey(evidence));
     const label = showSources ? "Read " + (title || "source") + ", page " + evidence.page : "Read PDF page " + evidence.page;
@@ -102,29 +105,35 @@ export function renderResearchResult({job, status, findings, openPage, openDisco
         quote.textContent = "p. " + evidence.page + (evidence.method === "ocr" ? " · OCR" : "") + " · " + evidence.quote;
         row.append(quote);
         pageLink(row, evidence);
-        if (saveEvidence) {
-          const key = crypto.randomUUID();
-          row.append(button("Save as page note", async event => {
-            const control = event.currentTarget;
+        let note = notes.get(evidenceKey(findingIndex, evidenceIndex));
+        if (note || saveEvidence) {
+          let key;
+          const label = () => note?.deleted ? "Page note was deleted" : note ? "Open saved page note" : "Save as page note";
+          const control = button(label(), async () => {
             control.disabled = true;
             try {
-              const receipt = await saveEvidence(job.id, {findingIndex, evidenceIndex}, key);
+              if (note) {
+                await openSavedNote(note);
+                return;
+              }
+              key ??= crypto.randomUUID();
+              note = await saveEvidence(job.id, {findingIndex, evidenceIndex}, key);
               if (!control.isConnected) return;
-              control.textContent = receipt.deleted ? "Page note was deleted" : "Page note saved";
-              status.textContent = control.textContent;
+              control.textContent = label();
+              status.textContent = note.deleted ? "Page note was deleted" : "Page note saved";
             } catch (error) {
-              if (!control.isConnected) return;
-              control.disabled = false;
-              status.textContent = error.message;
-            }
-          }));
+              if (control.isConnected) status.textContent = error.message;
+            } finally { control.disabled = Boolean(note?.deleted); }
+          });
+          control.disabled = Boolean(note?.deleted);
+          row.append(control);
         }
       }
     }
   }
 }
 
-export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata, saveEvidence}) {
+export function researchWorkspace({json, openPage, openDiscovery, openSavedNote, reviewMetadata, saveEvidence}) {
   const dialog = el("researchDialog"), form = el("workspaceResearchForm"), mode = el("workspaceResearchMode");
   const status = el("workspaceResearchStatus"), submit = el("startWorkspaceResearch"), history = el("researchHistory");
   const findings = el("workspaceFindings"), detail = el("researchJobDetails");
@@ -132,7 +141,8 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
   const nextPage = el("moreResearchJobs");
   const sources = new Map();
   let readable = new Map(), current, selected, next, expanded = false, writable = false;
-  let schedule, refreshDetail = false, historyRequest, detailRequest, submission, lastSubmission, lastControl;
+  let schedule, refreshHistory = false, refreshDetail = false, refreshNotes = false;
+  let historyRequest, detailRequest, submission, lastSubmission, lastControl;
   const reconnecting = new Set();
   const connectionStatus = el("workspaceResearchConnection");
 
@@ -228,12 +238,12 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     names.hidden = !job.input.sources.length;
     el("cancelWorkspaceResearch").hidden = !writable || !pending(job);
     el("retryWorkspaceResearch").hidden = !writable || !["failed", "cancelled"].includes(job.state);
-    renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery,
+    renderResearchResult({job, status: el("researchJobState"), findings, openPage, openDiscovery, openSavedNote,
       review: el("reviewWorkspaceMetadata"), reviewMetadata: writable ? reviewMetadata : null,
       saveEvidence: writable ? saveEvidence : null, showSources: true});
   }
 
-  async function select(id, initial) {
+  async function select(id, initial, {notesOnly = false} = {}) {
     detailRequest?.abort();
     const request = detailRequest = new AbortController();
     if (selected !== id) {
@@ -244,7 +254,8 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     }
     try {
       const job = initial ?? await researchRequest(request, signal => json("/jobs/" + id, {signal}));
-      if (dialog.open && !request.signal.aborted) show(job);
+      if (dialog.open && !request.signal.aborted &&
+          (!notesOnly || JSON.stringify(job.savedEvidence) !== JSON.stringify(current?.savedEvidence))) show(job);
     } catch (error) {
       if (dialog.open && !request.signal.aborted) status.textContent = error.message;
     } finally { if (detailRequest === request) detailRequest = undefined; }
@@ -335,7 +346,7 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
 
   function stopRequests() {
     clearTimeout(schedule);
-    refreshDetail = false;
+    refreshHistory = refreshDetail = refreshNotes = false;
     historyRequest?.abort();
     detailRequest?.abort();
     submission?.abort();
@@ -379,19 +390,24 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     },
     refresh(changes) {
       if (!dialog.open) return;
-      if (changes) {
-        for (const change of changes) {
-          if (change.kind === "research-job" && readable.has(change.id)) {
-            readable.set(change.id, {...readable.get(change.id), state: change.state});
-          }
-        }
+      const jobs = (changes ?? []).filter(change => change.kind === "research-job");
+      for (const change of jobs) {
+        if (readable.has(change.id)) readable.set(change.id, {...readable.get(change.id), state: change.state});
       }
-      refreshDetail ||= !changes || changes.some(change => change.kind === "research-job" && change.id === selected);
+      const hasFindings = current?.result?.findings?.length > 0;
+      const notesChanged = hasFindings && changes?.some(change => change.addedAnnotations > 0 ||
+        (change.kind === "annotation" && (change.revision === 1 || change.deleted) &&
+          current.input.sources.some(source => source.sha256 === change.attachment)));
+      refreshHistory ||= !changes || jobs.length > 0;
+      refreshDetail ||= !changes || jobs.some(change => change.id === selected);
+      refreshNotes ||= notesChanged;
+      if (!refreshHistory && !refreshDetail && !refreshNotes) return;
       clearTimeout(schedule);
       schedule = setTimeout(() => {
-        const includeDetail = refreshDetail;
-        refreshDetail = false;
-        reload(includeDetail);
+        if (refreshHistory) void load();
+        if (refreshDetail && selected) void select(selected);
+        else if (refreshNotes && selected && current?.id === selected) void select(selected, undefined, {notesOnly: true});
+        refreshHistory = refreshDetail = refreshNotes = false;
       }, 100);
     }
   };
