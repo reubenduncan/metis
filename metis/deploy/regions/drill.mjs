@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import {createHash, randomUUID} from "node:crypto";
 import {once, on} from "node:events";
+import {readFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
+import {regionalDependencyProbe} from "./dependencies.mjs";
 import {openAgentProbe} from "./mcp-probe.mjs";
 import {readProbe, referenceCanary, regionHeader, verifyAttachmentRange} from "./read-continuity.mjs";
 import {referenceTransferProbe} from "./transfer-probe.mjs";
@@ -33,7 +35,7 @@ async function eventually(description, deadline, check) {
 
 export async function regionalDrill({edge, primary, secondary, library, token, failPrimary, restorePrimary, routePrimary,
   announce = console.log, maxRecoveryMs = 45000, outageWaitMs = 120000, restoreWaitMs = 180000, collaborators = 4,
-  verifyMcp = false, verifyTransfers = false}) {
+  verifyMcp = false, verifyTransfers = false, dependencies}) {
   edge = gatewayUrl(edge);
   primary = gatewayUrl(primary);
   secondary = gatewayUrl(secondary);
@@ -275,7 +277,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       if (readFailure) throw readFailure;
       const [returning, routed] = await Promise.all([ready(returningOrigin), ready(edge)]);
       assert.equal(routed, secondRegion, "The edge must stay on the surviving gateway until the returning gateway is verified");
-      return returning === firstRegion;
+      return returning === firstRegion && (!dependencies || await dependencies.restored());
     });
 
     async function readReturning(path, options) {
@@ -424,6 +426,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       stopReads.abort();
     }));
 
+    await dependencies?.baseline(firstRegion);
     const outageStarted = performance.now();
     if (failPrimary) await failPrimary();
     else announce("Take the primary region offline now and keep it offline until this drill finishes.");
@@ -473,6 +476,14 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const changes = await resumed.frame("changes");
     assert.equal(changes.cursor, changed.cursor);
     assert.deepEqual(changes.changes, [changed]);
+    if (dependencies) {
+      await eventually("verifying the failed region's dependencies and survivor quorums", deadline, () => {
+        if (readFailure) throw readFailure;
+        return dependencies.outage();
+      });
+      dependencies.evidence.recoveryMs = Math.round(performance.now() - lost);
+      assert.ok(dependencies.evidence.recoveryMs <= maxRecoveryMs, "Dependency recovery exceeded the configured limit");
+    }
     const resumedNote = await connect(edge, notePath);
     const snapshot = await resumedNote.frame("snapshot");
     assert.deepEqual(snapshot, {type: "snapshot", ...beforeOutage.snapshot});
@@ -528,6 +539,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       referenceTransfer.verifiedOnSurvivor = true;
     }
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
+    if (dependencies) assert.ok(await dependencies.outage(), "Regional dependencies changed before restoration");
     await checkRecoveredReads();
     const failback = restorePrimary && await verifyFailback({firstRegion, secondRegion, expectedRecord: updatedRecord,
       expectedNote: collaboration.snapshot, receipts: [[write, original], [edit, changed]], resumeCursor,
@@ -538,7 +550,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
       preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
       acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2,
-      ...(failback && {failback}), ...(mcp && {mcp}), ...(referenceTransfer && {referenceTransfer})};
+      ...(failback && {failback}), ...(mcp && {mcp}), ...(referenceTransfer && {referenceTransfer}),
+      ...(dependencies && {dependencies: dependencies.evidence})};
   } catch (error) {
     const readContinuity = await finishReadProbes();
     if (error instanceof Error) {
@@ -546,6 +559,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       if (preOutageCollaboration) error.preOutageCollaboration = preOutageCollaboration;
       if (mcp) error.mcp = mcp;
       if (referenceTransfer) error.referenceTransfer = referenceTransfer;
+      if (dependencies) error.dependencies = dependencies.evidence;
     }
     throw error;
   } finally {
@@ -563,12 +577,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const env = process.env;
   const verifyReturn = env.METIS_REGION_VERIFY_FAILBACK === "1";
   try {
+    const dependencies = env.METIS_REGION_DEPENDENCIES_FILE &&
+      regionalDependencyProbe(JSON.parse(await readFile(env.METIS_REGION_DEPENDENCIES_FILE, "utf8")));
     const result = await regionalDrill({edge: env.METIS_REGION_EDGE_URL, primary: env.METIS_REGION_PRIMARY_URL,
       secondary: env.METIS_REGION_SECONDARY_URL, library: env.METIS_REGION_LIBRARY_ID, token: env.METIS_REGION_TOKEN,
       maxRecoveryMs: Number(env.METIS_REGION_MAX_RECOVERY_MS ?? 45000), outageWaitMs: Number(env.METIS_REGION_OUTAGE_WAIT_MS ?? 120000),
       restoreWaitMs: Number(env.METIS_REGION_RESTORE_WAIT_MS ?? 180000), collaborators: Number(env.METIS_REGION_COLLABORATORS ?? 4),
       verifyMcp: env.METIS_REGION_VERIFY_MCP === "1",
       verifyTransfers: env.METIS_REGION_VERIFY_TRANSFERS === "1",
+      dependencies,
       ...(verifyReturn && {
         restorePrimary: () => console.log("Restore the former primary region now. Keep the edge on the surviving region."),
         routePrimary: () => console.log("The returning gateway verified the outage data. Route the test edge back to it now.")
@@ -576,9 +593,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error("Regional drill failed", error.message);
-    if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer) {
+    if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies) {
       console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-        mcp: error.mcp, referenceTransfer: error.referenceTransfer}));
+        mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies}));
     }
     process.exitCode = 1;
   }

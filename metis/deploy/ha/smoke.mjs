@@ -11,6 +11,7 @@ import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
+import {regionalDependencyProbe} from "../regions/dependencies.mjs";
 import {regionalDrill} from "../regions/drill.mjs";
 
 const execute = promisify(execFile);
@@ -497,36 +498,38 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
   assert.ok(survivingGateway);
   const [directoryWriter, shardWriter] = await Promise.all([primary("directory"), primary("west")]);
   assert.ok(directoryWriter && shardWriter, "Both PostgreSQL writers must be active before the regional outage");
+  const databaseMembers = (scope, writer) => ["a", "b", "c"].map(suffix => {
+    const id = scope + "-" + suffix;
+    return {id, region: id === writer ? "west" : "east", url: "http://" + id + ":8008"};
+  });
+  const dependencies = regionalDependencyProbe({
+    directory: databaseMembers("directory", directoryWriter),
+    shard: databaseMembers("west", shardWriter),
+    witnesses: ["witness-a", "witness-b", "witness-c"].map((id, index) =>
+      ({id, region: index === 0 ? "west" : "east", url: "http://" + id + ":2379/readyz"})),
+    objectStores: ["objects", "objects-secondary", "objects-tertiary"].map((id, index) =>
+      ({id, region: index === 0 ? "west" : "east", url: "http://" + id + ":9000/health/live"})),
+    attachmentWriteQuorum: 2
+  }, async urls => JSON.parse(await compose(["exec", "-T", "regional-link", "node", "--input-type=module", "-e", `
+    import {dependencyStatuses} from "/etc/metis/dependencies.mjs";
+    console.log(JSON.stringify(await dependencyStatuses(process.argv.slice(1))));
+  `, ...urls])));
   const research = await regionalResearch({edge, secondary});
   async function setPrimaryRouting(state) {
     await proxyCommand("edge", "set server gateways/west state " + state);
   }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-    verifyMcp: true, verifyTransfers: true,
+    verifyMcp: true, verifyTransfers: true, dependencies,
     async failPrimary() {
       await research.killPrimary();
       await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
     },
     async restorePrimary() {
-      const [directoryPromoted, shardPromoted] = await Promise.all([primary("directory", "regional-link"), primary("west", "regional-link")]);
-      assert.ok(directoryPromoted && directoryPromoted !== directoryWriter, "The surviving region did not promote another directory writer");
-      assert.ok(shardPromoted && shardPromoted !== shardWriter, "The surviving region did not promote another shard writer");
       await research.verifySurvivor();
       await setPrimaryRouting("maint");
       await compose(["start", "witness-a", directoryWriter, shardWriter, "router"]);
       await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
-      await eventually("waiting for the restored consensus member", async () => {
-        try {
-          await compose(["exec", "-T", "witness-a", "etcdctl", "--command-timeout=2s", "endpoint", "health"]);
-          return true;
-        } catch { return false; }
-      });
-      await eventually("waiting for the former writers to catch up as standbys", async () =>
-        (await Promise.all([directoryWriter, shardWriter].map(name =>
-          patroniStatus(name, "replica?lag=0&check_timeline=true", "regional-link")))).every(status => status === 200));
-      assert.equal(await primary("directory", "regional-link"), directoryPromoted);
-      assert.equal(await primary("west", "regional-link"), shardPromoted);
       await compose(["start", "api"]);
       return "http://" + await compose(["port", "api", "8091"]);
     },
@@ -552,7 +555,8 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
     result.readSamples + result.concurrentReadSamples + reference.survivingGatewayReads);
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);
   const researchRecovery = await research.verifyFailback();
-  console.log(JSON.stringify({...result, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores: 1, metricsVerified: true}));
+  const unavailableObjectStores = result.dependencies.outage.objectStores.filter(store => store.health !== 200).length;
+  console.log(JSON.stringify({...result, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores, metricsVerified: true}));
   return secondary;
 }
 
@@ -676,9 +680,9 @@ try {
   await verifyObjectStoreLoss(secondary, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer) {
+  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies) {
     console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-      mcp: error.mcp, referenceTransfer: error.referenceTransfer}));
+      mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies}));
   }
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));

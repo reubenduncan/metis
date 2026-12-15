@@ -115,7 +115,9 @@ services:
     environment:
       METIS_HA_LINK_DELAY_MS: ${METIS_HA_LINK_DELAY_MS:-30}
     networks: [default, regional-data]
-    volumes: [./ha/regional-link.mjs:/etc/metis/regional-link.mjs:ro]
+    volumes:
+      - ./ha/regional-link.mjs:/etc/metis/regional-link.mjs:ro
+      - ./regions/dependencies.mjs:/etc/metis/dependencies.mjs:ro
   east:
     image: postgres:17
     environment:

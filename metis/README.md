@@ -254,6 +254,36 @@ To run the same probe against a staging deployment in separate regions, provisio
 
 Set `METIS_REGION_VERIFY_FAILBACK=1` to include the return to the former primary. Keep it offline until the restoration prompt, then restore it while the edge continues serving the surviving gateway. The probe checks the final note, reference, replayed write receipts, attachment bytes, and access changes made during the outage through the returning gateway's direct origin. Read probes through the edge continue during these checks and must still reach the surviving gateway. At the routing prompt, return the edge to the former primary. The probe checks that clients connected to the surviving gateway receive a new reference edit and note update written after the switch. `METIS_REGION_RESTORE_WAIT_MS` allows up to 180000 ms by default for each of the restoration and routing steps. The failback editor credential expires after both windows plus two minutes. With failback disabled, keep the primary offline until the drill finishes.
 
+For a Patroni and etcd deployment, set `METIS_REGION_DEPENDENCIES_FILE` to an inventory with this shape. Run the drill from an operator network that can observe every member directly and stays reachable during the outage. Match `region` to the gateway region labels, use the Patroni origin for each database member, and give each witness and object store its own health URL. Set `attachmentWriteQuorum` to the shard's configured `writeQuorum`. [Patroni health endpoints](https://patroni.readthedocs.io/en/latest/rest_api.html) · [etcd readiness endpoints](https://etcd.io/docs/v3.6/op-guide/monitoring/#health-check)
+
+```json
+{
+  "directory": [
+    {"id": "directory-west", "region": "west", "url": "https://directory-west.example.org"},
+    {"id": "directory-east", "region": "east", "url": "https://directory-east.example.org"},
+    {"id": "directory-third", "region": "third", "url": "https://directory-third.example.org"}
+  ],
+  "shard": [
+    {"id": "shard-west", "region": "west", "url": "https://shard-west.example.org"},
+    {"id": "shard-east", "region": "east", "url": "https://shard-east.example.org"},
+    {"id": "shard-third", "region": "third", "url": "https://shard-third.example.org"}
+  ],
+  "witnesses": [
+    {"id": "consensus-west", "region": "west", "url": "https://consensus-west.example.org/readyz"},
+    {"id": "consensus-east", "region": "east", "url": "https://consensus-east.example.org/readyz"},
+    {"id": "consensus-third", "region": "third", "url": "https://consensus-third.example.org/readyz"}
+  ],
+  "objectStores": [
+    {"id": "objects-west", "region": "west", "url": "https://objects-west.example.org/health/live"},
+    {"id": "objects-east", "region": "east", "url": "https://objects-east.example.org/health/live"},
+    {"id": "objects-third", "region": "third", "url": "https://objects-third.example.org/health/live"}
+  ],
+  "attachmentWriteQuorum": 2
+}
+```
+
+List every cluster member, including any additional synchronous PostgreSQL standbys. The drill checks that both writers initially run in the primary region. After loss it verifies that the listed primary-region dependencies are unavailable, that both PostgreSQL clusters have promoted writers, and that the surviving witness and storage health checks meet quorum. With failback enabled, it waits for the original PostgreSQL members to rejoin as caught-up replicas while the promoted members retain leadership. The `dependencies` report records the observed status of each member at baseline, during the outage, and before the edge returns. The single-host Compose fixture runs the same checks.
+
 Set `METIS_REGION_VERIFY_MCP=1` to check agent subscriptions in staging. After running `npm ci` for the drill, set `METIS_MCP_ORIGIN` on both gateways to the public edge origin and forward server-sent events through that edge. A temporary library reader subscribes before the outage, reconnects through the surviving gateway, and replays the exact missed write from its saved cursor within the configured recovery limit. With failback enabled, the reader subscribes through the returning gateway and checks that a new notification leads to the correct write receipt. The report includes notification and recovery times under `mcp`. The local Compose HA fixture always runs these checks.
 
 Set `METIS_REGION_VERIFY_TRANSFERS=1` to capture a test reference before the outage and import a reference package through the surviving edge. The package must match the captured record by DOI and preserve its title, the original and earlier reference UUIDs, the exact PDF, and its page annotation. The surviving deployment needs a worker that can index the PDF. The drill verifies its `pdf-index` change within `METIS_REGION_MAX_RECOVERY_MS` of import, then checks both operation receipts, the links, and full and ranged PDF reads on the surviving gateway. With failback enabled, it repeats the transfer checks directly on the returning gateway and through the edge after routing switches back. The `referenceTransfer` report records which steps passed. The local Compose HA fixture always runs these checks.
