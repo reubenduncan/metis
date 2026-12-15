@@ -6,11 +6,24 @@ import {metadataProposalFields, proposalField, proposalValue} from "./metadata-p
 import {retrievePassages} from "./research-retrieval.mjs";
 import {embeddingSimilarity} from "./research-embeddings.mjs";
 
-const promptVersion = "research-evidence-v4";
+const promptVersion = "research-evidence-v5";
 const metadataPromptVersion = "research-metadata-v4";
 const discoveryPromptVersion = "discovery-queries-v2";
 const inferenceTimeoutMs = 120_000;
 const retryableProviderStatus = new Set([408, 429, 502, 503, 504]);
+const jsonCorrection = "The previous answer was not valid JSON. Return one complete JSON object in the final answer.";
+const lengthCorrection = "The previous answer reached the output limit. Return a compact, complete JSON object with only the most important results. Use short exact quotes wherever evidence is required.";
+const findingsCorrection = "The previous answer used an invalid finding. Use a findings array with a concise claim and at least one exact citation for each finding. Omit claims you cannot support.";
+const evidenceCorrection = "The previous answer used an unknown passage ID or a quote that was not in its cited passage. " +
+  "Use short, contiguous quotes copied character for character, including case and punctuation. " +
+  "Check that every quote appears in the passage with the stated ID.";
+
+class RepairableResearchOutput extends Error {
+  constructor(message, correction) {
+    super(message);
+    this.correction = correction;
+  }
+}
 
 export class ResearchProviderUnavailable extends Error {
   constructor(response) {
@@ -25,7 +38,7 @@ export const reasoningEfforts = Object.freeze(["none", "minimal", "low", "medium
 const literalFields = new Set(["title", "container-title", "collection-title", "publisher", "DOI", "ISBN", "ISSN", "URL"]);
 const instructions = {
   summarise: "Summarise the source material in concise factual claims.",
-  analyse: "Compare the sources, including agreements, differences and limitations.",
+  analyse: "Answer the research question directly. For each comparison, quote every relevant source. Mention agreements, differences or limitations when they affect the answer.",
   find: "Identify passages relevant to the research question and explain their relevance.",
   parse: "Extract bibliographic fields for the work represented by each supplied PDF. Propose only fields shown in its passages. " +
     'For each finding include a CSL field name in "field" and its value in "value". ' +
@@ -75,37 +88,78 @@ async function researchCompletion(provider, system, input, signal, beforeInferen
     headers: {"content-type": "application/json", ...(provider.key ? {authorization: "Bearer " + provider.key} : {})},
     body: JSON.stringify({model: provider.model, ...completion, response_format: {type: "json_object"},
       messages: [{role: "system", content: system}, {role: "user", content: JSON.stringify(input)}]}),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(inferenceTimeoutMs)])});
+    signal});
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     if (retryableProviderStatus.has(response.status)) throw new ResearchProviderUnavailable(response);
     throw new Error("Research provider returned HTTP " + response.status);
   }
-  const answer = await response.json();
+  let answer;
+  try { answer = await response.json(); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Error("Research provider returned an invalid response");
+  }
+  const choice = answer?.choices?.[0];
+  const message = choice?.message;
+  if (choice?.finish_reason === "content_filter" || message?.refusal) throw new Error("Research provider declined to return a result");
+  const text = typeof message?.content === "string" ? message.content.trim() : "";
+  if (!text && choice?.finish_reason !== "length" && (message?.reasoning || message?.reasoning_content)) {
+    throw new Error("Research provider returned reasoning without a final answer. Check the model's reasoning setting.");
+  }
   try {
-    const text = answer.choices?.[0]?.message?.content.trim();
     const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]+)\r?\n```$/i.exec(text);
-    return {output: JSON.parse(fenced?.[1] ?? text), model: answer.model ?? provider.model};
-  } catch { throw new Error("Provider returned invalid research JSON"); }
+    return {output: JSON.parse(fenced?.[1] ?? text), model: answer?.model ?? provider.model};
+  } catch {
+    if (choice?.finish_reason === "length") throw new RepairableResearchOutput("Research provider reached its output limit", lengthCorrection);
+    throw new RepairableResearchOutput("Provider returned invalid research JSON", jsonCorrection);
+  }
+}
+
+async function verifiedCompletion(provider, system, input, signal, beforeInference, validate) {
+  const timeout = AbortSignal.timeout(inferenceTimeoutMs);
+  const deadline = AbortSignal.any([signal, timeout]);
+  async function complete(prompt) {
+    try {
+      const {output, model} = await researchCompletion(provider, prompt, input, deadline, beforeInference);
+      deadline.throwIfAborted();
+      return {value: validate(output), model};
+    } catch (error) {
+      if (timeout.aborted && !signal.aborted) {
+        throw new Error(`Research provider did not return a usable answer within ${inferenceTimeoutMs / 1000} seconds`);
+      }
+      throw error;
+    }
+  }
+  try { return await complete(system); }
+  catch (error) {
+    if (!(error instanceof RepairableResearchOutput) || deadline.aborted) throw error;
+    return complete(system + " " + error.correction);
+  }
+}
+
+function verifiedQueries(output) {
+  const planned = output?.queries;
+  const invalid = () => new RepairableResearchOutput("Provider returned invalid discovery queries",
+    "The previous answer used invalid search terms. Return one to three nonempty search strings in the queries array, with at most 150 characters per string.");
+  if (!Array.isArray(planned) || !planned.length || planned.length > 3) {
+    throw invalid();
+  }
+  const queries = new Map();
+  for (const proposal of planned) {
+    const query = typeof proposal === "string" ? proposal.replace(/[\s\p{Cc}]+/gu, " ").trim() : "";
+    if (!/[\p{L}\p{N}]/u.test(query) || query.length > 150) throw invalid();
+    const key = query.toLowerCase();
+    if (!queries.has(key)) queries.set(key, query);
+  }
+  return queries;
 }
 
 export async function runDiscovery(question, catalog, provider, signal, {beforeInference, beforeCatalog} = {}) {
   const system = "Write one to three distinct, short bibliographic search queries to find scholarly works " +
     'related to the research question. Use key concepts and synonyms. Return only JSON shaped as {"queries":["search terms"]}. ' +
     "Keep each query under 150 characters. Return search terms only.";
-  const {output, model} = await researchCompletion(provider, system, {question}, signal, beforeInference);
-  const planned = output?.queries;
-  if (!Array.isArray(planned) || !planned.length || planned.length > 3) {
-    throw new Error("Provider returned invalid discovery queries");
-  }
-  const queries = new Map();
-  for (const proposal of planned) {
-    const query = typeof proposal === "string" ? proposal.replace(/[\s\p{Cc}]+/gu, " ").trim() : "";
-    if (!/[\p{L}\p{N}]/u.test(query) || query.length > 150) throw new Error("Provider returned invalid discovery queries");
-    const key = query.toLowerCase();
-    if (!queries.has(key)) queries.set(key, query);
-  }
-
+  const {value: queries, model} = await verifiedCompletion(provider, system, {question}, signal, beforeInference, verifiedQueries);
   const candidates = new Map(), searches = [];
   let source;
   for (const query of queries.values()) {
@@ -150,11 +204,9 @@ function literalEvidence(finding, field, passages) {
   }
 }
 
-class InvalidEvidenceError extends Error {}
-
 function verifiedFindings(output, passages, input) {
   const findings = output?.findings;
-  if (!Array.isArray(findings) || findings.length > 64) throw new Error("Provider returned invalid findings");
+  if (!Array.isArray(findings) || findings.length > 64) throw new RepairableResearchOutput("Provider returned invalid findings", findingsCorrection);
   const singleReferenceParse = input.mode === "parse" && new Set(input.sources.map(source => source.itemId)).size === 1;
   return findings.map(finding => {
     const field = proposalField(finding?.field);
@@ -163,13 +215,13 @@ function verifiedFindings(output, passages, input) {
     const literal = singleReferenceParse && finding && missingEvidence ? literalEvidence(finding, field, passages) : undefined;
     const supplied = literal ? [literal] : finding?.evidence;
     if (typeof finding?.claim !== "string" || !finding.claim.trim() || !Array.isArray(supplied) || !supplied.length) {
-      throw new Error("Provider returned a claim without evidence");
+      throw new RepairableResearchOutput("Provider returned a claim without evidence", findingsCorrection);
     }
     const evidence = supplied.map(ref => {
       const passage = passages.find(p => p.id === ref?.passage);
-      if (!passage || typeof ref.quote !== "string" || !ref.quote.trim()) throw new InvalidEvidenceError("Unknown evidence passage");
+      if (!passage || typeof ref.quote !== "string" || !ref.quote.trim()) throw new RepairableResearchOutput("Unknown evidence passage", evidenceCorrection);
       const offset = literal ? literal.offset : passage.text.indexOf(ref.quote);
-      if (offset < 0) throw new InvalidEvidenceError("Evidence quote does not match the PDF passage");
+      if (offset < 0) throw new RepairableResearchOutput("Evidence quote does not match the PDF passage", evidenceCorrection);
       const start = passage.start + offset;
       const ocrRects = ocrEvidenceRects(passage.ocrWords, start, ref.quote);
       return {itemId: passage.source.itemId, sha256: passage.source.sha256, page: passage.page,
@@ -228,20 +280,10 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
     'and copy a verbatim substring from that passage into "quote". ' +
     "Every finding requires evidence. Return an empty findings array if evidence is insufficient.";
   const context = passages.map(({id, text}) => ({id, text}));
-  const inferenceSignal = AbortSignal.any([signal, AbortSignal.timeout(inferenceTimeoutMs)]);
   const prompt = {question: input.question, passages: context};
-  let completion = await researchCompletion(provider, system, prompt, inferenceSignal, beforeInference);
-  let findings;
-  try { findings = verifiedFindings(completion.output, passages, input); }
-  catch (error) {
-    if (!(error instanceof InvalidEvidenceError) || inferenceSignal.aborted) throw error;
-    const correction = " The previous answer used an unknown passage ID or a quote that was not in its cited passage. " +
-      "Answer again using short, contiguous quotes copied character for character, including case and punctuation. " +
-      "Check that every quote appears in the passage with the stated ID.";
-    completion = await researchCompletion(provider, system + correction, prompt, inferenceSignal, beforeInference);
-    findings = verifiedFindings(completion.output, passages, input);
-  }
-  return {findings, coverage, retrieval, ocrLanguages: ocr.languages, provider: provider.url.origin, model: completion.model,
+  const {value: findings, model} = await verifiedCompletion(provider, system, prompt, signal, beforeInference,
+    output => verifiedFindings(output, passages, input));
+  return {findings, coverage, retrieval, ocrLanguages: ocr.languages, provider: provider.url.origin, model,
     promptVersion: input.mode === "parse" ? metadataPromptVersion : promptVersion,
     inputHash: createHash("sha256").update(JSON.stringify({input, context})).digest("hex")};
 }

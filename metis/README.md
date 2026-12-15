@@ -689,6 +689,8 @@ Configure a chat-completions-compatible model with METIS_AI_URL (the full comple
 
 For a model that supports Chat Completions reasoning controls, set `METIS_AI_REASONING_EFFORT` to a supported value such as `low`. The completion budget includes reasoning tokens, so lower effort can give the model more room for the answer and reduce latency. The setting applies to chat requests on the gateway and workers. [OpenAI reasoning controls](https://developers.openai.com/api/docs/guides/reasoning?api-mode=chat) · [vLLM reasoning controls](https://docs.vllm.ai/en/stable/features/reasoning_outputs/)
 
+Metis can request one correction when the final answer contains incomplete JSON, invalid search queries, or unsupported PDF citations. The correction uses the original question and source passages and counts as a second inference request. Both calls share a 120-second deadline. A failed correction publishes no findings and starts no catalogue searches. Metis requires a final answer from the provider to publish results. If the provider returns reasoning alone, the job reports that the model's reasoning setting needs review.
+
 ### Research policy and usage
 
 Library owners can open **Team access → Research policy** to use the installation's inference provider, allow only a loopback provider, or disable inference. The same settings can turn off external discovery, including catalogue searches, AI-assisted discovery and PubMed Central PDF import. Local PDF text extraction and OCR continue to work under these restrictions.

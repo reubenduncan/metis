@@ -319,6 +319,40 @@ test("chat requests use reasoning effort when configured", async t => {
   ]);
 });
 
+test("discovery only contacts catalogues after validating a model's correction", async t => {
+  const prompts = [], searches = [];
+  const question = "When did the archive open?";
+  const endpoint = http.createServer(async (req, res) => {
+    const {messages} = JSON.parse(Buffer.concat(await req.toArray()));
+    prompts.push(messages);
+    const content = prompts.length % 2 === 1 ? '{"queries":[""]}' : '```json\n{"queries":["archive opening date"]}\n```';
+    res.end(JSON.stringify({choices: [{message: {content}}]}));
+  });
+  endpoint.listen(0, "127.0.0.1");
+  await once(endpoint, "listening");
+  t.after(() => new Promise(resolve => endpoint.close(resolve)));
+  const provider = {url: new URL("http://127.0.0.1:" + endpoint.address().port), model: "discovery-fixture"};
+  const catalog = async params => {
+    searches.push(params.get("q"));
+    return {source: "fixture", results: []};
+  };
+  let reserved = 0;
+  const reserve = async () => { reserved++; };
+  const done = await runDiscovery(question, catalog, provider, AbortSignal.timeout(5000), {beforeInference: reserve});
+  assert.equal(done.model, provider.model);
+  assert.deepEqual(searches, ["archive opening date"]);
+  assert.equal(reserved, 2);
+  assert.match(prompts[1][0].content, /previous answer used invalid search terms/i);
+  assert.deepEqual(prompts[0][1], prompts[1][1]);
+
+  const blocked = async () => {
+    if (++reserved === 4) throw new Error("No inference quota for a correction");
+  };
+  await assert.rejects(runDiscovery(question, catalog, provider, AbortSignal.timeout(5000), {beforeInference: blocked}), /no inference quota/i);
+  assert.equal(prompts.length, 3);
+  assert.deepEqual(searches, ["archive opening date"]);
+});
+
 test("indexed analysis selects distinct PDF versions with filters and replays the original sources after index changes", {timeout: 60000}, async t => {
   const quote = "Seagrass stabilised sediment in the brackish estuary following the restoration project.";
   const pages = Array.from({length: 207}, (_, n) => "Administrative notes for the survey appendix on page " + (n + 1));
@@ -661,6 +695,71 @@ test("metadata extraction proposes specialist fields from pinned film credits an
     assert.equal(found.status, 200);
     assert.deepEqual((await found.json()).items.map(item => item.id), [id]);
   }
+});
+
+test("research retries an incomplete final answer once and never uses provider reasoning as evidence", {timeout: 20000}, async t => {
+  const prompts = new Map();
+  const quote = "Zotero";
+  const endpoint = http.createServer(async (req, res) => {
+    const payload = JSON.parse(Buffer.concat(await req.toArray()));
+    const [system, user] = payload.messages.map(message => message.content);
+    const {question, passages} = JSON.parse(user);
+    const calls = prompts.get(question) ?? [];
+    calls.push({system, user});
+    prompts.set(question, calls);
+    const passage = passages.find(candidate => candidate.text.includes(quote));
+    const answer = excerpt => JSON.stringify({findings: [{claim: "The page names Zotero",
+      evidence: [{passage: passage.id, quote: excerpt}]}]});
+    const valid = answer(quote);
+    let finish_reason = "stop", message = {content: valid};
+    if (question === "Retry a truncated response" && calls.length === 1) {
+      finish_reason = "length";
+      message = {content: '{"findings":[{"claim":"Incomplete claim'};
+    } else if (question === "Fail after a bad correction") {
+      message = {content: calls.length === 1 ? "Malformed model output" : answer("invented quote")};
+    } else if (question === "Require a final answer") {
+      message = {content: null, reasoning: valid};
+    } else if (question === "Honor a refusal") {
+      finish_reason = "content_filter";
+      message = {content: valid, refusal: "The provider declined to answer"};
+    }
+    res.end(JSON.stringify({choices: [{finish_reason, message}]}));
+  });
+  endpoint.listen(0, "127.0.0.1");
+  await once(endpoint, "listening");
+  t.after(() => new Promise(resolve => endpoint.close(resolve)));
+  const {request, input, finish, itemId, sha256} = await researchLibrary(t,
+    {url: new URL("http://127.0.0.1:" + endpoint.address().port), model: "repair-fixture"});
+  const policy = {inference: "local", dailyRequests: 6, externalDiscovery: false};
+  assert.equal((await request("/research/policy", "PUT", policy)).status, 200);
+  async function run(question) {
+    const response = await request("/jobs", "POST", {...input, question});
+    assert.equal(response.status, 202);
+    return finish((await response.json()).id);
+  }
+
+  const recovered = await run("Retry a truncated response");
+  assert.equal(recovered.state, "succeeded", recovered.error);
+  assert.equal(recovered.attempts, 1);
+  const [{evidence: [evidence]}] = recovered.result.findings;
+  assert.deepEqual([evidence.itemId, evidence.sha256, evidence.page, evidence.quote], [itemId, sha256, 1, quote]);
+  const [original, repaired] = prompts.get("Retry a truncated response");
+  assert.equal(repaired.user, original.user);
+  assert.match(repaired.system, /output limit.*compact/i);
+  assert.doesNotMatch(repaired.system, /Incomplete claim/);
+
+  for (const [question, error, calls] of [
+    ["Fail after a bad correction", /quote does not match/i, 2],
+    ["Require a final answer", /reasoning without a final answer/i, 1],
+    ["Honor a refusal", /provider declined/i, 1]
+  ]) {
+    const failed = await run(question);
+    assert.equal(failed.state, "failed");
+    assert.match(failed.error, error);
+    assert.equal(failed.result, null);
+    assert.equal(prompts.get(question).length, calls);
+  }
+  assert.equal((await (await request("/research/policy")).json()).usage.attempts, 6);
 });
 
 test("one correction can recover an exact OCR quote and counts against the research budget", {timeout: 20000}, async t => {

@@ -321,12 +321,12 @@ test("discovery jobs retry invalid plans and save candidates with catalogue prov
   const question = "Which studies validate the field measurements?";
   const terms = ["field measurement validation", "field survey reliability", "instrument calibration"];
   let plan = {queries: ["", "placeholder"], results: [{DOI: "10.5555/fabricated"}]};
-  let planned = 0;
+  const planned = [];
   const inference = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks));
-    planned++;
+    planned.push(input.messages[0].content);
     assert.deepEqual(JSON.parse(input.messages[1].content), {question});
     res.end(JSON.stringify({model: "discovery-fixture", choices: [{message: {content: JSON.stringify(plan)}}]}));
   });
@@ -397,6 +397,8 @@ test("discovery jobs retry invalid plans and save candidates with catalogue prov
     assert.fail("Discovery job did not finish");
   };
   assert.match((await wait("failed")).error, /invalid discovery queries/);
+  assert.equal(planned.length, 2);
+  assert.match(planned[1], /previous answer used invalid search terms/i);
   assert.deepEqual(queried, []);
   assert.deepEqual(dataciteQueries, []);
   const capabilities = await (await request(server, "/research/capabilities")).json();
@@ -411,7 +413,7 @@ test("discovery jobs retry invalid plans and save candidates with catalogue prov
   assert.equal((await request(server, "/jobs/" + key + "/retry", "POST", {})).status, 200);
   const {attempts, result} = await wait("succeeded");
   assert.equal(attempts, 2);
-  assert.equal(planned, 2);
+  assert.equal(planned.length, 3);
   assert.deepEqual(queried, terms);
   assert.deepEqual(dataciteQueries, terms.map(term => term.split(" ").map(word => '"' + word + '"').join(" ")));
   assert.equal(result.model, "discovery-fixture");
