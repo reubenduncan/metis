@@ -147,8 +147,9 @@ async function init() {
   console.log("Starting the isolated HA fixture");
   if (suppliedImage) await execute("docker", ["image", "inspect", appImage], {timeout: 10000});
   await compose(["build", "directory-a", ...(suppliedImage ? [] : ["api"])]);
-  const {stdout} = await execute("docker", ["image", "inspect", "--format", "{{.Id}}", appImage], {timeout: 10000});
-  const imageId = stdout.trim();
+  const {stdout} = await execute("docker", ["image", "inspect", "--format", "{{.Id}}\n{{json .Config.Labels}}", appImage], {timeout: 10000});
+  const [imageId, labels] = stdout.trim().split("\n");
+  const buildRevision = JSON.parse(labels)?.["org.opencontainers.image.revision"] || undefined;
   await compose(["up", "-d", "router", "east", "objects", "objects-secondary", "objects-tertiary"]);
   await compose(["run", "--rm", "--no-deps", "db-init"]);
   await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
@@ -206,7 +207,7 @@ async function init() {
       finally { client.destroy(); }
     }
   `]);
-  return {http, edge, eastEdge, west, east, fixtureEnv: env, imageId};
+  return {http, edge, eastEdge, west, east, fixtureEnv: env, imageId, buildRevision};
 }
 
 async function verifyRegionalDeployment({fixtureEnv, imageId}) {
@@ -653,7 +654,7 @@ async function verifyGatewayShardPath({http, edge, eastEdge, west, east}) {
     shardWriterPreserved: true, gatewayProcessPreserved: true}));
 }
 
-async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId}) {
+async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId, buildRevision}) {
   await compose(["up", "-d", "--wait", "api-secondary"]);
   const secondary = "http://" + await compose(["port", "api-secondary", "8091"]);
   await eventually("waiting for the edge to route to the primary", async () => {
@@ -688,7 +689,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId}) {
   }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-    verifyMcp: true, verifyTransfers: true, dependencies,
+    verifyMcp: true, verifyTransfers: true, dependencies, expectedBuildRevision: buildRevision,
     async failPrimary() {
       await research.killPrimary();
       await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);

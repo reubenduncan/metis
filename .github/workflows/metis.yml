@@ -169,7 +169,7 @@ jobs:
         working-directory: metis
       - name: Build the server image
         run: |
-          docker build --platform "linux/$IMAGE_ARCH" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+          docker build --platform "linux/$IMAGE_ARCH" --build-arg "METIS_BUILD_REVISION=$GITHUB_SHA" \
             --tag "$METIS_HA_IMAGE" --file metis/deploy/Dockerfile .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$METIS_HA_IMAGE")" = "linux/$IMAGE_ARCH"
       - name: Verify automatic shard, directory, and regional gateway recovery

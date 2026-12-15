@@ -27,6 +27,7 @@ import http from "node:http";
 import {pathToFileURL} from "node:url";
 import {ApiError, openLibrary, uuid} from "./library.mjs";
 import {databaseUnavailable} from "./database.mjs";
+import {buildRevisionHeader, installedBuildRevision, isBuildRevision} from "./build-revision.mjs";
 import {encodeTransfer, decodeTransfer} from "../citations/manifest.mjs";
 import {bibliographyBatchBytes} from "../citations/bibliography.mjs";
 import {exportBibliography, parseBibliography} from "./bibliography-interchange.mjs";
@@ -38,6 +39,8 @@ import {gatewayMetrics, metricsServer, metricsSettings} from "./metrics.mjs";
 import {uploadAdmission, uploadAdmissionSettings} from "./upload-admission.mjs";
 import {liveAdmission, liveAdmissionSettings} from "./live-admission.mjs";
 import {mcpGateway, mcpOrigin} from "../agents/http.mjs";
+
+const serverBuildRevision = installedBuildRevision();
 
 export function api(library, libraryId, token, blobRoot = process.env.METIS_BLOB_ROOT ?? join(homedir(), ".metis", "blobs"),
   provider = researchProvider(), discover = discoveryCatalog({crossrefSlot: library.crossrefRequestSlot}), desktopWorkspace, metrics, admission,
@@ -62,9 +65,10 @@ export function apiServer(resolveLibrary, {
   translate = zoteroTranslator(), worker = null, ocr = ocrSettings(),
   region = process.env.METIS_GATEWAY_REGION, identitySettings = oidcSettings(), dailyRequests = configuredDailyRequests(),
   targets = webhookTargets(), webhookWorker = null, desktopWorkspace, metrics, admission, live,
-  agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN)
+  agentOrigin = mcpOrigin(process.env.METIS_MCP_ORIGIN), buildRevision = serverBuildRevision
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
+  if (buildRevision !== undefined && !isBuildRevision(buildRevision)) throw new Error("Invalid server build revision");
   const identity = institutionalAccess(identitySettings, resolveLibrary);
   const readProvider = typeof provider === "function" ? provider : () => provider;
   const admitUpload = admission?.admit ?? ((_scope, _length, _limit, upload) => upload());
@@ -80,6 +84,7 @@ export function apiServer(resolveLibrary, {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
     if (region) res.setHeader("x-metis-gateway-region", region);
+    if (buildRevision) res.setHeader(buildRevisionHeader, buildRevision);
     if (draining) res.setHeader("connection", "close");
     try {
       const relay = desktopWorkspace?.intercept(req, res);

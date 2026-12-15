@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, rm} from "node:fs/promises";
+import {createServer as createHttpServer} from "node:http";
 import {createConnection, createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -12,7 +13,40 @@ import {openLibrary} from "../../service/library.mjs";
 import {tokenDigest} from "../../service/members.mjs";
 import {apiServer} from "../../service/server.mjs";
 import {startWorker} from "../../service/worker.mjs";
+import {buildRevisionHeader} from "../../service/build-revision.mjs";
 import {regionalDrill} from "./drill.mjs";
+
+const candidateRevision = "a".repeat(40);
+const previousRevision = "b".repeat(40);
+
+test("a release drill rejects a stale readiness response and a stale successful library response", async t => {
+  let mutations = 0;
+  async function gateway(region, readyRevision, requestRevision = readyRevision) {
+    const server = createHttpServer((request, response) => {
+      const ready = request.url === "/ready";
+      const revision = ready ? readyRevision : requestRevision;
+      if (!ready) mutations++;
+      if (revision) response.setHeader(buildRevisionHeader, revision);
+      response.setHeader("x-metis-gateway-region", region);
+      request.resume();
+      response.end("{}");
+    });
+    t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    return "http://127.0.0.1:" + server.address().port;
+  }
+  const [primary, secondary, missingRevision, edge] = await Promise.all([
+    gateway("west", candidateRevision), gateway("east", candidateRevision),
+    gateway("east"), gateway("west", candidateRevision, previousRevision)
+  ]);
+  const options = {edge, primary, secondary, library: randomUUID(), token: randomBytes(32).toString("hex"),
+    expectedBuildRevision: candidateRevision, failPrimary() { assert.fail("A mismatched build must never reach the outage"); }};
+  await assert.rejects(regionalDrill({...options, secondary: missingRevision}), /reported no valid build revision/);
+  assert.equal(mutations, 0);
+  await assert.rejects(regionalDrill(options), new RegExp("reported " + previousRevision + " while testing " + candidateRevision));
+  assert.equal(mutations, 1);
+});
 
 test("the regional drill preserves shared notes, reference transfers and MCP subscriptions through failover and failback", {
   skip: !process.env.DATABASE_URL && "Requires a test database", timeout: 40000
@@ -44,11 +78,11 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   edge.listen(0, "127.0.0.1");
   await once(edge, "listening");
   const agentOrigin = new URL("http://127.0.0.1:" + edge.address().port);
-  async function start(store, region) {
+  async function start(store, region, buildRevision = candidateRevision) {
     const context = libraryContext(store, library, tokenDigest(token), root);
     const worker = region === "east" ? startWorker(store.jobs, context.blobs, null, undefined, null) : null;
     const server = apiServer(scope => scope === library ? context : null, {
-      ready: async () => true, region, agentOrigin, provider: null, discover: null, worker
+      ready: async () => true, region, agentOrigin, provider: null, discover: null, worker, buildRevision
     });
     gateways.add(server);
     server.listen(0, "127.0.0.1");
@@ -63,7 +97,8 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   let returning;
   route(primary.origin);
   const options = {edge: agentOrigin.origin, primary: primary.origin, secondary: secondary.origin,
-    library, token, collaborators: 3, maxRecoveryMs: 12000, restoreWaitMs: 12000, verifyMcp: true, verifyTransfers: true};
+    library, token, collaborators: 3, maxRecoveryMs: 12000, restoreWaitMs: 12000, verifyMcp: true, verifyTransfers: true,
+    expectedBuildRevision: candidateRevision};
   await assert.rejects(regionalDrill({...options, failPrimary() { throw new Error("Outage aborted"); }}), error => {
     assert.equal(error.message, "Outage aborted");
     assert.equal(error.preOutageCollaboration.collaborativeEdits, 18);
@@ -86,6 +121,7 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     },
     routePrimary: () => route(returning.origin)});
   const baseline = result.preOutageCollaboration;
+  assert.equal(result.buildRevision, candidateRevision);
   assert.deepEqual(baseline.regions.map(({readP95Ms, ...traffic}) => traffic), [
     {region: "west", editors: 2, readSamples: 12, httpEdits: 6, websocketEdits: 6},
     {region: "east", editors: 1, readSamples: 6, httpEdits: 3, websocketEdits: 3}]);
@@ -105,4 +141,19 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     assert.equal(probeMembers.length, 2);
     assert.ok(probeMembers.every(({role, revokedAt}) => role === expectedRole && Number.isFinite(revokedAt)));
   }
+
+  await assert.rejects(regionalDrill({...options, primary: returning.origin,
+    async failPrimary() {
+      await returning.server.shutdown();
+      gateways.delete(returning.server);
+      route(secondary.origin);
+    },
+    restorePrimary: async () => (await start(west, "west", previousRevision)).origin,
+    routePrimary() { assert.fail("The edge must stay on the verified survivor"); }
+  }), error => {
+    assert.match(error.message, new RegExp("reported " + previousRevision));
+    assert.equal(error.referenceTransfer.verifiedOnSurvivor, true);
+    assert.equal(error.referenceTransfer.verifiedOnReturningGateway, undefined);
+    return true;
+  });
 });

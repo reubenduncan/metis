@@ -6,6 +6,7 @@ import {setTimeout as delay} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
+import {buildRevisionHeader, isBuildRevision} from "../../service/build-revision.mjs";
 import {regionalDependencyProbe} from "./dependencies.mjs";
 import {openAgentProbe} from "./mcp-probe.mjs";
 import {readProbe, referenceCanary, regionHeader, verifyAttachmentRange} from "./read-continuity.mjs";
@@ -35,7 +36,7 @@ async function eventually(description, deadline, check) {
 
 export async function regionalDrill({edge, primary, secondary, library, token, failPrimary, restorePrimary, routePrimary,
   announce = console.log, maxRecoveryMs = 45000, outageWaitMs = 120000, restoreWaitMs = 180000, collaborators = 4,
-  verifyMcp = false, verifyTransfers = false, dependencies}) {
+  verifyMcp = false, verifyTransfers = false, dependencies, expectedBuildRevision}) {
   edge = gatewayUrl(edge);
   primary = gatewayUrl(primary);
   secondary = gatewayUrl(secondary);
@@ -51,6 +52,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   }
   if (!Number.isSafeInteger(collaborators) || collaborators < 2 || collaborators > 20) {
     throw new Error("Configure between 2 and 20 test collaborators");
+  }
+  if (expectedBuildRevision !== undefined && !isBuildRevision(expectedBuildRevision)) {
+    throw new Error("Configure the full Git commit SHA of the server candidate");
   }
   const endpoint = "/v1/libraries/" + library;
   const sockets = new Set();
@@ -76,16 +80,39 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     });
   }
   const fetchOptions = {redirect: "error", cache: "no-store"};
-  function request(base, path, {method = "GET", body, key, range, media, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
+  function send(base, path, {method = "GET", body, key, range, media, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
     return fetch(base + endpoint + path, {...fetchOptions, method, signal,
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body), headers: {authorization: "Bearer " + credential,
         ...(key && {"idempotency-key": key}), ...(range && {range}),
         ...(body && {"content-type": media ?? (Buffer.isBuffer(body) ? "application/octet-stream" : "application/json")})}});
   }
+
+  function verifyBuild(response, origin) {
+    if (expectedBuildRevision === undefined || !response?.ok) return;
+    const seen = response.headers.get(buildRevisionHeader);
+    assert.equal(seen, expectedBuildRevision, `${origin} reported ${isBuildRevision(seen) ? seen : "no valid build revision"}` +
+      ` while testing ${expectedBuildRevision}`);
+  }
+
+  async function checked(response, origin) {
+    try {
+      verifyBuild(response, origin);
+      return response;
+    } catch (error) {
+      await response.body?.cancel().catch(() => {});
+      throw error;
+    }
+  }
+
+  async function request(base, path, options) {
+    return checked(await send(base, path, options), base);
+  }
+
   async function ready(base) {
     const response = await fetch(base + "/ready", {...fetchOptions, signal: AbortSignal.timeout(2500)}).catch(() => null);
     if (!response) return null;
     await response.body?.cancel();
+    verifyBuild(response, base);
     return response.ok ? response.headers.get(regionHeader) : null;
   }
   async function connect(base, path, {after, credential = token, deltas} = {}) {
@@ -413,11 +440,17 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const originalRecord = {id: original.id, revision: original.revision, data: {...write.body.data, id: original.id}};
     const updatedRecord = {...originalRecord, revision: original.revision + 1, data: {...originalRecord.data, ...edit.body.fields}};
     const routes = {primary: firstRegion, secondary: secondRegion, phase};
+    const checkReference = referenceCanary(originalRecord, updatedRecord, phase);
     const reference = readProbe({...routes, name: "Reference read", status: 200,
-      request: signal => request(edge, itemPath, {signal}), verify: referenceCanary(originalRecord, updatedRecord, phase)});
+      request: signal => send(edge, itemPath, {signal}), verify: (bytes, response, started) => {
+        verifyBuild(response, edge);
+        checkReference(bytes, response, started);
+      }});
     const attachment = readProbe({...routes, name: "Attachment read", status: 206,
-      request: signal => request(edge, blobPath, {range: "bytes=3-14", signal}),
-      verify: (bytes, response) => verifyAttachmentRange(response, bytes, file, fileDigest)});
+      request: signal => send(edge, blobPath, {range: "bytes=3-14", signal}), verify: (bytes, response) => {
+        verifyBuild(response, edge);
+        verifyAttachmentRange(response, bytes, file, fileDigest);
+      }});
     probes = {reference, attachment};
     const allProbes = Object.values(probes);
     await Promise.all(allProbes.map(probe => probe.baseline(stopReads.signal)));
@@ -443,7 +476,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     phase.writeStarted = performance.now();
     const changed = await eventually("waiting for an acknowledged write through the surviving gateway", deadline, async () => {
       if (readFailure) throw readFailure;
-      const response = await request(edge, itemPath, edit).catch(() => null);
+      const response = await checked(await send(edge, itemPath, edit).catch(() => null), edge);
       if (!response) return null;
       if ([502, 503, 504].includes(response.status)) { await response.body?.cancel(); return null; }
       assert.equal(response.status, 200);
@@ -547,6 +580,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const readContinuity = await finishReadProbes();
     if (readFailure) throw readFailure;
     return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, readContinuity,
+      ...(expectedBuildRevision && {buildRevision: expectedBuildRevision}),
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
       preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
       acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2,
@@ -585,6 +619,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       restoreWaitMs: Number(env.METIS_REGION_RESTORE_WAIT_MS ?? 180000), collaborators: Number(env.METIS_REGION_COLLABORATORS ?? 4),
       verifyMcp: env.METIS_REGION_VERIFY_MCP === "1",
       verifyTransfers: env.METIS_REGION_VERIFY_TRANSFERS === "1",
+      expectedBuildRevision: env.METIS_REGION_EXPECT_REVISION,
       dependencies,
       ...(verifyReturn && {
         restorePrimary: () => console.log("Restore the former primary region now. Keep the edge on the surviving region."),

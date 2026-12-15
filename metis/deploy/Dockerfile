@@ -18,6 +18,12 @@ COPY styles /opt/metis/styles
 COPY chrome/content/zotero/locale/csl /opt/metis/chrome/content/zotero/locale/csl
 COPY COPYING /opt/metis/COPYING
 RUN test -s /opt/metis/styles/apa.csl && test -s /opt/metis/chrome/content/zotero/locale/csl/locales-en-US.xml && mkdir /data && chown node:node /data
+ARG METIS_BUILD_REVISION
+RUN if [ -n "$METIS_BUILD_REVISION" ]; then \
+      test "${#METIS_BUILD_REVISION}" -eq 40 && printf '%s\n' "$METIS_BUILD_REVISION" | grep -xEq '[0-9a-f]{40}' && \
+      printf '%s\n' "$METIS_BUILD_REVISION" > build-revision; \
+    fi
+LABEL org.opencontainers.image.revision=$METIS_BUILD_REVISION
 USER node
 ENV METIS_BIND=0.0.0.0 METIS_BLOB_ROOT=/data/blobs
 EXPOSE 8091
