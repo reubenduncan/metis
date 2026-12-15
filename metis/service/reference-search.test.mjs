@@ -70,12 +70,22 @@ test("reference search finds scoped citation fields and maintains its index on e
 });
 
 test("specialist metadata search upgrades existing postings and tracks creator edits", async t => {
-  const [scope, id] = Array.from({length: 2}, randomUUID);
+  const scope = randomUUID(), id = "ffffffff-ffff-4fff-8fff-ffffffffffff";
   const library = await openLibrary(process.env.DATABASE_URL, scope);
   const db = database(process.env.DATABASE_URL);
-  t.after(async () => { await library.close(); await db.destroy(); });
+  t.after(async () => {
+    await library.close();
+    try { await db("metis_items").where({library: scope}).delete(); }
+    finally { await db.destroy(); }
+  });
   const data = {type: "motion_picture", title: "Tidal survey reels", director: [{given: "Renée", family: "Okafor"}],
     "script-writer": [{literal: "Sounding Lab"}], medium: "Celluloid"};
+  const olderRows = Array.from({length: 2050}, (_, index) => ({library: scope,
+    id: "00000000-0000-4000-8000-" + String(index).padStart(12, "0"), title: "Earlier record", revision: 1,
+    payload: JSON.stringify({type: "book", title: "Earlier record"})}));
+  for (let offset = 0; offset < olderRows.length; offset += 500) {
+    await db("metis_items").insert(olderRows.slice(offset, offset + 500));
+  }
   await library.put(id, randomUUID(), 0, data);
   // Recreate the postings left by an older gateway for this saved reference.
   await db.transaction(async tx => {
@@ -129,15 +139,15 @@ test("common metadata prefixes keep stable pages and honor library filters", asy
   t.after(async () => { await library.close(); await db.destroy(); });
   const ids = Array.from({length: 4200}, (_, index) => "00000000-0000-4000-8000-" + String(index).padStart(12, "0"));
   for (let offset = 0; offset < ids.length; offset += 300) {
-    const batch = ids.slice(offset, offset + 300).map((id, index) => ({id, type: "motion_picture", title: "Field record",
-      director: [{family: "Waterson"}], medium: (offset + index) % 3 ? "Digital video" : "Film"}));
+    const batch = ids.slice(offset, offset + 300).map((id, index) => ({id, type: "book", title: "Field record",
+      author: [{family: "Waterson"}], genre: (offset + index) % 3 ? "Digital biography" : "History"}));
     await db.transaction(async tx => {
       await tx("metis_items").insert(batch.map(data => ({library: scope, id: data.id, title: data.title, revision: 1, payload: JSON.stringify(data)})));
       await insertReferenceTerms(tx, batch.flatMap(data => referenceTermRows(scope, data.id, data)));
     });
   }
   // A reference with two distinct matching tokens still occupies one result.
-  await library.patch(ids[2], randomUUID(), 1, {director: [{family: "Waterson"}, {family: "Waters"}]});
+  await library.patch(ids[2], randomUUID(), 1, {author: [{family: "Waterson"}, {family: "Waters"}]});
   await library.setTrash(ids[3], randomUUID(), {baseRevision: 1, trashed: true});
   const kept = ids.filter(id => id !== ids[3]);
   const list = (after, filters = {}) => library.list(after, "wat", {mode: "metadata", ...filters});
@@ -155,11 +165,11 @@ test("common metadata prefixes keep stable pages and honor library filters", asy
   assert.equal(filtered.next, null);
 
   const digitalIds = ids.filter((_, index) => index % 3);
-  const digital = (after, filters = {}) => library.list(after, "digital video wat", {mode: "metadata", ...filters});
+  const digital = (after, filters = {}) => library.list(after, "digital biography wat", {mode: "metadata", ...filters});
   const digitalFirst = await digital(null);
   assert.deepEqual(digitalFirst.items.map(row => row.id), digitalIds.slice(0, 50));
   assert.equal(digitalFirst.next, digitalIds[49]);
   assert.deepEqual((await digital(digitalFirst.next)).items.map(row => row.id), digitalIds.slice(50, 100));
   assert.deepEqual((await digital(digitalFirst.next, {collection, tag: "target"})).items.map(row => row.id), [chosen]);
-  assert.deepEqual((await library.list(null, "digital film wat", {mode: "metadata"})).items, []);
+  assert.deepEqual((await library.list(null, "digital history wat", {mode: "metadata"})).items, []);
 });
