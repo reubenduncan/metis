@@ -201,8 +201,22 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   desktop-linux:
-    runs-on: ubuntu-24.04
+    name: Desktop installer (linux-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            node_arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            node_arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      METIS_DEBIAN_ARCH: ${{ matrix.arch }}
+      METIS_NODE_ARCH: ${{ matrix.node_arch }}
     services:
       postgres:
         image: postgres:17
@@ -236,10 +250,16 @@ jobs:
         env:
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
         run: |
+          test "$(dpkg --print-architecture)" = "$METIS_DEBIAN_ARCH"
+          test "$(node -p 'process.arch')" = "$METIS_NODE_ARCH"
           npm run package:desktop
-          desktop/debian.sh build/desktop/Metis-linux-x64 build/metis.deb
+          package="build/Metis-linux-$METIS_DEBIAN_ARCH.deb"
+          desktop/debian.sh "build/desktop/Metis-linux-$METIS_NODE_ARCH" "$package"
+          test "$(dpkg-deb --field "$package" Architecture)" = "$METIS_DEBIAN_ARCH"
+          (cd build && sha256sum "${package##*/}" > "${package##*/}.sha256")
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb gnome-keyring ./build/metis.deb
+          sudo apt-get install -y xvfb gnome-keyring "./$package"
+          test "$(dpkg-query --showformat='${Architecture}' --show metis-reference-manager)" = "$METIS_DEBIAN_ARCH"
       - name: Install Chromium for desktop sign-in tests
         run: npx playwright install --with-deps chromium
         working-directory: metis
@@ -259,6 +279,19 @@ jobs:
           METIS_TEST_DESKTOP_ENTRY: /usr/share/applications/metis.desktop
           METIS_TEST_PROTECTED_CREDENTIALS: '1'
           DATABASE_URL: postgresql://metis:test_password@127.0.0.1:5432/metis
+      - name: Recheck the installed package archive
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: metis/build
+        run: sha256sum --check "Metis-linux-$METIS_DEBIAN_ARCH.deb.sha256"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: metis-linux-${{ matrix.arch }}-installer-${{ github.sha }}
+          path: |
+            metis/build/Metis-linux-${{ matrix.arch }}.deb
+            metis/build/Metis-linux-${{ matrix.arch }}.deb.sha256
+          if-no-files-found: error
+          compression-level: 0
   desktop-native:
     name: Desktop installer (${{ matrix.target }})
     strategy:

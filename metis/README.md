@@ -39,6 +39,8 @@ The staging script uses Docker at build time to extract the MySQL Community Serv
 
 The Debian builder sets the package architecture from the bundled Linux executable and checks that the sandbox, Chromium crash handler, MySQL server, and bundled Zotero importer match. Package inspection can run on either host architecture. Run the installed desktop tests on the architecture being released.
 
+Dispatch **Metis database and API contracts** from the candidate ref to build the Debian installers on native AMD64 and ARM64 runners. Each job installs its own package, checks the installed application against the checkout, and exercises the private database, transferred PDF links, and shared library. Download the corresponding `metis-linux-<arch>-installer-<commit>` artifact and run `sha256sum --check Metis-linux-<arch>.deb.sha256` in the extracted artifact directory before using that installer.
+
 On an Apple Silicon Mac, stage the pinned MySQL distribution, build the `.app` and create a disk image with an Applications shortcut. Run these commands from `metis` after setting up its npm dependencies, `uv` and the CSL submodules above.
 
 ```sh
