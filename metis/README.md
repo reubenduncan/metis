@@ -430,6 +430,8 @@ In the desktop app's local library, choose **File → Import Zotero Library…**
 
 Under **Profile identity and linked files**, you can select the copied linked files folder and map old absolute folders to their new locations. Metis remembers the source profile UUID for each selected database path. Copy this UUID into the import dialog when opening a relocated backup of the same profile. Reusing the UUID keeps reference IDs stable and lets a repeat import repair missing files. If you cancel an import, Metis keeps records already committed and can resume when you run it again with the same UUID.
 
+Preview checks which attachment files can be opened. Import computes and verifies their digests. If the gateway is temporarily unavailable or a reply is lost, the importer retries the same request with its original idempotency key or attachment digest.
+
 ### Import from the command line
 
 Make a consistent profile backup with Zotero closed. Assign the source profile a UUID and reuse it across imports, including after moving the backup to another machine. List source libraries with `python3 importers/zotero.py /path/to/copy/zotero.sqlite --list-libraries`.

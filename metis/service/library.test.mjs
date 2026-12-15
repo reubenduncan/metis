@@ -10,10 +10,12 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {on, once} from "node:events";
+import {createServer} from "node:http";
 import {database} from "./database.mjs";
+import {libraryContext} from "./context.mjs";
 import {libraryStore, openLibrary} from "./library.mjs";
-import {memberAuthenticator} from "./members.mjs";
-import {api} from "./server.mjs";
+import {memberAuthenticator, tokenDigest} from "./members.mjs";
+import {api, apiServer} from "./server.mjs";
 import {backup, restore} from "./backup.mjs";
 
 test("headless client edits, retries and exports a portable citation across restart", async t => {
@@ -179,6 +181,82 @@ test("headless client edits, retries and exports a portable citation across rest
   assert.deepEqual(migrated.data.attachments[0].annotations.map(mark => mark.key), ["MARK0001"]);
   const {annotations: [legacyMark]} = await (await request("items/" + legacyId + "/annotations?attachment=" + hash)).json();
   assert.equal(legacyMark.id, migrated.data.attachments[0].annotations[0].id);
+});
+
+test("Zotero import retries transient gateway failures and replays committed writes with lost replies", {timeout: 30000}, async t => {
+  const [scope, token, sourceId] = Array.from({length: 3}, randomUUID);
+  const dir = await mkdtemp(join(tmpdir(), "metis-retried-import-"));
+  const sqlite = join(dir, "zotero.sqlite"), managed = join(dir, "managed");
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), managed);
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const endpoint = "http://127.0.0.1:" + server.address().port;
+  const paths = new Map();
+  let injectFailures = true;
+  const proxy = createServer(async (req, res) => {
+    try {
+      const body = Buffer.concat(await req.toArray());
+      const requests = paths.get(req.url) ?? [];
+      requests.push({key: req.headers["idempotency-key"], body});
+      paths.set(req.url, requests);
+      const first = injectFailures && requests.length === 1;
+      if (first && /\/collections\/[^/]+$/.test(req.url)) return res.writeHead(503, {"retry-after": "0"}).end();
+      if (first && req.url.includes("/blobs/")) return res.writeHead(429, {"retry-after": "0"}).end();
+      if (first && /\/collections\/[^/]+\/items\//.test(req.url)) {
+        return res.writeHead(504, {"retry-after": "Wed, 01 Jan 2020 00:00:00 GMT"}).end();
+      }
+      const response = await fetch(endpoint + req.url, {method: req.method,
+        headers: {authorization: req.headers.authorization, "idempotency-key": req.headers["idempotency-key"] ?? "",
+          "content-type": req.headers["content-type"]}, body: req.method !== "GET" ? body : undefined});
+      const result = Buffer.from(await response.arrayBuffer());
+      if (first && response.ok && /\/items\/[^/]+$/.test(req.url)) return res.destroy();
+      res.writeHead(response.status, {"content-type": response.headers.get("content-type"), "content-length": result.length});
+      res.end(first && response.ok && req.url.endsWith("/annotations/zotero") ? result.subarray(0, 4) : result);
+    } catch { res.destroy(); }
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(async () => {
+    await new Promise(resolve => proxy.close(resolve));
+    await server.shutdown();
+    await library.close();
+    await rm(dir, {recursive: true, force: true});
+  });
+
+  const exec = promisify(execFile);
+  const importer = name => fileURLToPath(new URL("../importers/" + name, import.meta.url));
+  await exec("python3", [importer("test_profile.py"), sqlite]);
+  const run = async () => {
+    const {stdout} = await exec("python3", [importer("zotero.py"), sqlite, "--origin", sourceId, "--library", "1",
+      "--destination", scope, "--api", "http://127.0.0.1:" + proxy.address().port], {env: {...process.env, METIS_TOKEN: token}})
+      .catch(error => assert.fail(error.stdout || error.message));
+    return JSON.parse(stdout.trim().split("\n").at(-1));
+  };
+  const report = await run();
+  assert.deepEqual([report.accepted, report.failed, report.collections, report.memberships, report.sharedAnnotations], [1, 0, 2, 1, 1]);
+  assert.equal(paths.size, 6);
+  for (const [path, requests] of paths) {
+    assert.equal(requests.length, 2, path);
+    assert.deepEqual(requests[0], requests[1], path);
+  }
+  const {items: [item]} = await library.list(null, "");
+  assert.equal(item.revision, 1);
+  const record = await library.get(item.id);
+  const [pdf] = record.data.attachments;
+  assert.deepEqual(await readFile(join(managed, scope, pdf.sha256)), await readFile(join(dir, "storage", "FILE0001", "example.pdf")));
+  assert.equal((await library.annotations.list(item.id, {attachment: pdf.sha256})).annotations.length, 1);
+  const changes = await library.changes("0");
+  assert.equal(changes.length, 5);
+  assert.equal(await library.changeCursor(), changes.at(-1).cursor);
+
+  await library.patch(item.id, randomUUID(), item.revision, {title: "Reviewed after import"});
+  const checkpoint = await library.changeCursor();
+  injectFailures = false;
+  assert.deepEqual(await run(), report);
+  assert.equal(await library.changeCursor(), checkpoint);
+  assert.deepEqual((await library.list(null, "")).items.map(({id, title}) => ({id, title})), [{id: item.id, title: "Reviewed after import"}]);
 });
 
 test("Zotero import materializes relocated linked files and repairs incomplete imports in place", {timeout: 30000}, async t => {

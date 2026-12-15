@@ -1,6 +1,9 @@
 """Import references, standalone notes and files from a consistent Zotero profile copy."""
 from collections import defaultdict, deque
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
+from http.client import IncompleteRead
 import argparse
 import hashlib
 import json
@@ -8,11 +11,12 @@ import os
 import re
 from pathlib import Path
 import sqlite3
+from socket import EAI_AGAIN, gaierror
 import sys
 import time
 import unicodedata
 import uuid
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
@@ -304,33 +308,66 @@ def transfer_attachments(data, args, opener, token):
             continue
         entry["name"] = parts[-1]
         with source:
+            if args.dry_run:
+                continue
             digest = hashlib.sha256()
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
             entry["size"] = source.tell()
             entry["sha256"] = digest.hexdigest()
-            if not args.dry_run:
-                url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{entry['sha256']}"
-                upload_attachment(opener, url, token, source, entry)
+            url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{entry['sha256']}"
+            upload_attachment(opener, url, token, source, entry)
+
+
+def retry_delay(header, fallback):
+    if not header:
+        return fallback
+    seconds = header.strip()
+    if re.fullmatch(r"[0-9]+", seconds):
+        digits = seconds.lstrip("0")
+        return float("inf") if len(digits) > 2 else int(digits or "0")
+    try:
+        deadline = parsedate_to_datetime(header)
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        return max(0, deadline.timestamp() - time.time())
+    except (ValueError, OverflowError, OSError):
+        return fallback
+
+
+def request_json(opener, request, timeout, *, retries=2, rewind=None):
+    for attempt in range(retries + 1):
+        if rewind is not None:
+            rewind()
+        delay = 2 ** attempt
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if attempt == retries or error.code not in (429, 502, 503, 504):
+                raise
+            delay = retry_delay(error.headers.get("Retry-After"), delay)
+            if delay > 30:
+                raise
+            error.close()
+        except (OSError, IncompleteRead) as error:
+            cause = error.reason if isinstance(error, URLError) else error
+            temporary = isinstance(cause, (ConnectionError, TimeoutError, IncompleteRead)) or (
+                isinstance(cause, gaierror) and cause.errno == EAI_AGAIN)
+            if attempt == retries and isinstance(error, IncompleteRead):
+                raise OSError("Incomplete reply from the destination library") from error
+            if attempt == retries or not temporary:
+                raise
+        time.sleep(delay)
 
 
 def upload_attachment(opener, url, token, source, entry):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
                "Content-Length": str(entry["size"])}
-    for attempt in range(3):
-        source.seek(0)
-        request = Request(url, data=source, method="PUT", headers=headers)
-        try:
-            with opener.open(request, timeout=120) as response:
-                if json.load(response)["digest"] != entry["sha256"]:
-                    raise ValueError("Unexpected attachment digest")
-            return
-        except HTTPError as error:
-            after = error.headers.get("Retry-After", "")
-            if error.code != 429 or attempt == 2 or not re.fullmatch(r"[0-9]{1,2}", after) or int(after) > 30:
-                raise
-            error.close()
-            time.sleep(int(after))
+    request = Request(url, data=source, method="PUT", headers=headers)
+    response = request_json(opener, request, 120, rewind=lambda: source.seek(0))
+    if response["digest"] != entry["sha256"]:
+        raise ValueError("Unexpected attachment digest")
 
 
 def api_json(args, opener, token, path, method="GET", data=None, identity=None):
@@ -340,8 +377,8 @@ def api_json(args, opener, token, path, method="GET", data=None, identity=None):
         headers["Idempotency-Key"] = str(uuid.uuid5(identity, hashlib.sha256(payload or b"").hexdigest()))
     url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}{path}"
     request = Request(url, data=payload, method=method, headers=headers)
-    with opener.open(request, timeout=30) as response:
-        return json.load(response)
+    retries = 2 if method == "GET" or identity is not None else 0
+    return request_json(opener, request, 30, retries=retries)
 
 
 def send_item(args, opener, token, data):
