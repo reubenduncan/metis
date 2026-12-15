@@ -183,15 +183,32 @@ test(firefoxTest, {timeout: 90000}, async t => {
     db = await openLibrary(process.env.DATABASE_URL, scope);
     const member = await db.members.issue({name: "Firefox", role: "capture"});
     server = api(db, scope, owner, join(root, "blobs"), null, null);
-    let offline = false, pdfOffline = false;
+    let offline = false, pdfOffline = false, watchedPdf;
     const [serve] = server.listeners("request");
     server.removeListener("request", serve);
     server.on("request", (req, res) => {
-      if ((offline && req.url.endsWith("/capture")) || (pdfOffline && req.method === "PUT" && req.url.includes("/pdf/"))) {
+      const upload = req.method === "PUT" && req.url.includes("/pdf/");
+      if ((offline && req.url.endsWith("/capture")) || (pdfOffline && upload)) {
         req.resume();
         res.writeHead(503, {"content-type": "application/json"});
         res.end(JSON.stringify({error: "Metis is temporarily offline"}));
-      } else serve(req, res);
+        return;
+      }
+      if (upload && !watchedPdf && !signedPrevious) {
+        watchedPdf = {key: req.headers["idempotency-key"], uploads: 0, receiptReads: 0};
+        const end = res.end.bind(res);
+        res.end = (body, ...args) => {
+          if (res.statusCode !== 201) return end(body, ...args);
+          const payload = Buffer.from(body);
+          res.setHeader("content-length", payload.length);
+          res.write(payload.subarray(0, 1));
+          setTimeout(() => res.destroy(), 25).unref();
+          return res;
+        };
+      }
+      if (watchedPdf && upload && req.headers["idempotency-key"] === watchedPdf.key) watchedPdf.uploads++;
+      if (watchedPdf && req.method === "GET" && req.url.endsWith("/receipts/" + watchedPdf.key)) watchedPdf.receiptReads++;
+      serve(req, res);
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -262,6 +279,11 @@ test(firefoxTest, {timeout: 90000}, async t => {
       } finally { await context("content"); }
     };
     await capture("Reference and PDF saved in Metis");
+    if (!signedPrevious) {
+      assert.match(watchedPdf?.key, /^[a-f0-9-]{36}$/);
+      assert.equal(watchedPdf.uploads, 1);
+      assert.equal(watchedPdf.receiptReads, 1);
+    }
     await capture("Reference and PDF are in Metis");
     assert.deepEqual(downloads, Array.from({length: 2}, () => ({cookie: undefined, authorization: undefined})));
     const {items} = await db.list(null, "");

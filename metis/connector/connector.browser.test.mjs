@@ -222,17 +222,17 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       const {captureTab} = await import("./capture-tab.mjs");
       return captureTab(tab, connection);
     }, pageUrl);
-    let dropped = false;
+    let uploads = 0;
     const pdfRoute = /\/capture\/[^/]+\/pdf\/[a-f0-9]{64}$/;
+    const receiptRoute = /\/receipts\/[a-f0-9-]{36}$/;
     await settings.route(pdfRoute, async route => {
-      if (dropped) return route.continue();
+      uploads++;
       const response = await route.fetch();
       assert.equal(response.status(), 201);
-      dropped = true;
       await route.abort("connectionreset");
     });
     const receipt = await capturePage();
-    assert.equal(dropped, true);
+    assert.equal(uploads, 1);
     assert.equal(receipt.created, true);
     assert.equal(receipt.pdf, "attached");
     assert.equal(receipt.sha256, sha256);
@@ -245,6 +245,8 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     });
     await settings.unroute(pdfRoute);
     let refused, retried = false;
+    await settings.route(receiptRoute, route => route.fulfill({status: 403,
+      json: {error: "This credential is limited to browser capture"}}));
     await settings.route(pdfRoute, async route => {
       const key = route.request().headers()["idempotency-key"];
       if (!refused) {
@@ -263,7 +265,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     assert.equal(duplicate.id, receipt.id);
     assert.equal(duplicate.pdf, "existing");
     await settings.unroute(pdfRoute);
-    assert.equal(duplicate.pdf, "existing");
+    await settings.unroute(receiptRoute);
     assert.deepEqual(downloads, Array.from({length: 2}, () => ({cookie: undefined, authorization: undefined, referer: undefined})));
     const stored = await fetch("http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/blobs/" + sha256,
       {headers: {authorization: "Bearer " + owner}});
@@ -282,9 +284,20 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     assert.equal(imported.id, receipt.id);
     const transferredUrl = publisherOrigin + "/art/transferred";
     await source.goto(transferredUrl);
+    let matchedUploads = 0;
+    const retainedRevision = (await db.get(receipt.id)).revision;
+    await settings.route(pdfRoute, async route => {
+      matchedUploads++;
+      const committed = await route.fetch();
+      assert.equal(committed.status(), 200);
+      await route.abort("connectionreset");
+    });
     const reused = await capturePage(transferredUrl);
+    await settings.unroute(pdfRoute);
+    assert.equal(matchedUploads, 1);
     assert.equal(reused.pdf, "existing");
     assert.equal(reused.attachmentItem, receipt.id);
+    assert.equal(reused.revision, retainedRevision);
     assert.equal((await db.get(reused.id)).duplicateOf, receipt.id);
     assert.deepEqual((await db.get(receipt.id)).data.attachments.map(file => file.sha256), [sha256]);
 
@@ -494,8 +507,10 @@ test("Chromium replays a queued capture across restarts using its original conne
   const digest = createHash("sha256").update(bytes).digest("hex");
   let mode = "offline", publisherAvailable = true, downloads = 0;
   const downloadStarted = Promise.withResolvers();
-  let incompleteDownload;
-  const attempts = [];
+  const committedPdf = Promise.withResolvers();
+  const recoveredPdf = Promise.withResolvers();
+  let incompleteDownload, lostReferenceKey, lostPdfKey, pendingUploadResponse;
+  const attempts = [], lookups = [];
   const proxy = http.createServer(async (req, res) => {
     try {
       const upload = req.method === "PUT";
@@ -503,6 +518,14 @@ test("Chromium replays a queued capture across restarts using its original conne
       const body = capture ? Buffer.concat(await Array.fromAsync(req)) : undefined;
       if (capture) attempts.push({method: req.method, path: req.url, key: req.headers["idempotency-key"],
         bodyHash: createHash("sha256").update(body).digest("hex"), original: req.headers.authorization === "Bearer " + original.token});
+      const lookup = req.method === "GET" && /\/receipts\/([a-f0-9-]{36})$/.exec(req.url)?.[1];
+      if (lookup) {
+        lookups.push({key: lookup, original: req.headers.authorization === "Bearer " + original.token});
+        if (mode === "lose-reference" && lookup === lostReferenceKey) {
+          res.writeHead(503, {"content-type": "application/json"});
+          return res.end(JSON.stringify({error: "Receipt temporarily unavailable"}));
+        }
+      }
       if (capture && (mode === "offline" || mode === "blocked")) {
         const blocked = mode === "blocked";
         res.writeHead(blocked ? 422 : 503, {"content-type": "application/json", ...(!blocked && {"retry-after": "2"})});
@@ -512,7 +535,14 @@ test("Chromium replays a queued capture across restarts using its original conne
         {method: req.method, body, headers: Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
           ["authorization", "content-type", "idempotency-key", "x-metis-filename"].includes(key)))});
       const reply = Buffer.from(await response.arrayBuffer());
-      if (capture && response.ok && (upload ? mode === "lose-pdf" : mode === "lose-reference")) {
+      if (upload && response.ok && mode === "lose-pdf") {
+        lostPdfKey = req.headers["idempotency-key"];
+        pendingUploadResponse = res;
+        committedPdf.resolve();
+        return;
+      }
+      if (capture && !upload && response.ok && mode === "lose-reference") {
+        lostReferenceKey = req.headers["idempotency-key"];
         res.writeHead(response.status, {"content-type": "application/json", "content-length": reply.length});
         res.write(reply.subarray(0, 1));
         await delay(30);
@@ -520,6 +550,7 @@ test("Chromium replays a queued capture across restarts using its original conne
       }
       res.writeHead(response.status, {"content-type": "application/json"});
       res.end(reply);
+      if (lookup && lookup === lostPdfKey && response.ok) recoveredPdf.resolve();
     } catch (error) {
       res.destroy(error);
     }
@@ -634,7 +665,8 @@ test("Chromium replays a queued capture across restarts using its original conne
     });
     await delay(Math.max(0, waitForServer) + 50);
     await retryManually();
-    assert.deepEqual(attempts, Array.from({length: 3}, () => initial), await settings.locator("#captures").textContent());
+    assert.deepEqual(attempts, [initial, initial], await settings.locator("#captures").textContent());
+    assert.deepEqual(lookups, Array.from({length: 2}, () => ({key: initial.key, original: true})));
     const {items: [item]} = await db.list(null, "");
     assert.equal((await db.get(item.id)).data.attachments, undefined);
     const retained = randomUUID();
@@ -642,12 +674,17 @@ test("Chromium replays a queued capture across restarts using its original conne
     await db.markDuplicate(item.id, randomUUID(), {baseRevision: item.revision, target: retained, targetRevision: 1});
 
     mode = "lose-pdf";
-    await retryManually();
-    await settings.getByText("Reference saved, PDF pending", {exact: false}).waitFor();
-    assert.equal(attempts.filter(({method}) => method === "POST").length, 4);
-    const [firstUpload, secondUpload] = attempts.filter(({method}) => method === "PUT");
+    await retry().click();
+    await committedPdf.promise;
+    const beforeRestart = await settings.evaluate(async () => {
+      const {pendingCaptures} = await import("./capture-store.mjs");
+      const [draft] = await pendingCaptures();
+      return {sentKey: draft.sentKey, attempts: draft.attempts, reference: draft.receipt.id};
+    });
+    assert.deepEqual(beforeRestart, {sentKey: persisted[2], attempts: 0, reference: item.id});
+    assert.equal(attempts.filter(({method}) => method === "POST").length, 2);
+    const [firstUpload] = attempts.filter(({method}) => method === "PUT");
     assert.ok(firstUpload.original);
-    assert.deepEqual(firstUpload, secondUpload);
     assert.equal(firstUpload.key, persisted[2]);
     assert.equal(firstUpload.bodyHash, digest);
     assert.equal((await db.get(item.id)).data.attachments, undefined);
@@ -656,11 +693,12 @@ test("Chromium replays a queued capture across restarts using its original conne
     await context.close();
     mode = "online";
     await openProfile();
-    await settings.getByText("Reference saved, PDF pending", {exact: false}).waitFor();
+    await recoveredPdf.promise;
     await pending().waitFor({state: "hidden", timeout: 65000});
     assert.equal(downloads, 1);
-    assert.deepEqual(attempts.filter(({method}) => method === "POST"), Array.from({length: 4}, () => initial));
-    assert.deepEqual(attempts.filter(({method}) => method === "PUT"), Array.from({length: 3}, () => firstUpload));
+    assert.deepEqual(attempts.filter(({method}) => method === "POST"), [initial, initial]);
+    assert.deepEqual(attempts.filter(({method}) => method === "PUT"), [firstUpload]);
+    assert.deepEqual(lookups, [initial.key, initial.key, initial.key, firstUpload.key].map(key => ({key, original: true})));
     assert.equal((await db.list(null, "")).items.length, 1);
     const record = await db.get(retained);
     assert.deepEqual(record.data.attachments, [{name: "version.pdf", sha256: digest, size: bytes.length,
@@ -678,7 +716,7 @@ test("Chromium replays a queued capture across restarts using its original conne
     settings.once("dialog", dialog => dialog.accept());
     await settings.getByRole("button", {name: "Discard Queued field report"}).click();
     await pending().waitFor({state: "hidden"});
-    assert.equal(attempts.length, 8);
+    assert.equal(attempts.length, 4);
 
     mode = "online";
     const manualUrl = new URL("/manual", article).href;
@@ -736,6 +774,7 @@ test("Chromium replays a queued capture across restarts using its original conne
     assert.equal((await db.list(null, "")).items.length, 3);
   } finally {
     incompleteDownload?.destroy();
+    pendingUploadResponse?.destroy();
     await context?.close();
   }
 });

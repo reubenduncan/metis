@@ -63,8 +63,12 @@ async function deferLibrary(scope, until) {
   });
 }
 
-async function send(target, path, options, isReceipt, timeout) {
-  async function submit() {
+async function send(draft, target, path, options, {isReceipt, restoreReceipt = value => value, timeout}) {
+  const key = options.headers["idempotency-key"];
+  const mayHaveCommitted = !draft.receiptTracking || draft.sentKey === key;
+
+  async function ready() {
+    if ((await connectedDestination())?.scope !== target.scope) return false;
     const deadline = await serverRetryAt(target.scope);
     if (deadline > Date.now()) {
       const error = new Error("Metis asked this library to wait before retrying.");
@@ -72,14 +76,36 @@ async function send(target, path, options, isReceipt, timeout) {
       error.serverRetryAt = deadline;
       throw error;
     }
+    return true;
+  }
+
+  function checked(receipt) {
+    if (!isReceipt(receipt)) {
+      const error = new Error("Metis did not return a capture receipt.");
+      error.status = 502;
+      throw error;
+    }
+    return receipt;
+  }
+
+  async function submit(lookup) {
     try {
-      const receipt = await request(target, path, options, timeout);
-      if (!isReceipt(receipt)) {
-        const error = new Error("Metis did not return a capture receipt.");
-        error.status = 502;
-        throw error;
+      if (lookup) {
+        if (!await ready()) return;
+        const saved = await request(target, "/receipts/" + key).catch(error => {
+          // Older gateways rejected receipt reads before reaching their route table.
+          const olderGateway = error.status === 403 && error.message === "This credential is limited to browser capture";
+          if (error.status !== 404 && !olderGateway) throw error;
+        });
+        if (saved !== undefined) return checked(restoreReceipt(saved));
       }
-      return receipt;
+      // Record the attempt before sending bytes so a browser shutdown cannot lose the need to check its receipt.
+      if (draft.sentKey !== key) {
+        Object.assign(draft, {receiptTracking: true, sentKey: key});
+        await updateCapture(draft);
+      }
+      if (!await ready()) return;
+      return checked(await request(target, path, options, timeout));
     } catch (error) {
       const delay = retryAfter(error);
       if (delay > 0 && retryable(error)) {
@@ -89,15 +115,24 @@ async function send(target, path, options, isReceipt, timeout) {
       throw error;
     }
   }
-  try { return await submit(); }
+  try { return await submit(mayHaveCommitted); }
   catch (error) {
     const delay = error.serverRetryAt ? Math.max(0, error.serverRetryAt - Date.now()) : error.retryAfter ? retryAfter(error) : 300;
     if (!retryable(error) || delay > 1000) throw error;
     await new Promise(resolve => setTimeout(resolve, delay));
-    const connected = await connectedDestination();
-    if (connected?.scope !== target.scope) throw error;
-    return submit();
+    return submit(true);
   }
+}
+
+function restorePdfReceipt(receipt, captureId) {
+  // The change feed records the edited item. The upload endpoint projects that change onto the original capture.
+  if (receipt?.id === captureId && Number.isSafeInteger(receipt.retainedRevision) && typeof receipt.duplicateOf === "string") {
+    return {...receipt, revision: receipt.retainedRevision, attachmentItem: receipt.duplicateOf};
+  }
+  if (typeof receipt?.id === "string" && receipt.id !== captureId) {
+    return {...receipt, id: captureId, attachmentItem: receipt.id};
+  }
+  return receipt;
 }
 
 function captureLock(scope, id, run) {
@@ -110,14 +145,15 @@ function queued(draft) {
 
 export function queueCapture(draft, {translate, downloadPdf} = {}) {
   const {scope, id} = draft;
+  const tracked = {...draft, receiptTracking: true};
   return captureLock(scope, id, async () => {
     await scheduleCaptureRetry(Date.now() + 60_000);
     // Preserve the page metadata if the browser closes while an enrichment request is in flight.
-    await stageCapture(draft);
+    await stageCapture(tracked);
     const translated = translate && await translate();
     if (translated) {
       const {reference, pdfUnavailable, pdfNameHint, recoverySource} = translated;
-      await updateCapture({...draft, reference, pdfUnavailable, pdfNameHint, recoverySource});
+      await updateCapture({...tracked, reference, pdfUnavailable, pdfNameHint, recoverySource});
     }
     const fetchPdf = translated ? translated.downloadPdf : downloadPdf;
     const pdf = fetchPdf && await fetchPdf().catch(() => null);
@@ -156,10 +192,13 @@ async function deliverStagedCapture(scope, id, force) {
   let failure;
   if (!result) {
     try {
-      result = await send(target, "/capture", {method: "POST", headers: {
+      result = await send(draft, target, "/capture", {method: "POST", headers: {
         "content-type": "application/json", "idempotency-key": id
-      }, body: JSON.stringify(draft.reference)}, receipt => typeof receipt?.id === "string" && typeof receipt.created === "boolean");
+      }, body: JSON.stringify(draft.reference)}, {
+        isReceipt: receipt => typeof receipt?.id === "string" && typeof receipt.created === "boolean"
+      });
     } catch (error) { failure = error; }
+    if (!result && !failure) return queued(draft);
     if (result) {
       Object.assign(draft, {receipt: result, attempts: 0, retryAt: 0, serverRetryAt: 0, blocked: false, error: undefined});
       if (draft.pdf) await updateCapture(draft);
@@ -170,9 +209,14 @@ async function deliverStagedCapture(scope, id, force) {
     if (target?.scope !== scope) return queued(draft);
     const {key, sha256, name, data} = draft.pdf;
     try {
-      const attached = await send(target, "/capture/" + id + "/pdf/" + sha256, {method: "PUT", headers: {
+      const attached = await send(draft, target, "/capture/" + id + "/pdf/" + sha256, {method: "PUT", headers: {
         "content-type": "application/pdf", "x-metis-filename": encodeURIComponent(name), "idempotency-key": key
-      }, body: data}, receipt => receipt?.id === result.id && receipt.sha256 === sha256 && typeof receipt.attached === "boolean", 25_000);
+      }, body: data}, {
+        isReceipt: receipt => receipt?.id === result.id && receipt.sha256 === sha256 && typeof receipt.attached === "boolean",
+        restoreReceipt: receipt => restorePdfReceipt(receipt, result.id),
+        timeout: 25_000
+      });
+      if (!attached) return queued(draft);
       result = {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing",
         sha256, ...(attached.attachmentItem && {attachmentItem: attached.attachmentItem})};
     } catch (error) { failure = error; }
