@@ -35,6 +35,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Initialize the pinned desktop citation bundles
+        if: inputs.target != 'firefox'
+        working-directory: .
+        run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
       - name: Download the two signed release assets
         shell: bash
         env:

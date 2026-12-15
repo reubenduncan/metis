@@ -15,6 +15,25 @@ test("the installed desktop must contain the candidate source and built renderer
   await writeFile(join(app, "package.json"), JSON.stringify(desktopManifest(version), null, 2) + "\n");
   await verifyDesktopPayload(app);
 
+  const style = join(app, "styles", "nature.csl");
+  const originalStyle = await readFile(style, "utf8");
+  await appendFile(style, "\n<!-- From another style bundle -->\n");
+  await assert.rejects(verifyDesktopPayload(app), /differs from the checkout in .*nature\.csl/);
+  await writeFile(style, originalStyle);
+
+  const localeDirectory = join(app, "chrome", "content", "zotero", "locale", "csl");
+  const french = join(localeDirectory, "locales-fr-FR.xml");
+  const originalLocale = await readFile(french, "utf8");
+  await unlink(french);
+  await assert.rejects(verifyDesktopPayload(app), /Missing desktop package file .*locales-fr-FR\.xml/);
+  await writeFile(french, originalLocale.replaceAll("\r\n", "\n").replaceAll("\n", "\r\n"));
+  await verifyDesktopPayload(app);
+
+  const extra = join(localeDirectory, "locales-stale.xml");
+  await writeFile(extra, originalLocale);
+  await assert.rejects(verifyDesktopPayload(app), /Unexpected desktop citation file .*locales-stale\.xml/);
+  await unlink(extra);
+
   const server = join(app, "metis", "service", "server.mjs");
   const original = await readFile(server, "utf8");
   await writeFile(server, original.replaceAll("\r\n", "\n").replaceAll("\n", "\r\n"));
