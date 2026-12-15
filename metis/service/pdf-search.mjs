@@ -8,6 +8,8 @@ const normalise = word => word.normalize("NFKC").toLowerCase();
 const termDigest = word => createHash("sha256").update(word).digest("hex").slice(0, 32);
 const limit = 50;
 const selectiveLimit = 4096;
+const maxQueryTerms = 12;
+const specificityScale = 1000;
 const searchTimeout = 5000;
 
 function* words(text) {
@@ -118,7 +120,7 @@ async function searchTerms(db, library, terms, {requireAll = true} = {}) {
 function pdfQueryTerms(query) {
   if (typeof query !== "string" || query.length > 300) throw new ApiError(400, "PDF search text can contain up to 300 characters");
   const terms = new Set(Array.from(words(query), entry => entry.word));
-  if (terms.size > 12) throw new ApiError(400, "Use up to 12 different PDF search terms");
+  if (terms.size > maxQueryTerms) throw new ApiError(400, `Use up to ${maxQueryTerms} different PDF search terms`);
   return terms;
 }
 
@@ -148,26 +150,36 @@ export async function selectResearchPdfs(db, library, {query, collection, tag, l
     if (!found.length) return [];
     const eligibleLinks = sha256 => filterPdfLinks(tx, tx("metis_pdf_links as link").where({"link.library": library})
       .whereColumn("link.sha256", sha256), library, collection, tagHash);
+    // A matched word outweighs the largest possible specificity bonus.
+    const weighted = found.map(({digest, count}) => ({digest, verify: found.length > 1 && count > selectiveLimit,
+      score: 1 + maxQueryTerms * specificityScale + Math.round(specificityScale / Math.sqrt(count))}));
     // Rank each digest by its strongest page. This avoids filling the source
     // list with pages from one long PDF or copies of the same attachment.
-    const candidates = found.map(({digest, count}) => {
+    const candidates = weighted.map(({digest, score, verify}) => {
       // Probe a link from each posting so the term index can stop at the
       // sample limit without first joining and sorting the whole corpus.
       const link = eligibleLinks("term.sha256").select(tx.raw("1")).limit(1);
       return tx("metis_pdf_terms as term").where({"term.library": library, "term.term": digest})
         .whereRaw("1 = (?)", [link])
-        .select("term.sha256", "term.page", tx.raw("cast(? as decimal(10, 0)) as weight", [Math.round(1000 / Math.sqrt(count))]))
+        .select("term.sha256", "term.page", tx.raw("cast(? as decimal(10, 0)) as term_score", [verify ? 0 : score]))
         .orderBy(["term.sha256", "term.page"]).limit(selectiveLimit);
     });
     const matches = (candidates.length === 1 ? candidates[0] : tx.unionAll(candidates, true)).as("matches");
-    const pages = tx.from(matches).select("sha256", "page").count("* as matched_terms").sum("weight as specificity")
+    const pages = tx.from(matches).select("sha256", "page").sum("term_score as sampled_score")
       .groupBy("sha256", "page").as("pages");
-    const ranked = tx.from(pages).select("sha256", "page", "matched_terms", "specificity", tx.raw(
-      "row_number() over (partition by sha256 order by matched_terms desc, specificity desc, page) as position"
+    // A page admitted by a rare word can lie outside another word's sample.
+    // Recheck sampled-out words with indexed page probes before ranking it.
+    const probes = weighted.filter(({verify}) => verify).map(({digest, score}) => tx("metis_pdf_terms")
+      .where({library, term: digest}).whereColumn("sha256", "pages.sha256").whereColumn("page", "pages.page")
+      .select(tx.raw("cast(? as decimal(10, 0))", [score])).limit(1));
+    const score = tx.raw("sampled_score" + probes.map(() => " + coalesce((?), 0)").join("") + " as score", probes);
+    const scored = tx.from(pages).select("sha256", "page", score).as("scored");
+    const ranked = tx.from(scored).select("sha256", "page", "score", tx.raw(
+      "row_number() over (partition by sha256 order by score desc, page) as position"
     )).as("ranked");
     const item = eligibleLinks("ranked.sha256").select("link.item").orderBy("link.item").limit(1);
     return tx.from(ranked).where({position: 1})
-      .orderBy([{column: "matched_terms", order: "desc"}, {column: "specificity", order: "desc"}, "page", "sha256"])
+      .orderBy([{column: "score", order: "desc"}, "page", "sha256"])
       .select({itemId: item, sha256: "sha256", matchedPage: "page"}).limit(sourceLimit).timeout(searchTimeout, {cancel: true});
   }, {isolationLevel: "repeatable read"});
 }

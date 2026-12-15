@@ -119,3 +119,39 @@ test("a frequent PDF search term still finds linked pages beyond the sampling wi
   assert.deepEqual(result.hits.map(hit => [hit.itemId, hit.sha256, hit.page]), [[item, linked, 1]]);
   assert.equal(result.next, null);
 });
+
+test("research ranks all query words on a page outside a common word's sample", async t => {
+  const [scope, job, fillerItem, partialItem, completeItem] = Array.from({length: 5}, randomUUID);
+  const connection = process.env.DATABASE_URL;
+  const library = await openLibrary(connection, scope), db = database(connection);
+  t.after(async () => { await library.close(); await db.destroy(); });
+  const common = "frequent", rare = "evidence";
+  const filler = "0".repeat(64), partial = "1".repeat(64), complete = "f".repeat(64);
+  for (const [id, sha256] of [[fillerItem, filler], [partialItem, partial], [completeItem, complete]]) {
+    await library.put(id, randomUUID(), 0, {type: "report", title: "Indexed source", attachments: [{sha256}]});
+  }
+  const pages = Array.from({length: 4097}, (_, index) => ({sha256: filler, page: index + 1, text: common}));
+  pages.push({sha256: partial, page: 1, text: rare}, {sha256: complete, page: 2, text: `${common} ${rare}`});
+  const term = word => createHash("sha256").update(word).digest("hex").slice(0, 32);
+  for (let offset = 0; offset < pages.length; offset += 500) {
+    const batch = pages.slice(offset, offset + 500);
+    await db.transaction(async tx => {
+      await tx("metis_pdf_pages").insert(batch.map(row => ({...row, library: scope, method: "pdf-text", truncated: false, created_ms: 1, job})));
+      await tx("metis_pdf_terms").insert(batch.flatMap(({sha256, page, text}) => text.split(" ")
+        .map(word => ({library: scope, sha256, page, term: term(word)}))));
+    });
+  }
+  const query = `${common} ${rare}`;
+  assert.deepEqual((await library.searchPdfs(query)).hits.map(hit => [hit.itemId, hit.page]), [[completeItem, 2]]);
+  const request = {mode: "analyse", question: "What is the strongest available evidence?", sourceSearch: {query, limit: 1}};
+  const runtime = {provider: {url: new URL("http://127.0.0.1:1/chat"), model: "ranking-fixture"}};
+  const id = randomUUID();
+  const submit = key => library.jobs.submit(key, request, undefined, runtime);
+  const original = await submit(id);
+  const anchors = result => result.input.sources.map(({itemId, sha256, matchedPage}) => ({itemId, sha256, matchedPage}));
+  assert.deepEqual(anchors(original), [{itemId: completeItem, sha256: complete, matchedPage: 2}]);
+
+  await library.setTrash(completeItem, randomUUID(), {baseRevision: 1, trashed: true});
+  assert.deepEqual(anchors(await submit(randomUUID())), [{itemId: partialItem, sha256: partial, matchedPage: 1}]);
+  assert.deepEqual(await submit(id), original);
+});

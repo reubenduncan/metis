@@ -969,12 +969,17 @@ Run `node bench/pdf-search.mjs` against a disposable database to measure HTTP se
 
 | Database | Common term | Selective two-word query | No match |
 | --- | ---: | ---: | ---: |
-| MySQL 8.4 | 105.79 ms | 43.77 ms | 4.65 ms |
-| PostgreSQL 17 | 122.03 ms | 55.23 ms | 47.50 ms |
+| MySQL 8.4 | 100.35 ms | 17.24 ms | 3.15 ms |
+| PostgreSQL 17 | 30.85 ms | 9.85 ms | 3.33 ms |
 
 These measurements come from local containers on one Linux ARM64 host. Search samples term postings and reads matching pages in one repeatable-read snapshot. When the rarest term fits within the sample limit, its posting list is selected before checking other terms, collection and tag filters, or Trash state.
 
-On the same fixture, selecting four PDFs for analysis took 84.57 ms p95 for a common term and 40.47 ms for a two-word query on MySQL. PostgreSQL took 11.90 ms and 15.83 ms, respectively.
+Research source selection shortlists up to 4,096 linked pages per query word. It checks the query words on every shortlisted page, then ranks each PDF by its strongest page. The same local run measured p95 latency for selecting four PDFs.
+
+| Database | One common word | Common and selective words | Two common words |
+| --- | ---: | ---: | ---: |
+| MySQL 8.4 | 33.09 ms | 61.87 ms | 89.71 ms |
+| PostgreSQL 17 | 10.07 ms | 23.79 ms | 33.57 ms |
 
 ### Research evidence selection
 

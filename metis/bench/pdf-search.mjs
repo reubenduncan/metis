@@ -47,7 +47,7 @@ try {
     report[query] = metric(samples);
   }
   const selection = {};
-  for (const [query, expected] of [["common", 4], ["common archivalmagnet", 4], ["nonexistent", 0]]) {
+  for (const [query, expected] of [["common", 4], ["common archivalmagnet", 4], ["common standard", 4], ["nonexistent", 0]]) {
     const samples = [];
     for (let i = 0; i < 40; i++) {
       const start = performance.now();
@@ -55,6 +55,7 @@ try {
       assert.equal(sources.length, expected);
       assert.equal(new Set(sources.map(source => source.sha256)).size, expected);
       if (query.includes("archivalmagnet")) assert.ok(sources.every(source => source.matchedPage === 1));
+      if (query.includes("standard")) assert.ok(sources.every(source => source.matchedPage === 2));
       if (i >= 5) samples.push(performance.now() - start);
     }
     selection[query] = metric(samples);
