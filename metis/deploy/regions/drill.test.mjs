@@ -140,6 +140,8 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   assert.deepEqual(replicaChecks.at(-1).files, [...replicaChecks[0].files, ...replicaChecks[2].files]);
   assert.equal(result.attachmentsVerified, 3);
   assert.equal(result.failback.attachmentsVerified, 3);
+  assert.ok(result.receiptRecoveryMs >= result.recoveryMs && result.receiptRecoveryMs <= options.maxRecoveryMs);
+  assert.equal(result.failback.receiptLookupsVerified, 4);
   const baseline = result.preOutageCollaboration;
   assert.equal(result.buildRevision, candidateRevision);
   assert.deepEqual(baseline.regions.map(({readP95Ms, ...traffic}) => traffic), [
@@ -183,6 +185,14 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   splitRange = false;
   await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /Attachment download did not reach the expected region east/);
   secondary.server.off("request", splitAttachment).on("request", secondaryListener);
+
+  function splitReceipt(request, response) {
+    if (request.method === "GET" && request.url.includes("/receipts/")) requestListener(request, response);
+    else secondaryListener(request, response);
+  }
+  secondary.server.off("request", secondaryListener).on("request", splitReceipt);
+  await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /Write receipt did not reach the expected region east/);
+  secondary.server.off("request", splitReceipt).on("request", secondaryListener);
 
   function splitRequest(request, response) {
     if (request.url.endsWith("/mcp")) staleGateway.server.emit("request", request, response);

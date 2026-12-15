@@ -62,6 +62,7 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
         clusters: [{id: "earlier-citation", references: [{id: legacyId, ...locator}]}]});
     },
     async import(origin, region) {
+      assert.deepEqual(await read(origin, region, "/receipts/" + capture.key, {credential}), captureReceipt);
       assert.deepEqual(await read(origin, region, "/capture", capture, 201), captureReceipt);
       transferReceipt = await read(origin, region, "/reference-packages", transfer);
       const {id, revision, status, matchedBy, addedFiles, addedAnnotations, existingAnnotations} = transferReceipt;
@@ -116,6 +117,8 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
       assert.equal(annotations[0].id, annotationId);
       assert.equal(annotations[0].comment, comment);
       await checkAttachment(origin, pdf, "/blobs/" + sha256, sha256, region);
+      assert.deepEqual(await read(origin, region, "/receipts/" + capture.key, {credential}), captureReceipt);
+      assert.deepEqual(await read(origin, region, "/receipts/" + transfer.key), transferReceipt);
       assert.deepEqual(await read(origin, region, "/capture", capture, 201), captureReceipt);
       assert.deepEqual(await read(origin, region, "/reference-packages", transfer), transferReceipt);
       if (uploadReceipt) {

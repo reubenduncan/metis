@@ -731,6 +731,8 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   }
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
+  assert.ok(result.receiptRecoveryMs >= result.recoveryMs);
+  assert.equal(result.failback.receiptLookupsVerified, 4);
   assert.equal(result.referenceTransfer.recapturedDuringOutage, true);
   assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
   const transferredPdf = result.referenceTransfer.attachment.digest;
@@ -950,13 +952,14 @@ async function verifyShardMove(secondary) {
   note.destroy();
 
   for (const origin of [primary, secondary]) {
+    assert.deepEqual(await (await request(origin, "/receipts/" + edit.key)).json(), receipt);
     assert.deepEqual(await (await request(origin, itemPath, edit)).json(), receipt);
     assert.equal((await (await request(origin, itemPath)).json()).data.title, edit.body.fields.title);
     const attachment = await request(origin, "/blobs/" + digest);
     assert.deepEqual(Buffer.from(await attachment.arrayBuffer()), pdf);
   }
   for (const {socket} of [...destinationEvents, destinationNote, peerNote]) socket.close();
-  console.log(JSON.stringify({shardMove: "east to west", changeCursorResumed: true, writeReceiptPreserved: true,
+  console.log(JSON.stringify({shardMove: "east to west", changeCursorResumed: true, writeReceiptPreserved: true, receiptLookupsVerified: 2,
     noteConvergedAcrossGateways: true, attachmentBytesVerified: true}));
 }
 

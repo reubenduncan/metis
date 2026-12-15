@@ -115,6 +115,15 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     return checked(await send(base, path, options), base);
   }
 
+  async function readWriteReceipt(base, region, key, options) {
+    const response = await request(base, "/receipts/" + key, options);
+    const reached = response.headers.get(regionHeader);
+    if (response.status !== 200 || reached !== region) await response.body?.cancel();
+    assert.equal(response.status, 200, "Could not recover the write receipt in region " + region);
+    assert.equal(reached, region, "Write receipt did not reach the expected region " + region);
+    return response.json();
+  }
+
   async function ready(base) {
     const response = await fetch(base + "/ready", {...fetchOptions, signal: AbortSignal.timeout(2500)}).catch(() => null);
     if (!response) return null;
@@ -339,7 +348,10 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(denied.status, 401, "The returning gateway accepted a credential revoked during the outage");
     await denied.body?.cancel();
     assert.deepEqual(await readReturning(notePath, {credential}), expectedNote);
-    for (const [operation, receipt] of receipts) assert.deepEqual(await readReturning(itemPath, operation), receipt);
+    for (const [operation, receipt] of receipts) {
+      assert.deepEqual(await readWriteReceipt(returningOrigin, firstRegion, operation.key, {credential}), receipt);
+      assert.deepEqual(await readReturning(itemPath, operation), receipt);
+    }
     await checkAttachment(returningOrigin, file, blobPath, fileDigest, firstRegion);
     await checkAttachment(returningOrigin, duringFile.bytes, duringFile.path, duringFile.hash, firstRegion);
     const restoredFiles = [baselineFile, {digest: duringFile.hash, size: duringFile.bytes.length}];
@@ -389,6 +401,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const published = await survivingEvents.frame("changes");
     assert.equal(published.cursor, receipt.cursor);
     assert.deepEqual(published.changes, [receipt]);
+    assert.deepEqual(await readWriteReceipt(secondary, secondRegion, write.key, {credential}), receipt);
+    const [outageWrite, outageReceipt] = receipts.at(-1);
+    assert.deepEqual(await readWriteReceipt(edge, firstRegion, outageWrite.key, {credential}), outageReceipt);
     assert.deepEqual(await (await request(secondary, itemPath, write)).json(), receipt);
 
     const returnedNote = await connect(edge, notePath, {region: firstRegion, credential});
@@ -408,7 +423,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       referenceTransfer.verifiedAfterFailback = true;
     }
     await checkCanaryReads(firstRegion, phase.returning.acknowledged, "after the failback edit");
-    return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, attachmentsVerified: restoredFiles.length,
+    return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, receiptLookupsVerified: receipts.length + 2,
+      attachmentsVerified: restoredFiles.length,
       credentialChangesVerified: 2, noteRevision: ack.revision, crossGatewayUpdatesVerified: true};
   }
   try {
@@ -440,6 +456,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       mcp.primaryNotificationMs = await primaryAgent.notificationMs(writeStarted);
       assert.deepEqual(await primaryAgent.replay(primaryAgent.cursor), [original]);
     }
+    assert.deepEqual(await readWriteReceipt(secondary, secondRegion, write.key), original);
     assert.deepEqual(await (await request(secondary, itemPath, write)).json(), original);
     await checkAttachment(secondary, file, blobPath, fileDigest, secondRegion);
 
@@ -507,19 +524,26 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       return {tag, update: editNote(peer, tag)};
     });
     phase.writeStarted = performance.now();
-    const changed = await eventually("waiting for an acknowledged write through the surviving gateway", deadline, async () => {
+    await eventually("waiting for an acknowledged write through the surviving gateway", deadline, async () => {
       if (readFailure) throw readFailure;
       const response = await checked(await send(edge, itemPath, edit).catch(() => null), edge);
       if (!response) return null;
       if ([502, 503, 504].includes(response.status)) { await response.body?.cancel(); return null; }
       assert.equal(response.status, 200);
       assert.equal(response.headers.get(regionHeader), secondRegion);
-      return response.json();
+      // Recover from the original key as a client would after losing the write response body.
+      await response.body?.cancel().catch(() => {});
+      return true;
     });
     phase.writeAcknowledged = performance.now();
     const recoveryMs = Math.round(phase.writeAcknowledged - lost);
     assert.ok(recoveryMs <= maxRecoveryMs, "Gateway write recovery exceeded the configured limit");
-    assert.equal(BigInt(changed.cursor), BigInt(original.cursor) + 1n);
+    const changed = await readWriteReceipt(edge, secondRegion, edit.key, {
+      signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now())))
+    });
+    const receiptRecoveryMs = Math.round(performance.now() - lost);
+    assert.ok(receiptRecoveryMs <= maxRecoveryMs, "Write receipt recovery exceeded the configured limit");
+    assert.deepEqual(changed, {id: original.id, revision: updatedRecord.revision, cursor: String(BigInt(original.cursor) + 1n)});
     const primaryClosed = Promise.all([events.closed, notes.closed, ...primaryEditors.map(peer => peer.connection.closed),
       primaryAgent?.closed.then(closed => assert.ok(closed >= outageStarted, "The MCP stream closed before the outage"))]);
     assert.equal(await Promise.race([primaryClosed.then(() => true),
@@ -534,6 +558,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       mcp.replayedReceipts = 1;
       await survivingAgent.close();
     }
+    assert.deepEqual(await readWriteReceipt(edge, secondRegion, write.key), original);
     assert.deepEqual(await (await request(edge, itemPath, write)).json(), original);
     assert.deepEqual(await (await request(edge, itemPath, edit)).json(), changed);
     await checkAttachment(edge, file, blobPath, fileDigest, secondRegion);
@@ -623,7 +648,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       duringFile: {bytes: next, path: nextPath, hash: nextDigest}});
     const readContinuity = await finishReadProbes();
     if (readFailure) throw readFailure;
-    return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, readContinuity,
+    return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, receiptRecoveryMs, readContinuity,
       ...(expectedBuildRevision && {buildRevision: expectedBuildRevision}),
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
       preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
