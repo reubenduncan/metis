@@ -388,6 +388,32 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.deepEqual(await (await annotationLink(receivingScope, previousId, {attachment: sha(pdf), annotation: newMark})).json(),
     {id: currentId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
   assert.equal((await receiving.get(currentId)).data.title, "Current expedition guide");
+
+  const carried = await receiving.get(currentId);
+  const carriedPdf = carried.data.attachments.find(file => file.sha256 === sha(pdf));
+  const detached = await receiving.patch(currentId, randomUUID(), carried.revision,
+    {attachments: carried.data.attachments.filter(file => file.sha256 !== sha(pdf))});
+  const [sibling, newest] = Array.from({length: 2}, randomUUID);
+  await receiving.put(sibling, randomUUID(), 0, {...published, title: "Copy holding the exact PDF", attachments: [carriedPdf]});
+  await receiving.put(newest, randomUUID(), 0, {...published, title: "Newest retained expedition guide"});
+  const savedLink = {attachment: sha(pdf), annotation: newMark};
+  assert.equal((await annotationLink(receivingScope, previousId, savedLink)).status, 409);
+  await receiving.markDuplicate(currentId, randomUUID(), {baseRevision: detached.revision, target: newest, targetRevision: 1});
+  await receiving.markDuplicate(sibling, randomUUID(), {baseRevision: 1, target: newest, targetRevision: 1});
+  const recoveredLink = await annotationLink(receivingScope, previousId, savedLink);
+  assert.equal(recoveredLink.status, 200);
+  assert.deepEqual(await recoveredLink.json(), {id: currentId, matchedBy: "annotation", attachmentAvailable: true,
+    attachmentItem: sibling, annotation: {id: newMark, page: 2}});
+
+  const retargeted = await request(receivingScope, `/items/${newest}/package?archivedPdfs=true&annotations=true`);
+  assert.equal(retargeted.status, 200);
+  const finalScope = randomUUID();
+  await open(finalScope, restoreUrl);
+  const transferred = await send(finalScope, Buffer.from(await retargeted.arrayBuffer()));
+  assert.equal(transferred.status, 201);
+  assert.equal((await transferred.json()).addedAnnotations, 1);
+  assert.deepEqual(await (await annotationLink(finalScope, previousId, savedLink)).json(),
+    {id: newest, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
 });
 
 test("an older library writer cannot replace a transferred reference ID or acknowledge the write", async t => {

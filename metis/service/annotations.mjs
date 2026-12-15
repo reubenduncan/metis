@@ -108,29 +108,34 @@ export async function insertMissingAnnotations(tx, library, item, annotations, r
   return missing.length;
 }
 
-export async function exportPackageAnnotations(tx, library, pdfsByItem, byteLimit) {
+export async function exportPackageAnnotations(tx, library, items, pdfs, byteLimit) {
+  if (!pdfs.size) return [];
   const result = [];
+  const digests = [...pdfs];
   let bytes = 0;
-  for (const [item, pdfs] of pdfsByItem) {
-    for (const attachment of pdfs) {
-      let after;
-      do {
-        const query = tx("metis_annotations").where({library, item, attachment, deleted: false}).orderBy("id").limit(64);
-        if (after) query.where("id", ">", after);
-        const page = await query.select("id", "page", "payload");
-        for (const row of page) {
-          const entry = {id: row.id, attachment, page: row.page, ...portableContent(JSON.parse(row.payload))};
-          bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
-          if (result.length === packageAnnotationLimit || bytes > byteLimit) {
-            throw new ApiError(413, "The packaged PDF annotations exceed the reference package limits");
-          }
-          result.push(entry);
+  for (let offset = 0; offset < items.length; offset += 64) {
+    const batch = items.slice(offset, offset + 64);
+    let after;
+    do {
+      const query = tx("metis_annotations").where({library, deleted: false}).whereIn("item", batch)
+        .whereIn("attachment", digests).orderBy("id").limit(64);
+      if (after) query.where("id", ">", after);
+      const rows = await query.select("id", "item", "attachment", "page", "payload");
+      for (const {id, item, attachment, page, payload} of rows) {
+        const entry = {id, attachment, page, ...portableContent(JSON.parse(payload))};
+        bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+        if (result.length === packageAnnotationLimit || bytes > byteLimit) {
+          throw new ApiError(413, "The packaged PDF annotations exceed the reference package limits");
         }
-        after = page.length === 64 ? page.at(-1).id : null;
-      } while (after);
-    }
+        result.push({item, entry});
+      }
+      after = rows.length === 64 ? rows.at(-1).id : null;
+    } while (after);
   }
-  return result;
+  const itemOrder = new Map(items.map((item, index) => [item, index]));
+  const pdfOrder = new Map(digests.map((digest, index) => [digest, index]));
+  return result.sort((a, b) => itemOrder.get(a.item) - itemOrder.get(b.item) ||
+    pdfOrder.get(a.entry.attachment) - pdfOrder.get(b.entry.attachment)).map(({entry}) => entry);
 }
 
 function zoteroAnnotation(mark, attachment) {

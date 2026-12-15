@@ -38,11 +38,11 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await source.put(id, randomUUID(), 0, {type: "book", title: "Source to share"});
   await target.put(id, randomUUID(), 0, {type: "book", title: "Team's saved source"});
   const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
-  async function attach(scope, bytes, name) {
+  async function attach(scope, bytes, name, item = id) {
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const {library, blobs} = contexts.get(scope);
     await blobs.put(sha256, Readable.from([bytes]), (publish, size) =>
-      library.attachPdf(id, randomUUID(), {sha256, size, name}, undefined, publish));
+      library.attachPdf(item, randomUUID(), {sha256, size, name}, undefined, publish));
     return sha256;
   }
   const sha256 = await attach(sourceId, pdf, "Shared.pdf");
@@ -250,6 +250,31 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   assert.equal(new URL(response.url()).searchParams.get("annotations"), "true");
   assert.equal(response.headers()["x-metis-reference-package-archived-pdfs"], "true");
   assert.equal((await archivedDownload).suggestedFilename(), `metis-reference-${retained}.zip`);
+
+  const archived = await target.get(id);
+  const restored = await target.setTrash(id, randomUUID(), {baseRevision: archived.revision, trashed: false});
+  const detached = await target.patch(id, randomUUID(), restored.revision,
+    {attachments: archived.data.attachments.filter(file => file.sha256 !== sha256)});
+  const attached = await attach(targetId, pdf, "Retained copy.pdf", retained);
+  assert.equal(attached, sha256);
+  await target.markDuplicate(id, randomUUID(), {baseRevision: detached.revision, target: retained, targetRevision: (await target.get(retained)).revision});
+  await to.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
+    value: {writeText: async value => { window.metisCopiedLink = value; }}}));
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  await linkDialog.getByLabel("Link").fill(noteLink);
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  const borrowedAnnotation = to.locator("#annotationList [aria-current='true']");
+  await borrowedAnnotation.getByText("Verify the page evidence", {exact: true}).waitFor();
+  assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
+  assert.equal(await to.getByRole("button", {name: "Add page note", exact: true}).isVisible(), false);
+  await to.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
+  const copiedPage = new URL(await to.evaluate(() => window.metisCopiedLink));
+  assert.equal(new URLSearchParams(copiedPage.hash.slice(1)).get("reference"), retained);
+  await borrowedAnnotation.getByRole("button", {name: "Copy annotation link", exact: true}).click();
+  const copiedMark = new URL(await to.evaluate(() => window.metisCopiedLink));
+  const markParameters = new URLSearchParams(copiedMark.hash.slice(1));
+  assert.equal(markParameters.get("reference"), id);
+  assert.equal(markParameters.get("annotation"), annotationId);
 });
 
 test("a saved DOI can import a PubMed Central PDF and open it from the reference inspector", {timeout: 30000}, async t => {

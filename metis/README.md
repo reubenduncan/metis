@@ -500,7 +500,7 @@ Metis first looks for a saved UUID or an earlier UUID from a transfer. When thos
 
 Select **Include PDF annotations** to export up to 1,000 active Metis highlights and page notes with their attachment digests and page numbers. The receiving library keeps edits and deletions for existing IDs on the same PDF and page. If an ID already belongs to a different PDF or page, the import returns HTTP 409 with the saved annotation ID, digest and page. The import reports how many annotations it added and how many existing records it kept. Annotation packages use version 2.
 
-Select **Include PDFs from archived duplicates** on a retained reference to add earlier PDF versions. Select **Include PDF annotations** as well to keep links to highlights and page notes on those copies. The ZIP uses the retained reference's metadata and includes each exact PDF once. The same file, annotation, and size limits apply to the full package.
+Select **Include PDFs from archived duplicates** on a retained reference to add earlier PDF versions. Select **Include PDF annotations** as well to include highlights and page notes whose exact PDF is packaged, including marks on a duplicate that no longer holds its own copy. The ZIP uses the retained reference's metadata and includes each exact PDF once. The same file, annotation, and size limits apply to the full package.
 
 Agents can download the ZIP with `GET /items/{id}/package`. Pass `annotations=true` to select version 2, and `archivedPdfs=true` to include the earlier PDFs. The server confirms the latter option with `X-Metis-Reference-Package-Archived-Pdfs: true`. To transfer the ZIP to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
 
@@ -514,7 +514,7 @@ After transferring a reference or file, sign into the receiving library and past
 
 Newly copied reference and PDF page links can include the reference's DOI and a book's validated ISBNs. For works identified only by a web link, Metis includes a fingerprint of the normalized URL and the reference type. An updated receiving client and service can use those identifiers to find a unique active match when the original UUID is missing, including after importing a bibliography or capturing the same work independently. To open a PDF page, the receiving copy must contain the exact saved bytes. When several references contain those bytes, a unique bibliographic match can select the right copy. Annotation links continue to use the original annotation ID and PDF digest.
 
-Agents can resolve these links with `GET /items/{id}/link` or the MCP tool `resolve_reference_link`. Pass the `attachment` digest for a PDF link and both `attachment` and `annotation` for an annotation link. The response identifies the item to open and includes the saved annotation page when requested. [OpenAPI contract](openapi.yaml)
+Agents can resolve these links with `GET /items/{id}/link` or the MCP tool `resolve_reference_link`. Pass the `attachment` digest for a PDF link and both `attachment` and `annotation` for an annotation link. For an annotation link, `id` remains the reference that owns the mark. If a related duplicate holds the exact PDF, the response also gives its ID as `attachmentItem` and the reader opens that copy at the saved page. [OpenAPI contract](openapi.yaml)
 
 ### Move references to Trash
 

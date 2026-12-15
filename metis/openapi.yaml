@@ -1131,7 +1131,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     get:
       operationId: resolveReferenceLink
-      description: Resolve a reference, PDF, or annotation inside the authorized library. PDF links look for the exact attachment across the reference's duplicate chain before searching other references. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint can identify a uniquely matching reference. An annotation link matches the exact saved annotation and PDF digest.
+      description: Resolve a reference, PDF, or annotation inside the authorized library. PDF links look for the exact attachment across the reference's duplicate chain before searching other references. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint can identify a uniquely matching reference. An annotation link matches the exact saved annotation and PDF digest, using the same PDF from a related duplicate if needed.
       parameters:
         - {name: attachment, in: query, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
         - name: annotation
@@ -1163,9 +1163,10 @@ paths:
                 type: object
                 required: [id, matchedBy]
                 properties:
-                  id: {type: string, format: uuid}
+                  id: {type: string, format: uuid, description: The resolved reference or the owner of the requested annotation.}
                   matchedBy: {enum: [id, duplicate, alias, doi, isbn, url, attachment, annotation]}
                   attachmentAvailable: {type: boolean}
+                  attachmentItem: {type: string, format: uuid, description: Reference holding the exact PDF when it differs from the annotation owner.}
                   annotation:
                     type: object
                     required: [id, page]

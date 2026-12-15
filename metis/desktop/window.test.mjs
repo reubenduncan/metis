@@ -166,11 +166,14 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
   const doi = "10.5100/linked-field-notes";
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const attachment = createHash("sha256").update(bytes).digest("hex");
-  const path = origin + "/v1/libraries/" + library + "/items/" + reference;
-  const send = (url, body, type) => fetch(url, {method: "PUT", body, headers: {authorization: "Bearer " + token,
+  const items = origin + "/v1/libraries/" + library + "/items/";
+  const path = items + reference;
+  const send = (url, body, type, method = "PUT") => fetch(url, {method, body, headers: {authorization: "Bearer " + token,
     "content-type": type, "idempotency-key": randomUUID()}});
   assert.equal((await send(path, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Linked field notes", DOI: doi}}), "application/json")).status, 200);
-  assert.equal((await send(path + "/pdf/" + attachment, bytes, "application/pdf")).status, 201);
+  const uploaded = await send(path + "/pdf/" + attachment, bytes, "application/pdf");
+  assert.equal(uploaded.status, 201);
+  const {revision} = await uploaded.json();
   const annotation = randomUUID();
   const comment = "Open the linked note on page two";
   assert.equal((await send(path + "/annotations/" + annotation, JSON.stringify({baseRevision: 0, attachment, page: 2,
@@ -214,6 +217,23 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
     invoke(desktopReferenceLinkUrl({library, reference: foreign, doi}))]);
   assert.deepEqual(await resolved.json(), {id: reference, matchedBy: "doi"});
   await page.locator("#readerDialog").waitFor({state: "hidden"});
+
+  const retained = randomUUID();
+  const retainedPath = items + retained;
+  assert.equal((await send(retainedPath, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Retained field notes"}}),
+    "application/json")).status, 200);
+  const retainedFile = await send(retainedPath + "/pdf/" + attachment, bytes, "application/pdf");
+  assert.equal(retainedFile.status, 201);
+  const detached = await send(path, JSON.stringify({baseRevision: revision, fields: {attachments: []}}), "application/json", "PATCH");
+  assert.equal(detached.status, 200);
+  assert.equal((await send(path + "/duplicate", JSON.stringify({baseRevision: (await detached.json()).revision,
+    target: retained, targetRevision: (await retainedFile.json()).revision}), "application/json")).status, 200);
+  await app.close();
+  app = null;
+  app = await launchDesktop(profile, executable, ["--", annotationLink]);
+  page = await app.firstWindow();
+  await verify();
+  await page.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true}).waitFor();
 });
 
 test("the desktop opens versioned PubMed Central article links in the system browser", {timeout: 60000}, async () => {

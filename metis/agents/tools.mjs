@@ -122,7 +122,7 @@ export function libraryTools(request, actor, changes) {
     (query, call) => call("/items", {query}));
   tool("get_reference", "Read a reference's CSL metadata, library details, revision and managed attachment digests.",
     z.strictObject({id: uuid}), ({id}, call) => call("/items/" + id));
-  tool("resolve_reference_link", "Resolve a reference, PDF, or exact annotation in this library after a transfer. Include its DOI, ISBNs, or URL fingerprint and type. An annotation ID requires its PDF digest.",
+  tool("resolve_reference_link", "Resolve a reference, PDF, or exact annotation in this library after a transfer. Include its DOI, ISBNs, or URL fingerprint and type. An annotation ID requires its PDF digest. The returned id owns the annotation. If attachmentItem is present, that reference holds the exact PDF.",
     z.strictObject({id: uuid, attachment: digest.optional(), annotation: uuid.optional(), doi: z.string().max(500).optional(),
       isbn: z.string().regex(/^\d{13}(?:,\d{13}){0,7}$/).optional().describe("Comma-separated canonical ISBN-13 values from the link."),
       urlDigest: digest.optional(), type: z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional()}),

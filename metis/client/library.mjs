@@ -243,15 +243,16 @@ function pdfAttachment(file) {
     [file.name, file.path].some(value => typeof value === "string" && /\.pdf$/i.test(value));
 }
 
-function pdfLinkCopier(record, file) {
-  if (pdfAttachment(file)) return (page, status, annotation) => copyReferenceLink(record, status, file.sha256, page, annotation);
+function pdfLinkCopier(record, file, attachmentRecord = record) {
+  if (pdfAttachment(file)) return (page, status, annotation) =>
+    copyReferenceLink(annotation ? record : attachmentRecord, status, file.sha256, page, annotation);
 }
 
-async function readPdf(record, file, page = 1, exactPage = false, annotation) {
+async function readPdf(record, file, page = 1, {exactPage = false, annotation, attachmentRecord = record} = {}) {
   const active = session;
   const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
   if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page, exactPage,
-    annotation, copyPdfLink: pdfLinkCopier(record, file)});
+    annotation, readOnly: attachmentRecord !== record, copyPdfLink: pdfLinkCopier(record, file, attachmentRecord)});
 }
 
 async function readResearchEvidence(evidence, title) {
@@ -300,8 +301,10 @@ async function openLinkedReference(link) {
   const record = await openReference(resolved.id);
   if (!record || active !== session || attempt !== linkAttempt) return false;
   if (link.attachment) {
-    const file = objectList(record.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
-    if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page, true, resolved.annotation?.id);
+    const attachmentRecord = resolved.attachmentItem ? await json("/items/" + encodeURIComponent(resolved.attachmentItem)) : record;
+    if (active !== session || attempt !== linkAttempt || selected !== record) return false;
+    const file = objectList(attachmentRecord.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
+    if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page, {exactPage: true, annotation: resolved.annotation?.id, attachmentRecord});
     else el("status").textContent = "The linked PDF version is unavailable in this library.";
   }
   return true;
