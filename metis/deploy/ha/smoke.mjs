@@ -349,11 +349,12 @@ async function regionalResearch({edge, secondary, buildRevision}) {
     "-v", modelFile + ":/etc/metis/research-model.mjs:ro", service, "node", "--import", "/etc/metis/research-model.mjs", "service/worker.mjs"]);
 
   async function request(origin, path, {method = "GET", body, key = randomUUID(), status = 200, region = "west", credential = token,
-    recoverySignal} = {}) {
+    filename, recoverySignal} = {}) {
     const timeout = AbortSignal.timeout(6000);
     const signal = recoverySignal ? AbortSignal.any([timeout, recoverySignal]) : timeout;
     const response = await fetch(origin + "/v1/libraries/" + scope + path, {method, signal,
       headers: {authorization: "Bearer " + credential, "idempotency-key": key,
+        ...(filename && {"x-metis-filename": encodeURIComponent(filename)}),
         "content-type": Buffer.isBuffer(body) ? "application/pdf" : "application/json"},
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body)}).catch(error => {
       recoverySignal?.throwIfAborted();
@@ -374,12 +375,14 @@ async function regionalResearch({edge, secondary, buildRevision}) {
   const pdf = await readFile(new URL("../../../test/tests/data/test.pdf", import.meta.url));
   const sha256 = createHash("sha256").update(pdf).digest("hex");
   const itemPath = "/items/" + itemId, jobPath = "/jobs/" + jobId;
+  const importPath = `/pdf-imports/${itemId}/${sha256}`;
+  const upload = {method: "PUT", key: randomUUID(), body: pdf, filename: "Regional research canary.pdf", status: 201};
   const annotationPath = itemPath + "/annotations?" + new URLSearchParams({attachment: sha256, page: "1"});
   const saveEvidence = {method: "POST", key: randomUUID(), body: {findingIndex: 0, evidenceIndex: 0}};
   const submit = {method: "POST", key: jobId, status: 202, body: {mode: "summarise", question: "How does Zotero help with research sources?",
     sources: [{itemId, sha256, pageRange: {from: 1, to: 1}}]}};
-  await request(edge, itemPath, {method: "PUT", body: {baseRevision: 0, data: {type: "report", title: "Regional research canary"}}});
-  const attached = await request(edge, itemPath + "/pdf/" + sha256, {method: "PUT", body: pdf, status: 201});
+  const imported = await request(edge, importPath, upload);
+  assert.deepEqual(imported, {id: itemId, revision: 1, sha256, cursor: "1", attached: true});
   const {token: reader} = await request(edge, "/members", {method: "POST", status: 201,
     body: {name: "Regional research evidence reader", role: "reader", expiresAt: Date.now() + 600_000}});
   const queued = await request(edge, "/jobs", submit);
@@ -401,6 +404,11 @@ async function regionalResearch({edge, secondary, buildRevision}) {
   async function verifySavedEvidence(origin, region) {
     const {id, item, attachment, page, revision} = saved;
     const options = {region, credential: reader};
+    const record = await request(origin, itemPath, options);
+    assert.equal(record.revision, imported.revision);
+    assert.deepEqual(record.data, {id: itemId, type: "document", title: "Regional research canary",
+      attachments: [{sha256, name: upload.filename, size: pdf.length, contentType: "application/pdf"}]});
+    assert.deepEqual(await request(origin, "/receipts/" + upload.key, {region}), imported);
     const anchor = {findingIndex: 0, evidenceIndex: 0, id, item, attachment, page, revision};
     assert.deepEqual(await request(origin, jobPath, options), {...completed, savedEvidence: [anchor]});
     const link = itemPath + "/link?" + new URLSearchParams({attachment, annotation: id});
@@ -436,7 +444,8 @@ async function regionalResearch({edge, secondary, buildRevision}) {
       const inferenceRequests = primaryRequests + await modelLogs(survivingWorker);
       assert.equal(inferenceRequests, 2);
       report = {recoveryMs, attempts: completed.attempts, inferenceRequests};
-      assert.deepEqual(completed.input.sources, [{itemId, sha256, pageRange: {from: 1, to: 1}, revision: attached.revision,
+      assert.deepEqual(await request(edge, importPath, {...upload, region: "east"}), imported);
+      assert.deepEqual(completed.input.sources, [{itemId, sha256, pageRange: {from: 1, to: 1}, revision: imported.revision,
         title: "Regional research canary"}]);
       const [finding] = completed.result.findings;
       const [evidence] = finding.evidence;
@@ -460,7 +469,7 @@ async function regionalResearch({edge, secondary, buildRevision}) {
       await verifySavedEvidence(edge, "west");
       assert.deepEqual(await changes(edge, "west"), expectedStates);
       await execute("docker", ["stop", "--time", "8", survivingWorker], {env: composeEnv, timeout: 15000});
-      return {...report, evidenceNotePreserved: true, evidenceLinkVerified: true, evidenceReceiptPreserved: true};
+      return {...report, pdfImportReceiptPreserved: true, evidenceNotePreserved: true, evidenceLinkVerified: true, evidenceReceiptPreserved: true};
     }
   };
 }
@@ -817,6 +826,22 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
   const digest = createHash("sha256").update(pdf).digest("hex");
   const resource = `${gateway}/v1/libraries/${id}/items/${randomUUID()}`;
   const auth = {authorization: "Bearer " + token};
+  const base = `${gateway}/v1/libraries/${id}`;
+  const importId = randomUUID(), importKey = randomUUID();
+  const importBytes = Buffer.concat([pdf, Buffer.from("\n% " + importId + "\n")]);
+  const importDigest = createHash("sha256").update(importBytes).digest("hex");
+  const filename = "PDF import through quorum recovery.pdf";
+  const importResource = `${base}/pdf-imports/${importId}/${importDigest}`;
+  const importRecord = `${base}/items/${importId}`, importReceipt = `${base}/receipts/${importKey}`;
+  const importPdf = () => fetch(importResource, {method: "PUT", signal: AbortSignal.timeout(8000), body: importBytes,
+    headers: {...auth, "content-type": "application/pdf", "idempotency-key": importKey, "x-metis-filename": encodeURIComponent(filename)}});
+  async function assertImportAbsent() {
+    for (const path of [importRecord, importReceipt]) {
+      const response = await fetch(path, {headers: auth, signal: AbortSignal.timeout(8000)});
+      await response.body?.cancel();
+      assert.equal(response.status, 404);
+    }
+  }
   const created = await fetch(resource, {method: "PUT", signal: AbortSignal.timeout(8000),
     headers: {...auth, "content-type": "application/json", "idempotency-key": randomUUID()},
     body: JSON.stringify({baseRevision: 0, data: {type: "book", title: "PDF attachment quorum"}})});
@@ -854,6 +879,11 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
     assert.equal(busy.headers.get("retry-after"), "1");
     assert.equal((await busy.json()).details.capacity, "library");
     assert.equal((await getRecord()).data.attachments, undefined);
+    const importBusy = await importPdf();
+    assert.equal(importBusy.status, 429);
+    assert.equal(importBusy.headers.get("retry-after"), "1");
+    assert.equal((await importBusy.json()).details.capacity, "library");
+    await assertImportAbsent();
   } finally { held.destroy(); }
   await eventually("waiting for the aborted upload reservation to clear", async () =>
     sample(await scrape("api-secondary"), reservedBytes) === 0, 10);
@@ -872,6 +902,10 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
   assert.equal(rejected.status, 503);
   await rejected.body?.cancel();
   assert.equal((await getRecord()).data.attachments, undefined);
+  const failedImport = await importPdf();
+  await failedImport.body?.cancel();
+  assert.equal(failedImport.status, 503);
+  await assertImportAbsent();
   await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
   await eventually("waiting for the object store write quorum to recover", async () => {
     const response = await request(later, "PUT");
@@ -885,6 +919,24 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
   assert.deepEqual(await (await attach()).json(), await published.json());
   assert.deepEqual((await getRecord()).data.attachments.map(file => file.sha256), [digest]);
   await verifyRead(pdf);
+  const imported = await importPdf();
+  assert.equal(imported.status, 201);
+  const receipt = await imported.json();
+  assert.deepEqual(receipt, {id: importId, revision: 1, sha256: importDigest, attached: true, cursor: receipt.cursor});
+  assert.match(receipt.cursor, /^[1-9]\d*$/);
+  const repeated = await importPdf();
+  assert.equal(repeated.status, 201);
+  assert.deepEqual(await repeated.json(), receipt);
+  const lookedUp = await fetch(importReceipt, {headers: auth, signal: AbortSignal.timeout(8000)});
+  assert.equal(lookedUp.status, 200);
+  assert.deepEqual(await lookedUp.json(), receipt);
+  const reference = await fetch(importRecord, {headers: auth, signal: AbortSignal.timeout(8000)});
+  assert.equal(reference.status, 200);
+  const {data, revision} = await reference.json();
+  assert.equal(revision, 1);
+  assert.deepEqual(data, {id: importId, type: "document", title: "PDF import through quorum recovery",
+    attachments: [{sha256: importDigest, name: filename, size: importBytes.length, contentType: "application/pdf"}]});
+  await verifyRead(importBytes);
   await restoreObjectStore("objects-secondary", "METIS_OBJECT_SECONDARY_ENDPOINT");
   const repairStarted = performance.now();
   const worker = await compose(["run", "-d", "--rm", "--no-deps", "api-secondary", "node", "service/worker.mjs"]);
@@ -906,20 +958,21 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
       } catch {} finally { s3.destroy(); }
     `, endpoint, id, expected])) === expected;
   }
-  // The worker drains earlier publications as well as these three copies. The
+  // The worker drains earlier publications as well as these copies. The
   // repair budget covers its queue and retry backoff on the delayed link.
   await eventually("waiting for the recovered object stores to regain the quorum uploads", async () =>
     (await Promise.all([
       restoredCopy("METIS_OBJECT_ENDPOINT", during),
       restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", pdf),
+      restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", importBytes),
       restoredCopy("METIS_OBJECT_SECONDARY_ENDPOINT", later)
     ])).every(Boolean), 60);
   const replicaRepairMs = Math.round(performance.now() - repairStarted);
   const uploads = await scrape("api-secondary");
   assert.equal(sample(uploads, reservedBytes), 0);
-  assert.equal(sample(uploads, 'metis_attachment_upload_rejections_total{scope="library"}'), 1);
+  assert.equal(sample(uploads, 'metis_attachment_upload_rejections_total{scope="library"}'), 2);
   console.log(JSON.stringify({survivingObjectReadMs: survivingReadMs, quorumWriteMs, replicaRepairMs, fileWritesResumed: true,
-    pdfAttachmentRetried: true, stagingCapacityVerified: true, recoveredReplicasVerified: 3}));
+    pdfAttachmentRetried: true, pdfImportRetried: true, pdfImportReceiptPreserved: true, stagingCapacityVerified: true, recoveredReplicasVerified: 4}));
 }
 
 async function verifyShardMove(secondary, {edge, buildRevision}) {
