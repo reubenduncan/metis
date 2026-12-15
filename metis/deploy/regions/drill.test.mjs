@@ -123,6 +123,7 @@ test("the regional drill preserves research evidence, reference transfers, share
     assert.equal(error.preOutageCollaboration.preservedRevision, undefined);
     assert.ok(error.readContinuity.reference.attempts > 0);
     assert.ok(error.mcp.primaryNotificationMs >= 0);
+    assert.ok(error.httpNotes.primaryNotificationMs >= 0);
     assert.deepEqual(error.referenceTransfer, {capturedBeforeOutage: true});
     assert.equal(error.attachmentReuse?.baseline.length, 2);
     return true;
@@ -198,6 +199,12 @@ test("the regional drill preserves research evidence, reference transfers, share
   assert.ok(result.httpChanges.recoveryMs >= result.recoveryMs && result.httpChanges.recoveryMs <= options.maxRecoveryMs);
   assert.ok(result.httpChanges.primaryNotificationMs >= 0);
   assert.ok(result.httpChanges.failbackNotificationMs >= 0);
+  assert.equal(result.httpNotes.interruption, "HTTP 503");
+  assert.equal(result.httpNotes.replayedRevision, baseline.preservedRevision + 1);
+  assert.ok(result.httpNotes.recoveryMs >= result.recoveryMs && result.httpNotes.recoveryMs <= options.maxRecoveryMs);
+  assert.ok(result.httpNotes.primaryNotificationMs >= 0);
+  assert.equal(result.httpNotes.failbackDeliveries, 2);
+  assert.ok(result.httpNotes.failbackNotificationMs >= 0);
   assert.deepEqual(transferStages, {capturedBeforeOutage: true, importedDuringOutage: true, indexedDuringOutage: true,
     recapturedDuringOutage: true, verifiedOnSurvivor: true, verifiedOnReturningGateway: true, verifiedAfterFailback: true});
   const {baseline: initialResearch, outage: outageResearch, attachment: researchPdf, ...researchStages} = result.research;
@@ -261,17 +268,21 @@ test("the regional drill preserves research evidence, reference transfers, share
   await assert.rejects(regionalDrill(noOutage), new RegExp("MCP .*reported " + previousRevision));
   returning.server.off("request", splitRequest).on("request", requestListener);
 
-  function discardChangeWait(request, response) {
+  let discardNoteWait = false;
+  function discardWait(request, response) {
     const url = new URL(request.url, returning.origin);
-    if (url.pathname.endsWith("/changes") && url.searchParams.has("wait")) {
+    const isNote = url.pathname.includes("/notes/");
+    if (url.pathname.endsWith("/changes") && url.searchParams.has("wait") && isNote === discardNoteWait) {
       url.searchParams.delete("wait");
       request.url = url.pathname + url.search;
     }
     requestListener(request, response);
   }
-  returning.server.off("request", requestListener).on("request", discardChangeWait);
+  returning.server.off("request", requestListener).on("request", discardWait);
   await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /HTTP change wait returned before the next write/);
-  returning.server.off("request", discardChangeWait).on("request", requestListener);
+  discardNoteWait = true;
+  await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /HTTP note wait returned before the next write/);
+  returning.server.off("request", discardWait).on("request", requestListener);
 
   const upgradeListeners = returning.server.listeners("upgrade");
   returning.server.removeAllListeners("upgrade");

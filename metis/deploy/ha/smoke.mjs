@@ -764,6 +764,10 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   assert.equal(result.httpChanges.replayedReceipts, 1);
   assert.ok(result.httpChanges.recoveryMs >= result.recoveryMs);
   assert.ok(result.httpChanges.failbackNotificationMs >= 0);
+  assert.equal(result.httpNotes.replayedRevision, result.preOutageCollaboration.preservedRevision + 1);
+  assert.ok(result.httpNotes.recoveryMs >= result.recoveryMs);
+  assert.equal(result.httpNotes.failbackDeliveries, 2);
+  assert.ok(result.httpNotes.failbackNotificationMs >= 0);
   assert.equal(result.failback.receiptLookupsVerified, 4);
   assert.equal(result.referenceTransfer.recapturedDuringOutage, true);
   assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
@@ -1088,10 +1092,11 @@ try {
   console.log(JSON.stringify({serverImageId: fixture.imageId}));
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity || error.preOutageCollaboration || error.httpChanges || error.mcp || error.referenceTransfer ||
+  if (error.readContinuity || error.preOutageCollaboration || error.httpChanges || error.httpNotes || error.mcp || error.referenceTransfer ||
       error.dependencies || error.attachmentReplicas || error.attachmentReuse) {
     console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-      httpChanges: error.httpChanges, mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies,
+      httpChanges: error.httpChanges, httpNotes: error.httpNotes, mcp: error.mcp, referenceTransfer: error.referenceTransfer,
+      dependencies: error.dependencies,
       attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse}));
   }
   if (error.stderr) console.error(error.stderr);

@@ -69,8 +69,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const members = [];
   const probeMembers = [];
   const agents = [];
-  const changeWaits = new Set();
+  const httpWaits = new Set();
   const httpChanges = {};
+  const httpNotes = {};
   const mcp = verifyMcp ? {} : null;
   const referenceTransfer = verifyTransfers ? {} : null;
   const attachmentReuse = verifyAttachmentReuse ? {} : null;
@@ -104,6 +105,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     });
   }
   const fetchOptions = {redirect: "error", cache: "no-store"};
+  const itemPath = "/items/" + randomUUID();
+  const notePath = "/notes/" + randomUUID();
   function send(base, path, {method = "GET", body, key, range, media, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
     return fetch(base + endpoint + path, {...fetchOptions, method, signal,
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body), headers: {authorization: "Bearer " + credential,
@@ -131,40 +134,52 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     return checked(await send(base, path, options), base);
   }
 
-  async function httpChangePage(base, region, after, signal) {
-    const query = new URLSearchParams({after, wait: String(maxChangeWaitSeconds)});
-    const response = await checked(await send(base, "/changes?" + query, {credential: changeReader.credential, signal})
+  function changeWaitPath(after) {
+    return "/changes?" + new URLSearchParams({after, wait: String(maxChangeWaitSeconds)});
+  }
+
+  function noteWaitPath(revision, document) {
+    const query = new URLSearchParams({after: String(revision), wait: String(maxChangeWaitSeconds)});
+    if (document) query.set("vector", Buffer.from(Y.encodeStateVector(document)).toString("base64url"));
+    return notePath + "/changes?" + query;
+  }
+
+  async function httpPage(base, region, path, signal, label) {
+    const response = await checked(await send(base, path, {credential: changeReader.credential, signal})
       .catch(() => null), base);
     if (!response) return {interruption: "connection closed", completedAt: performance.now()};
     if (!response.ok) {
       await response.body?.cancel();
-      assert.ok([429, 502, 503, 504].includes(response.status), `HTTP change wait returned ${response.status}`);
+      assert.ok([429, 502, 503, 504].includes(response.status), `${label} returned ${response.status}`);
       return {interruption: "HTTP " + response.status, completedAt: performance.now()};
     }
-    const {changes} = await response.json();
-    assert.equal(response.headers.get(regionHeader), region, "HTTP change wait did not reach the expected region " + region);
-    assert.ok(Array.isArray(changes), "HTTP change wait did not return a receipt array");
-    return {changes, completedAt: performance.now()};
+    const body = response.status === 204 ? null : await response.json();
+    assert.equal(response.headers.get(regionHeader), region, label + " did not reach the expected region " + region);
+    return {body, completedAt: performance.now()};
   }
 
-  function waitForHttpChanges(base, region, after, {repeatIdle = false} = {}) {
+  function waitForHttpPage(base, region, path, label, {repeatIdle = false} = {}) {
     const controller = new AbortController();
-    changeWaits.add(controller);
+    httpWaits.add(controller);
     const pending = (async () => {
       for (;;) {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout((maxChangeWaitSeconds + 8) * 1000)]);
-        const page = await httpChangePage(base, region, after, signal);
-        if (!repeatIdle || controller.signal.aborted || !page.changes || page.changes.length) return page;
+        const page = await httpPage(base, region, path, signal, label);
+        if (!repeatIdle || controller.signal.aborted || page.interruption || (page.body && page.body.changes?.length !== 0)) return page;
       }
-    })().finally(() => changeWaits.delete(controller));
+    })().finally(() => httpWaits.delete(controller));
     void pending.catch(() => {});
     return pending;
   }
 
-  async function confirmHttpWait(pending) {
+  function waitForHttpChanges(base, region, after, options) {
+    return waitForHttpPage(base, region, changeWaitPath(after), "HTTP change wait", options);
+  }
+
+  async function confirmHttpWait(pending, label = "HTTP change wait") {
     const stillWaiting = Symbol();
     const result = await Promise.race([pending, delay(350, stillWaiting, {ref: false})]);
-    assert.ok(result === stillWaiting, "HTTP change wait returned before the next write or gateway outage");
+    assert.ok(result === stillWaiting, label + " returned before the next write or gateway outage");
   }
 
   async function readWriteReceipt(base, region, key, options) {
@@ -214,8 +229,6 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       }
     }};
   }
-  const itemPath = "/items/" + randomUUID();
-  const notePath = "/notes/" + randomUUID();
   const file = Buffer.from("Content acknowledged before the regional gateway failed. " + randomUUID());
   const fileDigest = digest(file);
   const blobPath = "/blobs/" + fileDigest;
@@ -252,6 +265,17 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     documents.add(document);
     if (snapshot) Y.applyUpdate(document, Buffer.from(snapshot, "base64"));
     return document;
+  }
+
+  function verifyNoteDelta(frame, checkpoint, revision, text) {
+    assert.equal(frame?.type, "delta", "HTTP note wait did not return an incremental update");
+    assert.equal(frame.baseRevision, checkpoint.revision);
+    assert.equal(frame.revision, revision);
+    const update = Buffer.from(frame.update, "base64");
+    assert.ok(update.length < Buffer.from(checkpoint.snapshot, "base64").length, "HTTP note delta was larger than its base snapshot");
+    const document = newDocument(checkpoint.snapshot);
+    Y.applyUpdate(document, update);
+    assert.equal(document.getText("body").toString(), text, "HTTP note delta did not reproduce the edited state");
   }
 
   async function issueCredential(name, role, region, lifetimeMs) {
@@ -479,7 +503,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(published.cursor, receipt.cursor);
     assert.deepEqual(published.changes, [receipt]);
     const waited = await survivingWait;
-    assert.deepEqual(waited.changes, [receipt], "The survivor's HTTP wait missed the returning gateway's write");
+    assert.deepEqual(waited.body?.changes, [receipt], "The survivor's HTTP wait missed the returning gateway's write");
     httpChanges.failbackNotificationMs = Math.round(waited.completedAt - writeStarted);
     assert.deepEqual(await readWriteReceipt(secondary, secondRegion, write.key, {credential}), receipt);
     const [outageWrite, outageReceipt] = receipts.at(-1);
@@ -490,14 +514,23 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const initialNote = await returnedNote.frame("snapshot");
     assert.deepEqual(initialNote, {type: "snapshot", ...expectedNote});
     const document = newDocument(initialNote.snapshot);
+    const path = noteWaitPath(initialNote.revision, document);
+    const noteWaits = [waitForHttpPage(edge, firstRegion, path, "HTTP note wait"),
+      waitForHttpPage(secondary, secondRegion, path, "HTTP note wait")];
+    await Promise.all(noteWaits.map(wait => confirmHttpWait(wait, "HTTP note wait")));
     const note = document.getText("body");
     note.insert(note.length, "\nContinued after failback");
+    const noteStarted = performance.now();
     returnedNote.socket.send(JSON.stringify({type: "update", update: Buffer.from(Y.encodeStateAsUpdate(document)).toString("base64")}));
     const ack = await returnedNote.frame("ack");
     assert.equal(ack.revision, expectedNote.revision + 1);
     const propagated = await survivingNote.frame("snapshot");
     assert.equal(propagated.revision, ack.revision);
     assert.equal(newDocument(propagated.snapshot).getText("body").toString(), note.toString());
+    const delivered = await Promise.all(noteWaits);
+    for (const result of delivered) verifyNoteDelta(result.body, initialNote, ack.revision, note.toString());
+    httpNotes.failbackDeliveries = delivered.length;
+    httpNotes.failbackNotificationMs = Math.round(Math.max(...delivered.map(result => result.completedAt)) - noteStarted);
     if (transferProbe) {
       await transferProbe.verify(edge, firstRegion);
       referenceTransfer.verifiedAfterFailback = true;
@@ -558,7 +591,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(before.headers.get(regionHeader), firstRegion);
     const original = await before.json();
     const initialChanges = await primaryWait;
-    assert.deepEqual(initialChanges.changes, [original], "The primary did not deliver the first receipt to its HTTP waiter");
+    assert.deepEqual(initialChanges.body?.changes, [original], "The primary did not deliver the first receipt to its HTTP waiter");
     httpChanges.primaryNotificationMs = Math.round(initialChanges.completedAt - writeStarted);
     if (primaryAgent) {
       mcp.primaryNotificationMs = await primaryAgent.notificationMs(writeStarted);
@@ -576,8 +609,16 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const body = document.getText("body");
     body.insert(0, "Written before gateway loss\n" + "Shared field notes. ".repeat(3072));
     const noteUpdate = () => Buffer.from(Y.encodeStateAsUpdate(document)).toString("base64");
+    const primaryNoteWait = waitForHttpPage(edge, firstRegion, noteWaitPath(0), "HTTP note wait");
+    await confirmHttpWait(primaryNoteWait, "HTTP note wait");
+    const noteStarted = performance.now();
     seeded.socket.send(JSON.stringify({type: "update", update: noteUpdate()}));
     assert.equal((await seeded.frame("ack")).revision, 1);
+    const initialNotePage = await primaryNoteWait;
+    assert.equal(initialNotePage.body?.type, "snapshot", "The primary did not deliver the first note to its HTTP waiter");
+    assert.equal(initialNotePage.body.revision, 1);
+    assert.equal(newDocument(initialNotePage.body.snapshot).getText("body").toString(), body.toString());
+    httpNotes.primaryNotificationMs = Math.round(initialNotePage.completedAt - noteStarted);
     seeded.socket.terminate();
     await seeded.closed;
     const editorLifetime = Math.max(600_000, outageWaitMs + maxRecoveryMs + (verifyResearch ? researchWaitMs : 0) + 180_000);
@@ -619,7 +660,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     await verifyCopies("baseline", [baselineFile], firstRegion, performance.now() + maxRecoveryMs,
       "verifying the baseline attachment on every replica");
     const departingWait = waitForHttpChanges(primary, firstRegion, original.cursor, {repeatIdle: true});
-    await confirmHttpWait(departingWait);
+    const baselineNotePath = noteWaitPath(baselineRevision, document);
+    const departingNoteWait = waitForHttpPage(primary, firstRegion, baselineNotePath, "HTTP note wait", {repeatIdle: true});
+    await Promise.all([confirmHttpWait(departingWait), confirmHttpWait(departingNoteWait, "HTTP note wait")]);
     const outageStarted = performance.now();
     if (failPrimary) await failPrimary();
     else announce(restorePrimary ? "Take the primary region offline now and wait for the restoration prompt."
@@ -659,18 +702,20 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       primaryAgent?.closed.then(closed => assert.ok(closed >= outageStarted, "The MCP stream closed before the outage"))]);
     assert.equal(await Promise.race([primaryClosed.then(() => true),
       delay(Math.max(1, deadline - performance.now()), false, {ref: false})]), true, "Primary live connections did not close");
-    const interruptedWait = await Promise.race([departingWait, delay(Math.max(1, deadline - performance.now()), null, {ref: false})]);
-    assert.ok(interruptedWait?.interruption && interruptedWait.completedAt >= outageStarted,
-      "The primary HTTP change wait did not end during the outage");
-    httpChanges.interruption = interruptedWait.interruption;
+    const interrupted = await Promise.race([Promise.all([departingWait, departingNoteWait]),
+      delay(Math.max(1, deadline - performance.now()), null, {ref: false})]);
+    assert.ok(interrupted?.every(page => page.interruption && page.completedAt >= outageStarted),
+      "The primary HTTP change and note waits did not both end during the outage");
+    httpChanges.interruption = interrupted[0].interruption;
+    httpNotes.interruption = interrupted[1].interruption;
     const recoveredWait = await eventually("replaying the interrupted HTTP change wait", deadline, async () => {
       if (readFailure) throw readFailure;
       const signal = AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now())));
-      const page = await httpChangePage(edge, secondRegion, original.cursor, signal);
-      return page.changes ? page : null;
+      const page = await httpPage(edge, secondRegion, changeWaitPath(original.cursor), signal, "HTTP change wait");
+      return page.body ? page : null;
     });
-    assert.deepEqual(recoveredWait.changes, [changed], "The HTTP wait did not replay the exact missed receipt");
-    httpChanges.replayedReceipts = recoveredWait.changes.length;
+    assert.deepEqual(recoveredWait.body.changes, [changed], "The HTTP wait did not replay the exact missed receipt");
+    httpChanges.replayedReceipts = recoveredWait.body.changes.length;
     httpChanges.recoveryMs = Math.round(recoveredWait.completedAt - lost);
     assert.ok(httpChanges.recoveryMs <= maxRecoveryMs, "HTTP change replay exceeded the configured limit");
 
@@ -682,23 +727,6 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       assert.ok(mcp.recoveryMs <= maxRecoveryMs, "MCP change replay exceeded the configured limit");
       mcp.replayedReceipts = 1;
       await survivingAgent.close();
-    }
-    assert.deepEqual(await readWriteReceipt(edge, secondRegion, write.key), original);
-    assert.deepEqual(await (await request(edge, itemPath, write)).json(), original);
-    assert.deepEqual(await (await request(edge, itemPath, edit)).json(), changed);
-    await checkAttachment(edge, file, blobPath, fileDigest, secondRegion);
-    const resumed = await connect(edge, "/events", {region: secondRegion, after: original.cursor});
-    assert.equal((await resumed.frame("ready")).cursor, original.cursor);
-    const changes = await resumed.frame("changes");
-    assert.equal(changes.cursor, changed.cursor);
-    assert.deepEqual(changes.changes, [changed]);
-    if (dependencies) {
-      await eventually("verifying the failed region's dependencies and survivor quorums", deadline, () => {
-        if (readFailure) throw readFailure;
-        return dependencies.outage();
-      });
-      dependencies.evidence.recoveryMs = Math.round(performance.now() - lost);
-      assert.ok(dependencies.evidence.recoveryMs <= maxRecoveryMs, "Dependency recovery exceeded the configured limit");
     }
     const resumedNote = await connect(edge, notePath, {region: secondRegion});
     const snapshot = await resumedNote.frame("snapshot");
@@ -716,6 +744,34 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(await uploadNote(noteUpdate()), baselineRevision + 1);
     const updatedNote = await resumedNote.frame("snapshot");
     assert.equal(updatedNote.revision, baselineRevision + 1);
+    const recoveredNote = await eventually("replaying the interrupted HTTP note wait", deadline, async () => {
+      if (readFailure) throw readFailure;
+      const signal = AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now())));
+      const page = await httpPage(edge, secondRegion, baselineNotePath, signal, "HTTP note wait");
+      return page.body ? page : null;
+    });
+    verifyNoteDelta(recoveredNote.body, beforeOutage.snapshot, updatedNote.revision, body.toString());
+    httpNotes.replayedRevision = recoveredNote.body.revision;
+    httpNotes.recoveryMs = Math.round(recoveredNote.completedAt - lost);
+    assert.ok(httpNotes.recoveryMs <= maxRecoveryMs, "HTTP note replay exceeded the configured limit");
+
+    assert.deepEqual(await readWriteReceipt(edge, secondRegion, write.key), original);
+    assert.deepEqual(await (await request(edge, itemPath, write)).json(), original);
+    assert.deepEqual(await (await request(edge, itemPath, edit)).json(), changed);
+    await checkAttachment(edge, file, blobPath, fileDigest, secondRegion);
+    const resumed = await connect(edge, "/events", {region: secondRegion, after: original.cursor});
+    assert.equal((await resumed.frame("ready")).cursor, original.cursor);
+    const changes = await resumed.frame("changes");
+    assert.equal(changes.cursor, changed.cursor);
+    assert.deepEqual(changes.changes, [changed]);
+    if (dependencies) {
+      await eventually("verifying the failed region's dependencies and survivor quorums", deadline, () => {
+        if (readFailure) throw readFailure;
+        return dependencies.outage();
+      });
+      dependencies.evidence.recoveryMs = Math.round(performance.now() - lost);
+      assert.ok(dependencies.evidence.recoveryMs <= maxRecoveryMs, "Dependency recovery exceeded the configured limit");
+    }
     assert.deepEqual(await (await request(secondary, notePath)).json(), {
       revision: updatedNote.revision, snapshot: updatedNote.snapshot
     });
@@ -777,7 +833,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       duringFile: {bytes: next, path: nextPath, hash: nextDigest}});
     const readContinuity = await finishReadProbes();
     if (readFailure) throw readFailure;
-    return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, receiptRecoveryMs, readContinuity, httpChanges,
+    return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, receiptRecoveryMs, readContinuity, httpChanges, httpNotes,
       ...(expectedBuildRevision && {buildRevision: expectedBuildRevision}),
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
       preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
@@ -792,6 +848,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       if (readContinuity) error.readContinuity = readContinuity;
       if (preOutageCollaboration) error.preOutageCollaboration = preOutageCollaboration;
       if (Object.keys(httpChanges).length) error.httpChanges = httpChanges;
+      if (Object.keys(httpNotes).length) error.httpNotes = httpNotes;
       if (mcp) error.mcp = mcp;
       if (referenceTransfer) error.referenceTransfer = referenceTransfer;
       if (attachmentReuse) error.attachmentReuse = attachmentReuse;
@@ -801,7 +858,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     }
     throw error;
   } finally {
-    for (const wait of changeWaits) wait.abort();
+    for (const wait of httpWaits) wait.abort();
     for (const socket of sockets) socket.terminate();
     for (const document of documents) document.destroy();
     await Promise.allSettled(agents.map(agent => agent.close()));
@@ -837,10 +894,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error("Regional drill failed", error.message);
-    if (error.readContinuity || error.preOutageCollaboration || error.httpChanges || error.mcp || error.referenceTransfer || error.dependencies ||
-        error.attachmentReplicas || error.attachmentReuse || error.research) {
+    if (error.readContinuity || error.preOutageCollaboration || error.httpChanges || error.httpNotes || error.mcp ||
+        error.referenceTransfer || error.dependencies || error.attachmentReplicas || error.attachmentReuse || error.research) {
       console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-        httpChanges: error.httpChanges, mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies,
+        httpChanges: error.httpChanges, httpNotes: error.httpNotes, mcp: error.mcp, referenceTransfer: error.referenceTransfer,
+        dependencies: error.dependencies,
         attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse, research: error.research}));
     }
     process.exitCode = 1;
