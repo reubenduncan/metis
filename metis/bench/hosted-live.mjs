@@ -241,19 +241,70 @@ function requestChangeWait(gateway, library, cursor, credential, signal) {
     headers: {authorization: "Bearer " + credential}});
 }
 
-async function waitForReceipt(gateway, library, credential, stop) {
-  const cursor = library.cursor;
+async function waitForReceipt(gateway, library, credential, stop, {cursor = library.cursor, region} = {}) {
   for (;;) {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(maxChangeWaitSeconds * 1000 + timeout)]);
     const response = await requestChangeWait(gateway, library, cursor, credential, signal);
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(`HTTP change wait for library ${library.id} returned ${response.status}`);
+      throw Object.assign(new Error(`HTTP change wait for library ${library.id} returned ${response.status}`),
+        {status: response.status, retryAfter: response.headers.get("retry-after")});
     }
+    if (region) assert.equal(response.headers.get(regionHeader), region, "The HTTP change wait reached the wrong gateway");
     const {changes} = await response.json();
     assert.ok(Array.isArray(changes));
     if (changes.length) return {changes, deliveredAt: performance.now()};
   }
+}
+
+async function holdChangeWaits(gateway, targets, socketCount, batchSize, active, region) {
+  const waits = [];
+  for (let offset = 0; offset < targets.length; offset += batchSize) {
+    for (const {library, peer, route = gateway} of targets.slice(offset, offset + batchSize)) {
+      const controller = new AbortController();
+      const wait = {library, peer, cursor: library.cursor, controller};
+      wait.receipt = waitForReceipt(route, library, peer.credential, controller.signal, {cursor: wait.cursor, region})
+        .finally(() => { wait.endedAt = performance.now(); });
+      void wait.receipt.catch(() => {});
+      active.add(wait);
+      waits.push(wait);
+    }
+    await settled(gateway, socketCount, waits.length);
+  }
+  return waits;
+}
+
+async function stopChangeWaits(active) {
+  for (const {controller} of active) controller.abort();
+  await Promise.allSettled([...active].map(({receipt}) => receipt));
+  active.clear();
+}
+
+function nextReceipt(library) {
+  return {id: library.item, revision: library.itemRevision + 1, cursor: String(BigInt(library.cursor) + 1n)};
+}
+
+async function editWithChangeWaits(gateway, library, round, timings, waits = []) {
+  if (!waits.length) {
+    await edit(gateway, library, round, timings);
+    return null;
+  }
+  const expected = nextReceipt(library);
+  const started = performance.now();
+  const timer = setTimeout(() => {
+    const error = new Error(`Timed out waiting for the HTTP change in library ${library.id}`);
+    for (const {controller} of waits) controller.abort(error);
+  }, timeout);
+  const received = Promise.all(waits.map(async ({receipt}) => {
+    const {changes, deliveredAt} = await receipt;
+    assert.deepEqual(changes, [expected], "A held HTTP request missed its reference edit");
+    assert.ok(deliveredAt >= started, "The HTTP change wait finished before its edit started");
+    return deliveredAt - started;
+  })).finally(() => clearTimeout(timer));
+  const results = await Promise.allSettled([edit(gateway, library, round, timings), received]);
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+  return Math.max(...results[1].value);
 }
 
 async function mixedHttpCapacity({gateways, capacities, libraries, sockets, startRound, connectConcurrency, concurrentLibraries}) {
@@ -275,26 +326,14 @@ async function mixedHttpCapacity({gateways, capacities, libraries, sockets, star
   const refused = [];
   const verifiedLibraries = new Set(dropped.flat().map(({library}) => library));
   for (let round = 0; round < rounds; round++) {
-    const pending = new Map();
+    const active = new Set();
     try {
       await batches(gateways, gateways.length, async (gateway, index) => {
-        let opened = 0;
         const before = await readMetrics(gateway);
         assert.ok(Number.isSafeInteger(before.changeGatewayRejected), "Enable per-transport live metrics for the HTTP capacity workload");
         const peers = dropped[index];
         const batchSize = Math.min(connectConcurrency, capacities[index].pending);
-        for (let offset = 0; offset < peers.length; offset += batchSize) {
-          for (const {library, peer} of peers.slice(offset, offset + batchSize)) {
-            const controller = new AbortController();
-            const receipt = waitForReceipt(gateway, library, peer.credential, controller.signal);
-            // Observations are joined with the corresponding edit after all waits are admitted.
-            void receipt.catch(() => {});
-            if (!pending.has(library)) pending.set(library, []);
-            pending.get(library).push({receipt, controller});
-            opened++;
-          }
-          await settled(gateway, socketsPerGateway[index], opened);
-        }
+        await holdChangeWaits(gateway, peers, socketsPerGateway[index], batchSize, active);
         if (round === 0) {
           const {library, peer} = peers[0];
           const rejected = await requestChangeWait(gateway, library, library.cursor, peer.credential, AbortSignal.timeout(timeout));
@@ -306,30 +345,14 @@ async function mixedHttpCapacity({gateways, capacities, libraries, sockets, star
           refused[index] = 1;
         }
       });
+      const byLibrary = Map.groupBy(active, wait => wait.library);
       await batches(libraries, concurrentLibraries, async (library, index) => {
-        const receipt = {id: library.item, revision: library.itemRevision + 1, cursor: String(BigInt(library.cursor) + 1n)};
-        const started = performance.now();
-        const waiting = pending.get(library) ?? [];
-        const timer = setTimeout(() => {
-          const error = new Error(`Timed out waiting for the HTTP change in library ${library.id}`);
-          for (const {controller} of waiting) controller.abort(error);
-        }, timeout);
-        const deliveries = waiting.map(async ({receipt: result}) => {
-          const {changes, deliveredAt} = await result;
-          assert.deepEqual(changes, [receipt], "A held HTTP request missed its reference edit");
-          return deliveredAt - started;
-        });
-        const received = Promise.all(deliveries).finally(() => clearTimeout(timer));
-        const results = await Promise.allSettled([edit(gateways[(round + index) % gateways.length], library, startRound + round, timings),
-          received]);
-        const failed = results.find(result => result.status === "rejected");
-        if (failed) throw failed.reason;
-        if (waiting.length) receiptTimings.push(Math.max(...results[1].value));
+        const delivered = await editWithChangeWaits(gateways[(round + index) % gateways.length], library,
+          startRound + round, timings, byLibrary.get(library));
+        if (delivered !== null) receiptTimings.push(delivered);
       });
     } finally {
-      const remaining = [...pending.values()].flat();
-      for (const {controller} of remaining) controller.abort();
-      await Promise.allSettled(remaining.map(({receipt}) => receipt));
+      await stopChangeWaits(active);
     }
   }
   await Promise.all(gateways.map((gateway, index) => settled(gateway, socketsPerGateway[index])));
@@ -344,8 +367,14 @@ async function mixedHttpCapacity({gateways, capacities, libraries, sockets, star
       .map(([name, values]) => [name, percentiles(values)]))}};
 }
 
-async function recoverCapacity({gateways, libraries, sockets, stats, recoveryOrigin, failGateway, failoverWaitMs,
-  rounds, concurrentLibraries, connectConcurrency}) {
+function reconnectable(error) {
+  return [429, 502, 503, 504].includes(error.status) || [1006, 1011, 1012, 1013].includes(error.closeCode) ||
+    ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]
+      .includes(error.code ?? error.cause?.code) || error.name === "TimeoutError";
+}
+
+async function recoverCapacity({gateways, libraries, sockets, capacities, recoveryOrigin, failGateway, failoverWaitMs,
+  rounds, concurrentLibraries, connectConcurrency, verifyHttpWaits}) {
   const [departing, survivor] = gateways;
   const [departingHealth, survivorHealth] = await Promise.all(gateways.map(gateway => ready(gateway.origin)));
   assert.ok(departingHealth.healthy && survivorHealth.healthy && departingHealth.region && survivorHealth.region &&
@@ -354,7 +383,16 @@ async function recoverCapacity({gateways, libraries, sockets, stats, recoveryOri
   const edge = recoveryOrigin && {origin: recoveryOrigin};
   if (edge) assert.deepEqual(await ready(edge.origin), departingHealth, "The edge must start on the departing gateway");
 
-  const displaced = [], released = [];
+  const displaced = [], released = [], departingHttp = [], survivingHttp = [];
+  function useHttp(library, peers, targets) {
+    if (!verifyHttpWaits) return peers;
+    const events = peers.filter(peer => peer.channel === "events");
+    const replaced = new Set(events.slice(0, Math.floor(events.length / 2)));
+    for (const peer of replaced) targets.push({library, peer});
+    released.push(...replaced);
+    return peers.filter(peer => !replaced.has(peer));
+  }
+
   for (const library of libraries) {
     const previous = library.peers.filter(peer => peer.gateway === departing);
     const staying = library.peers.filter(peer => peer.gateway === survivor);
@@ -362,79 +400,116 @@ async function recoverCapacity({gateways, libraries, sockets, stats, recoveryOri
     const migrating = new Set([...previous.filter(peer => peer.channel === "notes").slice(0, Math.ceil(count / 2)),
       ...previous.filter(peer => peer.channel === "events").slice(0, Math.floor(count / 2))]);
     assert.equal(migrating.size, count, "Each library must have a balanced set of departing subscribers");
-    for (const peer of migrating) displaced.push({library, peer});
+    for (const peer of useHttp(library, [...migrating], departingHttp)) displaced.push({library, peer});
     released.push(...previous.filter(peer => !migrating.has(peer)), ...staying.slice(0, count));
-    library.peers = staying.slice(count);
+    library.peers = useHttp(library, staying.slice(count), survivingHttp);
   }
   assert.ok(displaced.some(({peer}) => peer.channel === "notes") && displaced.some(({peer}) => peer.channel === "events"),
     "Reserve failover capacity for both live channels");
+  if (verifyHttpWaits) assert.ok(departingHttp.length && survivingHttp.length, "Reserve HTTP waits on both gateways for mixed failover");
   await batches(released, connectConcurrency, closePeer);
-  const [, reserved] = await Promise.all([settled(departing, displaced.length), settled(survivor, stats.capacity - displaced.length)]);
-
-  await failGateway(departing);
-  const observeUntil = performance.now() + failoverWaitMs;
-  let observedAt;
-  for (;;) {
-    const failed = !(await ready(departing.origin)).healthy;
-    if (failed) observedAt ??= performance.now();
-    const closed = displaced.every(({peer}) => peer.socket.readyState === WebSocket.CLOSED);
-    if (failed && closed) break;
-    assert.ok(performance.now() < observeUntil, "The departing gateway stayed ready or retained live connections");
-    await delay(100);
-  }
-  const disconnectedMs = Math.round(performance.now() - observedAt);
-  const deadline = observedAt + failoverWaitMs;
-  const recovery = edge ? {...survivor, origin: edge.origin} : survivor;
-  for (;;) {
-    const state = await ready(recovery.origin);
-    if (state.healthy && state.region === survivorHealth.region) break;
-    assert.ok(performance.now() < deadline, "The surviving gateway did not become ready on the recovery route");
-    await delay(100);
-  }
-
-  const replayLatency = [], timing = {notes: [], events: [], writes: []};
-  // Write while the displaced clients are offline so every reconnect must recover missed state.
-  await batches(libraries, concurrentLibraries, library => edit(recovery, library, rounds + 2, timing));
-  const reconnectAt = performance.now();
-  let retries = 0;
-  await batches(displaced, connectConcurrency, async ({library, peer: previous}) => {
-    const started = performance.now();
+  const lost = displaced.length + departingHttp.length;
+  const survivorCapacity = capacities[1].capacity;
+  const reservedSockets = survivorCapacity - lost - survivingHttp.length;
+  const [, reserved] = await Promise.all([settled(departing, displaced.length), settled(survivor, reservedSockets)]);
+  const active = new Set();
+  let oldHttp = [], stayingHttp = [];
+  try {
+    const waitBatchSize = index => Math.min(connectConcurrency, capacities[index].pending);
+    await batches(gateways, gateways.length, async (gateway, index) => {
+      if (index === 0) oldHttp = await holdChangeWaits(gateway, departingHttp, displaced.length,
+        waitBatchSize(index), active, departingHealth.region);
+      else stayingHttp = await holdChangeWaits(gateway, survivingHttp, reservedSockets,
+        waitBatchSize(index), active, survivorHealth.region);
+    });
+    const outageStarted = performance.now();
+    assert.ok([...active].every(wait => !wait.endedAt), "An HTTP change wait ended before the outage");
+    await failGateway(departing);
+    const observeUntil = outageStarted + failoverWaitMs;
+    let observedAt;
     for (;;) {
-      assert.ok(performance.now() < deadline, "Timed out reconnecting displaced clients");
-      let peer;
-      try {
-        peer = await connect(recovery, library, previous.channel, sockets, {after: previous.cursor, credential: previous.credential});
-        if (peer.channel === "events") {
-          await peer.until(entry => entry.cursor === library.cursor);
-          assert.deepEqual(peer.receipt, {id: library.item, revision: library.itemRevision, cursor: library.cursor});
-        } else assert.equal(peer.revision, library.noteRevision);
-        library.peers.push(peer);
-        replayLatency.push(performance.now() - started);
-        break;
-      } catch (error) {
-        peer?.socket.terminate();
-        const transient = [429, 502, 503, 504].includes(error.status) || [1006, 1011, 1012, 1013].includes(error.closeCode) ||
-          ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT"].includes(error.code);
-        if (!transient) throw error;
-        retries++;
-        const afterMs = /^\d+$/.test(error.retryAfter ?? "") ? Number(error.retryAfter) * 1000 : Date.parse(error.retryAfter) - Date.now();
-        const wait = Number.isFinite(afterMs) ? Math.max(50, afterMs) : 250;
-        await delay(Math.min(Math.max(0, deadline - performance.now()), wait + Math.random() * 250));
-      }
+      const failed = !(await ready(departing.origin)).healthy;
+      if (failed) observedAt ??= performance.now();
+      const closed = displaced.every(({peer}) => peer.socket.readyState === WebSocket.CLOSED) && oldHttp.every(wait => wait.endedAt);
+      if (failed && closed) break;
+      assert.ok(performance.now() < observeUntil, "The departing gateway stayed ready or retained live connections");
+      await delay(100);
     }
-  });
-  const saturated = await settled(survivor, stats.capacity);
-  const recoveredAt = performance.now();
-  assert.ok(recoveredAt <= deadline, "Gateway recovery exceeded the configured time limit");
-  await batches(libraries, concurrentLibraries, library => edit(recovery, library, rounds + 3, timing));
-  await settled(survivor, stats.capacity);
-  return {departingRegion: departingHealth.region, survivingRegion: survivorHealth.region, lost: displaced.length,
-    replayedEvents: displaced.filter(({peer}) => peer.channel === "events").length,
-    restoredNotes: displaced.filter(({peer}) => peer.channel === "notes").length,
-    authenticatedOnSurvivor: saturated.authenticated, librariesVerified: libraries.length, retries,
-    rejectedWhileAuthenticating: saturated.pendingRejected - reserved.pendingRejected,
-    disconnectedMs, recoveryMs: Math.round(recoveredAt - observedAt),
-    reconnectWindowMs: Math.round(recoveredAt - reconnectAt), replayLatencyMs: percentiles(replayLatency)};
+    const interrupted = await Promise.allSettled(oldHttp.map(wait => wait.receipt));
+    for (const result of interrupted) assert.ok(result.status === "rejected" && result.reason.status !== 429 && reconnectable(result.reason),
+      "The outage did not interrupt an admitted HTTP change wait");
+    const disconnectedMs = Math.round(performance.now() - observedAt);
+    const deadline = observedAt + failoverWaitMs;
+    const recovery = edge ? {...survivor, origin: edge.origin} : survivor;
+    for (;;) {
+      const state = await ready(recovery.origin);
+      if (state.healthy && state.region === survivorHealth.region) break;
+      assert.ok(performance.now() < deadline, "The surviving gateway did not become ready on the recovery route");
+      await delay(100);
+    }
+
+    const replayLatency = [], httpReplayLatency = [], timing = {notes: [], events: [], writes: []};
+    const outageWaits = Map.groupBy(stayingHttp, wait => wait.library);
+    // Write while the displaced clients are offline so every reconnect must recover missed state.
+    await batches(libraries, concurrentLibraries, library => editWithChangeWaits(recovery, library, rounds + 2, timing, outageWaits.get(library)));
+    await stopChangeWaits(active);
+    const reconnectAt = performance.now();
+    let retries = 0;
+    const reconnecting = [...displaced, ...oldHttp.map(({library, peer, cursor}) => ({library, peer, httpAfter: cursor}))];
+    await batches(reconnecting, connectConcurrency, async ({library, peer: previous, httpAfter}) => {
+      const started = performance.now();
+      const expected = {id: library.item, revision: library.itemRevision, cursor: library.cursor};
+      for (;;) {
+        assert.ok(performance.now() < deadline, "Timed out reconnecting displaced clients");
+        let peer;
+        try {
+          if (httpAfter !== undefined) {
+            const signal = AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now())));
+            const {changes} = await waitForReceipt(recovery, library, previous.credential, signal,
+              {cursor: httpAfter, region: survivorHealth.region});
+            assert.deepEqual(changes, [expected], "The HTTP change wait did not replay the missed receipt");
+            httpReplayLatency.push(performance.now() - started);
+          } else {
+            peer = await connect(recovery, library, previous.channel, sockets, {after: previous.cursor, credential: previous.credential});
+            if (peer.channel === "events") {
+              await peer.until(entry => entry.cursor === library.cursor);
+              assert.deepEqual(peer.receipt, expected);
+            } else assert.equal(peer.revision, library.noteRevision);
+            library.peers.push(peer);
+          }
+          replayLatency.push(performance.now() - started);
+          break;
+        } catch (error) {
+          peer?.socket.terminate();
+          if (!reconnectable(error)) throw error;
+          retries++;
+          const afterMs = /^\d+$/.test(error.retryAfter ?? "") ? Number(error.retryAfter) * 1000 : Date.parse(error.retryAfter) - Date.now();
+          const wait = Number.isFinite(afterMs) ? Math.max(50, afterMs) : 250;
+          await delay(Math.min(Math.max(0, deadline - performance.now()), wait + Math.random() * 250));
+        }
+      }
+    });
+    const recoveredTargets = [...survivingHttp, ...departingHttp.map(target => ({...target, route: recovery}))];
+    const socketCount = survivorCapacity - recoveredTargets.length;
+    const recoveredWaits = await holdChangeWaits(survivor, recoveredTargets, socketCount, waitBatchSize(1), active, survivorHealth.region);
+    const saturated = await settled(survivor, socketCount, recoveredWaits.length);
+    const recoveredAt = performance.now();
+    assert.ok(recoveredAt <= deadline, "Gateway recovery exceeded the configured time limit");
+    const liveWaits = Map.groupBy(recoveredWaits, wait => wait.library);
+    await batches(libraries, concurrentLibraries, library => editWithChangeWaits(recovery, library, rounds + 3, timing, liveWaits.get(library)));
+    await settled(survivor, socketCount);
+    return {departingRegion: departingHealth.region, survivingRegion: survivorHealth.region, lost,
+      replayedEvents: displaced.filter(({peer}) => peer.channel === "events").length,
+      restoredNotes: displaced.filter(({peer}) => peer.channel === "notes").length,
+      authenticatedOnSurvivor: saturated.authenticated + recoveredWaits.length, librariesVerified: libraries.length, retries,
+      ...(verifyHttpWaits && {httpChanges: {interrupted: oldHttp.length, receivedDuringOutage: stayingHttp.length,
+        replayed: httpReplayLatency.length, receivedAfterRecovery: recoveredWaits.length, replayLatencyMs: percentiles(httpReplayLatency)}}),
+      rejectedWhileAuthenticating: saturated.pendingRejected - reserved.pendingRejected,
+      disconnectedMs, recoveryMs: Math.round(recoveredAt - observedAt),
+      reconnectWindowMs: Math.round(recoveredAt - reconnectAt), replayLatencyMs: percentiles(replayLatency)};
+  } finally {
+    await stopChangeWaits(active);
+  }
 }
 
 export async function hostedLiveCapacity(config, {failGateway} = {}) {
@@ -597,8 +672,8 @@ export async function hostedLiveCapacity(config, {failGateway} = {}) {
         departed = gateway;
         return failGateway(gateway);
       };
-      result.failover = await recoverCapacity({gateways, libraries, sockets, stats: initial[1], recoveryOrigin, failGateway: loseGateway, failoverWaitMs,
-        rounds: rounds + (result.mixedHttp?.rounds ?? 0), concurrentLibraries, connectConcurrency});
+      result.failover = await recoverCapacity({gateways, libraries, sockets, capacities: initial, recoveryOrigin, failGateway: loseGateway, failoverWaitMs,
+        rounds: rounds + (result.mixedHttp?.rounds ?? 0), concurrentLibraries, connectConcurrency, verifyHttpWaits});
     }
   } catch (error) {
     failure = error;
