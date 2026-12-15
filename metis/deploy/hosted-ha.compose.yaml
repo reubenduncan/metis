@@ -108,7 +108,8 @@ services:
     <<: *router
     profiles: [regional]
   regional-link:
-    image: ${COMPOSE_PROJECT_NAME}-api
+    image: ${METIS_HA_APP_IMAGE:-${COMPOSE_PROJECT_NAME}-api}
+    pull_policy: ${METIS_HA_APP_PULL_POLICY:-missing}
     profiles: [regional]
     depends_on: [router-secondary, east, objects, objects-secondary, objects-tertiary]
     command: [node, /etc/metis/regional-link.mjs]
@@ -156,7 +157,8 @@ services:
     build:
       context: ../..
       dockerfile: metis/deploy/Dockerfile
-    image: ${COMPOSE_PROJECT_NAME}-api
+    image: ${METIS_HA_APP_IMAGE:-${COMPOSE_PROJECT_NAME}-api}
+    pull_policy: ${METIS_HA_APP_PULL_POLICY:-missing}
     depends_on:
       router:
         condition: service_started

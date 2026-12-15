@@ -137,7 +137,18 @@ When upgrading a shard across migration 016 or 017, pause writes to that shard u
 
 ### Deploy gateways and workers on separate hosts
 
-The regional configuration uses Docker Compose 2.30 or later. It runs the gateway and background worker against an existing placement directory, library shards, and shared object stores. Build the server image from the repository root with `docker build -f metis/deploy/Dockerfile -t metis-server .` after initializing the CSL submodules. Deploy the same image digest from your registry on each host. [Regional Compose configuration](deploy/hosted-region.compose.yaml) · [Compose runtime environment files](https://docs.docker.com/reference/compose-file/container-spec/#env_file)
+The regional configuration uses Docker Compose 2.30 or later. It runs the gateway and background worker against an existing placement directory, library shards, and shared object stores. The **Metis database and API contracts** workflow builds and tests the server image on native Linux AMD64 and ARM64 runners. Dispatch the workflow from the candidate ref to download both tested images. Each archive comes with its SHA-256 checksum and a file listing the Docker image ID, platform, and Git commit. [Regional Compose configuration](deploy/hosted-region.compose.yaml) · [Compose runtime environment files](https://docs.docker.com/reference/compose-file/container-spec/#env_file)
+
+Verify and load the archive for each architecture you deploy. This example uses AMD64.
+
+```sh
+sha256sum --check metis-server-amd64.tar.gz.sha256
+docker image load --input metis-server-amd64.tar.gz
+```
+
+The loaded tag is `metis-server:<commit>-amd64` or `metis-server:<commit>-arm64`. Check its image ID against the supplied `.image` file. Publish the loaded image to your registry and set `METIS_REGION_IMAGE` to its registry digest. For mixed-architecture hosts, publish both images to the same repository and use `docker buildx imagetools create` with the two published digest references to create a multi-platform index. Deploy that index by digest so each host selects its tested image. [Docker image load](https://docs.docker.com/reference/cli/docker/image/load/) · [Docker image index creation](https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/)
+
+For a local build, initialize the CSL submodules and run `docker build -f metis/deploy/Dockerfile -t metis-server .` from the repository root. From `metis`, run `METIS_HA_IMAGE=metis-server npm run test:ha` to rehearse failover using that image. The fixture checks the running gateway and worker image IDs and prints the verified ID after the drill passes.
 
 Put per-host settings in `/etc/metis/region.compose.env`. The gateway binds to loopback by default for a local HTTPS proxy. Use `METIS_REGION_LISTEN_IP` and `METIS_REGION_LISTEN_PORT` to listen on a different private address or port.
 

@@ -20,6 +20,10 @@ const envFile = join(root, "credentials.env");
 const project = "metis-ha-check-" + randomBytes(5).toString("hex");
 const definition = fileURLToPath(new URL("../hosted-ha.compose.yaml", import.meta.url));
 const composeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("METIS_HA_")));
+const suppliedImage = process.env.METIS_HA_IMAGE;
+const appImage = suppliedImage || project + "-api";
+composeEnv.METIS_HA_APP_IMAGE = appImage;
+composeEnv.METIS_HA_APP_PULL_POLICY = suppliedImage ? "never" : "missing";
 composeEnv.METIS_HA_PORT = "";
 composeEnv.METIS_HA_SECONDARY_PORT = "";
 composeEnv.METIS_HA_EDGE_PORT = "";
@@ -37,6 +41,11 @@ async function compose(args, env = {}) {
     "-p", project, "--env-file", envFile, "-f", definition, "--profile", "regional", ...args],
   {env: {...composeEnv, ...env}, timeout: 300000, maxBuffer: 4 * 1024 * 1024});
   return stdout.trim();
+}
+
+async function assertAppImage(container, imageId) {
+  const {stdout} = await execute("docker", ["container", "inspect", "--format", "{{.Image}}", container], {timeout: 10000});
+  assert.equal(stdout.trim(), imageId, "The fixture must run the same server image throughout the drill");
 }
 
 async function provision(shard, id, token, command = ["exec", "-T"]) {
@@ -136,7 +145,10 @@ async function connect(http, scope, token, path, cursor) {
 async function init() {
   await execute(process.execPath, [fileURLToPath(new URL("./init.mjs", import.meta.url)), envFile]);
   console.log("Starting the isolated HA fixture");
-  await compose(["build", "directory-a", "api"]);
+  if (suppliedImage) await execute("docker", ["image", "inspect", appImage], {timeout: 10000});
+  await compose(["build", "directory-a", ...(suppliedImage ? [] : ["api"])]);
+  const {stdout} = await execute("docker", ["image", "inspect", "--format", "{{.Id}}", appImage], {timeout: 10000});
+  const imageId = stdout.trim();
   await compose(["up", "-d", "router", "east", "objects", "objects-secondary", "objects-tertiary"]);
   await compose(["run", "--rm", "--no-deps", "db-init"]);
   await compose(["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
@@ -160,6 +172,7 @@ async function init() {
   const eastEdge = "http://" + await compose(["port", "edge", "8081"]);
   composeEnv.METIS_MCP_ORIGIN = edge;
   await compose(["up", "-d", "--wait", "api"]);
+  await assertAppImage(await compose(["ps", "-q", "api"]), imageId);
   const http = "http://" + await compose(["port", "api", "8091"]);
   async function shardStatus(shard) {
     const response = await fetch(http + "/ready/shards/" + shard, {signal: AbortSignal.timeout(5000)});
@@ -193,10 +206,10 @@ async function init() {
       finally { client.destroy(); }
     }
   `]);
-  return {http, edge, eastEdge, west, east, fixtureEnv: env};
+  return {http, edge, eastEdge, west, east, fixtureEnv: env, imageId};
 }
 
-async function verifyRegionalDeployment(fixtureEnv) {
+async function verifyRegionalDeployment({fixtureEnv, imageId}) {
   const regionalDefinition = fileURLToPath(new URL("../hosted-region.compose.yaml", import.meta.url));
   const topologyPath = join(root, "regional-stack-topology.json");
   const networkOverride = join(root, "regional-stack-network.json");
@@ -204,7 +217,10 @@ async function verifyRegionalDeployment(fixtureEnv) {
   await writeFile(topologyPath, JSON.stringify({...topology, shards: topology.shards.filter(({id}) => id === "west")}));
   // Attach both app projects to the disposable fixture's SQL and S3 network.
   await writeFile(networkOverride, JSON.stringify({
-    services: {api: {networks: ["default", "fixture"]}, worker: {networks: ["default", "fixture"]}},
+    services: {
+      api: {networks: ["default", "fixture"], pull_policy: "never"},
+      worker: {networks: ["default", "fixture"], pull_policy: "never"}
+    },
     networks: {fixture: {external: true, name: project + "_default"}}
   }));
   const runtimePath = join(root, "regional-stack.env");
@@ -226,7 +242,7 @@ async function verifyRegionalDeployment(fixtureEnv) {
   async function regionalCompose(region, args, env = {}) {
     const {stdout} = await execute("docker", ["compose", "--progress", "plain", "-p", project + "-app-" + region,
       "--env-file", envFile, "-f", regionalDefinition, "-f", networkOverride, ...args], {
-      env: {...composeEnv, METIS_REGION_IMAGE: project + "-api", METIS_REGION_TOPOLOGY: topologyPath,
+      env: {...composeEnv, METIS_REGION_IMAGE: appImage, METIS_REGION_TOPOLOGY: topologyPath,
         METIS_REGION_RUNTIME_ENV: runtimePath, METIS_REGION_LISTEN_PORT: "", METIS_GATEWAY_REGION: region, ...env},
       timeout: 90000, maxBuffer: 4 * 1024 * 1024
     });
@@ -238,7 +254,10 @@ async function verifyRegionalDeployment(fixtureEnv) {
     await regionalCompose("west", ["run", "--rm", "--no-deps", "api", "node", "service/hosted.mjs", "migrate"]);
     await regionalCompose("west", ["run", "--rm", "--no-deps", "-e", "METIS_TOKEN", "api", "node", "service/hosted.mjs",
       "provision", scope, "west"], {METIS_TOKEN: token});
-    for (const region of regions) await regionalCompose(region, ["up", "-d", "--wait", "--wait-timeout", "35", "api"]);
+    for (const region of regions) {
+      await regionalCompose(region, ["up", "-d", "--wait", "--wait-timeout", "35", "api"]);
+      await assertAppImage(await regionalCompose(region, ["ps", "-q", "api"]), imageId);
+    }
     const [west, east] = await Promise.all(regions.map(async region =>
       "http://" + await regionalCompose(region, ["port", "api", "8091"])));
     assert.equal(await regionalCompose("east", ["exec", "-T", "api", "node", "-p", "process.env.METIS_RUNTIME_FIXTURE"]), literal);
@@ -275,6 +294,7 @@ async function verifyRegionalDeployment(fixtureEnv) {
     assert.equal(served.status, 200);
     assert.deepEqual(Buffer.from(await served.arrayBuffer()), pdf);
     await regionalCompose("east", ["up", "-d", "--wait", "worker"]);
+    await assertAppImage(await regionalCompose("east", ["ps", "-q", "worker"]), imageId);
     await eventually("waiting for the separately deployed worker to index the PDF", async () => {
       const results = await request(east, "/search?q=research+sources");
       assert.equal(results.status, 200);
@@ -291,6 +311,7 @@ async function verifyRegionalDeployment(fixtureEnv) {
     survivingFeed.socket.close();
     await survivingFeed.closed;
     await regionalCompose("west", ["up", "-d", "--wait", "--wait-timeout", "35", "api"]);
+    await assertAppImage(await regionalCompose("west", ["ps", "-q", "api"]), imageId);
     const returning = "http://" + await regionalCompose("west", ["port", "api", "8091"]);
     const replayed = await request(returning, itemPath, edit);
     assert.equal(replayed.status, 200);
@@ -632,7 +653,7 @@ async function verifyGatewayShardPath({http, edge, eastEdge, west, east}) {
     shardWriterPreserved: true, gatewayProcessPreserved: true}));
 }
 
-async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
+async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId}) {
   await compose(["up", "-d", "--wait", "api-secondary"]);
   const secondary = "http://" + await compose(["port", "api-secondary", "8091"]);
   await eventually("waiting for the edge to route to the primary", async () => {
@@ -642,7 +663,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
   });
   await verifyGatewayShardPath({http, edge, eastEdge, west, east});
   const survivingGateway = await compose(["ps", "-q", "api-secondary"]);
-  assert.ok(survivingGateway);
+  await assertAppImage(survivingGateway, imageId);
   const [directoryWriter, shardWriter] = await Promise.all([primary("directory"), primary("west")]);
   assert.ok(directoryWriter && shardWriter, "Both PostgreSQL writers must be active before the regional outage");
   const databaseMembers = (scope, writer) => ["a", "b", "c"].map(suffix => {
@@ -822,10 +843,11 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
 
 try {
   const fixture = await init();
-  await verifyRegionalDeployment(fixture.fixtureEnv);
+  await verifyRegionalDeployment(fixture);
   await verify(fixture);
   const secondary = await verifyRegionLoss(fixture);
   await verifyObjectStoreLoss(secondary, fixture.west);
+  console.log(JSON.stringify({serverImageId: fixture.imageId}));
 } catch (error) {
   console.error("HA smoke failed", error.stack);
   if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies) {

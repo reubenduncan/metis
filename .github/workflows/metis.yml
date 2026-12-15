@@ -144,8 +144,19 @@ jobs:
           path: metis/build/connector-firefox-release/*.zip
           if-no-files-found: error
   hosted-failover:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      IMAGE_ARCH: ${{ matrix.arch }}
+      METIS_HA_IMAGE: metis-server:${{ github.sha }}-${{ matrix.arch }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -156,12 +167,34 @@ jobs:
       - run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
       - run: npm ci
         working-directory: metis
+      - name: Build the server image
+        run: |
+          docker build --platform "linux/$IMAGE_ARCH" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$METIS_HA_IMAGE" --file metis/deploy/Dockerfile .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$METIS_HA_IMAGE")" = "linux/$IMAGE_ARCH"
       - name: Verify automatic shard, directory, and regional gateway recovery
         run: npm run test:ha
         working-directory: metis
         env:
           METIS_HA_LINK_DELAY_MS: '60'
           METIS_REGION_COLLABORATORS: '20'
+      - name: Archive the tested server image
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive="metis-server-$IMAGE_ARCH.tar.gz"
+          docker image save "$METIS_HA_IMAGE" | gzip -1 > "$archive"
+          sha256sum "$archive" > "$archive.sha256"
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
+            "$METIS_HA_IMAGE" > "metis-server-$IMAGE_ARCH.image"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: metis-server-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/metis-server-${{ matrix.arch }}.*
+          if-no-files-found: error
+          compression-level: 0
   desktop-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
