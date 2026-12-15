@@ -31,7 +31,7 @@ export async function editQueue(base, token, {signal, onRemoteChange} = {}) {
     }, {once: true});
   }
 
-  async function change(id, expected, edit, {synced = false, notify = true} = {}) {
+  async function change(id, expected, edit, {synced = false, notify = true, receipt} = {}) {
     return new Promise((resolve, reject) => {
       const tx = db.transaction("edits", "readwrite", {durability: "strict"});
       const store = tx.objectStore("edits");
@@ -54,7 +54,7 @@ export async function editQueue(base, token, {signal, onRemoteChange} = {}) {
         if (!updated || !notify || !channel) return;
         // Other windows read the committed queue. Draft content and files stay in IndexedDB.
         const {item, attachment, page, collection} = edit ?? request.result ?? {};
-        channel.postMessage({id, item, attachment, page, collection, synced});
+        channel.postMessage({id, item, attachment, page, collection, synced, ...(receipt && {receipt})});
       };
       tx.onabort = () => reject(tx.error);
     });
@@ -91,7 +91,7 @@ export async function editQueue(base, token, {signal, onRemoteChange} = {}) {
         return run({
           retryAt: pending.retryAt,
           deferUntil: retryAt => change(edit.id, edit.key, {...pending, retryAt}, {notify: false}),
-          acknowledge: () => change(edit.id, edit.key, null, {synced: true}),
+          acknowledge: receipt => change(edit.id, edit.key, null, {synced: true, receipt}),
           block: (error, conflict) => change(edit.id, edit.key, {...pending, error, conflict})
         });
       });

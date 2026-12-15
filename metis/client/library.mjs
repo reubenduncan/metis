@@ -23,7 +23,7 @@ const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let pmcPdfsEnabled = false, arxivPdfsEnabled = false;
 let session, selected, nextPage, pageRequest, displayedQuery, selection = 0, debounce;
-let selectedEdit, edits, syncTask, saving = false;
+let selectedEdit, edits, saving = false;
 let libraryEvents, listRefresh;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
@@ -126,7 +126,7 @@ async function openReference(id) {
   libraryEvents?.focus(null);
   el("inspector").hidden = true;
   noteSession?.abort();
-  const pending = !viewingTrash && (await edits.list()).find(edit => edit.id === id);
+  const pending = !viewingTrash && await edits.get(id);
   const record = pending?.original ?? await json("/items/" + id);
   if (ticket !== selection) return;
   inspect(record, pending);
@@ -1011,6 +1011,7 @@ async function showOpenLibraryError(active, error, retrying = false) {
 
 async function connectLibrary(library, {token, sessionId, member, base = "/v1/libraries/" + encodeURIComponent(library), origin, draftKey, institutional}) {
   const active = {library, base, token, sessionId, origin, institutional, notesController: new AbortController(),
+    sourceSaves: new Map(),
     headers: sessionId ? {"x-metis-session": sessionId} : {authorization: "Bearer " + token}};
   const signal = active.notesController.signal;
   let retryTimer, backoff = 1000;
@@ -1096,10 +1097,12 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   }
 
   try {
-    const [queue, notes, annotations] = await Promise.all([
-      editQueue(active.base, draftIdentity, {signal, onRemoteChange: notice => {
-        void refreshRemoteEdit(active, notice).catch(() => {});
-      }}), noteOutbox(active.base, draftIdentity).catch(() => null),
+    const onRemoteEdit = notice => { void refreshRemoteEdit(active, notice).catch(() => {}); };
+    const [queue, sourceEdits, notes, annotations] = await Promise.all([
+      editQueue(active.base, draftIdentity, {signal, onRemoteChange: onRemoteEdit}),
+      // An older open tab can still sync its reference drafts during a rolling upgrade.
+      editQueue(active.base + "/discovery-drafts", draftIdentity, {signal, onRemoteChange: onRemoteEdit}),
+      noteOutbox(active.base, draftIdentity).catch(() => null),
       origin && annotationDrafts(active.base, draftIdentity, {signal: active.notesController.signal,
         send: entry => {
           active.notesController.signal.throwIfAborted();
@@ -1115,6 +1118,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     ]);
     if (session !== active) return;
     edits = queue;
+    active.sourceEdits = sourceEdits;
     active.notes = notes;
     notes?.watchStorage(({persisted, state}) => {
       if (persisted && active.actor) void replayNotes(active).catch(() => {});
@@ -1284,6 +1288,11 @@ function downloadLocal(contents, type, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function downloadEdit(entry) {
+  if (entry.kind === "discovery") {
+    downloadLocal(JSON.stringify({idempotencyKey: entry.key, request: JSON.parse(entry.body)}, null, 2),
+      "application/json", "metis-source-" + entry.key + ".json");
+    return;
+  }
   const data = {reference: entry.id, ...JSON.parse(entry.body)};
   downloadLocal(JSON.stringify(data, null, 2), "application/json", "metis-edit-" + entry.id + ".json");
 }
@@ -1426,10 +1435,15 @@ function replayNotes(active = session) {
   return active.noteReplay;
 }
 
+async function pendingEdits(queue, sourceEdits) {
+  const [references, sources] = await Promise.all([queue.list(), sourceEdits.list()]);
+  return references.concat(sources).sort((left, right) => left.created - right.created);
+}
+
 async function renderQueue(message) {
   const active = session;
   const queue = edits;
-  const entries = await queue.list();
+  const entries = await pendingEdits(queue, active.sourceEdits);
   if (active !== session) return entries;
   el("queuedEdits").hidden = !entries.length;
   el("syncEdits").hidden = !active.actor || active.actor.role === "reader";
@@ -1439,7 +1453,8 @@ async function renderQueue(message) {
   for (const entry of entries) {
     const row = document.createElement("li");
     const label = document.createElement("span");
-    label.textContent = entry.title + " · " + (entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : "Waiting to sync");
+    const description = entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : "Waiting to sync";
+    label.textContent = entry.title + " · " + (entry.kind === "discovery" && entry.error ? entry.error : description);
     row.append(label);
     function addButton(text, run) {
       const control = document.createElement("button");
@@ -1447,7 +1462,7 @@ async function renderQueue(message) {
       control.onclick = action(run);
       row.append(control);
     }
-    if (active.actor && active.actor.role !== "reader") {
+    if (entry.kind !== "discovery" && active.actor && active.actor.role !== "reader") {
       addButton("Open draft", () => {
         ++selection;
         inspect(entry.original, entry);
@@ -1456,7 +1471,9 @@ async function renderQueue(message) {
     addButton("Download draft", () => downloadEdit(entry));
     addButton("Discard", async () => {
       if (!confirm("Discard the pending edit for " + entry.title + "?")) return;
-      const removed = await queue.remove(entry);
+      const store = entry.kind === "discovery" ? active.sourceEdits : queue;
+      const removed = await store.remove(entry);
+      if (removed && entry.kind === "discovery") finishSourceSave(active, entry.id);
       if (removed && selectedEdit?.key === entry.key) {
         el("inspector").hidden = true;
         noteSession?.abort();
@@ -1474,10 +1491,21 @@ async function renderQueue(message) {
   return entries;
 }
 
-async function refreshRemoteEdit(active, {id, synced}) {
+function finishSourceSave(active, id, receipt, error) {
+  const finish = active.sourceSaves.get(id);
+  if (!error) active.sourceSaves.delete(id);
+  finish?.(receipt, error);
+}
+
+async function refreshRemoteEdit(active, {id, synced, receipt}) {
   if (active !== session || !edits) return;
   const shown = selectedEdit;
   const entries = await renderQueue();
+  if (active !== session) return;
+  if (active.sourceSaves.has(id)) {
+    const pending = entries.find(entry => entry.id === id);
+    if (receipt || pending?.error || !pending) finishSourceSave(active, id, receipt, pending?.error);
+  }
   if (synced && active === session) {
     void replayPdfUploads(active).catch(() => {});
     void organization.sync(active)?.catch(() => {});
@@ -1510,42 +1538,73 @@ async function refreshRemoteEdit(active, {id, synced}) {
   else el("editStatus").textContent = reopen;
 }
 
+async function sendSourceSave(active, entry) {
+  const signal = () => AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)]);
+  const validReceipt = receipt => typeof receipt?.id === "string" && typeof receipt.created === "boolean";
+  try {
+    const receipt = await json(entry.catalogue ? "/discovery/save" : "/capture", {method: "POST", body: entry.body,
+      headers: {"idempotency-key": entry.key}, signal: signal()});
+    if (!validReceipt(receipt)) throw new Error("The library did not return a save receipt.");
+    return receipt;
+  } catch (error) {
+    active.notesController.signal.throwIfAborted();
+    const temporary = temporaryDraftError(error);
+    if (!temporary && !(entry.catalogue && [400, 410].includes(error.status))) throw error;
+    const receipt = await json("/receipts/" + entry.key, {signal: signal()}).catch(lookup => {
+      if ([401, 403].includes(lookup.status) || (!temporary && temporaryDraftError(lookup))) throw lookup;
+      throw error;
+    });
+    if (!validReceipt(receipt)) throw error;
+    return receipt;
+  }
+}
+
 function replayEdits(retryBlocked = false) {
   if (!edits || !session?.actor || session.actor.role === "reader") return Promise.resolve();
-  if (syncTask) return syncTask;
   const active = session;
+  if (active.editReplay) return active.editReplay;
   const queue = edits;
-  syncTask = (async () => {
-    const entries = await queue.list();
-    let changed = false, notice = "";
+  active.editReplay = (async () => {
+    const entries = await pendingEdits(queue, active.sourceEdits);
+    let changed = false, editedReference = false, notice = "";
     for (const entry of entries) {
       if (active !== session) return;
       if (entry.conflict || (entry.error && !retryBlocked)) continue;
       const path = "/items/" + entry.id;
-      const outcome = await queue.withPending(entry, retryBlocked, async ({acknowledge, block}) => {
+      const store = entry.kind === "discovery" ? active.sourceEdits : queue;
+      const outcome = await store.withPending(entry, retryBlocked, async ({acknowledge, block, deferUntil, retryAt}) => {
         if (active !== session) return;
+        if (retryAt > Date.now()) return;
+        let receipt;
         try {
-          await json(path, {method: entry.method, body: entry.body,
-            headers: {"idempotency-key": entry.key}, signal: AbortSignal.timeout(10000)});
+          if (entry.kind === "discovery") receipt = await sendSourceSave(active, entry);
+          else await json(path, {method: entry.method, body: entry.body, headers: {"idempotency-key": entry.key},
+            signal: AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)])});
         } catch (error) {
           if (active !== session) return;
-          if (!error.status || error.status >= 500 || [408, 425, 429].includes(error.status)) {
+          if (temporaryDraftError(error)) {
+            if (error.retryAfter > 0) await deferUntil(Date.now() + error.retryAfter * 1000);
             return {pause: "Edits remain on this device. Sync will retry when the library is reachable."};
           }
           const conflict = error.details?.fields ? error.details : null;
-          if (await block(error.message, conflict) && selectedEdit?.key === entry.key) {
-            showEdit({...entry, error: error.message, conflict});
+          if (await block(error.message, conflict) && active === session) {
+            if (entry.kind === "discovery") finishSourceSave(active, entry.id, null, error.message);
+            else if (selectedEdit?.key === entry.key) showEdit({...entry, error: error.message, conflict});
           }
           if (error.status === 401 || error.status === 403) {
             return {pause: "Sync was refused. You can download your draft."};
           }
           return;
         }
-        return {saved: await acknowledge()};
+        if (active !== session) return;
+        const saved = await acknowledge(receipt && {id: receipt.id, created: receipt.created});
+        if (saved && receipt) finishSourceSave(active, entry.id, receipt);
+        return {saved};
       });
       if (outcome?.pause) { notice = outcome.pause; break; }
       if (!outcome?.saved) continue;
       changed = true;
+      editedReference ||= entry.kind !== "discovery";
       if (selectedEdit?.key === entry.key) {
         try {
           const current = await json(path, {signal: AbortSignal.timeout(10000)});
@@ -1563,14 +1622,15 @@ function replayEdits(retryBlocked = false) {
     }
     if (active !== session) return;
     if (changed) {
-      try { await browse(); } catch {}
+      try { await browse(false, !editedReference); } catch {}
+      if (active !== session) return;
       el("status").textContent = "Reference saved.";
       void replayPdfUploads(active).catch(() => {});
       void organization.sync(active)?.catch(() => {});
     }
     await renderQueue(notice);
-  })().finally(() => { syncTask = null; });
-  return syncTask;
+  })().finally(() => { active.editReplay = null; });
+  return active.editReplay;
 }
 
 async function saveReference() {
@@ -1991,6 +2051,7 @@ async function showDiscovery(run) {
   const active = session;
   const status = el("discoveryStatus"), results = el("discoveryResults");
   const searches = el("discoverySearches"), terms = el("discoveryTerms");
+  active.sourceSaves.clear();
   results.replaceChildren();
   terms.replaceChildren();
   searches.hidden = true;
@@ -2021,21 +2082,20 @@ async function showDiscovery(run) {
       if (active.actor.role !== "reader") {
         const save = document.createElement("button");
         save.textContent = "Save to library";
-        const id = crypto.randomUUID();
+        const key = crypto.randomUUID();
         save.onclick = async () => {
           if (session !== active) return;
+          const entry = {id: "discovery:" + key, kind: "discovery", key, title: data.title, catalogue: Boolean(offer),
+            body: JSON.stringify(offer ? {data, evidence, sources, offer} : data), created: Date.now()};
           save.disabled = true;
-          try {
-            const result = await json(offer ? "/discovery/save" : "/capture", {method: "POST", headers: {"idempotency-key": id},
-              body: JSON.stringify(offer ? {data, evidence, sources, offer} : data)}).catch(async error => {
-              const uncertain = libraryReadUnavailable(error) || error instanceof SyntaxError || error.status === 500;
-              const invalidOffer = offer && [400, 410].includes(error.status);
-              if (session !== active || (!uncertain && !invalidOffer)) throw error;
-              const receipt = await json("/receipts/" + id).catch(() => null);
-              if (typeof receipt?.id !== "string" || typeof receipt.created !== "boolean") throw error;
-              return receipt;
-            });
+          active.sourceSaves.set(entry.id, (result, error) => {
             if (session !== active) return;
+            if (!result) {
+              save.textContent = error ? "Save blocked" : "Save to library";
+              save.disabled = Boolean(error);
+              if (error) status.textContent = error;
+              return;
+            }
             save.textContent = result.created ? "Saved" : "Already in library";
             const open = document.createElement("button");
             open.textContent = "Open reference";
@@ -2045,12 +2105,19 @@ async function showDiscovery(run) {
               return openReference(result.id);
             });
             row.append(open);
-            void browse(false, true).catch(() => {});
+          });
+          try {
+            if (!await active.sourceEdits.stage(entry)) throw new Error("This source already has a pending save.");
           } catch (error) {
             if (session !== active) return;
+            finishSourceSave(active, entry.id);
             status.textContent = error.message;
-            save.disabled = false;
+            return;
           }
+          if (session !== active) return;
+          if (active.sourceSaves.has(entry.id)) save.textContent = "Queued";
+          void renderQueue().catch(() => {});
+          if (navigator.onLine) void replayEdits().catch(() => {});
         };
         row.append(save);
       }

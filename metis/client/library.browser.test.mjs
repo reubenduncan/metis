@@ -1711,6 +1711,103 @@ test("the inspector edits ordered CSL creators, dates and identifiers and render
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
+test("a queued catalogue save survives browser restart and recovers its receipt after a signing key change", {timeout: 35000}, async t => {
+  const profile = await mkdtemp(join(tmpdir(), "metis-discovery-outbox-"));
+  const scope = randomUUID();
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const editor = await db.members.issue({name: "Discovery editor", role: "editor"});
+  const doi = "10.5555/catalogue-outbox", title = "Catalogue result before the outage";
+  const missingDoi = "10.5555/catalogue-outbox-unsent", missingTitle = "Catalogue result staged offline";
+  let library = libraryContext(db, scope, tokenDigest(randomUUID()), profile);
+  const server = apiServer(id => id === scope ? library : null, {ready: async () => true, provider: null, discover: async params => {
+    const identifier = params.get("doi");
+    return {source: "crossref", results: [{
+      data: {type: "article-journal", title: identifier === doi ? title : missingTitle, DOI: identifier, URL: "https://doi.org/" + identifier},
+      evidence: {provider: "Crossref", url: "https://api.crossref.org/works/" + encodeURIComponent(identifier)}
+    }]};
+  }});
+  let context;
+  t.after(async () => {
+    await context?.close();
+    await server.shutdown();
+    await db.close();
+    await rm(profile, {recursive: true, force: true});
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port, base = origin + "/v1/libraries/" + scope;
+  async function connect(page) {
+    page.setDefaultTimeout(6000);
+    await page.goto(origin);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(editor.token);
+    await page.getByRole("button", {name: "Open library"}).click();
+  }
+  async function search(page, identifier, label) {
+    await page.getByRole("button", {name: "Discover sources", exact: true}).click();
+    await page.getByLabel("DOI or bibliographic query").fill(identifier);
+    await page.getByRole("button", {name: "Search catalogues"}).click();
+    await page.getByRole("link", {name: label}).waitFor();
+  }
+
+  context = await chromium.launchPersistentContext(profile);
+  const first = context.pages()[0];
+  let saveKey, committed;
+  await first.route(base + "/discovery/save", async route => {
+    if (!committed) {
+      saveKey = route.request().headers()["idempotency-key"];
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      committed = await response.json();
+    }
+    await route.abort("connectionreset");
+  });
+  await first.route(base + "/receipts/*", route => route.abort("connectionreset"));
+  await connect(first);
+  await search(first, doi, title);
+  const firstLookup = first.waitForEvent("requestfailed", request => request.url() === base + "/receipts/" + saveKey);
+  await first.getByRole("button", {name: "Save to library"}).click();
+  await firstLookup;
+  await first.getByRole("dialog", {name: "Discover sources"}).getByRole("button", {name: "Close"}).click();
+  await first.locator("#editQueue").getByText(title + " · Waiting to sync", {exact: true}).waitFor();
+  await search(first, missingDoi, missingTitle);
+  await context.setOffline(true);
+  await first.getByRole("button", {name: "Save to library"}).click();
+  await first.getByRole("button", {name: "Queued", exact: true}).waitFor();
+  const draftsForOlderClient = await first.evaluate(scope => new Promise((resolve, reject) => {
+    const open = indexedDB.open("metis-reference-edits");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const store = open.result;
+      const read = store.transaction("edits", "readonly").objectStore("edits").index("scope").getAll(scope);
+      read.onerror = () => { store.close(); reject(read.error); };
+      read.onsuccess = () => { store.close(); resolve(read.result); };
+    };
+  }), "/v1/libraries/" + scope + "/" + tokenDigest(editor.token));
+  assert.deepEqual(draftsForOlderClient, []);
+  await context.close();
+
+  library = libraryContext(db, scope, tokenDigest(randomUUID()), profile);
+  context = await chromium.launchPersistentContext(profile);
+  const second = context.pages()[0];
+  const responses = [];
+  await second.route(base + "/receipts/" + saveKey, route => route.fulfill({status: 503, json: {error: "Gateway restarting"}}), {times: 1});
+  second.on("response", response => {
+    if ((response.url() === base + "/discovery/save" && response.request().headers()["idempotency-key"] === saveKey) ||
+        response.url() === base + "/receipts/" + saveKey) responses.push(response.status());
+  });
+  await connect(second);
+  await second.getByText("Edits remain on this device. Sync will retry when the library is reachable.").waitFor();
+  await second.locator("#editQueue").getByText(title + " · Waiting to sync", {exact: true}).waitFor();
+  await second.getByRole("button", {name: "Retry sync"}).click();
+  await second.getByText("Reference saved.", {exact: true}).waitFor();
+  assert.deepEqual(responses, [400, 503, 400, 200]);
+  await second.locator("#editQueue").getByText(missingTitle + " · Choose a valid discovery result for this library", {exact: true}).waitFor();
+  assert.equal(await second.locator("#editQueue").getByText(title, {exact: false}).count(), 0);
+  assert.deepEqual(await db.changes("0"), [committed]);
+  assert.equal((await db.get(committed.id)).data.catalogueEvidence.doi, doi);
+});
+
 test("metadata staged offline survives a browser restart, an ambiguous response and a conflict", {timeout: 60000}, async t => {
   const profile = await mkdtemp(join(tmpdir(), "metis-offline-"));
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
