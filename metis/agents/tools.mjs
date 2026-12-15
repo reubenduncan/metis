@@ -10,6 +10,7 @@ const uuid = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const idempotencyKey = uuid.describe("A new UUID for this action. Use the same UUID when retrying the same request.");
 const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+const noteRevision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const cursor = z.string().min(1).max(4000).describe("Pass the previous tool result's next value.");
 const duplicateKind = z.enum(["doi", "isbn", "url"]).default("doi");
 const duplicateKey = z.union([digest, z.string().regex(/^\d{13}$/)]);
@@ -64,7 +65,7 @@ function researchOverview(job) {
   return {...job, result: {...result, sources: extractedSourceSummaries(sources)}};
 }
 
-export function libraryTools(request, actor, changes) {
+export function libraryTools(request, actor, changes, requestSignal) {
   const server = new McpServer({name: "metis", version: "0.1.0"}, {
     instructions: "These tools use one Metis library. Get the latest revision before editing. Use new UUIDs for new write actions and reuse their keys when retrying. PDF evidence identifies the immutable attachment and its page.",
     ...(changes?.subscribe && {capabilities: {resources: {subscribe: true}}})
@@ -82,7 +83,8 @@ export function libraryTools(request, actor, changes) {
         readOnlyHint: !write, destructiveHint: destructive, idempotentHint: idempotent, openWorldHint: external
       }
     }, async (input, context) => {
-      const call = (path, options) => request(path, {...options, signal: context.signal});
+      const signal = requestSignal && context.signal ? AbortSignal.any([requestSignal, context.signal]) : requestSignal ?? context.signal;
+      const call = (path, options) => request(path, {...options, signal});
       try { return toolResult(await handler(input, call)); }
       catch (error) {
         return toolResult(error instanceof MetisRequestError ? {
@@ -183,10 +185,26 @@ export function libraryTools(request, actor, changes) {
           {method: "POST", body: {offer}, key, timeoutMs: 75000}), {write: true, external: true});
     }
   }
-  tool("read_shared_note", "Read a page of plain text from a reference's collaborative note.",
-    z.strictObject({id: uuid, after: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0)}),
-    async ({id, after}, call) => {
-      const {revision, snapshot} = await call("/notes/" + id);
+  tool("read_shared_note", "Read plain text from a reference's collaborative note. Use sinceRevision and wait to follow live edits, or atRevision and after to read the rest of a consistent revision.",
+    z.strictObject({id: uuid,
+      after: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0).describe("Text offset from the previous page's next value."),
+      atRevision: noteRevision.optional().describe("Require the revision returned with the previous page. Restart at offset 0 after a conflict."),
+      sinceRevision: noteRevision.optional().describe("The last observed note revision. Read from offset 0 when it changes or resets."),
+      wait: z.number().int().min(1).max(maxChangeWaitSeconds).optional()
+        .describe("Seconds to wait with sinceRevision. An idle read returns unchanged and the same revision.")})
+      .refine(({sinceRevision, wait}) => sinceRevision !== undefined || wait === undefined, "Supply sinceRevision when waiting.")
+      .refine(({sinceRevision, atRevision, after}) => sinceRevision === undefined || (after === 0 && atRevision === undefined),
+        "Start at offset 0 and omit atRevision when following note changes."),
+    async ({id, after, atRevision, sinceRevision, wait}, call) => {
+      const path = "/notes/" + id;
+      const state = sinceRevision === undefined ? await call(path) : await call(path + "/changes", {
+        query: {after: sinceRevision, wait}, allowNoContent: true, ...(wait && {timeoutMs: (wait + 5) * 1000})
+      });
+      if (state === null) return {id, revision: sinceRevision, unchanged: true};
+      const {revision, snapshot} = state;
+      if (atRevision !== undefined && atRevision !== revision) {
+        throw new MetisRequestError("The shared note changed. Restart with the first page.", {status: 409, details: {revision}});
+      }
       const doc = new Y.Doc();
       try {
         Y.applyUpdate(doc, Buffer.from(snapshot, "base64"));

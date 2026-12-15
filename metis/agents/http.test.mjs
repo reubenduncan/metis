@@ -9,6 +9,7 @@ import test from "node:test";
 import {setTimeout as delay} from "node:timers/promises";
 import {Client, StreamableHTTPClientTransport} from "@modelcontextprotocol/client";
 import {WebSocket} from "ws";
+import * as Y from "yjs";
 import {openHosted} from "../service/hosted.mjs";
 import {liveAdmission} from "../service/live-admission.mjs";
 import {apiServer} from "../service/server.mjs";
@@ -153,6 +154,13 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     const result = await client.callTool({name, arguments: args});
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent;
+  }
+  async function noteWaitsOpen(replica, expected) {
+    const deadline = performance.now() + 2000;
+    while (replicas[replica].live.snapshot().noteWaits.open !== expected) {
+      assert.ok(performance.now() < deadline, `Expected ${expected} active MCP note waits on gateway ${replica}`);
+      await delay(10);
+    }
   }
   async function openBrowser() {
     const socket = new WebSocket(`ws://127.0.0.1:${replicas[0].server.address().port}/v1/libraries/${main.id}/events`);
@@ -370,7 +378,43 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.equal(restored.duplicateOf, null);
   assert.deepEqual(await call(writer, "set_reference_trash", restore), restored);
   assert.deepEqual(await call(viewer, "resolve_reference_link", {id: item.id}), {id: item.id, matchedBy: "id"});
-  assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
+  const note = await call(viewer, "read_shared_note", {id: item.id});
+  assert.equal(note.text, "A finding from the HTTP agent.");
+  const follow = {name: "read_shared_note", arguments: {id: item.id, sinceRevision: note.revision, wait: 4}};
+  nextReplica = 0;
+  const watching = call(viewer, follow.name, follow.arguments);
+  await noteWaitsOpen(0, 1);
+  nextReplica = 0;
+  const excess = await subscriber.callTool(follow);
+  assert.equal(excess.isError, true);
+  assert.equal(JSON.parse(excess.content[0].text).status, 429);
+  const browserNote = new Y.Doc();
+  t.after(() => browserNote.destroy());
+  Y.applyUpdate(browserNote, Buffer.from((await library.note(item.id)).snapshot, "base64"));
+  const vector = Y.encodeStateVector(browserNote);
+  const body = browserNote.getText("body");
+  body.insert(body.length, "\nAn edit from a collaborator.");
+  const update = Buffer.from(Y.encodeStateAsUpdate(browserNote, vector)).toString("base64");
+  const previousCursor = await library.changeCursor();
+  const updated = await fetch(`http://127.0.0.1:${replicas[1].server.address().port}/v1/libraries/${main.id}/notes/${item.id}`, {
+    method: "PUT", headers: {authorization: "Bearer " + editor.token, "content-type": "application/json"},
+    body: JSON.stringify({update})
+  });
+  assert.equal(updated.status, 200);
+  const {revision: currentNoteRevision} = await updated.json();
+  assert.deepEqual(await watching, {id: item.id, revision: currentNoteRevision, text: body.toString(), next: null});
+  assert.equal(await library.changeCursor(), previousCursor, "An editor update need only appear in the note feed");
+  await noteWaitsOpen(0, 0);
+  const unchanged = await call(viewer, follow.name, {...follow.arguments, sinceRevision: currentNoteRevision, wait: 1});
+  assert.deepEqual(unchanged, {id: item.id, revision: currentNoteRevision, unchanged: true});
+  const controller = new AbortController();
+  nextReplica = 0;
+  const cancelled = assert.rejects(subscriber.callTool({...follow, arguments: {...follow.arguments, sinceRevision: currentNoteRevision, wait: 20}},
+    {signal: controller.signal}), /abort|cancel/i);
+  await noteWaitsOpen(0, 1);
+  controller.abort();
+  await cancelled;
+  await noteWaitsOpen(0, 0);
   assert.deepEqual((await call(isolated, "search_references")).items, []);
   assert.equal((await isolated.callTool({name: "get_reference", arguments: {id: item.id}})).isError, true);
   assert.deepEqual(new Set(receipts), new Set(["atlantic", "pacific"]));

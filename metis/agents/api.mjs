@@ -11,7 +11,7 @@ export class MetisRequestError extends Error {
 
 export function metisApi(env = process.env) {
   const {base, authorization} = libraryConnection({origin: env.METIS_API_ORIGIN, library: env.METIS_LIBRARY_ID, token: env.METIS_TOKEN});
-  return async function request(path, {method = "GET", query, body, pdf, key, signal, timeoutMs = 15000} = {}) {
+  return async function request(path, {method = "GET", query, body, pdf, key, signal, timeoutMs = 15000, allowNoContent = false} = {}) {
     const url = new URL(base + path);
     for (const [name, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(name, value);
     const deadline = AbortSignal.timeout(timeoutMs);
@@ -23,6 +23,7 @@ export function metisApi(env = process.env) {
             ...(pdf.filename && {"x-metis-filename": encodeURIComponent(pdf.filename.toWellFormed())})}),
           ...(body !== undefined && {"content-type": "application/json"}), ...(key && {"idempotency-key": key})},
         body: pdf ? pdf.bytes : body === undefined ? undefined : JSON.stringify(body)});
+      if (allowNoContent && response.status === 204) return null;
       if (response.headers.get("content-type")?.split(";", 1)[0] === "application/json") output = await response.json();
       else await response.body?.cancel();
     } catch {

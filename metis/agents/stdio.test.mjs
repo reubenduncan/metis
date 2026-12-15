@@ -148,7 +148,7 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   doc.destroy();
   const first = await call(reviewer, "read_shared_note", {id});
   assert.equal(first.next, 15999);
-  const rest = await call(reviewer, "read_shared_note", {id, after: first.next});
+  const rest = await call(reviewer, "read_shared_note", {id, after: first.next, atRevision: first.revision});
   assert.equal(first.text + rest.text, written);
   assert.equal(rest.next, null);
   const text = "\nAn agent added a finding.";
@@ -157,9 +157,18 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.deepEqual(added, repeated);
   assert.equal(added.kind, "note-append");
   await library.mergeNote(id, pending);
+  const changed = await call(reviewer, "read_shared_note", {id, sinceRevision: first.revision});
+  assert.ok(changed.revision > first.revision && changed.text.startsWith(offline));
+  const stalePage = await reviewer.callTool({name: "read_shared_note", arguments: {id, after: first.next, atRevision: first.revision}});
+  assert.equal(stalePage.isError, true);
+  assert.deepEqual(JSON.parse(stalePage.content[0].text), {error: "The shared note changed. Restart with the first page.",
+    status: 409, details: {revision: changed.revision}});
+  assert.deepEqual(await call(reviewer, "read_shared_note", {id, sinceRevision: changed.revision}),
+    {id, revision: changed.revision, unchanged: true});
+  assert.deepEqual(await call(reviewer, "read_shared_note", {id, sinceRevision: changed.revision + 1}), changed);
   let note = "", after = 0;
   do {
-    const segment = await call(reviewer, "read_shared_note", {id, after});
+    const segment = await call(reviewer, "read_shared_note", {id, after, atRevision: changed.revision});
     note += segment.text;
     after = segment.next;
   } while (after !== null);

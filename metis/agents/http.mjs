@@ -28,12 +28,13 @@ export function mcpGateway(origin, address, authenticate, live) {
   if (!origin) return null;
   const admission = live ?? liveAdmission({gateway: 1024, pending: 128, library: 1024});
   const options = {maxRequestBodySize: 2_200_000};
-  function factory({authInfo, era}) {
+  function factory({authInfo, era, requestInfo}) {
     const {backend, library, actor} = authInfo.extra;
     const changes = actor.role === "capture" ? undefined : {
       uri: changeResourceUri(library), cursor: actor.changeCursor, subscribe: era === "modern"
     };
-    return libraryTools(metisApi({METIS_API_ORIGIN: backend, METIS_LIBRARY_ID: library, METIS_TOKEN: authInfo.token}), actor, changes);
+    return libraryTools(metisApi({METIS_API_ORIGIN: backend, METIS_LIBRARY_ID: library, METIS_TOKEN: authInfo.token}),
+      actor, changes, requestInfo?.signal);
   }
   function nodeHandler(handler) {
     return toNodeHandler({async fetch(request, input) {
