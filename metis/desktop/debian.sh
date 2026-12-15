@@ -42,6 +42,22 @@ Depends: libasound2t64 | libasound2, libatk-bridge2.0-0t64 | libatk-bridge2.0-0,
 Description: Local-first reference manager with a private MySQL library
  Metis provides reference capture, citation rendering and collaborative notes.
 CONTROL
+cat > "$stage/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+# dpkg can preserve directory modes from an already installed version.
+if [ "${1:-}" = configure ] && [ -n "${2:-}" ]; then
+  find /opt/metis -type d ! -perm -0555 -exec sh -ec '
+    for directory do
+      if dpkg-statoverride --list "$directory" >/dev/null; then continue; fi
+      if dpkg-query --search -- "$directory" | grep -Fqx -- "metis-reference-manager: $directory"; then
+        chmod a+rx,go-w -- "$directory"
+      fi
+    done
+  ' sh {} +
+fi
+POSTINST
+chmod 755 "$stage/DEBIAN/postinst"
 archive="$archive_dir/Metis.deb"
 dpkg-deb --root-owner-group -Zgzip -z3 --build "$stage" "$archive"
 mv --no-clobber -T -- "$archive" "$output"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {execFile} from "node:child_process";
-import {access, chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
+import {access, chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
 import test from "node:test";
@@ -52,6 +52,11 @@ test("Debian packages use the architecture in the bundle, even on a different bu
     assert.match(contents, /^-rwxr-xr-x\s+root\/root.*\/mysql\/sbin\/mysqld$/m);
     assert.match(contents, /^-rw-r--r--\s+root\/root.*\/mysql\/share\/english\/errmsg\.sys$/m);
     assert.deepEqual((await readdir(root)).sort(), ["Metis bundle", "Metis installer.deb"]);
+    const control = join(root, "control-files");
+    await exec("dpkg-deb", ["--control", output, control]);
+    const postinst = join(control, "postinst");
+    assert.equal((await stat(postinst)).mode & 0o777, 0o755);
+    await exec("sh", ["-n", postinst]);
   }
 });
 
