@@ -23,21 +23,12 @@ from urllib.parse import urlsplit
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 from attachment_paths import linked_location, linked_roots, open_attachment, valid_parts
+from zotero_csl import TYPES, citation_fields, reference_title, title_fields
 
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
-
-
-TYPES = {"book": "book", "bookSection": "chapter", "journalArticle": "article-journal",
-         "conferencePaper": "paper-conference", "thesis": "thesis", "report": "report",
-         "webpage": "webpage", "preprint": "article", "magazineArticle": "article-magazine",
-         "newspaperArticle": "article-newspaper", "dataset": "dataset"}
-FIELDS = {"title": "title", "publicationTitle": "container-title", "bookTitle": "container-title",
-          "publisher": "publisher", "DOI": "DOI", "ISBN": "ISBN", "ISSN": "ISSN",
-          "volume": "volume", "issue": "issue", "pages": "page", "url": "URL",
-          "language": "language", "edition": "edition", "place": "publisher-place"}
 
 
 def source_collections(db, library_id):
@@ -157,16 +148,24 @@ def covered_by_parent(db, library, item_id, kind):
     if not parent or parent[0] is None:
         return False
     row = db.execute("""
-        SELECT t.typeName, n.itemID IS NOT NULL, EXISTS (
-            SELECT 1 FROM itemData d JOIN fieldsCombined f USING (fieldID)
-            JOIN itemDataValues v USING (valueID) WHERE d.itemID=i.itemID
-              AND f.fieldName='title' AND v.value IS NOT NULL AND v.value<>'')
+        SELECT t.typeName, n.itemID IS NOT NULL
         FROM items i JOIN itemTypesCombined t USING (itemTypeID)
         LEFT JOIN itemNotes n ON n.itemID=i.itemID AND n.parentItemID IS NULL
         WHERE i.itemID=? AND i.libraryID=?
           AND NOT EXISTS (SELECT 1 FROM deletedItems x WHERE x.itemID=i.itemID)
     """, (parent[0], library)).fetchone()
-    return bool(row and (row[0] in TYPES and row[2] or row[0] == "note" and row[1]))
+    if not row:
+        return False
+    parent_type, standalone_note = row
+    if parent_type == "note":
+        return bool(standalone_note)
+    if parent_type not in TYPES:
+        return False
+    titles = db.execute("""
+        SELECT v.value FROM itemData d JOIN fieldsCombined f USING (fieldID)
+        JOIN itemDataValues v USING (valueID) WHERE d.itemID=? AND f.fieldName IN (?,?)
+    """, (parent[0], *title_fields(parent_type)))
+    return any(value is not None and str(value).strip() for value, in titles)
 
 
 def attachment_entry(db, library, source, stable_id):
@@ -217,7 +216,7 @@ def records(db, library_id, origin, source_scope):
             SELECT f.fieldName, v.value FROM itemData d JOIN fieldsCombined f USING (fieldID)
             JOIN itemDataValues v USING (valueID) WHERE d.itemID = ? ORDER BY f.fieldName
         """, (item_id,)))
-        title = str(fields.get("title") or "")
+        title = reference_title(kind, fields)
         notes = child_notes(db, library_id, item_id, stable_id)
         if own_note is not None:
             original = archive_note(key, *own_note, stable_id)
@@ -234,7 +233,7 @@ def records(db, library_id, origin, source_scope):
             FROM itemCreators x JOIN creators c USING (creatorID) JOIN creatorTypes t USING (creatorTypeID)
             WHERE x.itemID = ? ORDER BY x.orderIndex
         """, (item_id,))]
-        data = {"id": stable_id(key), "type": TYPES.get(kind, "document"), "zotero": {
+        data = {"id": stable_id(key), "type": TYPES.get(kind, "document"), **citation_fields(kind, fields, creators), "title": title, "zotero": {
             "origin": str(origin), "library": library_id, "key": key, "type": kind,
             "fields": fields, "creators": creators, **source_scope}}
         if notes:
@@ -243,18 +242,6 @@ def records(db, library_id, origin, source_scope):
         if raw_tags:
             data["zotero"]["tags"] = raw_tags
             data["tags"] = portable_tags(raw_tags)
-        for field, target in FIELDS.items():
-            if fields.get(field):
-                data[target] = str(fields[field])
-        data["title"] = title
-        if fields.get("date"):
-            data["issued"] = {"literal": str(fields["date"])}
-        for role, first, last, single in creators:
-            if role in ("author", "editor", "translator"):
-                name = {"literal": last} if single else {"family": last, "given": first}
-                name = {k: v for k, v in name.items() if v}
-                if name:
-                    data.setdefault(role, []).append(name)
         attachments = list(db.execute("""
             SELECT i.itemID, i.key, a.linkMode, a.path, a.contentType FROM itemAttachments a
             JOIN items i ON i.itemID = a.itemID

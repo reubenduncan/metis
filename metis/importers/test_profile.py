@@ -78,10 +78,63 @@ def add_standalone(path):
     (storage / "SOLOIMG1" / "image.png").write_bytes(image)
 
 
+def add_bibliographic_types(path):
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM itemData WHERE itemID=1 AND fieldID=1")
+        db.execute("DELETE FROM itemCreators WHERE itemID=1")
+        next_field, next_value, next_creator, next_role = 10, 10, 10, 10
+        field_ids = dict(db.execute("SELECT fieldName,fieldID FROM fieldsCombined"))
+        creator_roles = dict(db.execute("SELECT creatorType,creatorTypeID FROM creatorTypes"))
+        rows = [
+            (1, "ITEM0123", "case", {"caseName": "River Watch v. Land Office", "court": "Regional Court",
+                "dateDecided": "2004-03-09 9 March 2004", "docketNumber": "42-R", "reporter": "Regional Reports",
+                "reporterVolume": "17", "firstPage": "21", "shortTitle": "River Watch"}, []),
+            (11, "PATENT01", "patent", {"title": "Portable field sensor", "patentNumber": "GB123",
+                "issuingAuthority": "Patent Office", "issueDate": "2023-00-00 2023", "filingDate": "2021-02-00 February 2021",
+                "priorityDate": "0000-00-00 Unknown date", "legalStatus": "active", "extra": "Private import note"},
+                [("inventor", "Nora", "Singh", 0)]),
+            (12, "SOFT0001", "computerProgram", {"title": "Signal toolkit", "versionNumber": "2.1",
+                "company": "Signal Lab", "programmingLanguage": "R", "system": "Linux", "accessDate": "2024-11-07 18:20:21"},
+                [("programmer", "Rae", "Chen", 0), ("programmer", "", "Signal Group", 1)]),
+            (13, "PRESENT1", "presentation", {"title": "Coastal monitoring", "meetingName": "Annual Coastal Conference",
+                "presentationType": "Talk", "place": "Bristol", "date": "2024-02-29 29 February 2024"},
+                [("presenter", "Ana", "Silva", 0)]),
+            (14, "WEBSITE1", "webpage", {"title": "Field station data", "websiteTitle": "Field station",
+                "websiteType": "Data portal", "accessDate": "2024-04-06T08:30:00Z", "date": "2024-00-00 Spring 2024"}, []),
+            (15, "SURVEY01", "film", {"title": "Survey footage", "genre": "Documentary", "distributor": "Studio"},
+                [("director", "Akira", "Mori", 0), ("scriptwriter", "Eva", "Voss", 0)]),
+        ]
+        for type_id, (item, key, kind, fields, creators) in enumerate(rows, 10):
+            db.execute("INSERT INTO itemTypesCombined VALUES(?,?,2,0)", (type_id, kind))
+            if item == 1:
+                db.execute("UPDATE items SET itemTypeID=? WHERE itemID=1", (type_id,))
+            else:
+                db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(?,?,1,?)", (item, type_id, key))
+            for field, value in fields.items():
+                if field not in field_ids:
+                    db.execute("INSERT INTO fieldsCombined(fieldID,fieldName,custom) VALUES(?,?,0)", (next_field, field))
+                    field_ids[field] = next_field
+                    next_field += 1
+                db.execute("INSERT INTO itemDataValues(valueID,value) VALUES(?,?)", (next_value, value))
+                db.execute("INSERT INTO itemData VALUES(?,?,?)", (item, field_ids[field], next_value))
+                next_value += 1
+            for order, (role, given, family, single) in enumerate(creators):
+                if role not in creator_roles:
+                    db.execute("INSERT INTO creatorTypes VALUES(?,?)", (next_role, role))
+                    creator_roles[role] = next_role
+                    next_role += 1
+                db.execute("INSERT INTO creators(creatorID,firstName,lastName,fieldMode) VALUES(?,?,?,?)",
+                           (next_creator, given, family, single))
+                db.execute("INSERT INTO itemCreators VALUES(?,?,?,?)", (item, next_creator, creator_roles[role], order))
+                next_creator += 1
+
+
 if __name__ == "__main__":
     create_fixture(sys.argv[1])
     if sys.argv[2:] == ["--standalone"]:
         add_standalone(Path(sys.argv[1]))
+    if sys.argv[2:] == ["--bibliographic"]:
+        add_bibliographic_types(sys.argv[1])
     if sys.argv[2:] == ["--group"]:
         with sqlite3.connect(sys.argv[1]) as db:
             db.execute("INSERT INTO libraries(libraryID,type,editable,filesEditable) VALUES(7,'group',1,1)")

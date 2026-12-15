@@ -638,6 +638,90 @@ test("standalone Zotero notes and files survive collaborative edits, reimport an
   }
 });
 
+test("Zotero migration preserves specialist citations and links on records with typed titles", {timeout: 30000}, async t => {
+  const [scope, token, profile] = Array.from({length: 3}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-zotero-csl-"));
+  const sqlite = join(root, "zotero.sqlite");
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), join(root, "managed"));
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null});
+  t.after(async () => { await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const base = `${origin}/v1/libraries/${scope}`;
+  const get = path => fetch(base + path, {headers: {authorization: "Bearer " + token}});
+  const exec = promisify(execFile);
+  const importer = name => fileURLToPath(new URL("../importers/" + name, import.meta.url));
+  await exec("python3", [importer("test_profile.py"), sqlite, "--bibliographic"]);
+  const args = [importer("zotero.py"), sqlite, "--origin", profile, "--library", "1", "--destination", scope, "--api", origin];
+  async function run(...options) {
+    const {stdout} = await exec("python3", [...args, ...options], {env: {...process.env, METIS_TOKEN: token}});
+    return JSON.parse(stdout.trim().split("\n").at(-1));
+  }
+  const preview = await run("--dry-run");
+  assert.deepEqual([preview.ready, preview.skipped, preview.failed], [6, 1, 0]);
+  const imported = await run();
+  assert.deepEqual([imported.accepted, imported.skipped, imported.failed, imported.sharedAnnotations], [6, 1, 0, 1]);
+
+  const response = await get("/bibliography");
+  assert.equal(response.status, 200);
+  const {items} = await response.json();
+  const records = new Map(items.map(record => [record.type, record]));
+  assert.deepEqual([...records.keys()].sort(), ["legal_case", "motion_picture", "patent", "software", "speech", "webpage"]);
+  const legal = records.get("legal_case");
+  assert.deepEqual([legal.title, legal.authority, legal.number, legal["container-title"], legal.volume, legal.page, legal["title-short"], legal.issued],
+    ["River Watch v. Land Office", "Regional Court", "42-R", "Regional Reports", "17", "21", "River Watch", {"date-parts": [[2004, 3, 9]]}]);
+  const patent = records.get("patent");
+  assert.deepEqual([patent.number, patent.authority, patent.author, patent.issued, patent.submitted, patent["original-date"], patent.note],
+    ["GB123", "Patent Office", [{family: "Singh", given: "Nora"}], {"date-parts": [[2023]]}, {"date-parts": [[2021, 2]]},
+      {literal: "Unknown date"}, undefined]);
+  const software = records.get("software");
+  assert.deepEqual([software.publisher, software.version, software.genre, software.medium, software.author, software.accessed],
+    ["Signal Lab", "2.1", "R", "Linux", [{family: "Chen", given: "Rae"}, {literal: "Signal Group"}], {"date-parts": [[2024, 11, 7]]}]);
+  const presentation = records.get("speech");
+  assert.deepEqual([presentation["event-title"], presentation["event-place"], presentation.author, presentation.issued],
+    ["Annual Coastal Conference", "Bristol", [{family: "Silva", given: "Ana"}], {"date-parts": [[2024, 2, 29]]}]);
+  const web = records.get("webpage");
+  assert.deepEqual([web["container-title"], web.genre, web.issued, web.accessed],
+    ["Field station", "Data portal", {literal: "Spring 2024"}, {"date-parts": [[2024, 4, 6]]}]);
+  const film = records.get("motion_picture");
+  assert.deepEqual([film.director, film["script-writer"], film.genre, film.publisher],
+    [[{family: "Mori", given: "Akira"}], [{family: "Voss", given: "Eva"}], "Documentary", "Studio"]);
+
+  const {styleVersion, localeVersion} = await (await get("/citations/styles")).json();
+  const post = (path, body) => fetch(base + path, {method: "POST", body: JSON.stringify(body),
+    headers: {authorization: "Bearer " + token, "content-type": "application/json"}});
+  const citation = await post("/citations/export", {version: 1, style: "apa", locale: "en-US", styleVersion, localeVersion,
+    clusters: [{id: "case", references: [{id: legal.id}]}]});
+  assert.equal(citation.status, 200);
+  const rendered = await post("/citations/render", await citation.json());
+  assert.equal(rendered.status, 200);
+  const [entry] = (await rendered.json()).bibliography;
+  assert.match(entry, /River Watch v\. Land Office/);
+  assert.match(entry, /17 Regional Reports 21/);
+  assert.match(entry, /2004/);
+
+  const legalSource = await library.get(legal.id);
+  assert.equal(legalSource.data.zotero.fields.dateDecided, "2004-03-09 9 March 2004");
+  assert.equal((await library.get(patent.id)).data.zotero.fields.extra, "Private import note");
+  const [{sha256, annotations: [annotation]}] = legalSource.data.attachments.filter(file => file.sha256);
+  for (const [url, expected] of [
+    ["zotero://select/library/items/ITEM0123", {library: scope, reference: legal.id}],
+    ["zotero://open-pdf/library/items/FILE0001?page=1&annotation=MARK0001",
+      {library: scope, reference: legal.id, attachment: sha256, page: 1, annotation: annotation.id}]
+  ]) {
+    const linked = await get("/zotero-links?" + new URLSearchParams({url}));
+    assert.equal(linked.status, 200);
+    assert.deepEqual(await linked.json(), expected);
+  }
+  await library.patch(legal.id, randomUUID(), legalSource.revision, {title: "Locally edited case title"});
+  const checkpoint = await library.changeCursor();
+  assert.deepEqual(await run(), imported);
+  assert.equal(await library.changeCursor(), checkpoint);
+  assert.equal((await library.get(legal.id)).data.title, "Locally edited case title");
+});
+
 test("Zotero group links use the public group ID and cannot resolve to a personal-library copy", async t => {
   const [scope, token, sourceId] = Array.from({length: 3}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-zotero-group-"));
