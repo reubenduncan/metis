@@ -307,11 +307,12 @@ export function libraryTools(request, actor, changes, requestSignal) {
   tool("start_research", "Queue research on pinned PDFs, analyse indexed PDFs selected by sourceSearch, or discover works from a question. Poll get_research_job. Model jobs can send selected text to the configured provider.",
     z.strictObject({mode: z.enum(["extract", "find", "parse", "summarise", "analyse", "discover"]),
       question: question.optional(), sources: z.array(pdfSource).min(1).max(8).optional(),
+      resolveMovedSources: z.boolean().optional().describe("For explicitly selected PDFs, follow a retained reference or unique active copy of the exact SHA-256."),
       sourceSearch: z.strictObject({query: z.string().trim().min(1).max(300).describe("Terms to match in indexed library PDFs."),
         collection: uuid.optional(), tag: z.string().trim().min(1).max(150).optional(), limit: z.number().int().min(1).max(8).optional()}).optional(),
       idempotencyKey})
-      .refine(input => input.sourceSearch ? input.mode === "analyse" && input.question && !input.sources
-        : input.mode === "discover" ? input.question && !input.sources : input.sources,
+      .refine(input => input.sourceSearch ? input.mode === "analyse" && input.question && !input.sources && input.resolveMovedSources === undefined
+        : input.mode === "discover" ? input.question && !input.sources && input.resolveMovedSources === undefined : input.sources,
       "Use a question with discover or indexed analysis. Other PDF jobs require pinned sources."),
     async ({idempotencyKey: key, ...body}, call) => researchOverview(await call("/jobs", {method: "POST", body, key})),
     {write: true, external: true});

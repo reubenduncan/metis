@@ -182,9 +182,10 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   assert.equal(links.sources[0].itemId, id);
 
   const jobId = randomUUID();
-  const job = await call(writer, "start_research", {mode: "extract", sources: [{itemId: stored.id, sha256: stored.sha256,
-    pageRange: {from: 1, to: 2}}], idempotencyKey: jobId});
+  const job = await call(writer, "start_research", {mode: "extract", resolveMovedSources: true,
+    sources: [{itemId: stored.id, sha256: stored.sha256, pageRange: {from: 1, to: 2}}], idempotencyKey: jobId});
   assert.equal(job.id, jobId);
+  assert.equal(job.input.resolveMovedSources, true);
   const deadline = Date.now() + 15000;
   let completed;
   do {

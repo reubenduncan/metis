@@ -3,13 +3,15 @@ import {databaseEpochMs} from "./database.mjs";
 import {ApiError, uuid} from "./errors.mjs";
 import {assertEditor} from "./members.mjs";
 import {lockWritableLibrary, recordMoveChanges, writableShardLibraries} from "./fence.mjs";
-import {indexExtractedPages, selectResearchPdfs} from "./pdf-search.mjs";
+import {activePdfReferences, indexExtractedPages, selectResearchPdfs} from "./pdf-search.mjs";
 import {pdfLimits} from "./extract.mjs";
 import {tagLabel} from "./tags.mjs";
 import {appendReceipt, priorLibraryChange} from "./changes.mjs";
 import {metadataProposals} from "./metadata-proposals.mjs";
 import {researchControls} from "./research-controls.mjs";
 import {extractedJobPages, extractedSourceSummaries, reusablePdfExtraction} from "./research-pages.mjs";
+import {duplicateTargets} from "./duplicates.mjs";
+import {referenceAliases} from "./reference-aliases.mjs";
 
 export const researchModes = Object.freeze(["extract", "find", "parse", "summarise", "analyse", "discover"]);
 const leaseMs = 60_000;
@@ -34,6 +36,36 @@ function includeMatchedPage(source) {
   if (source.matchedPage <= pdfLimits.maxPages) return source;
   const from = source.matchedPage - Math.floor(pdfLimits.maxPages / 2);
   return {...source, pageRange: {from, to: Math.min(1_000_000, from + pdfLimits.maxPages - 1)}};
+}
+
+async function pinnedResearchSource(tx, library, {itemId, sha256}, resolveMovedSources) {
+  async function read(id) {
+    const row = await tx("metis_items").where({library, id}).first("id", "payload", "revision", "trashed", "duplicate_of");
+    if (!row) return;
+    const data = JSON.parse(row.payload);
+    return {...row, title: data.title, hasAttachment: data.attachments?.some(file => file?.sha256 === sha256)};
+  }
+  let item = await read(itemId);
+  if (resolveMovedSources) {
+    if (!item) {
+      const alias = (await referenceAliases(tx, library, [itemId])).get(itemId);
+      if (alias) item = await read(alias);
+    }
+    if (item?.duplicate_of && (item.trashed || !item.hasAttachment)) {
+      const retained = (await duplicateTargets(tx, library, [[item.id, item.duplicate_of]])).get(item.id);
+      const target = retained && await read(retained);
+      if (target && !target.trashed) item = target;
+    }
+    if (item && !item.trashed && !item.hasAttachment) {
+      const copies = await activePdfReferences(tx, library, sha256, 2);
+      if (copies.length > 1) throw new ApiError(409, "This PDF version is attached to multiple active references. Replace the old pin with the intended reference.");
+      if (copies.length) item = await read(copies[0]);
+    }
+  }
+  if (!item) throw new ApiError(404, "Source item not found");
+  if (item.trashed) throw new ApiError(409, "Restore this reference from Trash before starting research");
+  if (!item.hasAttachment) throw new ApiError(404, "Attachment does not belong to source");
+  return {itemId: item.id, revision: item.revision, title: item.title};
 }
 
 export function configuredResearchConcurrency(env = process.env, hosted = false) {
@@ -226,6 +258,10 @@ export function researchJobs(db, library, maxActive) {
       const question = body.question?.trim() ?? "";
       const discovery = body.mode === "discover";
       const sourceSearch = body.sourceSearch === undefined ? undefined : researchSourceSearch(body.sourceSearch);
+      const {resolveMovedSources} = body;
+      if (resolveMovedSources !== undefined && (typeof resolveMovedSources !== "boolean" || discovery || sourceSearch)) {
+        throw new ApiError(400, "Source relocation requires a boolean and explicit PDF sources");
+      }
       if (sourceSearch && (body.mode !== "analyse" || !question || body.sources !== undefined)) {
         throw new ApiError(400, "Analysis with PDF search requires a question and no pinned sources");
       }
@@ -244,7 +280,8 @@ export function researchJobs(db, library, maxActive) {
         }
         return {itemId, sha256: source.sha256, pageRange: {from: pageRange.from, to: pageRange.to}};
       });
-      const input = {mode: body.mode, question, sources, ...(sourceSearch && {sourceSearch})};
+      const input = {mode: body.mode, question, sources, ...(sourceSearch && {sourceSearch}),
+        ...(resolveMovedSources && {resolveMovedSources})};
       const digest = inputDigest(input);
       let selected = sources;
       if (sourceSearch) {
@@ -267,12 +304,7 @@ export function researchJobs(db, library, maxActive) {
         if (sourceSearch && !selected.length) throw new ApiError(404, "No indexed PDFs match these search terms and filters");
         input.sources = selected;
         for (const source of selected) {
-          const item = await tx("metis_items").where({library, id: source.itemId}).first();
-          if (!item) throw new ApiError(404, "Source item not found");
-          if (item.trashed) throw new ApiError(409, "Restore this reference from Trash before starting research");
-          const data = JSON.parse(item.payload);
-          if (!data.attachments?.some(file => file?.sha256 === source.sha256)) throw new ApiError(404, "Attachment does not belong to source");
-          Object.assign(source, {revision: item.revision, title: data.title});
+          Object.assign(source, await pinnedResearchSource(tx, library, source, resolveMovedSources));
         }
         const row = {library, id, digest, mode: input.mode, state: "queued", created_ms: Date.now(), lease: null,
           lease_until: 0, attempts: 0, input: JSON.stringify(input), output: null, error: null};

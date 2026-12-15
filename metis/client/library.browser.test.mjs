@@ -955,6 +955,11 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
       await researcher.getByRole("button", {name: source.title, exact: true}).click();
       await researcher.getByRole("button", {name: "Add PDF to research workspace"}).click();
     }
+    const guidePin = {...records[0]};
+    await db.patch(guidePin.id, randomUUID(), 1, {title: "Earlier reference guide", attachments: []});
+    records[0].id = randomUUID();
+    await db.put(records[0].id, randomUUID(), 0, {type: "document", title: guidePin.title,
+      attachments: [{sha256: guidePin.sha256, name: "test.pdf", contentType: "application/pdf"}]});
     await researcher.getByRole("button", {name: "Research workspace", exact: true}).click();
     await workspace(researcher).getByLabel("Research question").fill(question);
     await workspace(researcher).getByRole("button", {name: "Run research"}).click();
@@ -1040,6 +1045,7 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
 
     const history = await db.jobs.list();
     assert.deepEqual(history.jobs.map(job => job.input.mode), ["analyse"]);
+    assert.deepEqual(history.jobs[0].input.sources.map(source => source.itemId), records.map(record => record.id));
     assert.deepEqual(history.jobs[0].input.sources.map(source => source.sha256), records.map(record => record.sha256));
     await workspace(researcher).getByRole("button", {name: "Run research"}).click();
     await workspace(researcher).getByText(/daily inference request limit has been reached/).waitFor();

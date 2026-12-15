@@ -231,6 +231,7 @@ components:
         question: {type: string, minLength: 1, maxLength: 2000, pattern: '\S'}
         sources: {type: array, maxItems: 0, items: {}}
         sourceSearch: false
+        resolveMovedSources: false
     PdfResearchInput:
       type: object
       required: [mode, sources]
@@ -238,6 +239,9 @@ components:
         mode: {enum: [extract, find, parse, summarise, analyse]}
         question: {type: string, maxLength: 2000}
         sourceSearch: false
+        resolveMovedSources:
+          type: boolean
+          description: Follow a retained reference or unique active holder of the exact PDF when a pinned source moves. Multiple eligible copies require a new selection.
         sources:
           type: array
           minItems: 1
@@ -273,6 +277,7 @@ components:
         mode: {enum: [extract, find, parse, summarise, analyse]}
         question: {type: string, maxLength: 2000}
         sourceSearch: {$ref: '#/components/schemas/ResearchSourceSearch'}
+        resolveMovedSources: {type: boolean}
         sources:
           type: array
           minItems: 1

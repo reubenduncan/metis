@@ -317,7 +317,8 @@ export function researchWorkspace({json, openPage, openDiscovery, openSavedNote,
     event.preventDefault();
     if (submit.disabled) return;
     const specification = searchSources() ? {sourceSearch: {query: query.value.trim()}} :
-      {sources: [...sources.values()].map(({itemId, sha256}) => ({itemId, sha256}))};
+      {sources: [...sources.values()].map(({itemId, sha256}) => ({itemId, sha256})),
+        ...(mode.value !== "parse" && {resolveMovedSources: true})};
     const body = JSON.stringify({mode: mode.value, question: mode.value === "extract" ? undefined : question.value.trim(), ...specification});
     if (lastSubmission?.body !== body) lastSubmission = {body, key: crypto.randomUUID()};
     const request = submission = new AbortController();

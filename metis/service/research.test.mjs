@@ -225,6 +225,52 @@ async function researchLibrary(t, provider, attachment = new URL("../../test/tes
   return {request, input, finish, itemId, sha256, db};
 }
 
+test("research can follow a moved pinned PDF while preserving its version and retry receipt", async t => {
+  const {request, itemId, sha256, db} = await researchLibrary(t, null);
+  const pageRange = {from: 2, to: 3};
+  const input = {mode: "extract", sources: [{itemId, sha256, pageRange}]};
+  const relocated = {...input, resolveMovedSources: true};
+  const submit = (body, key) => request("/jobs", "POST", body, key);
+  const legacyKey = randomUUID();
+  const legacy = await submit(input, legacyKey);
+  assert.equal(legacy.status, 202);
+  const originalJob = await legacy.json();
+  assert.equal((await submit({...input, resolveMovedSources: "true"})).status, 400);
+  assert.equal((await submit({mode: "analyse", question: "Compare sources", sourceSearch: {query: "sources"}, resolveMovedSources: true})).status, 400);
+
+  await db.patch(itemId, randomUUID(), 1, {attachments: []});
+  assert.equal((await submit(relocated)).status, 404);
+  const [holder, copy, alias] = Array.from({length: 3}, randomUUID);
+  const attachment = {sha256, name: "Exact PDF.pdf", contentType: "application/pdf"};
+  const retained = {id: holder, type: "report", title: "Retained reference"};
+  const receipt = await db.importReferencePackage(randomUUID(), "a".repeat(64), retained, [attachment], undefined, {aliases: [alias]});
+  assert.equal(receipt.id, holder);
+  assert.equal((await submit(input)).status, 404);
+  const legacyReplay = await (await submit({...input, resolveMovedSources: false}, legacyKey)).json();
+  assert.equal(legacyReplay.id, originalJob.id);
+  assert.deepEqual(legacyReplay.input, originalJob.input);
+  assert.equal((await submit({...relocated, sources: [{itemId: randomUUID(), sha256}]})).status, 404);
+
+  const key = randomUUID();
+  const queued = await submit(relocated, key);
+  assert.equal(queued.status, 202, await queued.clone().text());
+  const job = await queued.json();
+  assert.deepEqual(job.input.sources, [{itemId: holder, sha256, pageRange, title: retained.title, revision: 1}]);
+  await db.put(copy, randomUUID(), 0, {type: "report", title: "Second copy", attachments: [attachment]});
+  assert.equal((await submit(relocated)).status, 409);
+  const replay = await (await submit(relocated, key)).json();
+  assert.equal(replay.id, job.id);
+  assert.deepEqual(replay.input, job.input);
+
+  const fromAlias = await submit({...relocated, sources: [{itemId: alias, sha256}]});
+  assert.equal(fromAlias.status, 202);
+  assert.equal((await fromAlias.json()).input.sources[0].itemId, holder);
+  await db.markDuplicate(itemId, randomUUID(), {baseRevision: 2, target: holder, targetRevision: 1});
+  const fromDuplicate = await submit(relocated);
+  assert.equal(fromDuplicate.status, 202);
+  assert.equal((await fromDuplicate.json()).input.sources[0].itemId, holder);
+});
+
 test("a throttled research job releases its slot and retries after the provider deadline", {timeout: 20000}, async t => {
   const delayed = "What did the overview explain?", immediate = "Which tools are described?";
   const requests = [];
