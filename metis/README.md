@@ -411,6 +411,8 @@ Repeat the same move command after an interruption. The directory remembers the 
 
 Include the destination shard in a research worker's topology. The destination queues claims that were running at the time of the move. Cutover time depends on the records and attachments committed after the last replay, the number of active institutional sessions, and the latency of the shard and directory writes.
 
+The `npm run test:ha` fixture stages a library move against the packaged server, then writes a reference edit, a shared note, and a PDF before cutover. It checks that both gateways can resume the change feed and collaborative editing, replay the original write receipt, and read the transferred attachment.
+
 ## Back up or migrate a library
 
 Using the service environment, run `node service/backup.mjs backup /path/to/new-archive` from the package directory. Keep the entire archive together. It contains private library data including note text and files. Copy it off the service host along with a separately protected copy of the installation settings. For the Compose installation, create the archive under /data, then copy it to the host:

@@ -860,12 +860,92 @@ async function verifyObjectStoreLoss(gateway, {id, token}) {
     pdfAttachmentRetried: true, stagingCapacityVerified: true, recoveredReplicasVerified: 3}));
 }
 
+async function verifyShardMove(secondary) {
+  const primary = "http://" + await compose(["port", "api", "8091"]);
+  const scope = randomUUID(), token = randomBytes(32).toString("hex"), item = randomUUID();
+  await provision("east", scope, token);
+  const itemPath = "/items/" + item, notePath = "/notes/" + item;
+  const move = async command => JSON.parse(await compose(["exec", "-T", "api", "node", "service/hosted.mjs", command, scope, "west"]));
+  async function request(origin, path, {method = "GET", key = randomUUID(), body, status = 200} = {}) {
+    const pdf = Buffer.isBuffer(body);
+    const response = await fetch(origin + "/v1/libraries/" + scope + path, {method, signal: AbortSignal.timeout(8000),
+      headers: {authorization: "Bearer " + token, "content-type": pdf ? "application/pdf" : "application/json", "idempotency-key": key},
+      body: pdf ? body : JSON.stringify(body)});
+    if (response.status !== status) assert.fail(`${method} ${path} returned HTTP ${response.status}. ${await response.text()}`);
+    return response;
+  }
+
+  await (await request(primary, itemPath, {method: "PUT", body: {baseRevision: 0, data: {
+    type: "report", title: "Reference on the source shard"
+  }}})).body.cancel();
+  assert.deepEqual(await move("prepare-move"), {id: scope, shard: "west", region: "west", state: "copying"});
+
+  const pdf = await readFile(new URL("../../../test/tests/data/test.pdf", import.meta.url));
+  const digest = createHash("sha256").update(pdf).digest("hex");
+  const uploaded = await (await request(secondary, itemPath + "/pdf/" + digest, {method: "PUT", body: pdf, status: 201})).json();
+  const sourceEvents = await connect(primary, scope, token, "/events", uploaded.cursor);
+  assert.equal((await sourceEvents.frame("ready")).cursor, uploaded.cursor);
+  const sourceNote = await connect(secondary, scope, token, notePath);
+  assert.equal((await sourceNote.frame("snapshot")).revision, 0);
+  const note = new Y.Doc(), text = note.getText("body");
+  const sendNote = (connection, update) => connection.socket.send(JSON.stringify({type: "update", update: Buffer.from(update).toString("base64")}));
+  text.insert(0, "Saved while the library was staged");
+  sendNote(sourceNote, Y.encodeStateAsUpdate(note));
+  assert.equal((await sourceNote.frame("ack")).revision, 1);
+  const edit = {method: "PATCH", key: randomUUID(), body: {baseRevision: uploaded.revision, fields: {title: "Edited after staging"}}};
+  const receipt = await (await request(primary, itemPath, edit)).json();
+  async function verifyReceipt(events) {
+    let batch;
+    do { batch = await events.frame("changes"); }
+    while (BigInt(batch.cursor) < BigInt(receipt.cursor));
+    assert.deepEqual(batch.changes.find(change => change.cursor === receipt.cursor), receipt);
+  }
+  await verifyReceipt(sourceEvents);
+
+  assert.deepEqual(await move("move"), {id: scope, shard: "west", region: "west"});
+  assert.deepEqual((await Promise.all([sourceEvents.closed, sourceNote.closed])).map(([code]) => code), [1012, 1012]);
+  const destinationEvents = await Promise.all([primary, secondary].map(origin => connect(origin, scope, token, "/events", uploaded.cursor)));
+  for (const events of destinationEvents) {
+    assert.equal((await events.frame("ready")).cursor, uploaded.cursor);
+    await verifyReceipt(events);
+  }
+  const destinationNote = await connect(primary, scope, token, notePath);
+  const snapshot = await destinationNote.frame("snapshot");
+  assert.equal(snapshot.revision, 1);
+  const peerNote = await connect(secondary, scope, token, notePath);
+  assert.deepEqual(await peerNote.frame("snapshot"), snapshot);
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Buffer.from(snapshot.snapshot, "base64"));
+  assert.equal(peer.getText("body").toString(), text.toString());
+  const state = Y.encodeStateVector(note);
+  text.insert(text.length, " and edited on the destination");
+  sendNote(destinationNote, Y.encodeStateAsUpdate(note, state));
+  assert.equal((await destinationNote.frame("ack")).revision, 2);
+  const propagated = await peerNote.frame("snapshot");
+  assert.equal(propagated.revision, 2);
+  Y.applyUpdate(peer, Buffer.from(propagated.snapshot, "base64"));
+  assert.equal(peer.getText("body").toString(), text.toString());
+  peer.destroy();
+  note.destroy();
+
+  for (const origin of [primary, secondary]) {
+    assert.deepEqual(await (await request(origin, itemPath, edit)).json(), receipt);
+    assert.equal((await (await request(origin, itemPath)).json()).data.title, edit.body.fields.title);
+    const attachment = await request(origin, "/blobs/" + digest);
+    assert.deepEqual(Buffer.from(await attachment.arrayBuffer()), pdf);
+  }
+  for (const {socket} of [...destinationEvents, destinationNote, peerNote]) socket.close();
+  console.log(JSON.stringify({shardMove: "east to west", changeCursorResumed: true, writeReceiptPreserved: true,
+    noteConvergedAcrossGateways: true, attachmentBytesVerified: true}));
+}
+
 try {
   const fixture = await init();
   await verifyRegionalDeployment(fixture);
   await verify(fixture);
   const secondary = await verifyRegionLoss(fixture);
   await verifyObjectStoreLoss(secondary, fixture.west);
+  await verifyShardMove(secondary);
   console.log(JSON.stringify({serverImageId: fixture.imageId}));
 } catch (error) {
   console.error("HA smoke failed", error.stack);
