@@ -532,6 +532,8 @@ Open **Duplicates** to compare references that share a DOI, book ISBN, or web li
 
 Relinking a portable citation follows duplicate links to the retained reference and retains the original locator and citation options. The API reports `matchedBy: duplicate`. Apply migration 020 and update the gateways on each shard before using duplicate review in a hosted deployment.
 
+In MCP, call `list_duplicate_groups` by DOI, ISBN, or URL, then use the returned key and the same kind with `list_duplicate_group_references`. Editors and owners can choose which copy to retain and call `archive_duplicate` with both references' current revisions. Use `search_references` with `view` set to `trash` to find archived copies. To restore a copy and remove its citation redirect, call `set_reference_trash` with `trashed` set to `false` and its current revision.
+
 ### Relink citations after transfer
 
 Generate a citation in the reference inspector and open **Portable citation marker** to copy the marker. In the receiving library, choose **Relink citations** and paste one marker per line in document order. Copy the updated markers back to the document using the same order.

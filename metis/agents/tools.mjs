@@ -10,6 +10,8 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const idempotencyKey = uuid.describe("A new UUID for this action. Use the same UUID when retrying the same request.");
 const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const cursor = z.string().min(1).max(4000).describe("Pass the previous tool result's next value.");
+const duplicateKind = z.enum(["doi", "isbn", "url"]).default("doi");
+const duplicateKey = z.union([digest, z.string().regex(/^\d{13}$/)]);
 const question = z.string().trim().max(2000);
 const metadata = z.looseObject({
   type: z.string().trim().min(1).describe("CSL item type, for example book or article-journal."),
@@ -123,6 +125,11 @@ export function libraryTools(request, actor, changes) {
     (query, call) => call("/items", {query}));
   tool("get_reference", "Read a reference's CSL metadata, library details, revision and managed attachment digests.",
     z.strictObject({id: uuid}), ({id}, call) => call("/items/" + id));
+  tool("list_duplicate_groups", "Find groups of active references sharing a DOI, ISBN or normalized URL. Use next as after with the same kind to read another page.",
+    z.strictObject({kind: duplicateKind, after: duplicateKey.optional()}), (query, call) => call("/duplicates", {query}));
+  tool("list_duplicate_group_references", "Read the active copies and their current revisions. Use a key and kind from list_duplicate_groups and pass next as after to read another page.",
+    z.strictObject({key: duplicateKey, kind: duplicateKind, after: uuid.optional()}),
+    ({key, ...query}, call) => call("/duplicates/" + key, {query}));
   tool("resolve_reference_link", "Resolve a reference, PDF, or exact annotation in this library after a transfer. Include its DOI, ISBNs, or URL fingerprint and type. An annotation ID requires its PDF digest. The returned id owns the annotation. If attachmentItem is present, that reference holds the exact PDF.",
     z.strictObject({id: uuid, attachment: digest.optional(), annotation: uuid.optional(), doi: z.string().max(500).optional(),
       isbn: z.string().regex(/^\d{13}(?:,\d{13}){0,7}$/).optional().describe("Comma-separated canonical ISBN-13 values from the link."),
@@ -227,6 +234,15 @@ export function libraryTools(request, actor, changes) {
     z.strictObject({id: uuid, baseRevision: revision, fields: z.record(z.string(), z.unknown()),
       removeFields: z.array(z.string().min(1)).max(100).optional(), idempotencyKey}),
     ({id, idempotencyKey: key, ...body}, call) => call("/items/" + id, {method: "PATCH", body, key}),
+    {write: true, destructive: true});
+  tool("archive_duplicate", "After comparing both copies, move one reference to recoverable Trash and redirect its citations to the retained reference. Its original attachments, notes and annotations remain available. Supply both current revisions.",
+    z.strictObject({id: uuid.describe("The reference to archive."), baseRevision: revision,
+      target: uuid.describe("The reference to retain."), targetRevision: revision, idempotencyKey}),
+    ({id, idempotencyKey: key, ...body}, call) => call("/items/" + id + "/duplicate", {method: "PUT", body, key}),
+    {write: true, destructive: true});
+  tool("set_reference_trash", "Move a reference to recoverable Trash or restore it at its current revision. Restoring an archived duplicate removes its citation redirect. Use search_references with view trash to find recoverable references.",
+    z.strictObject({id: uuid, baseRevision: revision, trashed: z.boolean().describe("True moves the reference to Trash. False restores it."), idempotencyKey}),
+    ({id, idempotencyKey: key, ...body}, call) => call("/items/" + id + "/trash", {method: "PUT", body, key}),
     {write: true, destructive: true});
   tool("add_reference_to_collection", "Add a reference to an existing collection.",
     z.strictObject({collection: uuid, id: uuid, idempotencyKey}),

@@ -295,6 +295,57 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.equal(researchPageNote.researchEvidence.quote, quote);
   await call(writer, "append_shared_note", {id: item.id, text: "A finding from the HTTP agent.", idempotencyKey: randomUUID()});
   assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
+
+  const kept = {id: randomUUID(), idempotencyKey: randomUUID(), data: {...item.data, title: "Retained catalogue record"}};
+  await call(writer, "create_reference", kept);
+  const {groups: [group], next: groupCursor} = await call(viewer, "list_duplicate_groups");
+  assert.equal(groupCursor, null);
+  assert.equal(group.identifier, item.data.DOI);
+  assert.equal(group.count, 2);
+  assert.deepEqual(await call(viewer, "list_duplicate_groups", {after: group.key}), {groups: [], next: null});
+  assert.deepEqual(await call(isolated, "list_duplicate_groups"), {groups: [], next: null});
+  const {items: copies} = await call(viewer, "list_duplicate_group_references", {key: group.key});
+  assert.deepEqual(copies.map(copy => copy.id).sort(), [item.id, kept.id].sort());
+  assert.deepEqual(await call(viewer, "list_duplicate_group_references", {key: group.key, after: copies[0].id}),
+    {items: [copies[1]], next: null});
+  const original = copies.find(copy => copy.id === item.id);
+  const retained = copies.find(copy => copy.id === kept.id);
+  const archive = {name: "archive_duplicate", arguments: {id: original.id, baseRevision: original.revision,
+    target: retained.id, targetRevision: retained.revision, idempotencyKey: randomUUID()}};
+  await assert.rejects(viewer.callTool(archive), /Tool archive_duplicate not found/);
+  const foreignArchive = await isolated.callTool(archive);
+  assert.equal(foreignArchive.isError, true);
+  assert.equal(JSON.parse(foreignArchive.content[0].text).status, 404);
+  const revised = await call(writer, "edit_reference", {id: kept.id, baseRevision: retained.revision,
+    fields: {publisher: "Catalogue publisher"}, idempotencyKey: randomUUID()});
+  const stale = await writer.callTool(archive);
+  assert.equal(stale.isError, true);
+  assert.equal(JSON.parse(stale.content[0].text).status, 409);
+  const {marker} = await call(viewer, "render_citations", {clusters: [{id: "original", references: [{id: item.id, locator: "4"}]}]});
+  const reviewedArchive = {...archive.arguments, targetRevision: revised.revision, idempotencyKey: randomUUID()};
+  const archived = await call(writer, archive.name, reviewedArchive);
+  assert.deepEqual({id: archived.id, duplicateOf: archived.duplicateOf, trashed: archived.trashed},
+    {id: item.id, duplicateOf: kept.id, trashed: true});
+  assert.deepEqual(await call(writer, archive.name, reviewedArchive), archived);
+  assert.deepEqual((await call(viewer, "list_library_changes", {after: revised.cursor, through: archived.cursor})).changes, [archived]);
+  assert.deepEqual(await call(viewer, "list_duplicate_groups"), {groups: [], next: null});
+  assert.equal((await call(viewer, "search_references", {view: "trash"})).items[0].id, item.id);
+  assert.deepEqual((await call(viewer, "relink_citations", {markers: [marker]})).sources,
+    [{sourceId: item.id, status: "linked", itemId: kept.id, matchedBy: "duplicate"}]);
+  assert.deepEqual(await call(viewer, "resolve_reference_link", {id: kept.id, attachment: sha256}),
+    {id: item.id, matchedBy: "duplicate", attachmentAvailable: true});
+  assert.deepEqual(await call(viewer, "resolve_reference_link", {id: item.id, attachment: sha256, annotation: savedNote.id}),
+    {id: item.id, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: savedNote.id, page: 1}});
+  const archivedPdf = await fetch(`http://127.0.0.1:${replicas[1].server.address().port}/v1/libraries/${main.id}/blobs/${sha256}`,
+    {headers: {authorization: "Bearer " + reader.token}});
+  assert.equal(archivedPdf.status, 200);
+  assert.deepEqual(Buffer.from(await archivedPdf.arrayBuffer()), bytes);
+  const restore = {id: item.id, baseRevision: archived.revision, trashed: false, idempotencyKey: randomUUID()};
+  const restored = await call(writer, "set_reference_trash", restore);
+  assert.equal(restored.duplicateOf, null);
+  assert.deepEqual(await call(writer, "set_reference_trash", restore), restored);
+  assert.deepEqual(await call(viewer, "resolve_reference_link", {id: item.id}), {id: item.id, matchedBy: "id"});
+  assert.equal((await call(viewer, "read_shared_note", {id: item.id})).text, "A finding from the HTTP agent.");
   assert.deepEqual((await call(isolated, "search_references")).items, []);
   assert.equal((await isolated.callTool({name: "get_reference", arguments: {id: item.id}})).isError, true);
   assert.deepEqual(new Set(receipts), new Set(["atlantic", "pacific"]));

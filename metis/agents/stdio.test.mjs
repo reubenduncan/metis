@@ -64,11 +64,14 @@ test("Metis MCP connects over stdio with role-scoped tools and solves a research
   const writerTools = new Map((await writer.listTools()).tools.map(tool => [tool.name, tool]));
   assert.equal(writerTools.get("search_references").annotations.readOnlyHint, true);
   assert.equal(writerTools.get("edit_reference").annotations.destructiveHint, true);
+  assert.equal(writerTools.get("archive_duplicate").annotations.destructiveHint, true);
+  assert.equal(writerTools.get("set_reference_trash").annotations.idempotentHint, true);
   assert.equal(writerTools.get("retry_research_job").annotations.idempotentHint, false);
   assert.equal(writerTools.get("start_research").inputSchema.type, "object");
   const readerTools = (await reviewer.listTools()).tools;
   assert.ok(readerTools.every(tool => tool.annotations.readOnlyHint));
   assert.ok(readerTools.some(tool => tool.name === "render_citations"));
+  assert.ok(readerTools.some(tool => tool.name === "list_duplicate_group_references"));
   const captureTools = (await capturer.listTools()).tools.map(tool => tool.name);
   assert.ok(captureTools.includes("capture_reference"));
   assert.ok(captureTools.includes("attach_pdf"));

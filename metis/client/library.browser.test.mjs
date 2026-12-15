@@ -9,6 +9,8 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {once} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
+import {Client} from "@modelcontextprotocol/client";
+import {StdioClientTransport} from "@modelcontextprotocol/client/stdio";
 import {chromium} from "playwright";
 import * as Y from "yjs";
 import {decodeTransfer} from "../citations/manifest.mjs";
@@ -540,6 +542,7 @@ test("duplicate review archives and restores copies while a collaborator sees th
   const [scope, token, retained, duplicate] = Array.from({length: 4}, randomUUID);
   const library = await openLibrary(process.env.DATABASE_URL, scope);
   const reader = await library.members.issue({name: "Catalogue reader", role: "reader"});
+  const editor = await library.members.issue({name: "Catalogue agent", role: "editor"});
   await library.put(retained, randomUUID(), 0, {type: "book", title: "Library edition", ISBN: "9780306406157"});
   await library.put(duplicate, randomUUID(), 0, {type: "book", title: "Imported edition", ISBN: "0306406152"});
   const server = api(library, scope, token, undefined, null, null);
@@ -547,10 +550,20 @@ test("duplicate review archives and restores copies while a collaborator sees th
   await once(server, "listening");
   t.after(async () => { await server.shutdown(); await library.close(); });
   const browser = await chromium.launch();
+  const agent = new Client({name: "catalogue-agent-test", version: "1.0.0"}, {versionNegotiation: {mode: "modern"}});
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const liveChanges = [];
   try {
     async function open(credential) {
       const page = await browser.newPage();
-      await page.goto("http://127.0.0.1:" + server.address().port);
+      if (credential === reader.token) page.on("websocket", socket => {
+        if (!new URL(socket.url()).pathname.endsWith("/events")) return;
+        socket.on("framereceived", ({payload}) => {
+          const message = JSON.parse(payload.toString());
+          if (message.type === "changes") liveChanges.push(...message.changes);
+        });
+      });
+      await page.goto(origin);
       await page.getByLabel("Library ID").fill(scope);
       await page.getByLabel("Access token").fill(credential);
       await page.getByRole("button", {name: "Open library"}).click();
@@ -582,8 +595,30 @@ test("duplicate review archives and restores copies while a collaborator sees th
     await owner.page.getByRole("button", {name: "Restore reference"}).click();
     await owner.page.getByText("Reference restored.", {exact: true}).waitFor();
     await collaborator.dialog.getByRole("button", {name: / · 2 references$/}).waitFor();
+
+    await agent.connect(new StdioClientTransport({command: process.execPath,
+      args: [fileURLToPath(new URL("../agents/stdio.mjs", import.meta.url))], env: {
+        METIS_API_ORIGIN: origin, METIS_LIBRARY_ID: scope, METIS_TOKEN: editor.token
+      }}));
+    async function callAgent(name, args) {
+      const result = await agent.callTool({name, arguments: args});
+      assert.ok(!result.isError, JSON.stringify(result.content));
+      return result.structuredContent;
+    }
+    const {groups: [group]} = await callAgent("list_duplicate_groups", {kind: "isbn"});
+    assert.equal(group.identifier, "9780306406157");
+    const {items} = await callAgent("list_duplicate_group_references", {kind: "isbn", key: group.key});
+    const archiveReceipt = await callAgent("archive_duplicate", {id: duplicate, target: retained,
+      baseRevision: items.find(item => item.id === duplicate).revision,
+      targetRevision: items.find(item => item.id === retained).revision, idempotencyKey: randomUUID()});
+    await collaborator.dialog.getByText("No matches for this identifier type.", {exact: true}).waitFor();
+    assert.deepEqual(liveChanges.find(change => change.cursor === archiveReceipt.cursor), archiveReceipt);
+    const restoreReceipt = await callAgent("set_reference_trash", {id: duplicate, baseRevision: archiveReceipt.revision,
+      trashed: false, idempotencyKey: randomUUID()});
+    await collaborator.dialog.getByRole("button", {name: / · 2 references$/}).waitFor();
+    assert.deepEqual(liveChanges.find(change => change.cursor === restoreReceipt.cursor), restoreReceipt);
   } finally {
-    await browser.close();
+    await Promise.all([agent.close(), browser.close()]);
   }
 });
 
