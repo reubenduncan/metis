@@ -89,7 +89,10 @@ async function json(path, options, onCachedRead) {
   const cache = active.cache;
   const save = cache && cacheableLibraryRead(path, options?.method);
   try {
-    const read = async () => (await api(path, options)).json();
+    const read = async () => {
+      if (session !== active) throw new Error("Library connection changed");
+      return (await api(path, options)).json();
+    };
     return await (save ? cache.readOnline(path, read) : read());
   } catch (error) {
     const timedOut = Boolean(onCachedRead) && options?.signal?.reason?.name === "TimeoutError";

@@ -2925,7 +2925,31 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   await remove.waitFor();
   await reader.getByRole("button", {name: "Close reader"}).click();
 
-  await evictRecentViews();
+  // A second view can finish fetching an older snapshot after this one processes the change feed.
+  const delayedPage = await context.newPage();
+  delayedPage.setDefaultTimeout(5000);
+  await delayedPage.routeWebSocket(url => url.pathname.endsWith("/events"), () => {});
+  const oldRead = Promise.withResolvers(), finishRead = Promise.withResolvers();
+  await delayedPage.route(`${base}/items/${retained}`, async route => {
+    const response = await route.fetch();
+    oldRead.resolve(await response.json());
+    await finishRead.promise;
+    await route.fulfill({response});
+  }, {times: 1});
+  const publisher = "Metadata saved by a collaborator";
+  try {
+    await delayedPage.goto(origin);
+    const {data: {title}} = await target.get(retained);
+    await delayedPage.getByRole("button", {name: title, exact: true}).click();
+    const earlier = await oldRead.promise;
+    await target.patch(retained, randomUUID(), earlier.revision, {publisher});
+    await page.waitForFunction(expected => document.querySelector('[data-field="publisher"]').value === expected, publisher);
+    await evictRecentViews();
+  } finally { finishRead.resolve(); }
+  await delayedPage.getByLabel("Title", {exact: true}).waitFor();
+  assert.equal(await delayedPage.locator('[data-field="publisher"]').inputValue(), publisher);
+  await delayedPage.close();
+
   offline = true;
   await page.reload();
   await page.getByText("Showing saved library data.", {exact: false}).waitFor();
@@ -2935,6 +2959,7 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   await remove.click();
   await keep.waitFor();
   await reader.getByRole("button", {name: "Close reader"}).click();
+  assert.equal(await page.locator('[data-field="publisher"]').inputValue(), publisher);
   await openLink();
   await form.getByText("This link is unavailable offline.", {exact: true}).waitFor();
   assert.equal(await reader.isVisible(), false);

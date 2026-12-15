@@ -85,6 +85,7 @@ export function hostedCache(scope) {
   const cursorKey = key("/changes/head");
   const fileKey = digest => key("/pdf/" + digest);
   const viewName = digest => views + digest;
+  const referenceWrite = path => metadata + ":" + path;
   const cacheName = path => researchHistory.test(path) ? history : researchJob.test(path) ? research : metadata;
   const includesAnnotations = path => researchJob.test(path) || keptView(path)?.annotations;
   let invalidated = false;
@@ -252,6 +253,17 @@ export function hostedCache(scope) {
       return includesAnnotations(path) ? navigator.locks.request(annotationWrites, () => load(path)) : load(path);
     },
     async readOnline(path, read) {
+      if (itemView.test(path)) {
+        const previousRevision = (await load(path).catch(() => undefined))?.revision;
+        const value = await read();
+        return navigator.locks.request(referenceWrite(path), async () => {
+          const current = await load(path);
+          // Another window can save a newer snapshot while this response is in flight.
+          if (current?.revision > value?.revision && current.revision !== previousRevision) return current;
+          await save(path, value);
+          return value;
+        }).catch(() => value);
+      }
       if (!includesAnnotations(path)) {
         const value = await read();
         await save(path, value).catch(() => {});
@@ -319,7 +331,8 @@ export function hostedCache(scope) {
     },
     save,
     async forgetRead(path) {
-      if (keptView(path)) await save(path, null);
+      if (itemView.test(path)) await navigator.locks.request(referenceWrite(path), () => save(path, null));
+      else if (keptView(path)) await save(path, null);
       else if (cacheName(path) !== metadata) {
         const name = cacheName(path);
         await navigator.locks.request(name, async () => {
