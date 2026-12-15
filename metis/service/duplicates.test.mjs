@@ -6,7 +6,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import test from "node:test";
 import * as Y from "yjs";
-import {decodeTransfer} from "../citations/manifest.mjs";
+import {decodeTransfer, encodeTransfer} from "../citations/manifest.mjs";
 import {backup, restore} from "./backup.mjs";
 import {libraryContext} from "./context.mjs";
 import {database} from "./database.mjs";
@@ -91,6 +91,44 @@ test("duplicate review archives copies, preserves their assets and relinks porta
   assert.match(linked.bibliography[0], /Retained record/);
   assert.equal((await library.capture(randomUUID(), {type: "book", title: "Captured again", DOI})).id, last);
 
+  await library.patch(last, randomUUID(), 1, {DOI: "10.5100/retained", URL: "https://example.org/retained"}, undefined, ["ISBN"]);
+  const foreign = randomUUID();
+  const document = decodeTransfer(marker);
+  document.items[0].id = foreign;
+  document.clusters[0].references[0].id = foreign;
+  const foreignMarker = encodeTransfer(document);
+  const resolve = query => send(`/items/${foreign}/link?` + new URLSearchParams(query), {credential: reader.token});
+  const urlDigest = createHash("sha256").update(pageUrl).digest("hex");
+  for (const hint of [{doi: DOI}, {isbn: ISBN}, {urlDigest, type: "book"}]) {
+    assert.deepEqual(await (await resolve(hint)).json(), {id: last, matchedBy: "duplicate"});
+  }
+  assert.deepEqual(await (await resolve({doi: DOI, attachment: sha256})).json(),
+    {id: first, matchedBy: "duplicate", attachmentAvailable: true});
+  assert.equal((await resolve({urlDigest, type: "chapter"})).status, 404);
+  assert.equal((await resolve({isbn: ISBN, doi: "10.5100/conflicting"})).status, 404);
+  const relink = () => send("/citations/relink", {method: "POST", body: {markers: [foreignMarker]}, credential: reader.token});
+  const relinked = await (await relink()).json();
+  assert.deepEqual(relinked.sources, [{sourceId: foreign, status: "linked", itemId: last, matchedBy: "duplicate"}]);
+  assert.deepEqual(decodeTransfer(relinked.occurrences[0].marker).clusters[0].references,
+    [{id: last, locator: "4", label: "page"}]);
+
+  const ordinaryTrash = randomUUID(), otherCopy = randomUUID(), otherRetained = randomUUID();
+  await library.put(ordinaryTrash, randomUUID(), 0, {...fields, title: "An unrelated copy in Trash"});
+  assert.deepEqual(await (await resolve({doi: DOI})).json(), {id: ordinaryTrash, matchedBy: "doi"});
+  await library.setTrash(ordinaryTrash, randomUUID(), {baseRevision: 1, trashed: true});
+  assert.deepEqual(await (await resolve({doi: DOI})).json(), {id: last, matchedBy: "duplicate"});
+  await library.put(otherCopy, randomUUID(), 0, {...fields, title: "A separately archived copy"});
+  await library.put(otherRetained, randomUUID(), 0, {type: "book", title: "Another retained reference"});
+  await library.markDuplicate(otherCopy, randomUUID(), {baseRevision: 1, target: otherRetained, targetRevision: 1});
+  assert.equal((await resolve({doi: DOI})).status, 409);
+  assert.deepEqual((await (await relink()).json()).sources, [{sourceId: foreign, status: "ambiguous"}]);
+  await library.setTrash(otherRetained, randomUUID(), {baseRevision: 1, trashed: true});
+  assert.deepEqual(await (await resolve({doi: DOI})).json(), {id: last, matchedBy: "duplicate"});
+  await library.patch(last, randomUUID(), 2, {ISBN: "9780804429573"});
+  assert.equal((await resolve({isbn: ISBN})).status, 404);
+  await library.patch(last, randomUUID(), 3, {type: "chapter"});
+  assert.equal((await resolve({urlDigest, type: "book"})).status, 404);
+
   if (process.env.RESTORE_DATABASE_URL) {
     const archivePath = join(path, "archive"), restoredBlobs = join(path, "restored");
     const manifest = await backup(process.env.DATABASE_URL, scope, blobs, archivePath);
@@ -111,6 +149,7 @@ test("duplicate review archives copies, preserves their assets and relinks porta
     try {
       assert.equal((await copy.get(first)).duplicateOf, last);
       assert.equal((await copy.citationLinks(new Map([[first, transfer.items]]))).get(first).item.id, last);
+      assert.deepEqual(await copy.resolveReferenceLink(foreign, null, null, {doi: DOI}), {id: last, matchedBy: "duplicate"});
       assert.deepEqual(await copy.note(first), note);
       assert.equal((await copy.annotations.list(first, {attachment: sha256})).annotations[0].id, annotation);
       assert.deepEqual(await readFile(join(restoredBlobs, scope, sha256)), bytes);
@@ -179,4 +218,30 @@ test("duplicate review advances past indexed groups that contain archived copies
   const {groups, next} = await library.duplicates.list("doi");
   assert.equal(next, null);
   assert.deepEqual(groups.map(({key, count}) => ({key, count})), [{key: candidates.at(-1).digest, count: 2}]);
+});
+
+test("historical identifier lookup checks duplicate redirects beyond the first page", async t => {
+  const scope = randomUUID(), url = process.env.DATABASE_URL;
+  const library = await openLibrary(url, scope), db = database(url);
+  t.after(() => Promise.all([library.close(), db.destroy()]));
+  const first = randomUUID(), other = randomUUID();
+  await library.put(first, randomUUID(), 0, {type: "book", title: "First retained reference"});
+  await library.put(other, randomUUID(), 0, {type: "book", title: "Second retained reference"});
+  const DOI = "10.5100/previous-edition";
+  const [identifier] = identifiers({DOI});
+  const ids = Array.from({length: 130}, randomUUID).sort();
+  const items = ids.map(id => {
+    const title = "Archived edition";
+    return {library: scope, id, title, trashed: true, revision: 2, duplicate_of: id === ids.at(-1) ? other : first,
+      payload: JSON.stringify({id, title, type: "book", DOI})};
+  });
+  await db.transaction(async tx => {
+    await tx("metis_items").insert(items);
+    await tx("metis_item_identifiers").insert(ids.map(item => ({library: scope, item, ...identifier})));
+  });
+  const source = randomUUID();
+  const resolve = () => library.resolveReferenceLink(source, null, null, {doi: DOI});
+  await assert.rejects(resolve, {status: 409});
+  await library.setTrash(other, randomUUID(), {baseRevision: 1, trashed: true});
+  assert.deepEqual(await resolve(), {id: first, matchedBy: "duplicate"});
 });
