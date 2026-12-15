@@ -193,6 +193,11 @@ test("the regional drill preserves research evidence, reference transfers, share
   assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
   assert.ok(result.mcp.primaryNotificationMs >= 0);
   assert.ok(result.mcp.failbackNotificationMs >= 0);
+  assert.equal(result.httpChanges.interruption, "HTTP 503");
+  assert.equal(result.httpChanges.replayedReceipts, 1);
+  assert.ok(result.httpChanges.recoveryMs >= result.recoveryMs && result.httpChanges.recoveryMs <= options.maxRecoveryMs);
+  assert.ok(result.httpChanges.primaryNotificationMs >= 0);
+  assert.ok(result.httpChanges.failbackNotificationMs >= 0);
   assert.deepEqual(transferStages, {capturedBeforeOutage: true, importedDuringOutage: true, indexedDuringOutage: true,
     recapturedDuringOutage: true, verifiedOnSurvivor: true, verifiedOnReturningGateway: true, verifiedAfterFailback: true});
   const {baseline: initialResearch, outage: outageResearch, attachment: researchPdf, ...researchStages} = result.research;
@@ -211,7 +216,8 @@ test("the regional drill preserves research evidence, reference transfers, share
   assert.deepEqual(researchStages, {verifiedBeforeOutage: true, verifiedOnSurvivor: true,
     verifiedOnReturningGateway: true, verifiedAfterFailback: true});
   const members = await west.members.list();
-  for (const [name, expectedRole] of [["Regional MCP drill reader", "reader"], ["Regional drill browser capture", "capture"]]) {
+  for (const [name, expectedRole] of [["Regional MCP drill reader", "reader"], ["Regional HTTP change drill reader", "reader"],
+    ["Regional drill browser capture", "capture"]]) {
     const probeMembers = members.filter(member => member.name === name);
     assert.equal(probeMembers.length, 2);
     assert.ok(probeMembers.every(({role, revokedAt}) => role === expectedRole && Number.isFinite(revokedAt)));
@@ -254,6 +260,18 @@ test("the regional drill preserves research evidence, reference transfers, share
   returning.server.off("request", requestListener).on("request", splitRequest);
   await assert.rejects(regionalDrill(noOutage), new RegExp("MCP .*reported " + previousRevision));
   returning.server.off("request", splitRequest).on("request", requestListener);
+
+  function discardChangeWait(request, response) {
+    const url = new URL(request.url, returning.origin);
+    if (url.pathname.endsWith("/changes") && url.searchParams.has("wait")) {
+      url.searchParams.delete("wait");
+      request.url = url.pathname + url.search;
+    }
+    requestListener(request, response);
+  }
+  returning.server.off("request", requestListener).on("request", discardChangeWait);
+  await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /HTTP change wait returned before the next write/);
+  returning.server.off("request", discardChangeWait).on("request", requestListener);
 
   const upgradeListeners = returning.server.listeners("upgrade");
   returning.server.removeAllListeners("upgrade");

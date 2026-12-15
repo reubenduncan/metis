@@ -730,6 +730,8 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
       collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
       verifyMcp: true, verifyTransfers: true, verifyAttachmentReuse: true, dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
       async failPrimary() {
+        assert.ok(sample(await scrape("api"), 'metis_live_connections{transport="changes"}') >= 1,
+          "The primary gateway must have an active HTTP change wait before the outage");
         await research.killPrimary();
         await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
         readerRecovery = reader?.recover();
@@ -757,6 +759,9 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
   assert.ok(result.receiptRecoveryMs >= result.recoveryMs);
+  assert.equal(result.httpChanges.replayedReceipts, 1);
+  assert.ok(result.httpChanges.recoveryMs >= result.recoveryMs);
+  assert.ok(result.httpChanges.failbackNotificationMs >= 0);
   assert.equal(result.failback.receiptLookupsVerified, 4);
   assert.equal(result.referenceTransfer.recapturedDuringOutage, true);
   assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
@@ -1001,9 +1006,10 @@ try {
   console.log(JSON.stringify({serverImageId: fixture.imageId}));
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies || error.attachmentReplicas || error.attachmentReuse) {
+  if (error.readContinuity || error.preOutageCollaboration || error.httpChanges || error.mcp || error.referenceTransfer ||
+      error.dependencies || error.attachmentReplicas || error.attachmentReuse) {
     console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-      mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies,
+      httpChanges: error.httpChanges, mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies,
       attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse}));
   }
   if (error.stderr) console.error(error.stderr);
