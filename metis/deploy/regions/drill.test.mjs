@@ -98,7 +98,7 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   route(primary.origin);
   const options = {edge: agentOrigin.origin, primary: primary.origin, secondary: secondary.origin,
     library, token, collaborators: 3, maxRecoveryMs: 12000, restoreWaitMs: 12000, verifyMcp: true, verifyTransfers: true,
-    expectedBuildRevision: candidateRevision};
+    verifyAttachmentReuse: true, expectedBuildRevision: candidateRevision};
   await assert.rejects(regionalDrill({...options, failPrimary() { throw new Error("Outage aborted"); }}), error => {
     assert.equal(error.message, "Outage aborted");
     assert.equal(error.preOutageCollaboration.collaborativeEdits, 18);
@@ -106,6 +106,7 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     assert.ok(error.readContinuity.reference.attempts > 0);
     assert.ok(error.mcp.primaryNotificationMs >= 0);
     assert.deepEqual(error.referenceTransfer, {capturedBeforeOutage: true});
+    assert.equal(error.attachmentReuse?.baseline.length, 2);
     return true;
   });
   const replicaChecks = [];
@@ -138,6 +139,15 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   assert.ok(transferredPdf.size > 0);
   assert.deepEqual(replicaChecks[2].files, [...replicaChecks[1].files, transferredPdf]);
   assert.deepEqual(replicaChecks.at(-1).files, [...replicaChecks[0].files, ...replicaChecks[2].files]);
+  const [baselinePdf] = replicaChecks[0].files;
+  const [outagePdf] = replicaChecks[1].files;
+  const reused = (region, files) => files.map(file => ({region, ...file, reused: true}));
+  assert.deepEqual(result.attachmentReuse, {
+    baseline: [...reused("west", [baselinePdf]), {region: "west", ...outagePdf, reused: false}],
+    outage: reused("east", [baselinePdf, outagePdf, transferredPdf]),
+    returning: reused("west", [baselinePdf, outagePdf, transferredPdf]),
+    failback: reused("west", [baselinePdf, outagePdf, transferredPdf])
+  });
   assert.equal(result.attachmentsVerified, 3);
   assert.equal(result.failback.attachmentsVerified, 3);
   assert.ok(result.receiptRecoveryMs >= result.recoveryMs && result.receiptRecoveryMs <= options.maxRecoveryMs);

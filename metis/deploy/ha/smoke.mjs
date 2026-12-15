@@ -11,6 +11,7 @@ import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
+import {buildRevisionHeader} from "../../service/build-revision.mjs";
 import {regionalAttachmentProbe} from "../regions/attachment-replicas.mjs";
 import {regionalDependencyProbe} from "../regions/dependencies.mjs";
 import {regionalDrill} from "../regions/drill.mjs";
@@ -334,7 +335,7 @@ async function verifyRegionalDeployment({fixtureEnv, imageId}) {
   }
 }
 
-async function regionalResearch({edge, secondary}) {
+async function regionalResearch({edge, secondary, buildRevision}) {
   const scope = randomUUID(), token = randomBytes(32).toString("hex"), itemId = randomUUID(), jobId = randomUUID();
   await provision("west", scope, token);
   const primaryWorker = project + "-research-west", survivingWorker = project + "-research-east";
@@ -345,11 +346,12 @@ async function regionalResearch({edge, secondary}) {
     "-e", "METIS_WORKER_SHARDS=west", "-e", "METIS_WORKER_CONCURRENCY=1", "-e", "METIS_HA_RESEARCH_BEHAVIOUR=" + behaviour,
     "-v", modelFile + ":/etc/metis/research-model.mjs:ro", service, "node", "--import", "/etc/metis/research-model.mjs", "service/worker.mjs"]);
 
-  async function request(origin, path, {method = "GET", body, key = randomUUID(), status = 200, region = "west", recoverySignal} = {}) {
+  async function request(origin, path, {method = "GET", body, key = randomUUID(), status = 200, region = "west", credential = token,
+    recoverySignal} = {}) {
     const timeout = AbortSignal.timeout(6000);
     const signal = recoverySignal ? AbortSignal.any([timeout, recoverySignal]) : timeout;
     const response = await fetch(origin + "/v1/libraries/" + scope + path, {method, signal,
-      headers: {authorization: "Bearer " + token, "idempotency-key": key,
+      headers: {authorization: "Bearer " + credential, "idempotency-key": key,
         "content-type": Buffer.isBuffer(body) ? "application/pdf" : "application/json"},
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body)}).catch(error => {
       recoverySignal?.throwIfAborted();
@@ -363,6 +365,7 @@ async function regionalResearch({edge, secondary}) {
     }
     if (response.status !== status) assert.fail(`${method} ${path} returned HTTP ${response.status}. ${await response.text()}`);
     assert.equal(response.headers.get("x-metis-gateway-region"), region);
+    if (buildRevision) assert.equal(response.headers.get(buildRevisionHeader), buildRevision);
     return response.json();
   }
 
@@ -370,10 +373,13 @@ async function regionalResearch({edge, secondary}) {
   const sha256 = createHash("sha256").update(pdf).digest("hex");
   const itemPath = "/items/" + itemId, jobPath = "/jobs/" + jobId;
   const annotationPath = itemPath + "/annotations?" + new URLSearchParams({attachment: sha256, page: "1"});
+  const saveEvidence = {method: "POST", key: randomUUID(), body: {findingIndex: 0, evidenceIndex: 0}};
   const submit = {method: "POST", key: jobId, status: 202, body: {mode: "summarise", question: "How does Zotero help with research sources?",
     sources: [{itemId, sha256, pageRange: {from: 1, to: 1}}]}};
   await request(edge, itemPath, {method: "PUT", body: {baseRevision: 0, data: {type: "report", title: "Regional research canary"}}});
   const attached = await request(edge, itemPath + "/pdf/" + sha256, {method: "PUT", body: pdf, status: 201});
+  const {token: reader} = await request(edge, "/members", {method: "POST", status: 201,
+    body: {name: "Regional research evidence reader", role: "reader", expiresAt: Date.now() + 600_000}});
   const queued = await request(edge, "/jobs", submit);
   assert.equal(queued.state, "queued");
   await start("api", primaryWorker, "hold");
@@ -385,10 +391,22 @@ async function regionalResearch({edge, secondary}) {
   const expectedStates = ["queued", "running", "running", "succeeded"];
   const monitor = new AbortController();
   const recoveryLimitMs = 85_000;
-  let completion, completed, saved, report, primaryRequests;
+  let completion, completed, saved, evidenceReceipt, report, primaryRequests;
   async function changes(origin, region) {
     const {changes} = await request(origin, "/changes?after=0", {region});
     return changes.filter(change => change.kind === "research-job" && change.id === jobId).map(change => change.state);
+  }
+  async function verifySavedEvidence(origin, region) {
+    const {id, item, attachment, page, revision} = saved;
+    const options = {region, credential: reader};
+    const anchor = {findingIndex: 0, evidenceIndex: 0, id, item, attachment, page, revision};
+    assert.deepEqual(await request(origin, jobPath, options), {...completed, savedEvidence: [anchor]});
+    const link = itemPath + "/link?" + new URLSearchParams({attachment, annotation: id});
+    assert.deepEqual(await request(origin, link, options), {id: item, matchedBy: "annotation", attachmentAvailable: true,
+      annotation: {id, page}});
+    assert.deepEqual(await request(origin, annotationPath + "&focus=" + id, options),
+      {annotations: [saved], next: null, focusedAnnotation: saved});
+    assert.deepEqual(await request(origin, "/receipts/" + saveEvidence.key, {region}), evidenceReceipt);
   }
   return {
     stopMonitoring: () => monitor.abort(),
@@ -424,20 +442,23 @@ async function regionalResearch({edge, secondary}) {
         {itemId, sha256, page: 1, quote: "your research sources.", method: "pdf-text"});
       assert.deepEqual(await request(edge, "/jobs", {...submit, region: "east"}), completed);
       assert.deepEqual(await changes(secondary, "east"), expectedStates);
-      const annotation = await request(edge, jobPath + "/annotations", {method: "POST", region: "east",
-        body: {findingIndex: 0, evidenceIndex: 0}});
+      evidenceReceipt = await request(edge, jobPath + "/annotations", {...saveEvidence, region: "east"});
       const {annotations: [note]} = await request(secondary, annotationPath, {region: "east"});
-      assert.equal(note.id, annotation.id);
+      assert.equal(note.id, evidenceReceipt.id);
       assert.deepEqual(note.researchEvidence, {jobId, findingIndex: 0, evidenceIndex: 0, model: completed.result.model,
         method: evidence.method, start: evidence.start, end: evidence.end, quote: evidence.quote});
       saved = note;
+      await verifySavedEvidence(edge, "east");
+    },
+    async verifyReturning(origin) {
+      await verifySavedEvidence(origin, "west");
+      report.evidenceVerifiedBeforeRouting = true;
     },
     async verifyFailback() {
-      assert.deepEqual(await request(edge, jobPath), completed);
+      await verifySavedEvidence(edge, "west");
       assert.deepEqual(await changes(edge, "west"), expectedStates);
-      assert.deepEqual((await request(edge, annotationPath)).annotations, [saved]);
       await execute("docker", ["stop", "--time", "8", survivingWorker], {env: composeEnv, timeout: 15000});
-      return {...report, evidenceNotePreserved: true};
+      return {...report, evidenceNotePreserved: true, evidenceLinkVerified: true, evidenceReceiptPreserved: true};
     }
   };
 }
@@ -689,7 +710,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
     import {dependencyStatuses} from "/etc/metis/dependencies.mjs";
     console.log(JSON.stringify(await dependencyStatuses(process.argv.slice(1))));
   `, ...urls])));
-  const research = await regionalResearch({edge, secondary});
+  const research = await regionalResearch({edge, secondary, buildRevision});
   const endpoints = await Promise.all(storageConfigs.map(async ({endpointEnv}, index) =>
     [endpointEnv, "http://" + await compose(["port", "regional-link", String(9000 + index)])]));
   const attachmentReplicas = regionalAttachmentProbe(inventory, {...Object.fromEntries(endpoints),
@@ -697,7 +718,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   async function setPrimaryRouting(state) {
     await proxyCommand("edge", "set server gateways/west state " + state);
   }
-  let reader, readerRecovery, browserReader, result;
+  let reader, readerRecovery, browserReader, result, returningOrigin;
   try {
     if (process.env.METIS_HA_BROWSER === "1") {
       const library = randomUUID(), token = randomBytes(32).toString("hex");
@@ -707,7 +728,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
     }
     result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
       collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-      verifyMcp: true, verifyTransfers: true, dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
+      verifyMcp: true, verifyTransfers: true, verifyAttachmentReuse: true, dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
       async failPrimary() {
         await research.killPrimary();
         await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
@@ -721,9 +742,13 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
         await compose(["start", "witness-a", directoryWriter, shardWriter, "router"]);
         await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
         await compose(["start", "api"]);
-        return "http://" + await compose(["port", "api", "8091"]);
+        returningOrigin = "http://" + await compose(["port", "api", "8091"]);
+        return returningOrigin;
       },
-      routePrimary: () => setPrimaryRouting("ready")});
+      async routePrimary() {
+        await research.verifyReturning(returningOrigin);
+        await setPrimaryRouting("ready");
+      }});
   } finally {
     attachmentReplicas.close();
     research.stopMonitoring();
@@ -744,6 +769,9 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   assert.ok(restored.files.some(file => file.digest === transferredPdf));
   assert.ok(restored.files.every(file => file.copies.length === inventory.objectStores.length &&
     file.copies.every(copy => copy.state === "verified")));
+  assert.equal(result.attachmentReuse.baseline[1].reused, false);
+  assert.deepEqual(result.attachmentReuse.outage.map(file => file.digest), restored.files.map(file => file.digest));
+  assert.deepEqual(result.attachmentReuse.returning, result.attachmentReuse.failback);
   assert.equal(result.mcp.replayedReceipts, 1);
   assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
   assert.ok(result.mcp.failbackNotificationMs >= 0);
@@ -973,9 +1001,10 @@ try {
   console.log(JSON.stringify({serverImageId: fixture.imageId}));
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies || error.attachmentReplicas) {
+  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies || error.attachmentReplicas || error.attachmentReuse) {
     console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-      mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies, attachmentReplicas: error.attachmentReplicas}));
+      mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies,
+      attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse}));
   }
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));

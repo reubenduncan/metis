@@ -37,7 +37,7 @@ async function eventually(description, deadline, check) {
 
 export async function regionalDrill({edge, primary, secondary, library, token, failPrimary, restorePrimary, routePrimary,
   announce = console.log, maxRecoveryMs = 45000, outageWaitMs = 120000, restoreWaitMs = 180000, collaborators = 4,
-  verifyMcp = false, verifyTransfers = false, dependencies, attachmentReplicas, expectedBuildRevision}) {
+  verifyMcp = false, verifyTransfers = false, verifyAttachmentReuse = false, dependencies, attachmentReplicas, expectedBuildRevision}) {
   edge = gatewayUrl(edge);
   primary = gatewayUrl(primary);
   secondary = gatewayUrl(secondary);
@@ -65,6 +65,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const agents = [];
   const mcp = verifyMcp ? {} : null;
   const referenceTransfer = verifyTransfers ? {} : null;
+  const attachmentReuse = verifyAttachmentReuse ? {} : null;
   let agentMember, transferProbe;
   const stopReads = new AbortController();
   const phase = {};
@@ -168,6 +169,10 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const fileDigest = digest(file);
   const blobPath = "/blobs/" + fileDigest;
   const baselineFile = {digest: fileDigest, size: file.length};
+  const next = Buffer.from("Object written while the primary gateway was down. " + randomUUID());
+  const nextDigest = digest(next);
+  const nextPath = "/blobs/" + nextDigest;
+  const outageFile = {digest: nextDigest, size: next.length};
   async function checkAttachment(base, bytes, path, hash, region) {
     const response = await request(base, path, {range: "bytes=3-14"});
     verifyAttachmentRange(response, Buffer.from(await response.arrayBuffer()), bytes, hash);
@@ -176,6 +181,20 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(complete.status, 200);
     assert.equal(digest(Buffer.from(await complete.arrayBuffer())), hash);
     assert.equal(complete.headers.get(regionHeader), region, "Attachment download did not reach the expected region " + region);
+  }
+  async function checkReuse(stage, origin, region, files, reused = true) {
+    if (!attachmentReuse) return;
+    const checks = attachmentReuse[stage] ??= [];
+    for (const {digest, size} of files) {
+      const response = await request(origin, `/blobs/${digest}/reuse`, {method: "POST", body: {size}});
+      const reached = response.headers.get(regionHeader);
+      if (response.status !== 200 || reached !== region) await response.body?.cancel();
+      assert.equal(response.status, 200, `Could not verify attachment reuse in region ${region} during ${stage}`);
+      assert.equal(reached, region, "Attachment reuse did not reach the expected region " + region);
+      const receipt = await response.json();
+      assert.deepEqual(receipt, {digest, size, reused}, `Unexpected attachment reuse result during ${stage}`);
+      checks.push({region, ...receipt});
+    }
   }
   function newDocument(snapshot) {
     const document = new Y.Doc();
@@ -362,6 +381,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       await transferProbe.verify(returningOrigin, firstRegion);
       referenceTransfer.verifiedOnReturningGateway = true;
     }
+    await checkReuse("returning", returningOrigin, firstRegion, restoredFiles);
     assert.equal(await ready(edge), secondRegion, "The edge switched before the returning gateway was verified");
     const verifiedRestoreMs = Math.round(performance.now() - restoreStarted);
 
@@ -422,6 +442,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       await transferProbe.verify(edge, firstRegion);
       referenceTransfer.verifiedAfterFailback = true;
     }
+    await checkReuse("failback", edge, firstRegion, restoredFiles);
     await checkCanaryReads(firstRegion, phase.returning.acknowledged, "after the failback edit");
     return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, receiptLookupsVerified: receipts.length + 2,
       attachmentsVerified: restoredFiles.length,
@@ -432,6 +453,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.ok(firstRegion && secondRegion && firstRegion !== secondRegion, "Both distinct gateway regions must respond before starting");
     assert.equal(entryRegion, firstRegion, "The edge must start on the primary gateway");
     assert.equal((await request(edge, blobPath, {method: "PUT", body: file})).status, 200);
+    await checkReuse("baseline", edge, firstRegion, [baselineFile]);
+    await checkReuse("baseline", edge, firstRegion, [outageFile], false);
     const probeLifetime = outageWaitMs + maxRecoveryMs + 2 * restoreWaitMs + 240_000;
     if (referenceTransfer) {
       const capture = await issueCredential("Regional drill browser capture", "capture", firstRegion, probeLifetime);
@@ -594,15 +617,11 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.deepEqual(await (await request(secondary, notePath)).json(), {
       revision: updatedNote.revision, snapshot: updatedNote.snapshot
     });
-    const next = Buffer.from("Object written while the primary gateway was down. " + randomUUID());
-    const nextDigest = digest(next);
-    const nextPath = "/blobs/" + nextDigest;
     const stored = await request(edge, nextPath, {method: "PUT", body: next});
     assert.equal(stored.status, 200);
     assert.equal(stored.headers.get(regionHeader), secondRegion);
     await stored.body?.cancel();
     await checkAttachment(secondary, next, nextPath, nextDigest, secondRegion);
-    const outageFile = {digest: nextDigest, size: next.length};
     await verifyCopies("outage", [outageFile], firstRegion, performance.now() + maxRecoveryMs,
       "verifying the outage attachment on a write quorum");
 
@@ -640,6 +659,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
         "verifying the transferred PDF and outage attachment on a write quorum");
       referenceTransfer.verifiedOnSurvivor = true;
     }
+    await checkReuse("outage", edge, secondRegion, transferProbe ? [baselineFile, outageFile, transferProbe.attachment] : [baselineFile, outageFile]);
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
     if (dependencies) assert.ok(await dependencies.outage(), "Regional dependencies changed before restoration");
     await checkCanaryReads(secondRegion, phase.writeAcknowledged, "after recovery");
@@ -654,6 +674,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
       acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: transferProbe ? 3 : 2,
       ...(failback && {failback}), ...(mcp && {mcp}), ...(referenceTransfer && {referenceTransfer}),
+      ...(attachmentReuse && {attachmentReuse}),
       ...(dependencies && {dependencies: dependencies.evidence}),
       ...(attachmentReplicas && {attachmentReplicas: attachmentReplicas.evidence})};
   } catch (error) {
@@ -663,6 +684,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       if (preOutageCollaboration) error.preOutageCollaboration = preOutageCollaboration;
       if (mcp) error.mcp = mcp;
       if (referenceTransfer) error.referenceTransfer = referenceTransfer;
+      if (attachmentReuse) error.attachmentReuse = attachmentReuse;
       if (dependencies) error.dependencies = dependencies.evidence;
       if (attachmentReplicas) error.attachmentReplicas = attachmentReplicas.evidence;
     }
@@ -692,6 +714,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       restoreWaitMs: Number(env.METIS_REGION_RESTORE_WAIT_MS ?? 180000), collaborators: Number(env.METIS_REGION_COLLABORATORS ?? 4),
       verifyMcp: env.METIS_REGION_VERIFY_MCP === "1",
       verifyTransfers: env.METIS_REGION_VERIFY_TRANSFERS === "1",
+      verifyAttachmentReuse: env.METIS_REGION_VERIFY_ATTACHMENT_REUSE === "1",
       expectedBuildRevision: env.METIS_REGION_EXPECT_REVISION,
       dependencies, attachmentReplicas,
       ...(verifyReturn && {
@@ -701,9 +724,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error("Regional drill failed", error.message);
-    if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies || error.attachmentReplicas) {
+    if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies || error.attachmentReplicas || error.attachmentReuse) {
       console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-        mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies, attachmentReplicas: error.attachmentReplicas}));
+        mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies,
+        attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse}));
     }
     process.exitCode = 1;
   } finally {
