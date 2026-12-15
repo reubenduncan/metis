@@ -226,7 +226,7 @@ jobs:
       - run: metis/desktop/linux-mysql.sh "$RUNNER_TEMP/mysql"
       - name: Private database lifecycle
         working-directory: metis
-        run: node --test desktop/profile.test.mjs desktop/research-settings.test.mjs desktop/zotero-import.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs desktop/hosted-workspace.test.mjs desktop/package-payload.test.mjs
+        run: node --test desktop/profile.test.mjs desktop/research-settings.test.mjs desktop/zotero-import.test.mjs desktop/runtime.test.mjs desktop/library-transfer.test.mjs desktop/hosted-workspace.test.mjs desktop/package-payload.test.mjs desktop/installer.test.mjs
         env:
           METIS_MYSQLD: ${{ runner.temp }}/mysql/sbin/mysqld
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql

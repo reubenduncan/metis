@@ -109,6 +109,6 @@ export async function verifyDesktopPayload(app) {
   compare(target, (await requirePackageFile(app, target)).equals(rebuilt.contents));
 }
 
-export function installedDesktopPayload(executable) {
-  return join(dirname(executable), process.platform === "darwin" ? "../Resources/app" : "resources/app");
+export function installedDesktopPayload(executable, platform = process.platform) {
+  return join(dirname(executable), platform === "darwin" ? "../Resources/app" : "resources/app");
 }
