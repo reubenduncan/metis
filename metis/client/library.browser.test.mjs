@@ -2182,7 +2182,12 @@ test("saved annotation links and offline drafts survive edits and deletions from
   await page.getByRole("button", {name: "Read Saved.pdf", exact: true}).click();
   await page.getByRole("button", {name: "Load more annotations", exact: true}).click();
   await page.locator("#annotationList").getByText(comment, {exact: true}).waitFor();
+  const viewer = page.getByRole("dialog", {name: "Saved.pdf", exact: true});
+  await viewer.getByRole("button", {name: "Remove offline copy of Saved.pdf", exact: true}).click();
+  await viewer.getByRole("button", {name: "Keep Saved.pdf offline", exact: true}).waitFor();
   await closeReader.click();
+  await page.getByRole("button", {name: "Keep Saved.pdf offline", exact: true}).click();
+  await page.getByRole("button", {name: "Remove offline copy of Saved.pdf", exact: true}).waitFor();
 
   offline = true;
   await page.reload();
@@ -2290,6 +2295,105 @@ test("saved annotation links and offline drafts survive edits and deletions from
   await openLink(directLink);
   await unavailable.waitFor();
   assert.equal(await page.locator("#readerDialog").isVisible(), false);
+});
+
+test("the desktop reader keeps a transferred PDF offline when its annotation and file have different owners", {timeout: 30000}, async t => {
+  const [sourceScope, scope, owner, sourceItem, retained, archived, annotation, draftKey] = Array.from({length: 8}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-offline-transfer-"));
+  const source = await openLibrary(process.env.DATABASE_URL, sourceScope);
+  const target = await openLibrary(process.env.DATABASE_URL, scope);
+  const contexts = new Map([[sourceScope, source], [scope, target]].map(([id, library]) =>
+    [id, libraryContext(library, id, tokenDigest(owner), root)]));
+  const server = apiServer(id => contexts.get(id), {ready: async () => true, provider: null, discover: null});
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await Promise.all([source.close(), target.close()]);
+    await rm(root, {recursive: true, force: true});
+  });
+
+  const metadata = {type: "book", DOI: "10.5555/shared-offline"};
+  await source.put(sourceItem, randomUUID(), 0, {...metadata, title: "Published PDF"});
+  await target.put(retained, randomUUID(), 0, {...metadata, title: "Receiving reference"});
+  await target.put(archived, randomUUID(), 0, {type: "book", title: "Archived PDF version"});
+  const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const attachment = createHash("sha256").update(bytes).digest("hex");
+  async function attach(scope, item) {
+    const {library, blobs} = contexts.get(scope);
+    await blobs.put(attachment, Readable.from([bytes]), (publish, size) =>
+      library.attachPdf(item, randomUUID(), {sha256: attachment, size, name: "Shared.pdf"}, undefined, publish));
+  }
+  await attach(sourceScope, sourceItem);
+  const comment = "The transferred annotation on page two";
+  await source.annotations.write(sourceItem, annotation, randomUUID(), {baseRevision: 0,
+    attachment, page: 2, kind: "page-note", comment});
+
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const base = `${origin}/v1/libraries/${scope}`;
+  const authorization = "Bearer " + owner;
+  const pkg = await fetch(`${origin}/v1/libraries/${sourceScope}/items/${sourceItem}/package?annotations=true`, {headers: {authorization}});
+  assert.equal(pkg.status, 200);
+  const imported = await fetch(`${base}/reference-packages`, {method: "POST", body: await pkg.arrayBuffer(),
+    headers: {authorization, "content-type": "application/zip", "idempotency-key": randomUUID()}});
+  assert.equal(imported.status, 200);
+  assert.equal((await imported.json()).id, retained);
+  await attach(scope, archived);
+  await target.markDuplicate(archived, randomUUID(), {baseRevision: 2, target: retained, targetRevision: 2});
+  await target.patch(retained, randomUUID(), 2, {attachments: []});
+  assert.deepEqual(await target.resolveReferenceLink(sourceItem, attachment, annotation),
+    {id: retained, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotation, page: 2}, attachmentItem: archived});
+
+  const context = await browser.newContext();
+  await context.addInitScript(credentials => {
+    window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+  }, {library: scope, token: owner, origin, draftKey});
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  let offline = false;
+  await context.route(`${base}/**`, route => offline
+    ? route.fulfill({status: 503, json: {error: "Gateway unavailable"}}) : route.continue());
+  const originalLink = origin + "/#" + new URLSearchParams({library: sourceScope, reference: sourceItem, attachment, page: 2, annotation});
+  const form = page.getByRole("dialog", {name: "Reference link", exact: true});
+  const reader = page.getByRole("dialog", {name: "Shared.pdf", exact: true});
+  const focused = reader.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true});
+  async function openLink() {
+    await page.getByRole("button", {name: "Open reference link", exact: true}).click();
+    await form.getByLabel("Link").fill(originalLink);
+    await form.getByRole("button", {name: "Open in this library"}).click();
+  }
+  await page.goto(origin);
+  await openLink();
+  await focused.waitFor();
+  assert.equal(await reader.getByRole("button", {name: "Add page note"}).isVisible(), false);
+  const keep = reader.getByRole("button", {name: "Keep Shared.pdf offline", exact: true});
+  const remove = reader.getByRole("button", {name: "Remove offline copy of Shared.pdf", exact: true});
+  const corrupted = Buffer.from(bytes);
+  corrupted[corrupted.length - 1] ^= 1;
+  const blob = `${base}/blobs/${attachment}`;
+  const corruptDownload = route => route.request().method() === "GET" && !route.request().headers().range
+    ? route.fulfill({body: corrupted, headers: {"content-type": "application/pdf", "content-length": String(corrupted.length)}})
+    : route.fallback();
+  await context.route(blob, corruptDownload);
+  await keep.click();
+  await reader.getByText("The shared PDF did not match its saved digest.", {exact: true}).waitFor();
+  await context.unroute(blob, corruptDownload);
+  await keep.click();
+  await remove.waitFor();
+  await reader.getByRole("button", {name: "Close reader"}).click();
+
+  offline = true;
+  await page.reload();
+  await page.getByText("Showing saved library data.", {exact: false}).waitFor();
+  await openLink();
+  await focused.waitFor();
+  assert.equal(await reader.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await remove.click();
+  await keep.waitFor();
+  await reader.getByRole("button", {name: "Close reader"}).click();
+  await openLink();
+  await form.getByText("This PDF has no offline copy.", {exact: true}).waitFor();
+  assert.equal(await reader.isVisible(), false);
 });
 
 test("desktop links resume after a transient lookup failure and yield to a newer selection", {timeout: 30000}, async t => {

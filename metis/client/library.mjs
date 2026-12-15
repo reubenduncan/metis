@@ -27,6 +27,7 @@ let selectedEdit, edits, syncTask, saving = false;
 let libraryEvents, listRefresh;
 let viewingTrash = false;
 const trashAttempts = new WeakMap();
+const offlinePdfChanges = new EventTarget();
 const signInReferenceKey = "metis:reference-before-sign-in";
 const pendingDesktopReferenceKey = "metis:pending-desktop-reference";
 const pendingDesktopReferenceMessage = "The link will open when the shared library is reachable.";
@@ -250,11 +251,59 @@ function pdfLinkCopier(record, file, attachmentRecord = record) {
     copyReferenceLink(annotation ? record : attachmentRecord, status, file.sha256, page, annotation);
 }
 
+function configureOfflinePdf(button, file, active, signal, announce) {
+  const {cache} = active;
+  const {sha256} = file;
+  const name = file.name ?? "attachment";
+  const current = () => session === active && !signal.aborted;
+  let saved;
+  button.hidden = true;
+  button.disabled = false;
+
+  function label(pinned) {
+    if (!current()) return;
+    saved = pinned;
+    button.textContent = pinned ? "Remove offline copy" : "Keep offline";
+    button.setAttribute("aria-label", pinned ? "Remove offline copy of " + name : "Keep " + name + " offline");
+    button.hidden = false;
+  }
+
+  async function isSaved() {
+    const response = await cache.file(sha256);
+    void response?.body?.cancel().catch(() => {});
+    return Boolean(response);
+  }
+
+  offlinePdfChanges.addEventListener(sha256, ({detail}) => {
+    if (detail.cache === cache) label(detail.saved);
+  }, {signal});
+  void isSaved().then(pinned => { if (saved === undefined) label(pinned); }).catch(() => {});
+  button.addEventListener("click", async () => {
+    if (!current() || button.disabled) return;
+    button.disabled = true;
+    try {
+      if (saved) await cache.removeFile(sha256);
+      else await cache.saveFile(sha256, await api("/blobs/" + encodeURIComponent(sha256), {signal: active.notesController.signal}));
+      offlinePdfChanges.dispatchEvent(new CustomEvent(sha256, {detail: {cache, saved: await isSaved()}}));
+    } catch (error) {
+      if (error.status === 401) await cache.invalidate().catch(() => {});
+      if (current()) announce(error.message);
+    } finally { if (current()) button.disabled = false; }
+  }, {signal});
+}
+
+function readerOfflinePdf(file, active) {
+  if (active.cache && pdfAttachment(file)) {
+    return (button, signal, announce) => configureOfflinePdf(button, file, active, signal, announce);
+  }
+}
+
 async function readPdf(record, file, page = 1, {exactPage = false, annotation, attachmentRecord = record} = {}) {
   const active = session;
   const {openReader} = await import(new URL("/reader.mjs", location.origin).href);
   if (session === active && selected === record) await openReader({record, file, session: active, json, startPage: page, exactPage,
-    annotation, readOnly: attachmentRecord !== record, copyPdfLink: pdfLinkCopier(record, file, attachmentRecord)});
+    annotation, readOnly: attachmentRecord !== record, copyPdfLink: pdfLinkCopier(record, file, attachmentRecord),
+    offlinePdf: readerOfflinePdf(file, active)});
 }
 
 async function readResearchEvidence(evidence, title, {keepReference = false} = {}) {
@@ -289,7 +338,7 @@ async function readResearchEvidence(evidence, title, {keepReference = false} = {
   const file = attachment ?? {sha256: evidence.sha256, name: title ?? record.data.title};
   if (session === active) await openReader({record, file, session: active, json, startPage: evidence.page, readOnly: !attachment,
     exactPage: true, evidence,
-    copyPdfLink: attachment && pdfLinkCopier(record, file)});
+    copyPdfLink: attachment && pdfLinkCopier(record, file), offlinePdf: attachment && readerOfflinePdf(file, active)});
 }
 
 function showReferenceLink(value = "", message = "") {
@@ -793,25 +842,9 @@ function inspect(record, pending = null, focus = true) {
       open.onclick = action(() => readPdf(record, file));
       row.prepend(open);
       if (session.cache) {
-        const cache = session.cache;
         const pin = document.createElement("button");
-        pin.hidden = true;
-        let saved = false;
-        function label(value) {
-          saved = value;
-          pin.textContent = value ? "Remove offline copy" : "Keep offline";
-          pin.setAttribute("aria-label", value ? "Remove offline copy of " + name : "Keep " + name + " offline");
-          pin.hidden = false;
-        }
-        void cache.file(file.sha256).then(value => label(Boolean(value))).catch(() => {});
-        pin.onclick = action(async () => {
-          pin.disabled = true;
-          try {
-            if (saved) await cache.removeFile(file.sha256);
-            else await cache.saveFile(file.sha256, await api("/blobs/" + encodeURIComponent(file.sha256)));
-            label(!saved);
-          } finally { pin.disabled = false; }
-        });
+        pin.type = "button";
+        configureOfflinePdf(pin, file, session, signal, message => { el("status").textContent = message; });
         row.append(pin);
       }
     }

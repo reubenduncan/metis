@@ -217,18 +217,20 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
     return {status: response.status, etag: response.headers.get("etag"), text: await response.text(), stale: stale.status};
   }, sha256);
   assert.deepEqual(ranged, {status: 206, etag: '"' + sha256 + '"', text: "%PDF-", stale: 200});
-  await window.getByRole("button", {name: "Keep Wonderland.pdf offline"}).click();
-  await window.getByRole("button", {name: "Remove offline copy of Wonderland.pdf"}).waitFor();
   const readPdf = async () => {
     await window.getByRole("button", {name: "Read Wonderland.pdf"}).click();
     await window.locator("#readerSheet").waitFor({state: "visible"});
   };
   const annotation = comment => window.locator("#annotationList li").filter({has: window.getByText(comment, {exact: true})});
   await readPdf();
+  const reader = window.getByRole("dialog", {name: "Wonderland.pdf", exact: true});
+  await reader.getByRole("button", {name: "Keep Wonderland.pdf offline", exact: true}).click();
+  await reader.getByRole("button", {name: "Remove offline copy of Wonderland.pdf", exact: true}).waitFor();
   await window.getByRole("button", {name: "Copy PDF page link", exact: true}).click();
   assert.equal(await window.evaluate(() => globalThis.metisCopiedLink), referenceLink + "&attachment=" + sha256 + "&page=1");
   await annotation("Shared comment").waitFor();
   await window.getByRole("button", {name: "Close reader"}).click();
+  await window.getByRole("button", {name: "Remove offline copy of Wonderland.pdf", exact: true}).waitFor();
   await window.getByRole("button", {name: "Remove from Old shelf"}).waitFor();
 
   await gateway.shutdown();

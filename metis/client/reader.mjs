@@ -62,7 +62,7 @@ function citedRects(layer, {quote, start, end}, origin, viewport) {
   });
 }
 
-export async function openReader({record, file, session, json, startPage = 1, readOnly = false, copyPdfLink, exactPage = false,
+export async function openReader({record, file, session, json, startPage = 1, readOnly = false, copyPdfLink, offlinePdf, exactPage = false,
   evidence, annotation: linkedId}) {
   const dialog = el("readerDialog");
   if (dialog.open) return;
@@ -95,6 +95,9 @@ export async function openReader({record, file, session, json, startPage = 1, re
   el("copyPageLink").onclick = copyPdfLink ? () => {
     void copyPdfLink(page, status).catch(error => announce(error.message));
   } : null;
+  const pin = el("readerOfflinePdf");
+  pin.hidden = true;
+  offlinePdf?.(pin, signal, announce);
   el("moreAnnotations").hidden = true;
   el("readerPage").value = 1;
   sheet.hidden = true;

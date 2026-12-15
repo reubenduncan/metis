@@ -83,7 +83,11 @@ export function hostedCache(scope) {
       }
       await retain(files, fileKey(digest), new Response(bytes, {headers: {"content-type": "application/pdf"}}), 8, false);
     },
-    async removeFile(digest) { await (await caches.open(files)).delete(fileKey(digest)); },
+    async removeFile(digest) {
+      await navigator.locks.request(files, async () => {
+        if (!invalidated) await (await caches.open(files)).delete(fileKey(digest));
+      });
+    },
     async invalidate() {
       invalidated = true;
       await Promise.all([metadata, files].map(name => navigator.locks.request(name, () => caches.delete(name))));
