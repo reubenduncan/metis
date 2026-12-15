@@ -11,6 +11,7 @@ import {join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {on, once} from "node:events";
 import {createServer} from "node:http";
+import {setTimeout as delay} from "node:timers/promises";
 import {database} from "./database.mjs";
 import {libraryContext} from "./context.mjs";
 import {libraryStore, openLibrary} from "./library.mjs";
@@ -257,6 +258,104 @@ test("Zotero import retries transient gateway failures and replays committed wri
   assert.deepEqual(await run(), report);
   assert.equal(await library.changeCursor(), checkpoint);
   assert.deepEqual((await library.list(null, "")).items.map(({id, title}) => ({id, title})), [{id: item.id, title: "Reviewed after import"}]);
+});
+
+test("Zotero import overlaps independent references with bounded work and resumes the same records", {timeout: 30000}, async t => {
+  const [scope, token, sourceId] = Array.from({length: 3}, randomUUID);
+  const dir = await mkdtemp(join(tmpdir(), "metis-parallel-import-"));
+  const sqlite = join(dir, "zotero.sqlite"), managed = join(dir, "managed");
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const context = libraryContext(library, scope, tokenDigest(token), managed);
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null});
+  const [handle] = server.listeners("request");
+  server.removeListener("request", handle);
+  const base = `/v1/libraries/${scope}`;
+  const path = new RegExp(`^${base}/items/[^/]+$`);
+  let pending = 0, peak = 0, writes = 0, firstInFlight = false, advancedWhileFirstPending = false;
+  let files = 0, uploads = 0, peakUploads = 0;
+  let deniedWrites = 0, denyWrites = false;
+  server.on("request", async (req, res) => {
+    if (req.method === "PUT" && req.url.startsWith(base + "/blobs/")) {
+      files++;
+      peakUploads = Math.max(peakUploads, ++uploads);
+      res.once("finish", () => uploads--);
+      await delay(75);
+      return handle(req, res);
+    }
+    if (req.method !== "PUT" || !path.test(req.url)) return handle(req, res);
+    if (denyWrites) {
+      deniedWrites++;
+      return res.writeHead(403).end();
+    }
+    const first = ++writes === 1;
+    if (first) firstInFlight = true;
+    if (writes > 4 && firstInFlight) advancedWhileFirstPending = true;
+    peak = Math.max(peak, ++pending);
+    res.once("finish", () => {
+      pending--;
+      if (first) firstInFlight = false;
+    });
+    await delay(first ? 1200 : 75);
+    return handle(req, res);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); await rm(dir, {recursive: true, force: true}); });
+
+  const exec = promisify(execFile);
+  const importer = name => fileURLToPath(new URL("../importers/" + name, import.meta.url));
+  await exec("python3", [importer("test_profile.py"), sqlite]);
+  const seed = `
+from pathlib import Path
+import sqlite3, sys
+storage = Path(sys.argv[1]).parent / "storage"
+pdf = (storage / "FILE0001" / "example.pdf").read_bytes()
+with sqlite3.connect(sys.argv[1]) as db:
+    for number in range(100, 112):
+        db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(?,1,1,?)", (number, f"LOAD{number:04}"))
+        db.execute("INSERT INTO itemDataValues(valueID,value) VALUES(?,?)", (number, f"Research source {number}"))
+        db.execute("INSERT INTO itemData VALUES(?,1,?)", (number, number))
+        db.execute("INSERT INTO collectionItems VALUES(2,?,?)", (number, number))
+        if number < 103:
+            child, key = number + 100, f"FILE{number:04}"
+            db.execute("INSERT INTO items(itemID,itemTypeID,libraryID,key) VALUES(?,2,1,?)", (child, key))
+            db.execute("INSERT INTO itemAttachments(itemID,parentItemID,linkMode,path,contentType) "
+                       "VALUES(?,?,0,'storage:example.pdf','application/pdf')", (child, number))
+            folder = storage / key
+            folder.mkdir()
+            (folder / "example.pdf").write_bytes(pdf + f"\\n% Attachment {number}\\n".encode())
+`;
+  await exec("python3", ["-c", seed, sqlite]);
+  const args = [importer("zotero.py"), sqlite, "--origin", sourceId, "--library", "1", "--destination", scope,
+    "--api", "http://127.0.0.1:" + server.address().port];
+  const run = async () => JSON.parse((await exec("python3", args, {env: {...process.env, METIS_TOKEN: token}})).stdout.trim().split("\n").at(-1));
+  const report = await run();
+  assert.deepEqual([report.accepted, report.failed, report.memberships, report.sharedAnnotations], [13, 0, 13, 1]);
+  assert.equal(peak, 4);
+  assert.equal(advancedWhileFirstPending, true);
+  assert.equal(writes, 13);
+  assert.deepEqual([files, peakUploads], [4, 1]);
+  const {collections} = await library.collections.list(null);
+  const child = collections.find(entry => entry.name === "Field sources");
+  const before = await library.list(null, "", {collection: child.id});
+  assert.equal(before.items.length, 13);
+  const imported = before.items.find(item => item.title === "Études");
+  await library.patch(imported.id, randomUUID(), imported.revision, {title: "Reviewed source"});
+  const checkpoint = await library.changeCursor();
+  assert.deepEqual(await run(), report);
+  assert.equal(await library.changeCursor(), checkpoint);
+  assert.deepEqual((await library.list(null, "", {collection: child.id})).items, before.items.map(item =>
+    item.id === imported.id ? {...item, title: "Reviewed source", revision: item.revision + 1} : item));
+
+  denyWrites = true;
+  await assert.rejects(run(), error => {
+    const report = JSON.parse(error.stdout.trim().split("\n").at(-1));
+    assert.equal(report.accepted, 0);
+    assert.equal(report.failed, deniedWrites);
+    return error.code === 1;
+  });
+  assert.ok(deniedWrites >= 1 && deniedWrites <= 4);
+  assert.equal(await library.changeCursor(), checkpoint);
 });
 
 test("Zotero import materializes relocated linked files and repairs incomplete imports in place", {timeout: 30000}, async t => {

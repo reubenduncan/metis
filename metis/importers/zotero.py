@@ -1,5 +1,6 @@
 """Import references, standalone notes and files from a consistent Zotero profile copy."""
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -13,6 +14,7 @@ from pathlib import Path
 import sqlite3
 from socket import EAI_AGAIN, gaierror
 import sys
+from threading import Event, Lock, local
 import time
 import unicodedata
 import uuid
@@ -272,7 +274,7 @@ def records(db, library_id, origin):
         yield key, data, None, membership
 
 
-def transfer_attachments(data, args, opener, token):
+def transfer_attachments(data, args, opener, token, upload_slot):
     storage = args.profile.resolve().parent / "storage"
     for entry in data["attachments"]:
         path = entry.pop("path") or ""
@@ -316,7 +318,9 @@ def transfer_attachments(data, args, opener, token):
             entry["size"] = source.tell()
             entry["sha256"] = digest.hexdigest()
             url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{entry['sha256']}"
-            upload_attachment(opener, url, token, source, entry)
+            # A single upload per importer leaves room in small staging budgets.
+            with upload_slot:
+                upload_attachment(opener, url, token, source, entry)
 
 
 def retry_delay(header, fallback):
@@ -481,6 +485,75 @@ def extends_archive(previous, current, extensions):
     return raw_previous == raw_current and all(previous[key] == current.get(key) for key in previous.keys() & extensions)
 
 
+def import_record(record, args, opener, token, collection_ids, shared_annotations, stopped, upload_slot):
+    key, data, reason, memberships = record
+    counts, issues = Counter(), []
+    if reason:
+        return Counter(skipped=1), [{"key": key, "skipped": reason}]
+    try:
+        for attachment_key, issue in transfer_attachments(data, args, opener, token, upload_slot):
+            issues.append({"key": attachment_key, "skipped": issue})
+            counts["skipped"] += 1
+        if args.dry_run:
+            counts["ready"] += 1
+        else:
+            if send_item(args, opener, token, data)["id"] != data["id"]:
+                raise ValueError("Unexpected destination item ID")
+            if shared_annotations.is_set():
+                shared = send_shared_annotations(args, opener, token, data)
+                if shared is None:
+                    shared_annotations.clear()
+                else:
+                    counts["sharedAnnotations"] += shared
+            counts["accepted"] += 1
+        counts["tags"] += len(data.get("tags", []))
+        counts["notes"] += len(data["zotero"].get("notes", [])) + sum(
+            "note" in attachment for attachment in data["attachments"])
+        counts["annotations"] += sum(len(attachment.get("annotations", [])) for attachment in data["attachments"])
+        for source in memberships:
+            target = collection_ids.get(source)
+            if not target:
+                issues.append({"key": key, "skipped": "collection membership has no destination"})
+                counts["skipped"] += 1
+                continue
+            if not args.dry_run:
+                relation = uuid.uuid5(uuid.UUID(data["id"]), "collection/" + target)
+                api_json(args, opener, token, f"/collections/{target}/items/{data['id']}", "PUT", identity=relation)
+            counts["memberships"] += 1
+    except OSError as error:
+        issues.append({"key": key, "failed": str(error)})
+        counts["failed"] += 1
+        if isinstance(error, HTTPError) and error.code in (401, 403):
+            stopped.set()
+    return counts, issues
+
+
+def import_records(rows, args, token, collection_ids, shared_annotations, stopped):
+    workers, upload_slot, thread = 4, Lock(), local()
+
+    def process(row):
+        if not hasattr(thread, "opener"):
+            thread.opener = build_opener(NoRedirect)
+        return import_record(row, args, thread.opener, token, collection_ids, shared_annotations, stopped, upload_slot)
+
+    if args.dry_run:
+        yield from map(process, rows)
+        return
+    # The caller owns the SQLite snapshot. Each worker receives one materialized reference.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = set()
+        for row in rows:
+            if stopped.is_set():
+                break
+            pending.add(pool.submit(process, row))
+            if len(pending) == workers:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for job in done:
+                    yield job.result()
+        for job in as_completed(pending):
+            yield job.result()
+
+
 def run(args):
     parsed = urlsplit(args.api)
     if parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}):
@@ -490,9 +563,10 @@ def run(args):
         raise ValueError("Set METIS_TOKEN to the destination library credential")
     opener = build_opener(NoRedirect)
     db = sqlite3.connect(args.profile.resolve().as_uri() + "?mode=ro", uri=True)
-    counts = {"accepted": 0, "ready": 0, "skipped": 0, "failed": 0,
-              "collections": 0, "memberships": 0, "tags": 0, "notes": 0, "annotations": 0}
+    counts = Counter(accepted=0, ready=0, skipped=0, failed=0, collections=0, memberships=0, tags=0, notes=0, annotations=0)
+    shared_annotations, stopped = Event(), Event()
     if not args.dry_run:
+        shared_annotations.set()
         counts["sharedAnnotations"] = 0
     try:
         db.execute("BEGIN")
@@ -515,51 +589,20 @@ def run(args):
                 print(json.dumps({"key": key, "failed": str(error)}))
                 counts["failed"] += 1
                 if isinstance(error, HTTPError) and error.code in (401, 403):
+                    stopped.set()
                     break
-        for scanned, (key, data, reason, memberships) in enumerate(records(db, args.library, args.origin), 1):
+        rows = records(db, args.library, args.origin)
+        results = import_records(rows, args, token, collection_ids, shared_annotations, stopped)
+        for scanned, (record_counts, issues) in enumerate(results, 1):
             if args.progress and scanned % 25 == 0:
                 print(json.dumps({"progress": scanned}), flush=True)
-            if reason:
-                print(json.dumps({"key": key, "skipped": reason}))
-                counts["skipped"] += 1
-                continue
-            try:
-                for attachment_key, issue in transfer_attachments(data, args, opener, token):
-                    print(json.dumps({"key": attachment_key, "skipped": issue}))
-                    counts["skipped"] += 1
-                if args.dry_run:
-                    counts["ready"] += 1
-                else:
-                    if send_item(args, opener, token, data)["id"] != data["id"]:
-                        raise ValueError("Unexpected destination item ID")
-                    if "sharedAnnotations" in counts:
-                        shared = send_shared_annotations(args, opener, token, data)
-                        if shared is None:
-                            del counts["sharedAnnotations"]
-                        else:
-                            counts["sharedAnnotations"] += shared
-                    counts["accepted"] += 1
-                counts["tags"] += len(data.get("tags", []))
-                counts["notes"] += len(data["zotero"].get("notes", [])) + sum(
-                    "note" in attachment for attachment in data["attachments"])
-                counts["annotations"] += sum(len(attachment.get("annotations", [])) for attachment in data["attachments"])
-                for source in memberships:
-                    target = collection_ids.get(source)
-                    if not target:
-                        print(json.dumps({"key": key, "skipped": "collection membership has no destination"}))
-                        counts["skipped"] += 1
-                        continue
-                    if not args.dry_run:
-                        relation = uuid.uuid5(uuid.UUID(data["id"]), "collection/" + target)
-                        api_json(args, opener, token, f"/collections/{target}/items/{data['id']}", "PUT", identity=relation)
-                    counts["memberships"] += 1
-            except OSError as error:
-                print(json.dumps({"key": key, "failed": str(error)}))
-                counts["failed"] += 1
-                if isinstance(error, HTTPError) and error.code in (401, 403):
-                    break
+            for issue in issues:
+                print(json.dumps(issue))
+            counts.update(record_counts)
     finally:
         db.close()
+    if not shared_annotations.is_set():
+        counts.pop("sharedAnnotations", None)
     print(json.dumps(counts))
     return int(bool(counts["failed"]))
 

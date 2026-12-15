@@ -432,6 +432,8 @@ Under **Profile identity and linked files**, you can select the copied linked fi
 
 Preview checks which attachment files can be opened. Import computes and verifies their digests. If the gateway is temporarily unavailable or a reply is lost, the importer retries the same request with its original idempotency key or attachment digest.
 
+The importer creates the collection hierarchy first, then processes up to four independent references at a time. Each import sends one file upload at a time to leave room in the gateway's upload staging budget. References keep their stable Zotero-derived IDs across retries.
+
 ### Import from the command line
 
 Make a consistent profile backup with Zotero closed. Assign the source profile a UUID and reuse it across imports, including after moving the backup to another machine. List source libraries with `python3 importers/zotero.py /path/to/copy/zotero.sqlite --list-libraries`.
