@@ -3,6 +3,7 @@ import {McpServer} from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import * as Y from "yjs";
 import {MetisRequestError} from "./api.mjs";
+import {maxChangeWaitSeconds} from "../service/changes.mjs";
 import {extractedSourceSummaries} from "../service/research-pages.mjs";
 
 const uuid = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
@@ -144,9 +145,12 @@ export function libraryTools(request, actor, changes) {
     z.strictObject({q: z.string().trim().min(1).max(300), ...requestFilters}), (query, call) => call("/search", {query}));
   tool("list_collections", "List collections and parent IDs. Use a collection ID to scope a search.",
     z.strictObject({after: uuid.optional()}), (query, call) => call("/collections", {query}));
-  tool("list_library_changes", "Read up to 100 change receipts. Pass through to replay up to a library checkpoint, then use next as after with the same through until next is null. Without through, continue from the last returned receipt's cursor.",
+  tool("list_library_changes", "Read up to 100 change receipts. Pass through to replay a fixed checkpoint, or wait to follow new changes. Continue from the last applied receipt's cursor. Keep through fixed until next is null.",
     z.strictObject({after: z.string().regex(/^\d{1,19}$/).default("0"), through: z.string().regex(/^\d{1,19}$/).optional()
-      .describe("Inclusive checkpoint from the library changes resource.")}), (query, call) => call("/changes", {query}));
+      .describe("Inclusive checkpoint from the library changes resource."), wait: z.number().int().min(1).max(maxChangeWaitSeconds)
+      .optional().describe("Seconds to wait when caught up. An idle wait returns an empty changes array.")})
+      .refine(({through, wait}) => through === undefined || wait === undefined, "Choose a fixed checkpoint or a wait."),
+    (query, call) => call("/changes", {query, ...(query.wait && {timeoutMs: (query.wait + 5) * 1000})}));
   tool("find_sources", "Look up a DOI or search scholarly publications, preprints and datasets in the configured catalogues.",
     z.strictObject({doi: z.string().trim().min(1).max(500).optional(), q: z.string().trim().min(1).max(300).optional()})
       .refine(input => Boolean(input.doi) !== Boolean(input.q), "Supply a DOI or a search query."),

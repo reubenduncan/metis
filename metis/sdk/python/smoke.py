@@ -65,7 +65,8 @@ with connect() as api:
     replayed = api.patch_item_fields(id=item, idempotency_key=key, patch_item_fields_request=body)
     assert edited.to_dict() == replayed.to_dict()
     assert edited.revision == record.revision + 1
-    assert any(change.actual_instance.cursor == edited.cursor for change in api.list_changes().changes)
+    followed = api.list_changes(after=str(int(edited.cursor) - 1), wait=1)
+    assert any(change.actual_instance.cursor == edited.cursor for change in followed.changes)
     assert int(api.get_change_head().cursor) >= int(edited.cursor)
     bibliography = api.parse_bibliography_text("bibtex", "@book{sdk, title={Python bibliography sample}}")
     assert bibliography.items[0].title == "Python bibliography sample"

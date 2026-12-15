@@ -4,6 +4,7 @@ import {assertEditor} from "./members.mjs";
 import {lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 
 export const changePageSize = 100;
+export const maxChangeWaitSeconds = 25;
 
 export function parseCursor(value) {
   if (typeof value !== "string" || !/^\d{1,19}$/.test(value) || BigInt(value) > 9223372036854775807n) {

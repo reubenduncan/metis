@@ -75,6 +75,8 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   assert.deepEqual(JSON.parse(recovered.stdout), firstChange);
   const replay = await cli("listChanges", "--query", "after=0", "--query", "through=" + firstChange.cursor);
   assert.deepEqual(JSON.parse(replay.stdout), {through: firstChange.cursor, next: null, changes: [firstChange]});
+  const follow = await cli("listChanges", "--query", "after=0", "--query", "wait=1");
+  assert.deepEqual(JSON.parse(follow.stdout), {changes: [firstChange]});
   const discovered = await cli("discoverReferences", "--query", "doi=10.5100/sdk");
   const [candidate] = JSON.parse(discovered.stdout).results;
   env.METIS_SMOKE_CANDIDATE = JSON.stringify(candidate);

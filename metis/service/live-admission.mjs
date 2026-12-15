@@ -24,7 +24,7 @@ export function liveAdmission(limits) {
   if (!limits) return null;
   const libraries = new Map();
   const counts = () => ({open: 0, pending: 0, rejected: {gateway: 0, pending: 0, library: 0}});
-  const total = counts(), websocket = counts(), mcp = counts();
+  const total = counts(), websocket = counts(), mcp = counts(), changes = counts();
 
   function reserve(connection, transport, refuse) {
     const tally = (key, step) => { total[key] += step; transport[key] += step; };
@@ -71,6 +71,12 @@ export function liveAdmission(limits) {
     };
   }
 
+  function reserveResponse(response, transport) {
+    return reserve(response, transport, capacity => {
+      throw new ApiError(429, "Live connections are busy", {retryAfter: 1, capacity});
+    });
+  }
+
   return {
     reserve(stream) {
       return reserve(stream, websocket, () => {
@@ -79,12 +85,10 @@ export function liveAdmission(limits) {
           () => stream.destroy());
       });
     },
-    reserveHttp(response) {
-      return reserve(response, mcp, capacity => {
-        throw new ApiError(429, "Live connections are busy", {retryAfter: 1, capacity});
-      });
-    },
+    reserveHttp: response => reserveResponse(response, mcp),
+    reserveChangeWait: response => reserveResponse(response, changes),
     snapshot: () => ({...total, rejected: {...total.rejected}, capacity: limits,
-      websocket: {...websocket, rejected: {...websocket.rejected}}, mcp: {...mcp, rejected: {...mcp.rejected}}})
+      websocket: {...websocket, rejected: {...websocket.rejected}}, mcp: {...mcp, rejected: {...mcp.rejected}},
+      changes: {...changes, rejected: {...changes.rejected}}})
   };
 }

@@ -27,6 +27,13 @@ const {data: replay} = await client.GET("/changes", {params: {query: {after: hea
 if (replay?.through !== head.cursor || replay.next !== null || replay.changes.length !== 0) {
   throw new Error("The typed client did not complete a replay at the saved checkpoint");
 }
+const waiting = client.GET("/changes", {params: {query: {after: head.cursor, wait: 3}}});
+const {data: addedDuringWait} = await client.POST("/capture", {params: {header: {"Idempotency-Key": crypto.randomUUID()}},
+  body: {type: "book", title: "Live SDK receipt", URL: "https://publisher.example.org/live-sdk"}});
+const {data: followed} = await waiting;
+if (!addedDuringWait || !followed?.changes.some(change => change.cursor === addedDuringWait.cursor)) {
+  throw new Error("The typed client did not receive the new change receipt");
+}
 const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
 if (record.data.data.catalogueEvidence?.sources[0]?.provider !== "Crossref") {

@@ -410,6 +410,16 @@ test("hosted MCP authenticates each request and works across gateway replicas in
     req.flushHeaders();
   });
   assert.equal(oversized, 413);
+  const beforeWait = await library.changeCursor();
+  const legacyWait = call(viewer, "list_library_changes", {after: beforeWait, wait: 3});
+  const deadline = performance.now() + 2000;
+  while (!replicas.some(replica => replica.live.snapshot().changes.open === 1)) {
+    assert.ok(performance.now() < deadline, "The legacy MCP reader opened an HTTP change wait");
+    await delay(10);
+  }
+  const waited = await call(writer, "create_reference", {id: randomUUID(), idempotencyKey: randomUUID(),
+    data: {type: "report", title: "Delivered to a waiting MCP reader"}});
+  assert.deepEqual(await legacyWait, {changes: [waited]});
   const reconnected = await subscriber.listen({resourceSubscriptions: [uri]});
   const missed = await call(subscriber, "list_library_changes", {after: receipt.cursor});
   assert.ok(missed.changes.some(change => change.kind === "note-append" && change.id === item.id));

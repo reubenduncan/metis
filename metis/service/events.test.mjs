@@ -139,6 +139,128 @@ test("live library events resume from a cursor across replicas and disconnect re
   assert.deepEqual(replay.changes.slice(0, 4), [...backlog.slice(100), subsequent]);
 });
 
+test("HTTP change waits wake across gateways and release capacity on timeout, revocation and shutdown", {timeout: 20000}, async t => {
+  const [scope, token, item] = Array.from({length: 3}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const writer = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await library.members.issue({name: "Change reader", role: "reader"});
+  const capture = await library.members.issue({name: "Capture", role: "capture"});
+  const admission = liveAdmission({gateway: 3, pending: 1, library: 2});
+  const wakeReads = [];
+  let holdRead;
+  const observed = {...library, async changes(after, audit) {
+    const result = await library.changes(after, audit);
+    if (result.length) wakeReads.push({after, cursor: result.at(-1).cursor});
+    if (holdRead) {
+      const {started, release} = holdRead;
+      holdRead = undefined;
+      started.resolve();
+      await release.promise;
+    }
+    return result;
+  }};
+  const server = api(observed, scope, token, undefined, null, null, undefined, undefined, undefined, admission);
+  const replica = api(writer, scope, token, undefined, null, null);
+  for (const listener of [server, replica]) {
+    listener.listen(0, "127.0.0.1");
+    await once(listener, "listening");
+  }
+  t.after(async () => {
+    await Promise.all([server.shutdown(), replica.shutdown()]);
+    await Promise.all([library.close(), writer.close()]);
+  });
+  const base = listener => `http://127.0.0.1:${listener.address().port}/v1/libraries/${scope}`;
+  const read = (query, {credential = reader.token, signal} = {}) => fetch(base(server) + "/changes?" + query,
+    {headers: {authorization: "Bearer " + credential}, signal});
+  async function activeWaits(expected) {
+    const deadline = performance.now() + 3000;
+    for (;;) {
+      if (admission.snapshot().changes?.open === expected) return;
+      assert.ok(performance.now() < deadline, `Expected ${expected} active HTTP change waits`);
+      await delay(15);
+    }
+  }
+
+  for (const query of ["wait=0", "wait=26", "wait=1.5", "wait=1&wait=2", "wait=1&through=0"]) {
+    const invalid = await read(query);
+    assert.equal(invalid.status, 400, query);
+    await invalid.body.cancel();
+  }
+  const denied = await read("wait=10", {credential: capture.token});
+  assert.equal(denied.status, 403);
+  await denied.body.cancel();
+  const ahead = await read("after=1&wait=10");
+  assert.equal(ahead.status, 409);
+  await ahead.body.cancel();
+
+  const pending = read("after=0&wait=10");
+  const otherPending = read("after=00&wait=10");
+  await activeWaits(2);
+  let response = await read("after=0&wait=10");
+  assert.equal(response.status, 429);
+  assert.equal(response.headers.get("retry-after"), "1");
+  assert.equal((await response.json()).details.capacity, "library");
+  assert.deepEqual(await (await read("after=0")).json(), {changes: []});
+  const socket = new WebSocket(base(server).replace("http:", "ws:") + "/events");
+  t.after(() => socket.terminate());
+  await once(socket, "open");
+  const closed = once(socket, "close");
+  socket.send(JSON.stringify({type: "auth", token, after: "0"}));
+  assert.equal((await closed)[0], 1013);
+  const authored = await fetch(base(replica) + "/items/" + item, {method: "PUT",
+    headers: {authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": randomUUID()},
+    body: JSON.stringify({baseRevision: 0, data: {type: "book", title: "Added from another gateway"}})});
+  assert.equal(authored.status, 200);
+  const receipt = await authored.json();
+  const pages = await Promise.all([pending, otherPending].map(async promise => (await promise).json()));
+  assert.deepEqual(pages, [{changes: [receipt]}, {changes: [receipt]}]);
+  assert.deepEqual(wakeReads, [{after: "0", cursor: receipt.cursor}]);
+  await activeWaits(0);
+  assert.deepEqual(await (await read("after=0&wait=10")).json(), {changes: [receipt]});
+
+  const before = performance.now();
+  assert.deepEqual(await (await read("after=0001&wait=1")).json(), {changes: []});
+  assert.ok(performance.now() - before >= 900, "the idle wait honors its duration");
+  await activeWaits(0);
+  const controller = new AbortController();
+  const cancelled = assert.rejects(read("after=1&wait=10", {signal: controller.signal}), {name: "AbortError"});
+  await activeWaits(1);
+  controller.abort();
+  await cancelled;
+  await activeWaits(0);
+
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  holdRead = {started, release};
+  const raced = read("after=1&wait=10");
+  await started.promise;
+  let second;
+  try { second = await writer.patch(item, randomUUID(), 1, {title: "Committed before the wait registered"}); }
+  finally { release.resolve(); }
+  assert.deepEqual(await (await raced).json(), {changes: [second]});
+  await activeWaits(0);
+
+  const revoked = read(`after=${second.cursor}&wait=10`);
+  await activeWaits(1);
+  await writer.members.revoke(reader.id);
+  response = await revoked;
+  assert.equal(response.status, 401);
+  await response.body.cancel();
+  await activeWaits(0);
+
+  const interrupted = read(`after=${second.cursor}&wait=10`, {credential: token});
+  await activeWaits(1);
+  const draining = server.shutdown();
+  response = await interrupted;
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("retry-after"), "1");
+  await response.body.cancel();
+  await draining;
+  await activeWaits(0);
+  const third = await writer.patch(item, randomUUID(), second.revision, {title: "Committed during gateway drain"});
+  const resumed = await fetch(base(replica) + `/changes?after=${second.cursor}&wait=10`, {headers: {authorization: "Bearer " + token}});
+  assert.deepEqual(await resumed.json(), {changes: [third]});
+});
+
 test("overlapping reconnect cursors share a change page and each feed receives its own suffix", {timeout: 12000}, async t => {
   const scope = randomUUID(), token = randomUUID(), item = randomUUID();
   const library = await openLibrary(process.env.DATABASE_URL, scope);

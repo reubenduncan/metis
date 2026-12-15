@@ -102,7 +102,7 @@ export function gatewayMetrics() {
     family("metis_websocket_disconnects_total", "counter", "WebSocket disconnects by channel and close code.",
       [...feeds].flatMap(([channel, series]) => [...series.closes].map(([code, count]) => `{channel="${channel}",code="${code}"} ${count}`)));
     if (live) {
-      const transports = [["websocket", live.websocket], ["mcp", live.mcp]];
+      const transports = [["websocket", live.websocket], ["mcp", live.mcp], ["changes", live.changes]];
       family("metis_live_connections", "gauge", "Open live connections by transport.",
         transports.map(([transport, {open}]) => `{transport="${transport}"} ${open}`));
       family("metis_live_authentication_slots_used", "gauge", "Shared slots reserved for live authentication.", [" " + live.pending]);

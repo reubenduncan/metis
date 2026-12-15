@@ -7,6 +7,8 @@ import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
 import {heartbeatFrame, monitorLiveConnections} from "./live-heartbeat.mjs";
 
+const retryChangeFeed = () => new ApiError(503, "The change feed is temporarily unavailable", {retryAfter: 1});
+
 export function serveEvents(server, resolveLibrary, identity, metrics, live, upgradeHeaders) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
   sockets.on("headers", headers => headers.push(...upgradeHeaders));
@@ -40,7 +42,9 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
         try { events = await group.library.changes(after); }
         catch (error) {
           if (!(error instanceof ApiError && error.status === 409)) throw error;
-          for (const socket of ranges.get(after)) socket.close(1012, "Change replay is temporarily unavailable");
+          const {sockets, waiters} = ranges.get(after);
+          for (const socket of sockets) socket.close(1012, "Change replay is temporarily unavailable");
+          for (const waiter of waiters) waiter.reject(error);
           continue;
         }
         if (!events.length) continue;
@@ -50,9 +54,14 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
       }
       const {cursor, events} = page;
       const first = Number(offset - page.start);
-      const frame = JSON.stringify({type: "changes", cursor, changes: first ? events.slice(first) : events});
-      for (const socket of ranges.get(after)) {
-        if (send(socket, frame)) socket.cursor = cursor;
+      const changes = first ? events.slice(first) : events;
+      const {sockets, waiters} = ranges.get(after);
+      for (const waiter of waiters) waiter.resolve(changes);
+      if (sockets.length) {
+        const frame = JSON.stringify({type: "changes", cursor, changes});
+        for (const socket of sockets) {
+          if (send(socket, frame)) socket.cursor = cursor;
+        }
       }
     }
     const pending = visited < cursors.length;
@@ -80,7 +89,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
   }
 
   async function pump(group) {
-    if (!group.clients.size && !group.listeners.size) return;
+    if (!group.clients.size && !group.listeners.size && !group.waiters.size) return;
     if (group.running) {
       group.pending = true;
       return;
@@ -90,24 +99,34 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
     try {
       const clients = [...group.clients];
       const listeners = [...group.listeners];
+      const waiters = [...group.waiters];
       if (group.hosted && !await group.library.writable()) {
         for (const socket of clients) socket.close(1012, "Reconnect to the library");
         for (const listener of listeners) listener.close();
+        for (const waiter of waiters) waiter.reject(retryChangeFeed());
         return;
       }
-      const nonOwners = [...clients, ...listeners].filter(({actor}) => actor.role !== "owner");
+      const nonOwners = [...clients, ...listeners, ...waiters].filter(({actor}) => actor.role !== "owner");
       const active = await group.library.members.active(nonOwners.map(({actor}) => actor));
       if (!group.observer?.connected()) void group.presence.refresh(active);
       const ranges = new Map();
+      function addRange(cursor, recipient, kind) {
+        if (!ranges.has(cursor)) ranges.set(cursor, {sockets: [], waiters: []});
+        ranges.get(cursor)[kind].push(recipient);
+      }
       for (const socket of clients) {
         if (socket.readyState !== WebSocket.OPEN) continue;
         if (socket.actor.role !== "owner" && !active.has(memberAccessKey(socket.actor))) {
           socket.close(1008, "Library access has ended");
           continue;
         }
-        const key = socket.cursor;
-        if (!ranges.has(key)) ranges.set(key, []);
-        ranges.get(key).push(socket);
+        addRange(socket.cursor, socket, "sockets");
+      }
+      for (const waiter of waiters) {
+        if (!group.waiters.has(waiter)) continue;
+        if (waiter.actor.role !== "owner" && !active.has(memberAccessKey(waiter.actor))) {
+          waiter.reject(new ApiError(401, "Library access has ended"));
+        } else addRange(waiter.cursor, waiter, "waiters");
       }
       const outcomes = await Promise.allSettled([sendChanges(group, ranges), notifyListeners(group, listeners, active)]);
       const failed = outcomes.find(result => result.status === "rejected");
@@ -115,6 +134,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
     } catch {
       for (const socket of group.clients) socket.close(1011, "Change feed is unavailable");
       for (const listener of group.listeners) listener.close();
+      for (const waiter of group.waiters) waiter.reject(retryChangeFeed());
     } finally {
       group.running = false;
       if (group.pending) {
@@ -129,7 +149,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
     const existing = groups.get(key);
     if (existing) return existing;
     const group = {key, library: context.library, hosted: Boolean(context.shard), clients: new Set(),
-      listeners: new Set(), offset: 0, running: false, checkedAt: 0};
+      listeners: new Set(), waiters: new Set(), offset: 0, running: false, checkedAt: 0};
     group.presence = presenceFeed(context.library, send);
     group.observer = context.library.observe?.(kind => {
       if (["presence", "access", "resync"].includes(kind)) void group.presence.refresh();
@@ -140,7 +160,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
   }
 
   function closeIdle(group) {
-    if (group.clients.size || group.listeners.size) return;
+    if (group.clients.size || group.listeners.size || group.waiters.size) return;
     group.observer?.close();
     groups.delete(group.key);
   }
@@ -151,6 +171,28 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
     group.listeners.add(listener);
     queueMicrotask(() => void pump(group));
     return () => { if (group.listeners.delete(listener)) closeIdle(group); };
+  }
+
+  async function wait(context, libraryId, actor, after, response, seconds) {
+    if (response.destroyed) return [];
+    const cursor = String(parseCursor(after));
+    const group = groupFor(context, libraryId);
+    const {promise, resolve, reject} = Promise.withResolvers();
+    const waiter = {cursor, actor, resolve, reject};
+    const finish = () => resolve([]);
+    group.waiters.add(waiter);
+    response.once("close", finish);
+    const timer = setTimeout(finish, seconds * 1000);
+    // Read after registering so a commit since the HTTP request's first
+    // lookup is delivered even if its notification arrived before the wait.
+    queueMicrotask(() => void pump(group));
+    try { return await promise; }
+    finally {
+      clearTimeout(timer);
+      response.off("close", finish);
+      group.waiters.delete(waiter);
+      closeIdle(group);
+    }
   }
 
   server.on("upgrade", (req, stream, head) => {
@@ -238,7 +280,8 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live, upg
   const heartbeat = monitorLiveConnections(sockets, socket => send(socket, heartbeatFrame));
   ticker.unref();
   server.on("close", () => { clearInterval(ticker); clearInterval(heartbeat); sockets.close(); });
-  return {subscribe, disconnect() {
+  return {subscribe, wait, disconnect() {
     for (const socket of sockets.clients) socket.close(1012, "Reconnect to the library");
+    for (const group of groups.values()) for (const waiter of group.waiters) waiter.reject(retryChangeFeed());
   }};
 }

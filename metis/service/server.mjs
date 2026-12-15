@@ -22,6 +22,7 @@ import {join} from "node:path";
 import {assembleOccurrences, documentSources, readDocumentMarkers, relinkOccurrences, splitDocument} from "../citations/document.mjs";
 import {catalog, render} from "../citations/render.mjs";
 import {serveEvents} from "./events.mjs";
+import {maxChangeWaitSeconds} from "./changes.mjs";
 import {serveNotes} from "./notes.mjs";
 import http from "node:http";
 import {pathToFileURL} from "node:url";
@@ -76,6 +77,7 @@ export function apiServer(resolveLibrary, {
   const identity = institutionalAccess(identitySettings, resolveLibrary);
   const readProvider = typeof provider === "function" ? provider : () => provider;
   const admitUpload = admission?.admit ?? ((_scope, _length, _limit, upload) => upload());
+  const changeWaitAdmission = live ?? liveAdmission(liveAdmissionSettings({}, true));
   const mcp = mcpGateway(agentOrigin, () => server.address(), async (scope, token) => {
     const context = await resolveLibrary(scope);
     const actor = await context?.authenticate(token);
@@ -454,7 +456,21 @@ export function apiServer(resolveLibrary, {
         const after = url.searchParams.get("after") ?? "0";
         const checkpoints = url.searchParams.getAll("through");
         if (checkpoints.length > 1) throw new ApiError(400, "Supply the change checkpoint once");
+        const waits = url.searchParams.getAll("wait");
+        const waitSeconds = Number(waits[0]);
+        if (waits.length && (waits.length !== 1 || !/^\d{1,2}$/.test(waits[0]) || waitSeconds < 1 || waitSeconds > maxChangeWaitSeconds)) {
+          throw new ApiError(400, `Supply one change wait between 1 and ${maxChangeWaitSeconds} seconds`);
+        }
+        if (checkpoints.length && waits.length) throw new ApiError(400, "Choose a fixed change checkpoint or a wait");
         output = checkpoints.length ? await library.changeWindow(after, checkpoints[0]) : {changes: await library.changes(after)};
+        if (waits.length && !output.changes.length) {
+          if (res.destroyed) return;
+          if (draining) throw new ApiError(503, "The change feed is temporarily unavailable", {retryAfter: 1});
+          const slot = changeWaitAdmission.reserveChangeWait(res);
+          if (!slot.accept(scope)) throw new ApiError(429, "Library live connections are busy", {retryAfter: 1, capacity: "library"});
+          output = {changes: await events.wait(context, scope, actor, after, res, waitSeconds)};
+          if (res.destroyed) return;
+        }
       } else if (resource === "changes" && id === "head" && method === "GET") {
         output = {cursor: await library.changeCursor()};
       } else if (writeReceipt) {
