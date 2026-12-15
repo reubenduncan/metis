@@ -3217,8 +3217,8 @@ test("saved annotation links and offline drafts survive edits and deletions from
   assert.equal(await page.locator("#readerDialog").isVisible(), false);
 });
 
-test("the desktop reader keeps a transferred PDF and its link available after recent metadata is evicted", {timeout: 30000}, async t => {
-  const [sourceScope, scope, owner, sourceItem, retained, archived, neighbor, draftKey] = Array.from({length: 8}, randomUUID);
+test("the desktop reader keeps a transferred annotation available offline after its PDF moves to another reference", {timeout: 30000}, async t => {
+  const [sourceScope, scope, owner, sourceItem, retained, pdfHolder, neighbor, draftKey] = Array.from({length: 8}, randomUUID);
   const root = await mkdtemp(join(tmpdir(), "metis-offline-transfer-"));
   const source = await openLibrary(process.env.DATABASE_URL, sourceScope);
   const target = await openLibrary(process.env.DATABASE_URL, scope);
@@ -3234,7 +3234,7 @@ test("the desktop reader keeps a transferred PDF and its link available after re
   const metadata = {type: "book", DOI: "10.5555/shared-offline"};
   await source.put(sourceItem, randomUUID(), 0, {...metadata, title: "Published PDF"});
   await target.put(retained, randomUUID(), 0, {...metadata, title: "Receiving reference"});
-  await target.put(archived, randomUUID(), 0, {type: "book", title: "Archived PDF version"});
+  await target.put(pdfHolder, randomUUID(), 0, {type: "book", title: "Reference holding the moved PDF"});
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const attachment = createHash("sha256").update(bytes).digest("hex");
   async function attach(scope, item) {
@@ -3268,11 +3268,10 @@ test("the desktop reader keeps a transferred PDF and its link available after re
     headers: {authorization, "content-type": "application/zip", "idempotency-key": randomUUID()}});
   assert.equal(imported.status, 200);
   assert.equal((await imported.json()).id, retained);
-  await attach(scope, archived);
-  await target.markDuplicate(archived, randomUUID(), {baseRevision: 2, target: retained, targetRevision: 2});
+  await attach(scope, pdfHolder);
   await target.patch(retained, randomUUID(), 2, {attachments: []});
   assert.deepEqual(await target.resolveReferenceLink(sourceItem, attachment, annotation),
-    {id: retained, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotation, page: 2}, attachmentItem: archived});
+    {id: retained, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotation, page: 2}, attachmentItem: pdfHolder});
 
   const context = await browser.newContext();
   await context.addInitScript(credentials => {
@@ -3297,7 +3296,7 @@ test("the desktop reader keeps a transferred PDF and its link available after re
     await form.getByRole("button", {name: "Open in this library"}).click();
   }
   async function evictRecentViews() {
-    const result = await page.evaluate(async ({module, draftKey, attachment, annotation, retained, archived}) => {
+    const result = await page.evaluate(async ({module, draftKey, attachment, annotation, retained, pdfHolder}) => {
       const {hostedCache} = await import(module);
       const store = hostedCache(draftKey);
       const recent = await caches.open("metis-shared-metadata-" + draftKey);
@@ -3317,9 +3316,9 @@ test("the desktop reader keeps a transferred PDF and its link available after re
       for (let index = 0; index < 256; index++) await store.save(`/items?q=other-reference-${index}`, {items: []});
       for (const [path, value] of keep) await store.save(path, value);
       const paths = (await recent.keys()).map(request => new URL(request.url).pathname);
-      return [`/_offline/annotation-links/${attachment}/${annotation}`, `/_offline/items/${retained}`, `/_offline/items/${archived}`]
+      return [`/_offline/annotation-links/${attachment}/${annotation}`, `/_offline/items/${retained}`, `/_offline/items/${pdfHolder}`]
         .every(path => !paths.includes(path));
-    }, {module: cacheModule, draftKey, attachment, annotation, retained, archived});
+    }, {module: cacheModule, draftKey, attachment, annotation, retained, pdfHolder});
     assert.equal(result, true);
   }
   await page.goto(origin);

@@ -532,15 +532,26 @@ test("portable packages carry verified files and keep citation links and metadat
   const carriedPdf = carried.data.attachments.find(file => file.sha256 === sha(pdf));
   const detached = await receiving.patch(currentId, randomUUID(), carried.revision,
     {attachments: carried.data.attachments.filter(file => file.sha256 !== sha(pdf))});
-  const [sibling, newest] = Array.from({length: 2}, randomUUID);
+  const savedLink = {attachment: sha(pdf), annotation: newMark};
+  const sibling = "00000000-0000-4000-8000-000000000010", newest = randomUUID();
+  const unrelatedCopy = "00000000-0000-4000-8000-000000000011";
+  for (const id of ["00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"]) {
+    await receiving.put(id, randomUUID(), 0, {type: "book", title: "File recorded as data",
+      attachments: [{sha256: sha(pdf), name: "source.dat", contentType: "application/octet-stream"}]});
+  }
+  assert.equal((await annotationLink(receivingScope, previousId, savedLink)).status, 409);
   await receiving.put(sibling, randomUUID(), 0, {...published, title: "Copy holding the exact PDF", attachments: [carriedPdf]});
   await receiving.put(newest, randomUUID(), 0, {...published, title: "Newest retained expedition guide"});
-  const savedLink = {attachment: sha(pdf), annotation: newMark};
-  assert.equal((await annotationLink(receivingScope, previousId, savedLink)).status, 409);
+  assert.deepEqual(await (await link(receivingScope, previousId, sha(pdf))).json(),
+    {id: sibling, matchedBy: "attachment", attachmentAvailable: true});
+  const anchored = {id: currentId, matchedBy: "annotation", attachmentAvailable: true,
+    attachmentItem: sibling, annotation: {id: newMark, page: 2}};
+  assert.deepEqual(await (await annotationLink(receivingScope, previousId, savedLink)).json(), anchored);
+  await receiving.put(unrelatedCopy, randomUUID(), 0, {type: "book", title: "Unrelated shared copy", attachments: [carriedPdf]});
+  assert.equal((await link(receivingScope, previousId, sha(pdf))).status, 409);
+  assert.deepEqual(await (await annotationLink(receivingScope, previousId, savedLink)).json(), anchored);
   await receiving.markDuplicate(currentId, randomUUID(), {baseRevision: detached.revision, target: newest, targetRevision: 1});
   await receiving.markDuplicate(sibling, randomUUID(), {baseRevision: 1, target: newest, targetRevision: 1});
-  const unrelatedCopy = randomUUID();
-  await receiving.put(unrelatedCopy, randomUUID(), 0, {type: "book", title: "Unrelated shared copy", attachments: [carriedPdf]});
   const unrelatedArchive = "00000000-0000-4000-8000-000000000001";
   await receiving.put(unrelatedArchive, randomUUID(), 0, {type: "book", title: "Unrelated archived copy", attachments: [carriedPdf]});
   await receiving.markDuplicate(unrelatedArchive, randomUUID(), {baseRevision: 1, target: unrelatedCopy, targetRevision: 1});
@@ -552,8 +563,7 @@ test("portable packages carry verified files and keep citation links and metadat
     {id: sibling, matchedBy: "doi", attachmentAvailable: true});
   const recoveredLink = await annotationLink(receivingScope, previousId, savedLink);
   assert.equal(recoveredLink.status, 200);
-  assert.deepEqual(await recoveredLink.json(), {id: currentId, matchedBy: "annotation", attachmentAvailable: true,
-    attachmentItem: sibling, annotation: {id: newMark, page: 2}});
+  assert.deepEqual(await recoveredLink.json(), anchored);
 
   const retargeted = await request(receivingScope, `/items/${newest}/package?archivedPdfs=true&annotations=true`);
   assert.equal(retargeted.status, 200);

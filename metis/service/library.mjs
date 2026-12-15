@@ -353,6 +353,27 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         }
       }
 
+      async function activeReferencesWithPdf(limit) {
+        const copies = [];
+        const pageSize = 32;
+        let after;
+        for (;;) {
+          const query = tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": false})
+            .join("metis_items as items", join => join.on("items.library", "file.library").on("items.id", "file.item"))
+            .select("items.id", "items.payload").orderBy("file.item").limit(pageSize);
+          if (after) query.where("file.item", ">", after);
+          const batch = await query;
+          for (const row of batch) {
+            // The digest index also includes files recorded as non-PDF attachments.
+            if (!hasPdf(row)) continue;
+            copies.push(row.id);
+            if (copies.length === limit) return copies;
+          }
+          if (batch.length < pageSize) return copies;
+          after = batch.at(-1).id;
+        }
+      }
+
       async function archivedReferenceWithPdf(retained) {
         const pageSize = 128;
         let after;
@@ -375,9 +396,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         const mark = await tx("metis_annotations").where({library, id: annotation, attachment, deleted: false}).first("item", "page");
         if (!mark) throw new ApiError(404, "The linked annotation is unavailable in this library");
         const owner = await rows().where({id: mark.item}).first("duplicate_of", "payload");
+        if (!owner) throw new ApiError(404, "The linked annotation is unavailable in this library");
         const result = {id: mark.item, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotation, page: mark.page}};
         if (hasPdf(owner)) return result;
-        const path = owner?.duplicate_of ? await duplicatePath(tx, library, mark.item, owner.duplicate_of) : [mark.item];
+        const path = owner.duplicate_of ? await duplicatePath(tx, library, mark.item, owner.duplicate_of) : [mark.item];
         const retained = path.at(-1);
         if (retained) {
           const successors = retained === mark.item ? [] : [retained, ...path.slice(1, -1)];
@@ -387,6 +409,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           const archivedItem = await archivedReferenceWithPdf(retained);
           if (archivedItem) return {...result, attachmentItem: archivedItem};
         }
+        // The annotation identifies the reference and page. An active copy
+        // with the same digest can supply the bytes even outside that record.
+        const [attachmentItem] = await activeReferencesWithPdf(1);
+        if (attachmentItem) return {...result, attachmentItem};
         throw new ApiError(409, "The PDF version linked to this annotation is unavailable");
       }
       let original = await rows().where({id}).first("id", "duplicate_of", "payload");
@@ -413,11 +439,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         if (archivedItem) return {...identified, id: archivedItem, attachmentAvailable: true};
       }
       if (attachment) {
-        const copies = await tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": false})
-          .join("metis_items as items", join => join.on("items.library", "file.library").on("items.id", "file.item"))
-          .select("items.id", "items.payload").limit(2);
+        const copies = await activeReferencesWithPdf(2);
         if (copies.length > 1) throw new ApiError(409, "This PDF version is attached to multiple references in this library");
-        if (hasPdf(copies[0])) return {id: copies[0].id, matchedBy: "attachment", attachmentAvailable: true};
+        if (copies.length) return {id: copies[0], matchedBy: "attachment", attachmentAvailable: true};
       }
       if (direct) return {id: direct.id, matchedBy, attachmentAvailable: false};
       if (identified) return {...identified, attachmentAvailable: false};

@@ -1310,7 +1310,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     get:
       operationId: resolveReferenceLink
-      description: Resolve a reference, PDF, or annotation inside the authorized library. PDF links look for the exact attachment on the matched reference and its related archived duplicates before searching other active references. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint first searches active references. A matching identifier from a reviewed duplicate or reference package can resolve to a single active reference. An annotation link matches the exact saved annotation and PDF digest, using the same PDF from a related duplicate if needed.
+      description: Resolve a reference, PDF, or annotation inside the authorized library. PDF links look for the exact attachment on the matched reference and its related archived duplicates before searching other active references. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint first searches active references. A matching identifier from a reviewed duplicate or reference package can resolve to a single active reference. An annotation link keeps the owner and page of the exact saved annotation. If the matched reference and its duplicates lack the PDF, an active reference with the exact digest can supply it.
       parameters:
         - {name: attachment, in: query, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
         - name: annotation
