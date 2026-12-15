@@ -137,7 +137,8 @@ test("the regional drill preserves research evidence, reference transfers, share
     return stage !== "restored" || ++restoreChecks === 2;
   }};
   const checkedResearchJobs = new Set();
-  const result = await regionalDrill({...options, attachmentReplicas, verifyResearch: true, researchWaitMs: 12000,
+  const verifyBrowser = process.env.METIS_TEST_REGIONAL_BROWSER === "1";
+  const result = await regionalDrill({...options, attachmentReplicas, verifyBrowser, verifyResearch: true, researchWaitMs: 12000,
     async failPrimary() {
       await primary.server.shutdown();
       gateways.delete(primary.server);
@@ -222,7 +223,20 @@ test("the regional drill preserves research evidence, reference transfers, share
   assert.deepEqual(inference, [primary.origin, secondary.origin]);
   assert.deepEqual(researchStages, {verifiedBeforeOutage: true, verifiedOnSurvivor: true,
     verifiedOnReturningGateway: true, verifiedAfterFailback: true});
+  if (verifyBrowser) {
+    assert.equal(result.browserReader.baselineRegion, "west");
+    for (const [{region, pageWithAnnotation, attempts, recoveryMs}, expected] of
+      [[result.browserReader, "east"], [result.browserReader.failback, "west"]]) {
+      assert.equal(region, expected);
+      assert.equal(pageWithAnnotation, 2);
+      assert.ok(attempts >= 1);
+      assert.ok(recoveryMs <= options.maxRecoveryMs);
+    }
+  }
   const members = await west.members.list();
+  const browserReaders = members.filter(member => member.name === "Regional drill browser reader");
+  assert.equal(browserReaders.length, Number(verifyBrowser));
+  assert.ok(browserReaders.every(({role, revokedAt}) => role === "reader" && Number.isFinite(revokedAt)));
   for (const [name, expectedRole] of [["Regional MCP drill reader", "reader"], ["Regional HTTP change drill reader", "reader"],
     ["Regional drill browser capture", "capture"]]) {
     const probeMembers = members.filter(member => member.name === name);

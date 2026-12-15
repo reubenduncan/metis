@@ -40,7 +40,7 @@ async function eventually(description, deadline, check) {
 export async function regionalDrill({edge, primary, secondary, library, token, failPrimary, restorePrimary, routePrimary,
   announce = console.log, maxRecoveryMs = 45000, outageWaitMs = 120000, restoreWaitMs = 180000, collaborators = 4,
   verifyMcp = false, verifyTransfers = false, verifyAttachmentReuse = false, verifyResearch = false, researchWaitMs = 120000,
-  dependencies, attachmentReplicas, expectedBuildRevision}) {
+  verifyBrowser = false, dependencies, attachmentReplicas, expectedBuildRevision}) {
   edge = gatewayUrl(edge);
   primary = gatewayUrl(primary);
   secondary = gatewayUrl(secondary);
@@ -76,7 +76,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const referenceTransfer = verifyTransfers ? {} : null;
   const attachmentReuse = verifyAttachmentReuse ? {} : null;
   const research = verifyResearch ? {} : null;
-  let agentMember, changeReader, transferProbe, researchProbe;
+  const browserReader = verifyBrowser ? {} : null;
+  let agentMember, changeReader, transferProbe, researchProbe, reader;
   const stopReads = new AbortController();
   const phase = {};
   let probes, monitoring = [], readFailure, preOutageCollaboration;
@@ -107,10 +108,12 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const fetchOptions = {redirect: "error", cache: "no-store"};
   const itemPath = "/items/" + randomUUID();
   const notePath = "/notes/" + randomUUID();
-  function send(base, path, {method = "GET", body, key, range, media, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
+  function send(base, path, {method = "GET", body, key, range, media, filename, credential = token,
+    signal = AbortSignal.timeout(8000)} = {}) {
     return fetch(base + endpoint + path, {...fetchOptions, method, signal,
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body), headers: {authorization: "Bearer " + credential,
         ...(key && {"idempotency-key": key}), ...(range && {range}),
+        ...(filename && {"x-metis-filename": encodeURIComponent(filename)}),
         ...(body && {"content-type": media ?? (Buffer.isBuffer(body) ? "application/octet-stream" : "application/json")})}});
   }
 
@@ -541,6 +544,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     }
     await checkReuse("failback", edge, firstRegion, restoredFiles);
     await checkCanaryReads(firstRegion, phase.returning.acknowledged, "after the failback edit");
+    if (reader) browserReader.failback = await reader.failback(firstRegion, performance.now() + maxRecoveryMs);
     return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, receiptLookupsVerified: receipts.length + 2,
       attachmentsVerified: restoredFiles.length,
       credentialChangesVerified: 2, noteRevision: ack.revision, crossGatewayUpdatesVerified: true};
@@ -569,6 +573,15 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       research.baseline = (await researchProbe.run(edge, firstRegion)).details;
       await researchProbe.verify(edge, firstRegion);
       research.verifiedBeforeOutage = true;
+    }
+    if (browserReader) {
+      const member = await issueCredential("Regional drill browser reader", "reader", firstRegion, probeLifetime);
+      probeMembers.push(member);
+      const {browserReaderProbe} = await import("./browser-reader.mjs");
+      reader = await browserReaderProbe({edge, library, request, credential: member.credential, region: firstRegion,
+        buildRevision: expectedBuildRevision,
+        waitForIndex: check => eventually("waiting for the browser fixture's PDF index", performance.now() + maxRecoveryMs, check)});
+      browserReader.baselineRegion = firstRegion;
     }
     if (mcp) {
       agentMember = await issueCredential("Regional MCP drill reader", "reader", firstRegion, probeLifetime);
@@ -673,6 +686,8 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     });
     const lost = performance.now(), deadline = lost + maxRecoveryMs;
     phase.primaryLost = lost;
+    const browserRecovery = reader?.recover(secondRegion, deadline);
+    void browserRecovery?.catch(() => {});
     const offline = primaryEditors.map((peer, index) => {
       const tag = `[offline editor ${index + 1}]`;
       return {tag, update: editNote(peer, tag)};
@@ -825,6 +840,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       await researchProbe.verify(secondary, secondRegion);
       research.verifiedOnSurvivor = true;
     }
+    if (browserRecovery) Object.assign(browserReader, await browserRecovery);
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
     if (dependencies) assert.ok(await dependencies.outage(), "Regional dependencies changed before restoration");
     await checkCanaryReads(secondRegion, phase.writeAcknowledged, "after recovery");
@@ -840,6 +856,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: transferProbe ? 3 : 2,
       ...(failback && {failback}), ...(mcp && {mcp}), ...(referenceTransfer && {referenceTransfer}),
       ...(attachmentReuse && {attachmentReuse}), ...(research && {research}),
+      ...(browserReader && {browserReader}),
       ...(dependencies && {dependencies: dependencies.evidence}),
       ...(attachmentReplicas && {attachmentReplicas: attachmentReplicas.evidence})};
   } catch (error) {
@@ -853,6 +870,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       if (referenceTransfer) error.referenceTransfer = referenceTransfer;
       if (attachmentReuse) error.attachmentReuse = attachmentReuse;
       if (research) error.research = research;
+      if (browserReader) error.browserReader = browserReader;
       if (dependencies) error.dependencies = dependencies.evidence;
       if (attachmentReplicas) error.attachmentReplicas = attachmentReplicas.evidence;
     }
@@ -861,7 +879,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     for (const wait of httpWaits) wait.abort();
     for (const socket of sockets) socket.terminate();
     for (const document of documents) document.destroy();
-    await Promise.allSettled(agents.map(agent => agent.close()));
+    await Promise.allSettled([...agents.map(agent => agent.close()), reader?.close()]);
     await Promise.allSettled([...members, ...probeMembers].map(async ({id}) => {
       const response = await request(edge, "/members/" + id, {method: "DELETE"});
       await response.body?.cancel();
@@ -885,6 +903,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       verifyTransfers: env.METIS_REGION_VERIFY_TRANSFERS === "1",
       verifyAttachmentReuse: env.METIS_REGION_VERIFY_ATTACHMENT_REUSE === "1",
       verifyResearch: env.METIS_REGION_VERIFY_RESEARCH === "1", researchWaitMs: Number(env.METIS_REGION_RESEARCH_WAIT_MS ?? 120000),
+      verifyBrowser: env.METIS_REGION_VERIFY_BROWSER === "1",
       expectedBuildRevision: env.METIS_REGION_EXPECT_REVISION,
       dependencies, attachmentReplicas,
       ...(verifyReturn && {
@@ -895,11 +914,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } catch (error) {
     console.error("Regional drill failed", error.message);
     if (error.readContinuity || error.preOutageCollaboration || error.httpChanges || error.httpNotes || error.mcp ||
-        error.referenceTransfer || error.dependencies || error.attachmentReplicas || error.attachmentReuse || error.research) {
+        error.referenceTransfer || error.dependencies || error.attachmentReplicas || error.attachmentReuse || error.research || error.browserReader) {
       console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
         httpChanges: error.httpChanges, httpNotes: error.httpNotes, mcp: error.mcp, referenceTransfer: error.referenceTransfer,
         dependencies: error.dependencies,
-        attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse, research: error.research}));
+        attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse, research: error.research,
+        browserReader: error.browserReader}));
     }
     process.exitCode = 1;
   } finally {

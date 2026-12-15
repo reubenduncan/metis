@@ -729,27 +729,20 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   async function setPrimaryRouting(state) {
     await proxyCommand("edge", "set server gateways/west state " + state);
   }
-  let reader, readerRecovery, browserReader, result, returningOrigin;
+  const verifyBrowser = process.env.METIS_HA_BROWSER === "1";
+  let result, returningOrigin;
   try {
-    if (process.env.METIS_HA_BROWSER === "1") {
-      const library = randomUUID(), token = randomBytes(32).toString("hex");
-      await provision("west", library, token);
-      const {browserReaderProbe} = await import("./browser-reader.mjs");
-      reader = await browserReaderProbe({edge, library, token, buildRevision});
-    }
     result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
       collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-      verifyMcp: true, verifyTransfers: true, verifyAttachmentReuse: true, dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
+      verifyMcp: true, verifyTransfers: true, verifyAttachmentReuse: true, verifyBrowser,
+      dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
       async failPrimary() {
         assert.ok(sample(await scrape("api"), 'metis_live_connections{transport="changes"}') >= 1,
           "The primary gateway must have an active HTTP change wait before the outage");
         await research.killPrimary();
         await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
-        readerRecovery = reader?.recover();
-        void readerRecovery?.catch(() => {});
       },
       async restorePrimary() {
-        browserReader = await readerRecovery;
         await research.verifySurvivor();
         await setPrimaryRouting("maint");
         await compose(["start", "witness-a", directoryWriter, shardWriter, "router"]);
@@ -765,7 +758,11 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   } finally {
     attachmentReplicas.close();
     research.stopMonitoring();
-    await reader?.close();
+  }
+  if (verifyBrowser) {
+    assert.ok(result.browserReader.attempts >= 2, "The browser did not retry the interrupted PDF page range");
+    assert.equal(result.browserReader.region, result.survivingRegion);
+    assert.equal(result.browserReader.failback.region, result.primaryRegion);
   }
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
@@ -813,7 +810,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);
   const researchRecovery = await research.verifyFailback();
   const unavailableObjectStores = result.dependencies.outage.objectStores.filter(store => store.health !== 200).length;
-  console.log(JSON.stringify({...result, browserReader, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2,
+  console.log(JSON.stringify({...result, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2,
     unavailableObjectStores, metricsVerified: true}));
   return secondary;
 }
@@ -1146,11 +1143,11 @@ try {
 } catch (error) {
   console.error("HA smoke failed", error.stack);
   if (error.readContinuity || error.preOutageCollaboration || error.httpChanges || error.httpNotes || error.mcp || error.referenceTransfer ||
-      error.dependencies || error.attachmentReplicas || error.attachmentReuse) {
+      error.dependencies || error.attachmentReplicas || error.attachmentReuse || error.browserReader) {
     console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
       httpChanges: error.httpChanges, httpNotes: error.httpNotes, mcp: error.mcp, referenceTransfer: error.referenceTransfer,
       dependencies: error.dependencies,
-      attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse}));
+      attachmentReplicas: error.attachmentReplicas, attachmentReuse: error.attachmentReuse, browserReader: error.browserReader}));
   }
   if (error.stderr) console.error(error.stderr);
   const logs = await compose(["logs", "--no-color", "--tail", "100", "api", "api-secondary"]).catch(() => "");
