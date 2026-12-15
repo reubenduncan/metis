@@ -97,7 +97,9 @@ test("Crossref discovery and capture preserve existing references, retries and p
   assert.equal(evidence.provider, "Crossref");
   assert.equal((await request("/discovery?q=field+studies")).status, 200);
   assert.equal((await (await request("/research/capabilities")).json()).modes.includes("discover"), false);
-  assert.equal((await request("/jobs", {method: "POST", body: {mode: "discover", question: "Field studies?"}})).status, 503);
+  const unavailable = await request("/jobs", {method: "POST", body: {mode: "discover", question: "Field studies?"}});
+  assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).details.retryable, false);
   assert.equal((await request("/discovery?doi=https%3A%2F%2Fexample.test")).status, 400);
   assert.equal((await request("/session", {token: capture.token})).status, 200);
   for (const route of ["/items", "/changes", "/discovery?q=field+studies", "/research/capabilities", "/members"]) {

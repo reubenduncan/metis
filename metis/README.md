@@ -509,6 +509,8 @@ Agents can call `GET /items/{id}/arxiv-pdf` with an optional `version` query, th
 
 ## Research jobs
 
+An open analysis, AI-assisted source search, or research workspace resumes reading job status after a temporary gateway outage. A submission retries with its original job ID if the response is lost. You can reopen a submitted job from **Research workspace → Shared history** after closing a view or restarting the app.
+
 In the desktop app, open **Research workspace → Local model settings** to connect the private library to a model running on your machine. Enter its full chat completions endpoint, such as `http://127.0.0.1:11434/v1/chat/completions`, and the model name. If the provider supports reasoning controls, you can also choose a reasoning effort. If the model server requires an API key, Metis encrypts it with the system credential store. Save to enable the research tasks allowed by the library's policy. Settings persist in the desktop profile. An already running job can finish with its current model. For a shared library, the server administrator configures its provider.
 
 Configure a chat-completions-compatible model with METIS_AI_URL (the full completions endpoint) and METIS_AI_MODEL. A loopback provider keeps PDF text on the machine. A remote endpoint requires HTTPS and METIS_AI_ALLOW_REMOTE=true. METIS_AI_KEY supplies the provider credential when required. The application makes inference requests only after a library user submits a job.

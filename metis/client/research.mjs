@@ -3,6 +3,48 @@ const modeNames = {extract: "Extract text", find: "Find passages", parse: "Extra
   summarise: "Summarise", analyse: "Analyse", discover: "Discover sources"};
 const pending = job => job?.state === "queued" || job?.state === "running";
 const sourceKey = ({itemId, sha256}) => itemId + "/" + sha256;
+export const researchReconnectMessage = "Waiting for the library to reconnect…";
+
+function pause(ms, signal) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    }, Math.min(ms, 2_147_483_647));
+    function stop() { clearTimeout(timer); reject(signal.reason); }
+    signal.addEventListener("abort", stop, {once: true});
+  });
+}
+
+export async function requestResearch(run, {signal, waiting}) {
+  let backoff = 500;
+  for (;;) {
+    signal.throwIfAborted();
+    const timeout = AbortSignal.timeout(15000);
+    try { return await run(AbortSignal.any([signal, timeout])); }
+    catch (error) {
+      signal.throwIfAborted();
+      if (error.details?.retryable === false ||
+          (!timeout.aborted && !(error instanceof TypeError) && ![408, 425, 502, 503, 504].includes(error.status))) throw error;
+      waiting();
+      await pause(Math.max(backoff, (error.retryAfter ?? 0) * 1000) + Math.random() * backoff / 4, signal);
+      backoff = Math.min(backoff * 2, 10000);
+    }
+  }
+}
+
+export async function followResearchJob(json, job, {signal, waiting, update, interval = 500}) {
+  const path = "/jobs/" + job.id;
+  while (pending(job)) {
+    signal.throwIfAborted();
+    update(job);
+    await pause(interval, signal);
+    job = await requestResearch(signal => json(path, {signal}), {signal, waiting});
+  }
+  signal.throwIfAborted();
+  return job;
+}
 
 function button(label, onclick) {
   const element = document.createElement("button");
@@ -87,13 +129,25 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
   const sourceMode = el("workspaceSourceMode"), query = el("workspacePdfQuery"), question = el("workspaceResearchQuestion");
   const nextPage = el("moreResearchJobs");
   const sources = new Map();
-  let readable = new Map(), current, selected, next, expanded = false, writable = false, submitting = false;
-  let schedule, refreshDetail = false, historyRequest = 0, detailRequest = 0, lastSubmission;
+  let readable = new Map(), current, selected, next, expanded = false, writable = false;
+  let schedule, refreshDetail = false, historyRequest, detailRequest, submission, lastSubmission;
+  const reconnecting = new Set();
+  const connectionStatus = el("workspaceResearchConnection");
+
+  function researchRequest(request, run) {
+    return requestResearch(run, {signal: request.signal, waiting() {
+      reconnecting.add(request);
+      connectionStatus.textContent = researchReconnectMessage;
+    }}).finally(() => {
+      reconnecting.delete(request);
+      if (!reconnecting.size) connectionStatus.textContent = "";
+    });
+  }
 
   const searchSources = () => mode.value === "analyse" && sourceMode.value === "indexed";
   function updateSubmit() {
     const ready = searchSources() ? query.value.trim() && question.value.trim() : sources.size > 0;
-    submit.disabled = submitting || !ready;
+    submit.disabled = Boolean(submission) || !ready;
   }
 
   function renderSources() {
@@ -130,9 +184,16 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
   }
 
   async function load(append = false) {
-    const request = ++historyRequest;
-    const page = await json("/jobs" + (append && next ? "?after=" + encodeURIComponent(next) : ""));
-    if (!dialog.open || request !== historyRequest) return;
+    historyRequest?.abort();
+    const request = historyRequest = new AbortController();
+    const path = "/jobs" + (append && next ? "?after=" + encodeURIComponent(next) : "");
+    let page;
+    try { page = await researchRequest(request, signal => json(path, {signal})); }
+    catch (error) {
+      if (dialog.open && !request.signal.aborted) status.textContent = error.message;
+      return;
+    } finally { if (historyRequest === request) historyRequest = undefined; }
+    if (!dialog.open || request.signal.aborted) return;
     if (append) {
       for (const job of page.jobs) readable.set(job.id, job);
       expanded = true;
@@ -171,7 +232,8 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
   }
 
   async function select(id, initial) {
-    const request = ++detailRequest;
+    detailRequest?.abort();
+    const request = detailRequest = new AbortController();
     if (selected !== id) {
       selected = id;
       current = null;
@@ -179,16 +241,16 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
       renderHistory();
     }
     try {
-      const job = initial ?? await json("/jobs/" + id);
-      if (dialog.open && request === detailRequest) show(job);
+      const job = initial ?? await researchRequest(request, signal => json("/jobs/" + id, {signal}));
+      if (dialog.open && !request.signal.aborted) show(job);
     } catch (error) {
-      if (dialog.open && request === detailRequest) status.textContent = error.message;
-    }
+      if (dialog.open && !request.signal.aborted) status.textContent = error.message;
+    } finally { if (detailRequest === request) detailRequest = undefined; }
   }
 
   function reload(includeDetail = true) {
     if (!dialog.open) return;
-    void load().catch(error => { if (dialog.open) status.textContent = error.message; });
+    void load();
     if (includeDetail && selected) void select(selected);
   }
 
@@ -198,8 +260,7 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     control.disabled = true;
     try {
       await json("/jobs/" + id + suffix, {method});
-      if (selected === id) void select(id);
-      void load().catch(() => {});
+      if (dialog.open) reload(selected === id);
     } catch (error) { status.textContent = error.message; }
     finally { control.disabled = false; }
   }
@@ -211,10 +272,13 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
       {sources: [...sources.values()].map(({itemId, sha256}) => ({itemId, sha256}))};
     const body = JSON.stringify({mode: mode.value, question: mode.value === "extract" ? undefined : question.value.trim(), ...specification});
     if (lastSubmission?.body !== body) lastSubmission = {body, key: crypto.randomUUID()};
-    submitting = submit.disabled = true;
+    const request = submission = new AbortController();
+    const key = lastSubmission.key;
+    updateSubmit();
     status.textContent = "Submitting…";
     try {
-      const job = await json("/jobs", {method: "POST", body, headers: {"idempotency-key": lastSubmission.key}});
+      const job = await researchRequest(request, signal => json("/jobs", {method: "POST", body, signal, headers: {"idempotency-key": key}}));
+      if (request.signal.aborted) return;
       lastSubmission = null;
       status.textContent = "";
       if (dialog.open) {
@@ -222,10 +286,12 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
         // The job can already be complete when the initial response arrives.
         reload();
       }
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { if (!request.signal.aborted) status.textContent = error.message; }
     finally {
-      submitting = false;
-      renderSources();
+      if (submission === request) {
+        submission = undefined;
+        updateSubmit();
+      }
     }
   };
 
@@ -245,18 +311,50 @@ export function researchWorkspace({json, openPage, openDiscovery, reviewMetadata
     dialog.showModal();
     reload();
   };
-  el("closeResearchWorkspace").onclick = () => dialog.close();
+  function closeWorkspace(event) {
+    event.preventDefault();
+    stopRequests();
+    dialog.close();
+  }
+  el("closeResearchWorkspace").onclick = closeWorkspace;
+  dialog.addEventListener("cancel", closeWorkspace);
   el("refreshResearchJobs").onclick = () => reload();
   nextPage.onclick = async () => {
     nextPage.disabled = true;
     try { await load(true); }
-    catch (error) { status.textContent = error.message; }
     finally { nextPage.disabled = false; }
   };
   el("cancelWorkspaceResearch").onclick = event => transition("DELETE", "", event.currentTarget);
   el("retryWorkspaceResearch").onclick = event => transition("POST", "/retry", event.currentTarget);
 
+  function stopRequests() {
+    clearTimeout(schedule);
+    refreshDetail = false;
+    historyRequest?.abort();
+    detailRequest?.abort();
+    submission?.abort();
+    historyRequest = detailRequest = submission = undefined;
+    reconnecting.clear();
+    connectionStatus.textContent = "";
+    if (status.textContent === "Submitting…") status.textContent = "";
+    updateSubmit();
+  }
+
   return {
+    reset() {
+      stopRequests();
+      if (dialog.open) dialog.close();
+      sources.clear();
+      readable.clear();
+      current = selected = next = lastSubmission = undefined;
+      expanded = false;
+      form.reset();
+      detail.hidden = true;
+      findings.replaceChildren();
+      status.textContent = "";
+      renderSources();
+      renderHistory();
+    },
     configure(canWrite, modes) {
       writable = canWrite;
       form.hidden = !canWrite || !modes.length;

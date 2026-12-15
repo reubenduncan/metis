@@ -505,6 +505,13 @@ test("metadata review keeps unselected fields and checks edits made while the ev
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
+    const submissions = [];
+    await page.route(origin + "/v1/libraries/" + scope + "/jobs", async route => {
+      submissions.push(route.request().headers()["idempotency-key"]);
+      if (submissions.length > 1) return route.continue();
+      assert.equal((await route.fetch()).status(), 202);
+      await route.abort("failed");
+    });
     await page.goto(origin);
     await page.getByLabel("Library ID").fill(scope);
     await page.getByLabel("Access token").fill(owner);
@@ -516,7 +523,11 @@ test("metadata review keeps unselected fields and checks edits made while the ev
     await url.fill(draft);
     await page.getByRole("combobox", {name: "Task", exact: true}).selectOption("parse");
     await page.getByRole("button", {name: "Run analysis", exact: true}).click();
+    await page.locator("#researchState").getByText("Waiting for the library to reconnect…", {exact: true}).waitFor();
     await page.getByRole("button", {name: "Review extracted fields", exact: true}).click();
+    assert.equal(submissions.length, 2);
+    assert.deepEqual((await db.jobs.list()).jobs.map(job => job.id), [submissions[0]]);
+    assert.equal(submissions[0], submissions[1]);
     const dialog = page.getByRole("dialog", {name: "Review extracted fields"});
     const suggested = dialog.getByRole("radio", {name: "Zotero", exact: true});
     await suggested.check();
@@ -643,9 +654,22 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await workspace(researcher).getByRole("button", {name: "Run research"}).click();
     const opened = workspace(reviewer).getByRole("button", {name: question, exact: true});
     await opened.click();
-    await workspace(reviewer).getByText("running", {exact: true}).first().waitFor();
+    const jobState = workspace(reviewer).locator("#researchJobState");
+    await jobState.getByText("running", {exact: true}).waitFor();
+    let interruptedReads = 0, outage = true;
+    await reviewer.route(origin + "/v1/libraries/" + scope + "/jobs/*", route => {
+      if (!outage) return route.continue();
+      interruptedReads++;
+      return route.fulfill({status: 503, headers: {"retry-after": "1"}, json: {error: "Library database is temporarily unavailable"}});
+    });
     publication.resolve();
+    const reconnecting = workspace(reviewer).locator("#workspaceResearchConnection");
+    await reconnecting.getByText("Waiting for the library to reconnect…", {exact: true}).waitFor();
+    assert.equal(await jobState.textContent(), "running");
+    outage = false;
     await workspace(reviewer).getByText(comparison, {exact: false}).waitFor();
+    assert.equal(await reconnecting.textContent(), "");
+    assert.ok(interruptedReads > 0);
     assert.equal(await workspace(reviewer).getByRole("button", {name: "Cancel job"}).count(), 0);
     assert.equal(await workspace(reviewer).getByRole("button", {name: "Save as page note"}).count(), 0);
     await workspace(reviewer).getByRole("button", {name: /^Read Reference guide, page /}).click();
@@ -690,7 +714,14 @@ test("research workspace analyses two PDFs and shares durable page-linked findin
     await scan.getByRole("button", {name: "Previous page"}).click();
     await scan.locator("#readerEvidence").waitFor({state: "hidden"});
     await scan.getByRole("button", {name: "Close reader"}).click();
+    outage = true;
+    await workspace(reviewer).getByRole("button", {name: "Refresh", exact: true}).click();
+    await reconnecting.getByText("Waiting for the library to reconnect…", {exact: true}).waitFor();
     await workspace(reviewer).getByRole("button", {name: "Close", exact: true}).click();
+    const readsBeforeClose = interruptedReads;
+    await reviewer.clock.runFor(2500);
+    assert.equal(interruptedReads, readsBeforeClose);
+    outage = false;
     await reviewer.getByRole("button", {name: "Reference guide", exact: true}).click();
     await reviewer.getByRole("button", {name: "Read test.pdf", exact: true}).click();
     await reviewingPdf.getByRole("button", {name: "Show cited passage", exact: true}).click();
@@ -1173,8 +1204,17 @@ test("researcher can create, search, edit and cite through the web client", {tim
     await page.getByRole("button", {name: "Save to library"}).click();
     await page.getByRole("button", {name: "Saved", exact: true}).waitFor();
     await page.getByRole("dialog", {name: "Discover sources"}).getByLabel("Research question").fill(question);
+    const discoveryReads = [];
+    await page.route(new URL(page.url()).origin + "/v1/libraries/" + scope + "/jobs/*", route => {
+      discoveryReads.push(performance.now());
+      if (discoveryReads.length > 1) return route.continue();
+      return route.fulfill({status: 503, headers: {"retry-after": "1"}, json: {error: "Library database is temporarily unavailable"}});
+    });
     await page.getByRole("button", {name: "Find sources for my question"}).click();
+    await page.locator("#discoveryStatus").getByText("Waiting for the library to reconnect…", {exact: true}).waitFor();
+    assert.equal(await page.getByRole("button", {name: "Cancel search"}).isVisible(), true);
     await page.getByRole("link", {name: "Discovered publication"}).waitFor();
+    assert.ok(discoveryReads[1] - discoveryReads[0] >= 950, "The status retry waited for Retry-After");
     assert.equal(await page.getByRole("link", {name: "Crossref", exact: true}).getAttribute("href"),
       "https://api.crossref.org/works/10.5555%2Fbrowser.fixture");
     await page.getByText("Search terms", {exact: true}).click();

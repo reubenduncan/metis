@@ -39,9 +39,9 @@ function checkAdmission(state, mode, {provider, discover}, {budget = true} = {})
   if (mode === "extract") return;
   if (mode === "discover") {
     requireExternalDiscovery(state.policy);
-    if (!discover) throw new ApiError(503, "External discovery is disabled for this installation");
+    if (!discover) throw new ApiError(503, "External discovery is disabled for this installation", {retryable: false});
   }
-  if (!provider) throw new ApiError(503, "Configure a research provider for this library");
+  if (!provider) throw new ApiError(503, "Configure a research provider for this library", {retryable: false});
   if (!allowedResearchProvider(provider, state.policy)) throw new ApiError(403, "The library's research policy restricts this inference provider");
   if (budget && state.usage.remaining === 0) {
     const resetsIn = Math.max(1, Math.ceil((state.usage.resetsAt - state.now) / 1000));

@@ -8,7 +8,7 @@ import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
 import {bibliographyDialog} from "./bibliography.mjs";
-import {renderResearchResult, researchWorkspace} from "./research.mjs";
+import {followResearchJob, renderResearchResult, requestResearch, researchReconnectMessage, researchWorkspace} from "./research.mjs";
 import {metadataReview} from "./metadata-review.mjs";
 import {duplicateDialog} from "./duplicates.mjs";
 import {resultWindow} from "./results.mjs";
@@ -68,6 +68,8 @@ async function api(path, options = {}) {
     const error = new Error(message.error ?? "Request failed (" + response.status + ")");
     error.status = response.status;
     error.details = message.details;
+    const retryAfter = response.headers.get("retry-after");
+    if (/^\d{1,8}$/.test(retryAfter ?? "")) error.retryAfter = Number(retryAfter);
     throw error;
   }
   return response;
@@ -112,6 +114,7 @@ function button(label, handler) {
 }
 async function openReference(id) {
   const ticket = ++selection;
+  stopInlineResearch();
   libraryEvents?.focus(null);
   el("inspector").hidden = true;
   noteSession?.abort();
@@ -585,7 +588,7 @@ function inspect(record, pending = null, focus = true) {
   }
   selected = record;
   libraryEvents?.focus(record.revision ? record.id : null);
-  researchJob = null;
+  stopInlineResearch();
   const fileSelect = el("researchFile");
   fileSelect.replaceChildren();
   for (const file of objectList(record.data.attachments)) {
@@ -810,6 +813,9 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   const draftIdentity = draftKey ?? (sessionId ? "institution:" + member : token);
   libraryEvents?.close();
   libraryEvents = null;
+  stopInlineResearch();
+  resetDiscovery();
+  research.reset();
   el("referencePresence").hidden = true;
   noteSession?.abort();
   session?.notesController?.abort();
@@ -943,6 +949,7 @@ el("backToResults").onclick = () => { if (!results.restoreFocus()) el("search").
 el("openRetainedReference").onclick = action(() => openReference(selected.duplicateOf));
 function closeInspector() {
   ++selection;
+  stopInlineResearch();
   noteSession?.abort();
   selected = null;
   results.select(null);
@@ -1517,37 +1524,58 @@ el("pinResearchPdf").onclick = () => {
     title: selected.data.title, name: file.textContent});
 };
 
-el("researchForm").onsubmit = action(async () => {
+function stopInlineResearch() {
+  researchJob?.request.abort();
+  researchJob = null;
+}
+
+el("researchForm").onsubmit = async event => {
+  event.preventDefault();
   const record = selected;
-  const id = crypto.randomUUID();
   const submit = el("runResearch");
+  if (!record || submit.disabled) return;
+  const id = crypto.randomUUID(), request = new AbortController();
+  const {signal} = request, status = el("researchState"), cancel = el("cancelResearch");
   const mode = el("researchMode").value;
+  const body = JSON.stringify({mode, question: mode === "extract" ? undefined : el("researchQuestion").value,
+    sources: [{itemId: record.id, sha256: el("researchFile").value}]});
   submit.disabled = true;
+  cancel.disabled = false;
   el("findings").replaceChildren();
   el("reviewInlineMetadata").hidden = true;
-  el("researchState").textContent = "Submitting…";
-  researchJob = id;
+  status.textContent = "Submitting…";
+  researchJob = {id, request};
+  const waiting = () => { status.textContent = researchReconnectMessage; };
   try {
-    let job = await json("/jobs", {method: "POST", headers: {"idempotency-key": id},
-      body: JSON.stringify({mode, question: mode === "extract" ? undefined : el("researchQuestion").value,
-        sources: [{itemId: record.id, sha256: el("researchFile").value}]})});
-    while (researchJob === id && selected === record) {
-      const pending = job.state === "queued" || job.state === "running";
-      el("cancelResearch").hidden = !pending;
-      el("researchState").textContent = job.error ?? job.state;
-      if (!pending) break;
-      await new Promise(resolve => setTimeout(resolve, 500));
-      if (researchJob !== id) return;
-      job = await json("/jobs/" + id);
-    }
-    if (researchJob !== id || selected !== record) return;
-    renderResearchResult({job, status: el("researchState"), findings: el("findings"), openPage: readResearchEvidence,
+    const initial = await requestResearch(signal => json("/jobs", {method: "POST", signal, body, headers: {"idempotency-key": id}}), {signal, waiting});
+    const job = await followResearchJob(json, initial, {signal, waiting, update(job) {
+      cancel.hidden = false;
+      status.textContent = job.state;
+    }});
+    renderResearchResult({job, status, findings: el("findings"), openPage: readResearchEvidence,
       review: el("reviewInlineMetadata"), reviewMetadata: result => reviewMetadata(result, record.id), saveEvidence: saveResearchEvidence});
+  } catch (error) {
+    if (!signal.aborted) status.textContent = error.message;
   } finally {
-    if (researchJob === id) { submit.disabled = false; el("cancelResearch").hidden = true; }
+    if (researchJob?.id === id) {
+      researchJob = null;
+      submit.disabled = false;
+      cancel.hidden = true;
+    }
   }
-});
-el("cancelResearch").onclick = action(() => json("/jobs/" + researchJob, {method: "DELETE"}));
+};
+el("cancelResearch").onclick = async event => {
+  const control = event.currentTarget, job = researchJob;
+  if (!job || control.disabled) return;
+  control.disabled = true;
+  try { await json("/jobs/" + job.id, {method: "DELETE", signal: job.request.signal}); }
+  catch (error) {
+    if (researchJob === job) {
+      el("researchState").textContent = error.message;
+      control.disabled = false;
+    }
+  }
+};
 
 async function listMembers() {
   const {members} = await json("/members");
@@ -1650,11 +1678,37 @@ el("addMember").onsubmit = teamAction(async () => {
 });
 
 el("discover").onclick = () => el("discoveryDialog").showModal();
-el("closeDiscovery").onclick = () => el("discoveryDialog").close();
-let discoveryBusy = false, discoveryJob;
+function closeDiscovery(event) {
+  event.preventDefault();
+  if (discoveryRequest) {
+    stopDiscovery();
+    el("discoveryStatus").textContent = "";
+  }
+  el("discoveryDialog").close();
+}
+el("closeDiscovery").onclick = closeDiscovery;
+el("discoveryDialog").addEventListener("cancel", closeDiscovery);
+let discoveryRequest, discoveryJob;
+function stopDiscovery() {
+  discoveryRequest?.abort();
+  discoveryRequest = discoveryJob = undefined;
+  el("cancelDiscovery").hidden = true;
+  el("searchCatalogues").disabled = el("searchQuestion").disabled = false;
+}
+function resetDiscovery() {
+  stopDiscovery();
+  if (el("discoveryDialog").open) el("discoveryDialog").close();
+  el("findSources").reset();
+  el("askSources").reset();
+  el("discoveryStatus").textContent = "";
+  el("discoveryResults").replaceChildren();
+  el("discoveryTerms").replaceChildren();
+  el("discoverySearches").hidden = true;
+}
 async function showDiscovery(run) {
-  if (discoveryBusy) return;
-  discoveryBusy = true;
+  if (discoveryRequest) return;
+  const request = discoveryRequest = new AbortController();
+  const {signal} = request;
   const active = session;
   const status = el("discoveryStatus"), results = el("discoveryResults");
   const searches = el("discoverySearches"), terms = el("discoveryTerms");
@@ -1663,8 +1717,8 @@ async function showDiscovery(run) {
   searches.hidden = true;
   el("searchCatalogues").disabled = el("searchQuestion").disabled = true;
   try {
-    const response = await run(status);
-    if (!response || session !== active) return;
+    const response = await run(status, signal);
+    if (!response || signal.aborted || session !== active) return;
     if (response.searches) {
       for (const search of response.searches) {
         const term = document.createElement("li");
@@ -1718,12 +1772,9 @@ async function showDiscovery(run) {
       const partial = names.length ? "Some searches could not reach " + names.join(" or ") + "." : "Some catalogue searches were unavailable.";
       status.textContent = [status.textContent, partial].filter(Boolean).join(" ");
     }
-  } catch (error) { status.textContent = error.message; }
+  } catch (error) { if (!signal.aborted) status.textContent = error.message; }
   finally {
-    discoveryBusy = false;
-    discoveryJob = undefined;
-    el("cancelDiscovery").hidden = true;
-    el("searchCatalogues").disabled = el("searchQuestion").disabled = false;
+    if (discoveryRequest === request) stopDiscovery();
   }
 }
 
@@ -1731,28 +1782,26 @@ el("findSources").onsubmit = event => {
   event.preventDefault();
   const input = el("sourceQuery").value.trim();
   const key = /^(?:doi:|https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i.test(input) ? "doi" : "q";
-  return showDiscovery(status => {
+  return showDiscovery((status, signal) => {
     status.textContent = "Searching catalogues…";
-    return json("/discovery?" + new URLSearchParams({[key]: input}));
+    return json("/discovery?" + new URLSearchParams({[key]: input}), {signal});
   });
 };
 el("askSources").onsubmit = event => {
   event.preventDefault();
   const question = el("discoveryQuestion").value.trim();
-  return showDiscovery(async status => {
-    const active = session, id = crypto.randomUUID();
+  return showDiscovery(async (status, signal) => {
+    const id = crypto.randomUUID(), body = JSON.stringify({mode: "discover", question});
+    const waiting = () => { status.textContent = researchReconnectMessage; };
     status.textContent = "Submitting your question…";
-    let job = await json("/jobs", {method: "POST", headers: {"idempotency-key": id},
-      body: JSON.stringify({mode: "discover", question})});
+    const initial = await requestResearch(signal => json("/jobs", {method: "POST", signal, body, headers: {"idempotency-key": id}}), {signal, waiting});
+    signal.throwIfAborted();
     discoveryJob = id;
     el("cancelDiscovery").disabled = false;
-    while (job.state === "queued" || job.state === "running") {
+    const job = await followResearchJob(json, initial, {signal, waiting, interval: 700, update(job) {
       el("cancelDiscovery").hidden = false;
       status.textContent = job.state === "queued" ? "Search queued…" : "Finding sources…";
-      await new Promise(resolve => setTimeout(resolve, 700));
-      if (session !== active) return;
-      job = await json("/jobs/" + id);
-    }
+    }});
     if (job.state === "succeeded") return job.result;
     status.textContent = job.error ?? "Search cancelled.";
   });
@@ -1761,7 +1810,7 @@ el("cancelDiscovery").onclick = async () => {
   const cancel = el("cancelDiscovery"), id = discoveryJob;
   if (!id) return;
   cancel.disabled = true;
-  try { await json("/jobs/" + id, {method: "DELETE"}); }
+  try { await json("/jobs/" + id, {method: "DELETE", signal: discoveryRequest?.signal}); }
   catch (error) {
     if (discoveryJob === id) {
       el("discoveryStatus").textContent = error.message;
