@@ -12,7 +12,7 @@ import {followResearchJob, renderResearchResult, requestResearch, researchReconn
 import {metadataReview} from "./metadata-review.mjs";
 import {duplicateDialog} from "./duplicates.mjs";
 import {resultWindow} from "./results.mjs";
-import {cacheableLibraryRead, hostedCache} from "./hosted-cache.mjs";
+import {cacheableLibraryRead, hostedCache, libraryReadUnavailable} from "./hosted-cache.mjs";
 import {desktopResearchControl} from "./desktop-research.mjs";
 import {zoteroImportDialog} from "./zotero-import.mjs";
 import {desktopReferenceLinkUrl, readDesktopReferenceLink, readReferenceLink, referenceLinkUrl} from "./reference-links.mjs";
@@ -90,7 +90,7 @@ async function json(path, options) {
   } catch (error) {
     if (session !== active || !cache || options?.signal?.aborted) throw error;
     if (error.status === 401) await cache.invalidate().catch(() => {});
-    if (save && (error instanceof TypeError || [502, 503, 504].includes(error.status))) {
+    if (save && libraryReadUnavailable(error)) {
       const value = await cache.load(path).catch(() => undefined);
       if (value !== undefined && active === session && !options?.signal?.aborted) {
         el("hostedOffline").hidden = false;
@@ -288,12 +288,56 @@ async function copyReferenceLink(record, status, attachment, page, annotation) {
   } catch { showReferenceLink(url, "Link selected. Use your device’s copy shortcut."); }
 }
 
+async function resolveLinkedTarget(active, link, path) {
+  const cache = active.cache;
+  if (!cache) return json(path);
+  const savedPath = link.annotation ? `/annotation-links/${link.attachment}/${link.annotation}` : path;
+  try {
+    const resolved = await (await api(path)).json();
+    if (session === active) await cache.save(savedPath, {resolved}).catch(() => {});
+    return resolved;
+  } catch (error) {
+    if (session !== active) throw error;
+    if (error.status === 401) await cache.invalidate().catch(() => {});
+    if ([403, 404, 409].includes(error.status)) await cache.save(savedPath, {error: error.message}).catch(() => {});
+    if (!libraryReadUnavailable(error)) throw error;
+
+    const saved = await cache.load(savedPath).catch(() => undefined);
+    if (saved?.error) throw new Error(saved.error);
+    let resolved = saved?.resolved;
+    if (!resolved && link.library === active.library) {
+      const item = await cache.load("/items/" + link.reference).catch(() => undefined);
+      if (item?.id === link.reference && (!link.attachment || objectList(item.data.attachments)
+        .some(file => file.sha256 === link.attachment && pdfAttachment(file)))) {
+        resolved = {id: item.id, ...(link.annotation && {annotation: {id: link.annotation, page: link.page}})};
+      }
+    }
+    if (!resolved) throw new Error("This link is unavailable offline.");
+    if (link.attachment) {
+      const offlinePdf = await cache.file(link.attachment).catch(() => undefined);
+      if (!offlinePdf) throw new Error("This PDF has no offline copy.");
+      await offlinePdf.body?.cancel().catch(() => {});
+    }
+    if (link.annotation) {
+      const params = new URLSearchParams({attachment: link.attachment, page: resolved.annotation?.page, focus: link.annotation});
+      const view = await cache.load("/items/" + resolved.id + "/annotations?" + params).catch(() => undefined);
+      const mark = view?.focusedAnnotation ?? view?.annotations.find(mark => mark.id === link.annotation);
+      if (resolved.annotation?.id !== link.annotation || mark?.id !== link.annotation || mark.item !== resolved.id ||
+          mark.attachment !== link.attachment || mark.page !== resolved.annotation.page) {
+        throw new Error("The linked annotation is unavailable offline.");
+      }
+    }
+    if (session === active) el("hostedOffline").hidden = false;
+    return resolved;
+  }
+}
+
 async function openLinkedReference(link) {
   const active = session, ticket = selection;
   const attempt = ++linkAttempt;
   const query = new URLSearchParams();
   for (const key of ["attachment", "annotation", "doi", "isbn", "urlDigest", "type"]) if (link[key]) query.set(key, link[key]);
-  const resolved = await json("/items/" + link.reference + "/link" + (query.size ? "?" + query : ""));
+  const resolved = await resolveLinkedTarget(active, link, "/items/" + link.reference + "/link" + (query.size ? "?" + query : ""));
   if (session !== active || ticket !== selection || attempt !== linkAttempt) return false;
   if (link.annotation && resolved.annotation?.id !== link.annotation) throw new Error("The linked annotation is unavailable in this library.");
   if (el("readerDialog").open) el("closeReader").click();

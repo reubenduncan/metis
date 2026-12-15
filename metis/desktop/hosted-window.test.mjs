@@ -9,6 +9,7 @@ import {Readable} from "node:stream";
 import test from "node:test";
 import {_electron, chromium} from "playwright";
 import * as Y from "yjs";
+import {desktopReferenceLinkUrl} from "../client/reference-links.mjs";
 import {openHosted} from "../service/hosted.mjs";
 import {libraryContext} from "../service/context.mjs";
 import {openLibrary} from "../service/library.mjs";
@@ -177,9 +178,11 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   document.getText("body").insert(0, "Shared library note");
   await library.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(document)));
 
-  const launch = async () => {
+  const launch = async link => {
+    const args = process.env.METIS_TEST_NO_SANDBOX === "1" ? ["--no-sandbox"] : [];
+    if (link) args.push("--", link);
     app = await _electron.launch({executablePath: process.env.METIS_PACKAGED_APP,
-      args: process.env.METIS_TEST_NO_SANDBOX === "1" ? ["--no-sandbox"] : [], env: {...process.env, METIS_DESKTOP_PROFILE: profile}});
+      args, env: {...process.env, METIS_DESKTOP_PROFILE: profile}});
     return app.firstWindow();
   };
   let window = await launch();
@@ -309,8 +312,11 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await app.close();
   app = null;
 
-  window = await launch();
+  window = await launch(desktopReferenceLinkUrl({origin, library: scope, reference: item, attachment: sha256, annotation: edited, page: 1}));
   await window.getByText("Showing saved library data.", {exact: false}).waitFor();
+  await window.locator("#annotationList [aria-current='true']").getByText("Desktop comment", {exact: true}).waitFor();
+  assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "1");
+  await window.getByRole("button", {name: "Close reader"}).click();
   await window.getByText("Offline source.pdf · Desktop title draft · Waiting to upload", {exact: true}).waitFor();
   await window.getByText("Offline creation.pdf · Created while offline · Waiting to upload", {exact: true}).waitFor();
   await collectionDraft("Create Offline project · Waiting to sync").waitFor();

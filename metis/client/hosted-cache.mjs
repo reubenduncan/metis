@@ -7,6 +7,28 @@ export function cacheableLibraryRead(path, method) {
   return (!method || method === "GET") && cachedPath.test(path);
 }
 
+export function libraryReadUnavailable(error) {
+  return error instanceof TypeError || [502, 503, 504].includes(error.status);
+}
+
+async function savedAnnotationFocus(path, read) {
+  const url = new URL(path, location.origin);
+  const focus = url.searchParams.get("focus");
+  if (!focus || !url.pathname.endsWith("/annotations") || !url.searchParams.has("page") || url.searchParams.has("after")) return;
+  url.searchParams.delete("focus");
+  const first = await read(url.pathname + url.search);
+  if (!first) return;
+  let page = first, after, focusedAnnotation;
+  while (page) {
+    focusedAnnotation = page.annotations.find(mark => mark.id === focus);
+    if (focusedAnnotation || !page.next || (after && page.next <= after)) break;
+    after = page.next;
+    url.searchParams.set("after", after);
+    page = await read(url.pathname + url.search);
+  }
+  return {...first, focusedAnnotation: focusedAnnotation ?? null};
+}
+
 export function hostedCache(scope) {
   const metadata = "metis-shared-metadata-" + scope;
   const files = "metis-shared-files-" + scope;
@@ -30,7 +52,14 @@ export function hostedCache(scope) {
   return {
     async load(path) {
       if (invalidated) return undefined;
-      return (await (await caches.open(metadata)).match(key(path)))?.json();
+      const cache = await caches.open(metadata);
+      async function read(path) {
+        if (invalidated) return;
+        const response = await cache.match(key(path));
+        const value = await response?.json();
+        if (!invalidated) return value;
+      }
+      return (await read(path)) ?? await savedAnnotationFocus(path, read);
     },
     async save(path, data) {
       const encoded = JSON.stringify(data);

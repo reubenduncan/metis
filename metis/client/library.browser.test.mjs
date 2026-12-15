@@ -1967,6 +1967,99 @@ test("a remembered shared library recovers from a cold start during a gateway ou
   assert.deepEqual([...new Set(keys)], [keys[0]]);
 });
 
+test("saved annotation links open offline and respect an unavailable mark last checked online", {timeout: 30000}, async t => {
+  const [scope, owner, item, earlier, draftKey] = Array.from({length: 5}, randomUUID);
+  const mark = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+  const files = await mkdtemp(join(tmpdir(), "metis-offline-links-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const title = "Saved document", comment = "Saved outline for this page";
+  await db.put(item, randomUUID(), 0, {type: "book", title});
+  await db.put(earlier, randomUUID(), 0, {type: "book", title: "An earlier reference"});
+  const server = api(db, scope, owner, files);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const base = `${origin}/v1/libraries/${scope}`;
+  const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const attachment = createHash("sha256").update(bytes).digest("hex");
+  const uploaded = await fetch(`${base}/items/${item}/pdf/${attachment}`, {method: "PUT", body: bytes,
+    headers: {authorization: "Bearer " + owner, "idempotency-key": randomUUID(), "content-type": "application/pdf", "x-metis-filename": "Saved.pdf"}});
+  assert.equal(uploaded.status, 201);
+  await db.annotations.write(item, mark, randomUUID(), {baseRevision: 0, attachment, page: 1, kind: "page-note", comment});
+  for (let index = 0; index < 100; index++) {
+    const id = "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
+    await db.annotations.write(item, id, randomUUID(), {baseRevision: 0, attachment, page: 1, kind: "page-note", comment: "Earlier note " + index});
+  }
+  await db.markDuplicate(earlier, randomUUID(), {baseRevision: 1, target: item, targetRevision: (await db.get(item)).revision});
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(credentials => {
+    window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+  }, {library: scope, token: owner, origin, draftKey});
+  let offline = false;
+  await page.route(`${base}/**`, route => offline
+    ? route.fulfill({status: 503, json: {error: "Gateway unavailable"}}) : route.continue());
+  const oldLink = origin + "/#" + new URLSearchParams({library: scope, reference: earlier, attachment, page: 1, annotation: mark});
+  const directLink = origin + "/#" + new URLSearchParams({library: scope, reference: item, attachment, page: 1, annotation: mark});
+  const dialog = page.getByRole("dialog", {name: "Reference link", exact: true});
+  const selected = page.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true});
+  const closeReader = page.getByRole("button", {name: "Close reader", exact: true});
+  async function openLink(link) {
+    await page.getByRole("button", {name: "Open reference link", exact: true}).click();
+    await dialog.getByLabel("Link").fill(link);
+    await dialog.getByRole("button", {name: "Open in this library"}).click();
+  }
+  await page.goto(origin);
+  await page.getByRole("button", {name: title, exact: true}).click();
+  await page.getByRole("button", {name: "Keep Saved.pdf offline", exact: true}).click();
+  await page.getByRole("button", {name: "Remove offline copy of Saved.pdf", exact: true}).waitFor();
+  await page.getByRole("button", {name: "Read Saved.pdf", exact: true}).click();
+  await page.getByRole("button", {name: "Load more annotations", exact: true}).click();
+  await page.locator("#annotationList").getByText(comment, {exact: true}).waitFor();
+  await closeReader.click();
+
+  offline = true;
+  await page.reload();
+  await page.getByText("Showing saved library data.", {exact: false}).waitFor();
+  const pdfLink = new URL(directLink);
+  const pdfFields = new URLSearchParams(pdfLink.hash.slice(1));
+  pdfFields.delete("annotation");
+  pdfLink.hash = pdfFields.toString();
+  await openLink(pdfLink.href);
+  await page.locator("#readerSheet").waitFor({state: "visible"});
+  assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "1");
+  await closeReader.click();
+  await openLink(directLink);
+  await selected.waitFor();
+  assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "1");
+  await closeReader.click();
+
+  offline = false;
+  await openLink(oldLink);
+  await selected.waitFor();
+  await closeReader.click();
+  offline = true;
+  await page.reload();
+  await openLink(oldLink);
+  await selected.waitFor();
+  await closeReader.click();
+
+  await db.annotations.write(item, mark, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+  const unavailable = dialog.getByText("The linked annotation is unavailable in this library", {exact: true});
+  offline = false;
+  await openLink(oldLink);
+  await unavailable.waitFor();
+  await dialog.getByRole("button", {name: "Close", exact: true}).click();
+  offline = true;
+  await openLink(directLink);
+  await unavailable.waitFor();
+  assert.equal(await page.locator("#readerDialog").isVisible(), false);
+});
+
 test("read an uploaded PDF, highlight selected text and recover annotations after reopening", {timeout: 30000}, async t => {
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-browser-pdf-"));
