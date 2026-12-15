@@ -283,7 +283,7 @@ def transfer_attachments(data, args, opener, token, upload_slot):
             parts = (key, path[len("storage:"):])
             if not re.fullmatch(r"[A-Za-z0-9]{8}", key) or not valid_parts(parts):
                 entry["status"] = "invalid storage location"
-                yield key, entry["status"]
+                yield {"key": key, "skipped": entry["status"]}
                 continue
             location = storage, parts
             missing = "missing managed file"
@@ -292,35 +292,58 @@ def transfer_attachments(data, args, opener, token, upload_slot):
                 location = linked_location(path, args.linked_directories)
             except ValueError:
                 entry["status"] = "invalid linked location"
-                yield key, entry["status"]
+                yield {"key": key, "skipped": entry["status"]}
                 continue
             missing = "missing linked file"
         else:
             location = None
         if location is None:
             entry["status"] = "requires relink"
-            yield key, entry["status"]
+            yield {"key": key, "skipped": entry["status"]}
             continue
         root, parts = location
         try:
             source = open_attachment(root, parts)
         except (OSError, RuntimeError):
             entry["status"] = missing
-            yield key, entry["status"]
+            yield {"key": key, "skipped": entry["status"]}
             continue
         entry["name"] = parts[-1]
         with source:
             if args.dry_run:
                 continue
             digest = hashlib.sha256()
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                digest.update(chunk)
-            entry["size"] = source.tell()
-            entry["sha256"] = digest.hexdigest()
-            url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{entry['sha256']}"
-            # A single upload per importer leaves room in small staging budgets.
-            with upload_slot:
-                upload_attachment(opener, url, token, source, entry)
+            try:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                size = source.tell()
+            except OSError:
+                entry["status"] = "could not read the source file"
+                yield {"key": key, "failed": entry["status"]}
+                continue
+            sha256 = digest.hexdigest()
+            url = f"{args.api.rstrip('/')}/v1/libraries/{args.destination}/blobs/{sha256}"
+            try:
+                # A single upload per importer leaves room in small staging budgets.
+                with upload_slot:
+                    upload_attachment(opener, url, token, source, size, sha256)
+            except HTTPError as error:
+                issue = {413: "file exceeds the destination upload limit",
+                         422: "the destination could not verify the file checksum"}.get(error.code)
+                if not issue:
+                    raise
+                error.close()
+            except ValueError:
+                issue = "the destination returned an invalid file receipt"
+            except OSError as error:
+                if not temporary_reply_failure(error):
+                    raise
+                issue = "the destination did not confirm the file upload"
+            else:
+                entry.update(size=size, sha256=sha256)
+                continue
+            entry["status"] = issue
+            yield {"key": key, "failed": issue}
 
 
 def retry_delay(header, fallback):
@@ -339,6 +362,12 @@ def retry_delay(header, fallback):
         return fallback
 
 
+def temporary_reply_failure(error):
+    cause = error.reason if isinstance(error, URLError) else error.__cause__ or error
+    return isinstance(cause, (ConnectionError, TimeoutError, IncompleteRead)) or (
+        isinstance(cause, gaierror) and cause.errno == EAI_AGAIN)
+
+
 def request_json(opener, request, timeout, *, retries=2, rewind=None):
     for attempt in range(retries + 1):
         if rewind is not None:
@@ -355,23 +384,20 @@ def request_json(opener, request, timeout, *, retries=2, rewind=None):
                 raise
             error.close()
         except (OSError, IncompleteRead) as error:
-            cause = error.reason if isinstance(error, URLError) else error
-            temporary = isinstance(cause, (ConnectionError, TimeoutError, IncompleteRead)) or (
-                isinstance(cause, gaierror) and cause.errno == EAI_AGAIN)
             if attempt == retries and isinstance(error, IncompleteRead):
                 raise OSError("Incomplete reply from the destination library") from error
-            if attempt == retries or not temporary:
+            if attempt == retries or not temporary_reply_failure(error):
                 raise
         time.sleep(delay)
 
 
-def upload_attachment(opener, url, token, source, entry):
+def upload_attachment(opener, url, token, source, size, digest):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream",
-               "Content-Length": str(entry["size"])}
+               "Content-Length": str(size)}
     request = Request(url, data=source, method="PUT", headers=headers)
     response = request_json(opener, request, 120, rewind=lambda: source.seek(0))
-    if response["digest"] != entry["sha256"]:
-        raise ValueError("Unexpected attachment digest")
+    if not isinstance(response, dict) or response.get("digest") != digest or response.get("size") != size:
+        raise ValueError("Unexpected attachment receipt")
 
 
 def api_json(args, opener, token, path, method="GET", data=None, identity=None):
@@ -440,7 +466,7 @@ def repair_attachment(before, after):
         raise OSError("Existing Zotero attachment metadata differs from this profile")
     if before.get("sha256") and after.get("sha256") and before["sha256"] != after["sha256"]:
         raise OSError("An imported Zotero attachment now has different file contents")
-    stored = after if after.get("sha256") and not before.get("sha256") else before
+    stored = after if not before.get("sha256") and after.get("name") else before
     return {**archived_after, **{key: stored[key] for key in FILE_FIELDS if key in stored}}
 
 
@@ -491,9 +517,9 @@ def import_record(record, args, opener, token, collection_ids, shared_annotation
     if reason:
         return Counter(skipped=1), [{"key": key, "skipped": reason}]
     try:
-        for attachment_key, issue in transfer_attachments(data, args, opener, token, upload_slot):
-            issues.append({"key": attachment_key, "skipped": issue})
-            counts["skipped"] += 1
+        for issue in transfer_attachments(data, args, opener, token, upload_slot):
+            issues.append(issue)
+            counts["failed" if "failed" in issue else "skipped"] += 1
         if args.dry_run:
             counts["ready"] += 1
         else:

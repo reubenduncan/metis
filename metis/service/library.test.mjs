@@ -18,6 +18,7 @@ import {libraryStore, openLibrary} from "./library.mjs";
 import {memberAuthenticator, tokenDigest} from "./members.mjs";
 import {api, apiServer} from "./server.mjs";
 import {backup, restore} from "./backup.mjs";
+import {uploadAdmission} from "./upload-admission.mjs";
 
 test("headless client edits, retries and exports a portable citation across restart", async t => {
   const scope = randomUUID();
@@ -364,7 +365,13 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   const dir = await mkdtemp(join(tmpdir(), "metis-linked-import-"));
   const blobs = join(dir, "managed");
   const db = await openLibrary(connection, scope);
-  const server = api(db, scope, token, blobs, null, null);
+  const limits = {gateway: {count: 2, bytes: 128 * 1024 * 1024}, library: {count: 1, bytes: 128 * 1024 * 1024}};
+  const context = libraryContext(db, scope, tokenDigest(token), blobs);
+  let unverified;
+  const put = context.blobs.put;
+  context.blobs.put = (sha, ...args) => put(unverified && sha === unverified ? "0".repeat(64) : sha, ...args);
+  const server = apiServer(id => id === scope ? context : null, {ready: async () => true, provider: null, discover: null,
+    admission: uploadAdmission(limits)});
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => { await server.shutdown(); await db.close(); await rm(dir, {recursive: true, force: true}); });
@@ -378,7 +385,7 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   const makePdf = label => Buffer.concat([pdf, Buffer.from("\n% " + label + "\n")]);
   const digest = bytes => createHash("sha256").update(bytes).digest("hex");
   const linked = {
-    ABS00001: [join(windows, "Windows.pdf"), makePdf("Mapped Windows file")],
+    ABS00001: [join(windows, "Windows.pdf"), makePdf("Mapped Windows file " + "x".repeat(1024))],
     MAC00001: [join(mac, "Apple.pdf"), makePdf("Mapped POSIX file")],
     REL00001: [join(root, "boxes", "relative.pdf"), makePdf("Relative file")],
     LATE0001: [join(root, "incoming", "later.pdf"), makePdf("Later recovered file")]
@@ -411,6 +418,32 @@ test("Zotero import materializes relocated linked files and repairs incomplete i
   assert.equal(preview.at(-1).ready, 1);
   assert.equal((await request(digest(linked.ABS00001[1]))).status, 404);
   assert.equal((await db.get(item.id)).revision, 2);
+
+  limits.library.bytes = pdf.length + 100;
+  unverified = digest(linked.MAC00001[1]);
+  const partial = await run(map).then(() => assert.fail("A rejected file must be reported"), error => {
+    assert.equal(error.code, 1);
+    return parse(error.stdout);
+  });
+  assert.equal(partial.at(-1).accepted, 1);
+  assert.equal(partial.at(-1).failed, 2);
+  assert.deepEqual(partial.filter(row => typeof row.failed === "string"), [
+    {key: "ABS00001", failed: "file exceeds the destination upload limit"},
+    {key: "MAC00001", failed: "the destination could not verify the file checksum"}
+  ]);
+  const incomplete = await db.get(item.id);
+  const rejected = incomplete.data.attachments.find(file => file.key === "ABS00001");
+  assert.equal(rejected.status, "file exceeds the destination upload limit");
+  assert.equal(rejected.sha256, undefined);
+  assert.equal(rejected.annotations[0].comment, "Keep this highlight");
+  assert.equal(incomplete.data.attachments.find(file => file.key === "MAC00001").sha256, undefined);
+  assert.deepEqual(Buffer.from(await (await request(digest(linked.REL00001[1]))).arrayBuffer()), linked.REL00001[1]);
+  assert.equal((await request(digest(linked.ABS00001[1]))).status, 404);
+  assert.equal((await request(unverified)).status, 404);
+  assert.deepEqual(await db.annotations.list(item.id, {attachment: digest(linked.ABS00001[1])}).then(result => result.annotations), []);
+
+  limits.library.bytes = limits.gateway.bytes;
+  unverified = undefined;
   const report = await run(map);
   assert.equal(report.at(-1).accepted, 1);
   assert.equal(report.at(-1).sharedAnnotations, 2);
