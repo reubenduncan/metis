@@ -1,12 +1,13 @@
 // CSL JSON fields that can travel with a reference. Library data and
 // free-form notes have their own backup and collaboration formats.
-const types = new Set([
+export const cslItemTypes = Object.freeze([
   "article", "article-journal", "article-magazine", "article-newspaper", "bill", "book", "broadcast", "chapter",
   "classic", "collection", "dataset", "document", "entry", "entry-dictionary", "entry-encyclopedia", "event", "figure",
   "graphic", "hearing", "interview", "legal_case", "legislation", "manuscript", "map", "motion_picture", "musical_score",
   "pamphlet", "paper-conference", "patent", "performance", "periodical", "personal_communication", "post", "post-weblog",
   "regulation", "report", "review", "review-book", "software", "song", "speech", "standard", "thesis", "treaty", "webpage"
 ]);
+const types = new Set(cslItemTypes);
 const texts = [
   "abstract", "archive", "archive_collection", "archive_location", "archive-place", "authority", "call-number",
   "chapter-number", "citation-key", "collection-number", "collection-title", "container-title", "container-title-short",

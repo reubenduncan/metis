@@ -1,7 +1,10 @@
+import {cslCreatorFields, cslItemTypes} from "../citations/bibliography.mjs";
 import {dateText, readDate} from "../citations/dates.mjs";
 
 const personalFields = ["given", "family", "suffix", "dropping-particle", "non-dropping-particle"];
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+const roleName = role => role[0].toUpperCase() + role.slice(1).replaceAll("-", " ");
+const hasCreators = value => Array.isArray(value) && value.length > 0;
 
 function text(value) {
   return typeof value === "string" || typeof value === "number" ? String(value) : "";
@@ -19,8 +22,7 @@ function nameValues(person, mode) {
 function creatorGroup(section, template) {
   const list = section.querySelector("[data-names]");
   const add = section.querySelector("[data-add]");
-  const labels = {author: "Author", editor: "Editor", translator: "Translator"};
-  const label = labels[section.dataset.creators];
+  const label = roleName(section.dataset.creators);
   const editors = new WeakMap();
 
   function updateOrder() {
@@ -71,14 +73,15 @@ function creatorGroup(section, template) {
     list.append(row);
     return row;
   }
-  add.onclick = () => {
+  function addName() {
     const row = append();
     updateOrder();
     row.querySelector('[data-name="given"]').focus();
-  };
+  }
+  add.onclick = addName;
   return {
     element: section,
-    label: section.querySelector("legend").textContent,
+    add: addName,
     write(values) {
       list.replaceChildren();
       if (Array.isArray(values)) for (const person of values) append(person);
@@ -91,19 +94,55 @@ function creatorGroup(section, template) {
 
 export function referenceEditor(form, template) {
   const fields = new Map([...form.querySelectorAll("[data-field]")].map(control => [control.dataset.field, control]));
-  const creators = new Map([...form.querySelectorAll("[data-creators]")]
+  fields.get("type").list.replaceChildren(...cslItemTypes.map(type => new Option(type)));
+  const container = form.querySelector("[data-creator-groups]");
+  const groupTemplate = form.querySelector("#creatorGroup");
+  const creators = new Map([...container.querySelectorAll("[data-creators]")]
     .map(section => [section.dataset.creators, creatorGroup(section, template)]));
-  const keys = [...fields.keys(), ...creators.keys()];
+  const specialistRoles = cslCreatorFields.filter(role => !creators.has(role));
+  const picker = form.querySelector("[data-creator-picker]");
+  const roleSelect = picker.querySelector("[data-creator-role]");
+  const addRole = picker.querySelector("[data-add-role]");
+  const keys = [...fields.keys(), ...cslCreatorFields];
+  let allowed = null;
+  const canEdit = key => allowed === null || allowed.has(key);
+  for (const role of specialistRoles) roleSelect.add(new Option(roleName(role), role));
+  roleSelect.onchange = () => { addRole.disabled = !roleSelect.value; };
+  addRole.onclick = () => groupFor(roleSelect.value, true)?.add();
+
+  function groupFor(role, create) {
+    const existing = creators.get(role);
+    if (existing || !create || !specialistRoles.includes(role)) return existing;
+    const section = groupTemplate.content.firstElementChild.cloneNode(true);
+    const label = roleName(role);
+    section.dataset.creators = role;
+    section.querySelector("legend").textContent = label + "s";
+    section.querySelector("[data-add]").textContent = "Add " + label.toLowerCase();
+    container.append(section);
+    const group = creatorGroup(section, template);
+    group.editable(canEdit(role));
+    creators.set(role, group);
+    return group;
+  }
   function fieldText(key, value) {
     if (key === "tags") return tags(value).join("\n");
     return fields.get(key)?.hasAttribute("data-date") ? dateText(value) : text(value);
   }
   function writeField(key, value) {
     if (fields.has(key)) fields.get(key).value = fieldText(key, value);
-    else creators.get(key)?.write(value);
+    else groupFor(key, hasCreators(value))?.write(value);
   }
   return {
     load(data, previous) {
+      if (!previous) {
+        for (const role of specialistRoles) {
+          if (hasCreators(data[role])) continue;
+          creators.get(role)?.element.remove();
+          creators.delete(role);
+        }
+        roleSelect.value = "";
+        addRole.disabled = true;
+      }
       for (const key of keys) {
         if (!previous || !same(previous[key], data[key])) writeField(key, data[key]);
       }
@@ -114,12 +153,13 @@ export function referenceEditor(form, template) {
     },
     reveal(keys) {
       for (const key of keys) {
-        const details = (fields.get(key) ?? creators.get(key)?.element)?.closest("details");
+        const details = (fields.get(key) ?? groupFor(key, true)?.element)?.closest("details");
         if (details) details.open = true;
       }
     },
-    editable(allowed) {
-      const canEdit = key => allowed === null || allowed.has(key);
+    editable(editableFields) {
+      allowed = editableFields;
+      picker.hidden = allowed !== null;
       for (const [key, control] of fields) control.disabled = !canEdit(key);
       for (const [key, group] of creators) group.editable(canEdit(key));
     },
@@ -150,11 +190,11 @@ export function referenceEditor(form, template) {
       return {data, fields: fieldsToSet, removeFields};
     },
     label(key) {
-      return fields.get(key)?.labels[0]?.textContent.trim() ?? creators.get(key)?.label ?? key;
+      return fields.get(key)?.labels[0]?.textContent.trim() ?? (cslCreatorFields.includes(key) ? roleName(key) + "s" : key);
     },
     describe(key, value) {
       if (value == null) return "No value";
-      if (creators.has(key) && Array.isArray(value)) {
+      if (cslCreatorFields.includes(key) && Array.isArray(value)) {
         return value.map(person => person?.literal || [person?.given, person?.family, person?.suffix].filter(Boolean).join(" "))
           .filter(Boolean).join(", ") || "No value";
       }

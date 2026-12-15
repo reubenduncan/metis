@@ -874,7 +874,7 @@ The generated Python methods use snake_case operation names. Call the correspond
 
 ## Offline reference edits
 
-In the reference inspector, open **Creators** to add or reorder authors, editors, and translators. Use **Bibliographic details** for publication information and dates, and **Identifiers and link** for DOI, ISBN, ISSN, and URL. Dates accept a year, a partial or full date such as `2024-06-01`, a range such as `2020 / 2024`, or text. Clear an optional field and save to remove it from the reference.
+In the reference inspector, open **Creators** to add or reorder names. Existing roles appear automatically. To add a director, producer, or another role, choose it under **Creator role** and select **Add creator**. Use **Bibliographic details** for publication information, dates, court and jurisdiction, event venue, and medium. Use **Identifiers and link** for DOI, ISBN, ISSN, and URL. Dates accept a year, a partial or full date such as `2024-06-01`, a range such as `2020 / 2024`, or text. Clear an optional field and save to remove it from the reference.
 
 **Save reference** stores the edit in IndexedDB before attempting to sync. The **Pending reference edits** list shows queued or blocked drafts. The app retries after reconnecting or signing in with the same credential from the same browser profile. Each retry uses the original idempotency key, including when a server committed an edit and the response was lost. Independent changes merge on replay. Open a conflicting draft to review its staged fields against the displayed revision or discard it and load the current reference.
 

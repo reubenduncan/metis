@@ -157,6 +157,9 @@ ul {padding:0;list-style:none}
 .creator-entry [data-person],.creator-entry [data-literal],.creator-entry details {margin-top:.55rem}
 .creator-actions {display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.65rem}
 .creator-actions button,.creator-groups [data-add] {background:#edf3e9;color:#173d33;padding:.4rem .65rem}
+.creator-role-picker:not([hidden]) {display:flex;flex-wrap:wrap;align-items:end;gap:.45rem;margin-top:.8rem}
+.creator-role-picker > div {flex:1 1 11rem;min-width:0}
+.creator-role-picker select {width:100%;min-width:0}
 
 #discoveryResults {padding:0;list-style:none;max-height:55vh;overflow:auto}
 #discoveryResults li {padding:.65rem 0;border-bottom:1px solid #d2dcd3}

@@ -355,14 +355,24 @@
           <form id="edit">
             <label>Title <input id="title" data-field="title" required></label>
             <label>CSL item type <input id="type" data-field="type" required list="types"></label>
-            <datalist id="types"><option>article-journal</option><option>article</option><option>book</option><option>chapter</option><option>dataset</option><option>document</option><option>paper-conference</option><option>report</option><option>software</option><option>thesis</option><option>webpage</option></datalist>
+            <datalist id="types"></datalist>
             <details class="reference-fields">
               <summary>Creators</summary>
-              <div class="creator-groups">
+              <div class="creator-groups" data-creator-groups>
                 <fieldset data-creators="author"><legend>Authors</legend><div data-names></div><button type="button" data-add>Add author</button></fieldset>
                 <fieldset data-creators="editor"><legend>Editors</legend><div data-names></div><button type="button" data-add>Add editor</button></fieldset>
                 <fieldset data-creators="translator"><legend>Translators</legend><div data-names></div><button type="button" data-add>Add translator</button></fieldset>
               </div>
+              <div class="creator-role-picker" data-creator-picker hidden>
+                <div>
+                  <label for="creatorRole">Creator role</label>
+                  <select id="creatorRole" data-creator-role><option value="">Choose a role</option></select>
+                </div>
+                <button type="button" data-add-role disabled>Add creator</button>
+              </div>
+              <template id="creatorGroup">
+                <fieldset><legend></legend><div data-names></div><button type="button" data-add></button></fieldset>
+              </template>
               <template id="creatorRow">
                 <fieldset class="creator-entry">
                   <legend></legend>
@@ -406,6 +416,10 @@
                 <label>Pages <input data-field="page"></label>
                 <label>Chapter number <input data-field="chapter-number"></label>
                 <label>Event title <input data-field="event-title"></label>
+                <label>Event venue <input data-field="event-place"></label>
+                <label>Authority or court <input data-field="authority"></label>
+                <label>Jurisdiction <input data-field="jurisdiction"></label>
+                <label>Medium <input data-field="medium"></label>
                 <label>Language <input data-field="language"></label>
                 <label>Number <input data-field="number"></label>
                 <label>Version <input data-field="version"></label>

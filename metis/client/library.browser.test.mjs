@@ -1743,6 +1743,81 @@ test("the inspector edits ordered CSL creators, dates and identifiers and render
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
 
+test("the inspector edits specialist creators and citation details across an offline save", {timeout: 45000}, async t => {
+  const [scope, token, film, legal] = Array.from({length: 4}, randomUUID);
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const reader = await db.members.issue({name: "Citation reader", role: "reader"});
+  await db.put(film, randomUUID(), 0, {type: "motion_picture", title: "Tidal survey reels",
+    director: [{given: "Renée", family: "Okafor", "static-ordering": true}],
+    "script-writer": [{literal: "Sounding Lab"}], medium: "Celluloid"});
+  await db.put(legal, randomUUID(), 0, {type: "legal_case", title: "River Watch v. Land Office",
+    authority: "Regional Court", jurisdiction: "South District", number: "42-R"});
+  const server = api(db, scope, token);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const browser = await chromium.launch();
+  t.after(async () => { await browser.close(); await server.shutdown(); await db.close(); });
+  async function connect(credential) {
+    const page = await browser.newPage();
+    await page.goto("http://127.0.0.1:" + server.address().port);
+    await page.getByLabel("Library ID").fill(scope);
+    await page.getByLabel("Access token").fill(credential);
+    await page.getByRole("button", {name: "Open library"}).click();
+    await page.getByRole("button", {name: "Tidal survey reels", exact: true}).click();
+    await page.getByText("Creators", {exact: true}).click();
+    return page;
+  }
+  const page = await connect(token);
+  const viewer = await connect(reader.token);
+  const director = where => where.getByRole("group", {name: "Director 1", exact: true}).getByLabel("Family name");
+  assert.equal(await director(page).inputValue({timeout: 2500}), "Okafor");
+  assert.equal(await director(viewer).isDisabled(), true);
+  assert.equal(await viewer.getByLabel("Creator role", {exact: true}).isVisible(), false);
+  assert.equal(await page.getByLabel("CSL item type").evaluate(input => [...input.list.options].some(option => option.value === "legal_case")), true);
+  await page.getByText("Bibliographic details", {exact: true}).click();
+  assert.equal(await page.getByLabel("Medium", {exact: true}).inputValue(), "Celluloid");
+  await page.context().setOffline(true);
+  await director(page).fill("Takahashi");
+  await page.getByRole("group", {name: "Script writer 1", exact: true}).getByRole("button", {name: "Remove"}).click();
+  await page.getByLabel("Creator role", {exact: true}).selectOption("producer");
+  await page.getByRole("button", {name: "Add creator", exact: true}).click();
+  const producer = page.getByRole("group", {name: "Producer 1", exact: true});
+  assert.equal(await producer.getByLabel("Given name").evaluate(input => input === document.activeElement), true);
+  await producer.getByLabel("Name type").selectOption("literal");
+  await producer.getByLabel("Name", {exact: true}).fill("Survey Collective");
+  await page.getByLabel("Medium", {exact: true}).fill("Restored film");
+  await page.getByRole("button", {name: "Save reference"}).click();
+  await page.getByText("Saved on this device. Waiting to sync.").waitFor();
+  assert.equal((await db.get(film)).revision, 1);
+  await db.patch(film, randomUUID(), 1, {"event-place": "Bristol"});
+  await page.context().setOffline(false);
+  await page.getByText("Reference saved.", {exact: true}).waitFor();
+  const {data, revision} = await db.get(film);
+  assert.equal(revision, 3);
+  assert.deepEqual(data.director, [{given: "Renée", family: "Takahashi", "static-ordering": true}]);
+  assert.equal(Object.hasOwn(data, "script-writer"), false);
+  assert.deepEqual(data.producer, [{literal: "Survey Collective"}]);
+  assert.equal(data.medium, "Restored film");
+  assert.equal(data["event-place"], "Bristol");
+  await viewer.waitForFunction(() => document.querySelector('[data-creators="director"] [data-name="family"]')?.value === "Takahashi");
+  assert.equal(await viewer.getByRole("group", {name: "Producer 1", exact: true}).getByLabel("Name", {exact: true}).inputValue(), "Survey Collective");
+
+  await page.getByLabel("Search in").selectOption({label: "Reference details"});
+  const results = page.waitForResponse(response => {
+    const query = new URL(response.url()).searchParams;
+    return response.ok() && query.get("mode") === "metadata" && query.get("q") === "South District 42-R";
+  });
+  await page.getByLabel("Search reference details").fill("South District 42-R");
+  assert.deepEqual((await (await results).json()).items.map(item => item.id), [legal]);
+  await page.getByRole("button", {name: "River Watch v. Land Office", exact: true}).click();
+  await page.getByRole("heading", {name: "River Watch v. Land Office", exact: true}).waitFor();
+  assert.equal(await page.getByRole("group", {name: "Director 1", exact: true}).isVisible(), false);
+  assert.equal(await page.getByLabel("Authority or court", {exact: true}).inputValue(), "Regional Court");
+  assert.equal(await page.getByLabel("Jurisdiction", {exact: true}).inputValue(), "South District");
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
 test("a queued catalogue save survives browser restart and recovers its receipt after a signing key change", {timeout: 35000}, async t => {
   const profile = await mkdtemp(join(tmpdir(), "metis-discovery-outbox-"));
   const scope = randomUUID();
