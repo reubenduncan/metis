@@ -307,6 +307,25 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           if (found) return found;
         }
       }
+
+      async function archivedReferenceWithPdf(retained) {
+        const pageSize = 128;
+        let after;
+        for (;;) {
+          // Start with the digest index so the query follows only duplicates that can hold the exact PDF.
+          const query = tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": true})
+            .join("metis_items as items", join => join.on("items.library", "file.library").on("items.id", "file.item"))
+            .whereNotNull("items.duplicate_of").orderBy("file.item").limit(pageSize).select("file.item as id", "items.duplicate_of");
+          if (after) query.where("file.item", ">", after);
+          const copies = await query;
+          if (!copies.length) return;
+          const targets = await duplicateTargets(tx, library, copies.map(({id, duplicate_of: target}) => [id, target]));
+          const matching = await referenceWithPdf(copies.filter(({id}) => targets.get(id) === retained).map(({id}) => id));
+          if (matching || copies.length < pageSize) return matching;
+          after = copies.at(-1).id;
+        }
+      }
+
       if (annotation !== null) {
         const mark = await tx("metis_annotations").where({library, id: annotation, attachment, deleted: false}).first("item", "page");
         if (!mark) throw new ApiError(404, "The linked annotation is unavailable in this library");
@@ -320,9 +339,7 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           const attachmentItem = await referenceWithPdf(successors);
           if (attachmentItem) return {...result, attachmentItem};
 
-          const visited = new Set(path);
-          const {archived} = await referenceTransferHistory(tx, library, retained);
-          const archivedItem = await referenceWithPdf(archived.filter(item => !visited.has(item)));
+          const archivedItem = await archivedReferenceWithPdf(retained);
           if (archivedItem) return {...result, attachmentItem: archivedItem};
         }
         throw new ApiError(409, "The PDF version linked to this annotation is unavailable");
@@ -338,15 +355,17 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       const matchedBy = alias ? "alias" : retained ? "duplicate" : "id";
       if (direct && !attachment) return {id: direct.id, matchedBy};
       if (attachment && hasPdf(retained)) return {id: retained.id, matchedBy, attachmentAvailable: true};
-      if (attachment) {
-        const archivedItem = await referenceWithPdf(path.slice(1, -1));
+      if (direct && attachment) {
+        const archivedItem = await referenceWithPdf(path.slice(1, -1)) ?? await archivedReferenceWithPdf(direct.id);
         if (archivedItem) return {id: archivedItem, matchedBy: alias ? "alias" : "duplicate", attachmentAvailable: true};
       }
       const match = !direct && (hints.doi || hints.isbn || hints.urlDigest) && await findReferenceByIdentifiers(tx, library, hints);
       const identified = match?.item && {id: match.item.id, matchedBy: match.matchedBy};
       if (identified && !attachment) return identified;
-      if (identified && hasPdf(await rows().where({id: identified.id}).first("payload"))) {
-        return {...identified, attachmentAvailable: true};
+      if (identified) {
+        if (hasPdf(await rows().where({id: identified.id}).first("payload"))) return {...identified, attachmentAvailable: true};
+        const archivedItem = await archivedReferenceWithPdf(identified.id);
+        if (archivedItem) return {...identified, id: archivedItem, attachmentAvailable: true};
       }
       if (attachment) {
         const copies = await tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": false})

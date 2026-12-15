@@ -275,6 +275,19 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   const markParameters = new URLSearchParams(copiedMark.hash.slice(1));
   assert.equal(markParameters.get("reference"), id);
   assert.equal(markParameters.get("annotation"), annotationId);
+
+  await to.getByRole("button", {name: "Close reader"}).click();
+  const latest = randomUUID(), unrelated = randomUUID();
+  const current = await target.get(retained);
+  await target.put(latest, randomUUID(), 0, {type: "book", title: "Current shared reference"});
+  await target.put(unrelated, randomUUID(), 0, {type: "book", title: "Unrelated record with the same PDF"});
+  await attach(targetId, pdf, "Unrelated copy.pdf", unrelated);
+  await target.markDuplicate(retained, randomUUID(), {baseRevision: current.revision, target: latest, targetRevision: 1});
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  await linkDialog.getByLabel("Link").fill(origin + "/#" + new URLSearchParams({library: targetId, reference: latest, attachment: sha256, page: "2"}));
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await to.getByRole("heading", {name: "Retained copy.pdf", exact: true}).waitFor();
+  await to.waitForFunction(() => document.getElementById("readerPage").value === "2");
 });
 
 test("a saved DOI can import a PubMed Central PDF and open it from the reference inspector", {timeout: 30000}, async t => {
