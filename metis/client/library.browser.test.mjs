@@ -1809,6 +1809,73 @@ test("queued shared notes replay after restart, keep Unicode intact and can be r
   unchanged.doc.destroy();
 });
 
+test("queued PDF uploads honor gateway pacing after reconnecting and reloading", {timeout: 30000}, async t => {
+  const [scope, token, item] = Array.from({length: 3}, randomUUID);
+  const files = await mkdtemp(join(tmpdir(), "metis-pdf-pacing-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const title = "Shared upload";
+  await db.put(item, randomUUID(), 0, {type: "report", title});
+  const server = api(db, scope, token, files);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(credentials => {
+    window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+  }, {library: scope, token, origin});
+  const start = Date.now();
+  await page.clock.install({time: start});
+  const url = `**/items/${item}/pdf/*`;
+  const keys = [];
+  await page.route(url, async route => {
+    keys.push(route.request().headers()["idempotency-key"]);
+    if (keys.length > 2) return route.continue();
+    const retryAfter = keys.length === 1 ? "20" : new Date(start + 36_000).toUTCString();
+    await route.fulfill({status: 429, headers: {"retry-after": retryAfter}, json: {error: "Upload capacity is busy"}});
+  });
+  const rejected = () => page.waitForResponse(response => response.url().includes(`/items/${item}/pdf/`) && response.status() === 429);
+  const pending = page.getByRole("heading", {name: "Pending PDF uploads"});
+  const retry = page.getByRole("button", {name: "Retry PDF uploads"});
+  await page.goto(origin);
+  await page.getByRole("button", {name: title, exact: true}).click();
+  await page.getByText("Connected", {exact: true}).waitFor();
+  await page.getByLabel("PDF file").setInputFiles(fileURLToPath(new URL("../../test/tests/data/test.pdf", import.meta.url)));
+  const first = rejected();
+  await page.getByRole("button", {name: "Attach PDF", exact: true}).click();
+  await (await first).finished();
+  await pending.waitFor();
+  await retry.click();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.clock.runFor(2000);
+  await delay(100);
+  assert.equal(keys.length, 1, "Retry and reconnect should respect the first deadline");
+  await page.reload();
+  await pending.waitFor();
+  await retry.click();
+  await delay(100);
+  assert.equal(keys.length, 1, "The deadline should survive a reload");
+
+  const second = rejected();
+  await page.clock.fastForward(20_000);
+  await (await second).finished();
+  await retry.click();
+  await page.clock.runFor(3000);
+  await delay(100);
+  assert.equal(keys.length, 2, "An HTTP-date Retry-After should also postpone uploads");
+  await page.clock.fastForward(15_000);
+  await pending.waitFor({state: "hidden"});
+  assert.deepEqual(keys, [keys[0], keys[0], keys[0]]);
+  assert.match(keys[0], /^[0-9a-f-]{36}$/);
+  const {revision, data} = await db.get(item);
+  assert.equal(revision, 2);
+  assert.deepEqual(data.attachments.map(pdf => pdf.name), ["test.pdf"]);
+});
+
 test("read an uploaded PDF, highlight selected text and recover annotations after reopening", {timeout: 30000}, async t => {
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-browser-pdf-"));

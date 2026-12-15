@@ -11,13 +11,20 @@ export function draftReplay(queue, {send, changed, conflict, signal}) {
       again = false;
       for (const entry of await queue.list()) {
         if (signal.aborted) return;
-        const pause = await queue.withPending(entry, false, async (acknowledge, block) => {
+        const pause = await queue.withPending(entry, false, async ({retryAt, deferUntil, acknowledge, block}) => {
+          if (retryAt > Date.now()) return retryAt;
           try {
             signal.throwIfAborted();
             if (await send(entry) === false) return null;
           } catch (error) {
             if (signal.aborted) return "stop";
-            if (temporaryDraftError(error)) return "retry";
+            if (temporaryDraftError(error)) {
+              const delay = (error.retryAfter ?? 0) * 1000;
+              const nextAttempt = Date.now() + Math.max(delay, backoff);
+              if (delay > 0) await deferUntil(nextAttempt);
+              backoff = Math.min(backoff * 2, 15000);
+              return nextAttempt;
+            }
             if (await block(error.message, conflict?.(entry, error) ?? null)) changed(entry);
             return [401, 403].includes(error.status) ? "stop" : null;
           }
@@ -25,9 +32,9 @@ export function draftReplay(queue, {send, changed, conflict, signal}) {
           backoff = 1000;
           return null;
         });
-        if (pause === "retry" && navigator.onLine && !signal.aborted) {
-          timer = setTimeout(() => { void replay().catch(() => {}); }, backoff);
-          backoff = Math.min(backoff * 2, 15000);
+        if (typeof pause === "number" && navigator.onLine && !signal.aborted) {
+          const delay = Math.max(0, Math.min(pause - Date.now(), 2_147_483_647));
+          timer = setTimeout(() => { void replay().catch(() => {}); }, delay);
         }
         if (pause) return;
       }
@@ -35,9 +42,9 @@ export function draftReplay(queue, {send, changed, conflict, signal}) {
   }
 
   function replay() {
-    clearTimeout(timer);
-    if (signal.aborted) return Promise.resolve();
+    if (signal.aborted || !navigator.onLine) return Promise.resolve();
     if (replaying) { again = true; return replaying; }
+    clearTimeout(timer);
     replaying = drain().finally(() => { replaying = null; });
     return replaying;
   }

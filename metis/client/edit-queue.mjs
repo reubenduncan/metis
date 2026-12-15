@@ -67,10 +67,12 @@ export async function editQueue(base, token) {
       return exclusive(edit.id, async () => {
         const pending = await get(edit.id);
         if (pending?.key !== edit.key || pending.conflict || (pending.error && !retryBlocked)) return;
-        return run(
-          () => change(edit.id, edit.key, null),
-          (error, conflict) => change(edit.id, edit.key, {...pending, error, conflict})
-        );
+        return run({
+          retryAt: pending.retryAt,
+          deferUntil: retryAt => change(edit.id, edit.key, {...pending, retryAt}),
+          acknowledge: () => change(edit.id, edit.key, null),
+          block: (error, conflict) => change(edit.id, edit.key, {...pending, error, conflict})
+        });
       });
     }
   };

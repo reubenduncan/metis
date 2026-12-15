@@ -71,6 +71,10 @@ async function api(path, options = {}) {
     error.details = message.details;
     const retryAfter = response.headers.get("retry-after");
     if (/^\d{1,8}$/.test(retryAfter ?? "")) error.retryAfter = Number(retryAfter);
+    else if (retryAfter && /[a-z]/i.test(retryAfter)) {
+      const date = Date.parse(retryAfter);
+      if (Number.isFinite(date)) error.retryAfter = Math.max(0, (date - Date.now()) / 1000);
+    }
     throw error;
   }
   return response;
@@ -1263,7 +1267,7 @@ function replayEdits(retryBlocked = false) {
       if (active !== session) return;
       if (entry.conflict || (entry.error && !retryBlocked)) continue;
       const path = "/items/" + entry.id;
-      const outcome = await queue.withPending(entry, retryBlocked, async (acknowledge, block) => {
+      const outcome = await queue.withPending(entry, retryBlocked, async ({acknowledge, block}) => {
         if (active !== session) return;
         try {
           await json(path, {method: entry.method, body: entry.body,
