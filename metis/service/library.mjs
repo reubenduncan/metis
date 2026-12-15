@@ -421,6 +421,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           if (!catalogue) return result;
           const existing = await trx("metis_items").where({library, id: result.id}).first();
           const previous = JSON.parse(existing.payload);
+          const previousDoi = normalizedDoi(previous.DOI);
+          if (previousDoi && previousDoi !== catalogue.evidence.doi) {
+            throw new ApiError(409, "The retained reference has a different DOI. Review the copies before saving catalogue evidence");
+          }
           const evidence = mergeCatalogueEvidence(previous.catalogueEvidence, catalogue.evidence);
           if (!isDeepStrictEqual(evidence, previous.catalogueEvidence)) {
             result.revision = await saveItem(trx, result.id, existing, previous, {...previous, catalogueEvidence: evidence},

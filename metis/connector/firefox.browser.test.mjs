@@ -341,7 +341,7 @@ test(firefoxTest, {timeout: 90000}, async t => {
     await eventually(() => browser.run('return document.querySelector("#captures li")?.textContent.includes("Metis is temporarily offline")'), true);
     const restricted = refs.find(({data}) => data.URL.endsWith("/restricted.pdf"));
     const retained = randomUUID();
-    await db.put(retained, randomUUID(), 0, {type: "report", title: "Retained Firefox reference"});
+    await db.put(retained, randomUUID(), 0, {type: restricted.data.type, title: "Retained Firefox reference"});
     await db.markDuplicate(restricted.id, randomUUID(), {baseRevision: restricted.revision, target: retained, targetRevision: 1});
     pdfOffline = false;
     await browser.click("#retry");
@@ -370,6 +370,14 @@ test(firefoxTest, {timeout: 90000}, async t => {
     const transferredPdf = await fetch(receivingBase + "/blobs/" + savedDigest, {headers: {authorization: "Bearer " + receivingOwner}});
     assert.equal(transferredPdf.status, 200);
     assert.deepEqual(Buffer.from(await transferredPdf.arrayBuffer()), savedBytes);
+
+    const beforeRecapture = await db.changeCursor();
+    await browser.navigate(publisherOrigin + "/restricted.pdf");
+    await capture(recoveryHint);
+    const [recaptured] = await db.changes(beforeRecapture);
+    assert.equal(recaptured.id, retained);
+    assert.equal(recaptured.created, false);
+    assert.equal((await db.list(null, "")).items.length, 4);
 
     await browser.navigate(publisherOrigin + "/interrupted");
     await browser.context("chrome");

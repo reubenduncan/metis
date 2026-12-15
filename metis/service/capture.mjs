@@ -1,4 +1,5 @@
 import {ApiError} from "./errors.mjs";
+import {duplicateTargets} from "./duplicates.mjs";
 import {identifiers, normalizedDoi, normalizedUrl, referenceTypeValue} from "./identifiers.mjs";
 import {bookIsbns} from "./isbns.mjs";
 
@@ -44,12 +45,39 @@ export function captureMetadata(input) {
   return data;
 }
 
-async function uniqueCaptureMatch(query) {
-  const [first, second] = await query.orderBy("items.trashed").limit(2).select("items.id", "items.revision", "items.trashed");
+async function uniqueCaptureMatch(tx, library, query, {compatibleArchived, compatibleRetained} = {}) {
+  const [first, second] = await query.clone().orderBy("items.trashed").limit(2).select("items.id", "items.revision", "items.trashed");
   if (!first) return;
-  if (first.trashed) throw new ApiError(409, "Restore the matching reference from Trash before capturing it");
   if (second && !second.trashed) throw new ApiError(409, "Multiple references already match this capture");
-  return {id: first.id, revision: first.revision};
+  if (!first.trashed) return {id: first.id, revision: first.revision};
+
+  const retained = () => tx("metis_items as retained").where({"retained.library": library, "retained.trashed": false});
+  const archived = query.clone().where({"items.trashed": true}).whereNotNull("items.duplicate_of");
+  compatibleArchived?.(archived, "items");
+  const batchSize = 128;
+  let after, match;
+  for (;;) {
+    const next = archived.clone().orderBy("items.id").limit(batchSize).select("items.id", "items.duplicate_of");
+    if (after) next.where("items.id", ">", after);
+    const rows = await next;
+    if (!rows.length) break;
+    after = rows.at(-1).id;
+    const targets = await duplicateTargets(tx, library, rows.map(({id, duplicate_of: target}) => [id, target]));
+    const ids = [...new Set(targets.values())].filter(id => id && id !== match?.id);
+    if (ids.length) {
+      const candidates = await retained().whereIn("retained.id", ids).select("retained.id", "retained.revision");
+      if (candidates.length > 1 || (match && candidates.length)) {
+        throw new ApiError(409, "Multiple retained references already match this capture");
+      }
+      match ??= candidates[0];
+    }
+    if (rows.length < batchSize) break;
+  }
+  if (!match) throw new ApiError(409, "Restore the matching reference from Trash before capturing it");
+  if (compatibleRetained && !await compatibleRetained(retained().where("retained.id", match.id), "retained").first("retained.id")) {
+    throw new ApiError(409, "The retained reference's type, DOI or ISBN conflicts with the capture. Review the matching copies");
+  }
+  return match;
 }
 
 export async function findCaptureMatch(tx, library, data) {
@@ -57,20 +85,27 @@ export async function findCaptureMatch(tx, library, data) {
   const find = ({kind, digest}) => tx("metis_item_identifiers as identifiers")
     .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
     .where({"identifiers.library": library, "identifiers.kind": kind, "identifiers.digest": digest});
-  const direct = await uniqueCaptureMatch(find(primary));
-  if (direct || !url) return direct;
-
-  const fallback = find(url).whereNotExists(tx("metis_item_identifiers as doi")
-    .where({"doi.library": library, "doi.kind": "doi"}).whereColumn("doi.item", "items.id"));
   // Older arXiv captures used generic types for the same stable preprint URL.
   const arxiv = "https://arxiv.org/abs/";
-  const arxivAlias = data.URL.startsWith(arxiv) && data.DOI === "10.48550/arxiv." + data.URL.slice(arxiv.length).toLowerCase();
-  if (!arxivAlias) fallback.where(referenceTypeValue(tx, "items.payload"), data.type);
-
-  const isbns = bookIsbns(data);
-  if (isbns.length) {
-    const stored = tx("metis_item_isbns as isbn").where("isbn.library", library).whereColumn("isbn.item", "items.id");
-    fallback.where(query => query.whereNotExists(stored.clone()).orWhereExists(stored.whereIn("isbn.isbn", isbns)));
+  const arxivAlias = data.URL?.startsWith(arxiv) && data.DOI === "10.48550/arxiv." + data.URL.slice(arxiv.length).toLowerCase();
+  let isbns;
+  function compatibleUrlReference(query, alias) {
+    if (!arxivAlias) query.where(referenceTypeValue(tx, alias + ".payload"), data.type);
+    isbns ??= bookIsbns(data);
+    if (isbns.length) {
+      const stored = tx("metis_item_isbns as isbn").where("isbn.library", library).whereColumn("isbn.item", alias + ".id");
+      query.where(filter => filter.whereNotExists(stored.clone()).orWhereExists(stored.whereIn("isbn.isbn", isbns)));
+    }
+    return query;
   }
-  return uniqueCaptureMatch(fallback);
+  const historicalUrl = primary.kind === "url"
+    ? {compatibleArchived: compatibleUrlReference, compatibleRetained: compatibleUrlReference} : undefined;
+  const direct = await uniqueCaptureMatch(tx, library, find(primary), historicalUrl);
+  if (direct || !url) return direct;
+
+  function doiFreeUrlReference(query, alias) {
+    return compatibleUrlReference(query, alias).whereNotExists(tx("metis_item_identifiers as doi")
+      .where({"doi.library": library, "doi.kind": "doi"}).whereColumn("doi.item", alias + ".id"));
+  }
+  return uniqueCaptureMatch(tx, library, doiFreeUrlReference(find(url), "items"), {compatibleRetained: doiFreeUrlReference});
 }

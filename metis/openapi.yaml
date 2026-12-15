@@ -2031,7 +2031,7 @@ paths:
   /capture:
     post:
       operationId: captureReference
-      description: Match an existing reference by DOI or URL. When a newly supplied DOI has no match, a unique DOI-free reference with the same normalized URL, compatible type and compatible book ISBNs can receive the capture.
+      description: Match an existing reference by DOI or URL. If the matches are archived duplicates, a single active retained reference can receive the capture. When a newly supplied DOI has no match, a unique DOI-free reference with the same normalized URL, compatible type and compatible book ISBNs can receive the capture.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -2144,7 +2144,7 @@ paths:
   /discovery/save:
     post:
       operationId: saveDiscoveryResult
-      description: Save the selected candidate and its catalogue evidence. A unique DOI match keeps its existing bibliographic fields.
+      description: Save the selected candidate and its catalogue evidence. A unique DOI match keeps its existing bibliographic fields. When saving through an archived duplicate, the retained reference must have the candidate's DOI or no DOI.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:

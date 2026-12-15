@@ -9,12 +9,14 @@ import {WebSocket} from "ws";
 import {once} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
 import {openLibrary} from "./library.mjs";
+import {database} from "./database.mjs";
 import {api, apiServer} from "./server.mjs";
 import {libraryContext} from "./context.mjs";
 import {tokenDigest} from "./members.mjs";
 import {crossrefCatalog, dataciteCatalog, discoveryCatalog} from "./discovery.mjs";
 import {offerDiscoveryResults} from "./discovery-evidence.mjs";
 import {researchProvider, runDiscovery} from "./research.mjs";
+import {identifiers} from "./identifiers.mjs";
 
 const doi = "10.5555/metis.fixture";
 const work = {DOI: doi, title: ["A research article"], type: "journal-article",
@@ -225,6 +227,22 @@ test("saving a discovery records provenance without refetching or replacing edit
   await assert.rejects(db.patch(id, randomUUID(), 2, {catalogueEvidence: null}), {status: 400});
   await db.put(id, randomUUID(), 2, {title: "Updated atlas", type: "book", DOI: doi});
   assert.deepEqual((await db.get(id)).data.catalogueEvidence, evidence);
+
+  const retained = randomUUID(), current = {title: "Retained atlas", type: "book", DOI: "10.5555/retained-atlas"};
+  await db.put(retained, randomUUID(), 0, current);
+  await db.markDuplicate(id, randomUUID(), {baseRevision: 3, target: retained, targetRevision: 1});
+  const conflict = await save(candidate);
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /different DOI/);
+  assert.deepEqual((await db.get(retained)).data, {...current, id: retained});
+  assert.deepEqual(await (await save(expired, key)).json(), receipt);
+
+  const withoutDoi = {title: current.title, type: current.type};
+  await db.put(retained, randomUUID(), 1, withoutDoi);
+  const redirected = await save(candidate);
+  assert.equal(redirected.status, 200);
+  assert.equal((await redirected.json()).id, retained);
+  assert.deepEqual((await db.get(retained)).data, {...withoutDoi, id: retained, catalogueEvidence: evidence});
 });
 
 test("live Crossref resolves a known DOI when enabled for integration testing", {
@@ -533,4 +551,96 @@ test("a capture PDF follows the retained reference at commit and keeps its origi
   assert.deepEqual((await library.get(successor)).data.attachments.map(file => file.sha256), [digest(later)]);
   await library.setTrash(successor, randomUUID(), {baseRevision: latest.revision, trashed: true});
   assert.equal((await upload(later, randomUUID())).status, 409);
+});
+
+test("new captures reuse the retained reference when matching historical DOI or URL metadata", async t => {
+  const [scope, owner, first, second, retained] = Array.from({length: 5}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const capturer = await library.members.issue({name: "Capture", role: "capture"});
+  const server = api(library, scope, owner, undefined, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); });
+  const endpoint = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope + "/capture";
+  const capture = (body, key = randomUUID()) => fetch(endpoint, {method: "POST", body: JSON.stringify(body), headers: {
+    authorization: "Bearer " + capturer.token, "idempotency-key": key, "content-type": "application/json"
+  }});
+  const save = (id, body) => library.put(id, randomUUID(), 0, body);
+  const archive = (id, target) => library.markDuplicate(id, randomUUID(), {baseRevision: 1, target, targetRevision: 1});
+  const metadata = {type: "article-journal", title: "Historical publisher title", DOI: "10.5555/historical-capture"};
+  const curated = {...metadata, title: "Curated reference", DOI: "10.5555/current-capture"};
+  await save(first, metadata);
+  await save(second, {...metadata, title: "Duplicate copy"});
+  await save(retained, curated);
+  await archive(second, first);
+  await archive(first, retained);
+
+  const key = randomUUID();
+  const recapture = await capture(metadata, key);
+  assert.equal(recapture.status, 200, await recapture.clone().text());
+  const receipt = await recapture.json();
+  assert.deepEqual(receipt, {id: retained, revision: 1, created: false, cursor: receipt.cursor});
+  assert.deepEqual((await library.get(retained)).data, {...curated, id: retained});
+
+  const [otherArchive, otherRetained, exact] = Array.from({length: 3}, randomUUID);
+  await save(otherArchive, metadata);
+  await save(otherRetained, {type: "article-journal", title: "Another retained work"});
+  await archive(otherArchive, otherRetained);
+  const ambiguous = await capture(metadata);
+  assert.equal(ambiguous.status, 409);
+  assert.match((await ambiguous.json()).error, /Multiple retained references/);
+  assert.deepEqual(await (await capture(metadata, key)).json(), receipt);
+
+  await save(exact, {...metadata, title: "An active DOI match"});
+  const active = await capture(metadata);
+  assert.equal(active.status, 200);
+  assert.equal((await active.json()).id, exact);
+
+  const [earlierEdition, curatedEdition] = [randomUUID(), randomUUID()];
+  const ISBN = "9780306406157";
+  const book = {type: "book", title: "Earlier catalogue entry", URL: "https://publisher.example/capture-history", ISBN};
+  await save(earlierEdition, book);
+  await save(curatedEdition, {...book, title: "Curated edition", URL: book.URL + "/updated", ISBN: "0306406152"});
+  await archive(earlierEdition, curatedEdition);
+  const withDoi = {...book, DOI: "10.5555/capture-edition"};
+  const fromUrl = await capture(withDoi);
+  assert.equal(fromUrl.status, 200, await fromUrl.clone().text());
+  assert.equal((await fromUrl.json()).id, curatedEdition);
+  await library.patch(curatedEdition, randomUUID(), 1, {ISBN: "9780804429573"});
+  assert.equal((await capture(withDoi)).status, 409);
+  assert.equal((await capture(book)).status, 409);
+  await library.patch(curatedEdition, randomUUID(), 2, {ISBN, DOI: "10.5555/conflicting-edition"});
+  assert.equal((await capture(withDoi)).status, 409);
+  const urlOnly = await capture(book);
+  assert.equal(urlOnly.status, 200);
+  assert.equal((await urlOnly.json()).id, curatedEdition);
+  assert.equal((await capture({...book, type: "chapter"})).status, 409);
+  await library.setTrash(curatedEdition, randomUUID(), {baseRevision: 3, trashed: true});
+  const trashed = await capture(withDoi);
+  assert.equal(trashed.status, 409);
+  assert.match((await trashed.json()).error, /Restore the matching reference from Trash/);
+});
+
+test("capture checks every batch of archived matches before picking a retained reference", async t => {
+  const [scope, retained, other] = Array.from({length: 3}, randomUUID);
+  const library = await openLibrary(process.env.DATABASE_URL, scope), db = database(process.env.DATABASE_URL);
+  t.after(() => Promise.all([library.close(), db.destroy()]));
+  await library.put(retained, randomUUID(), 0, {title: "Retained", type: "book"});
+  await library.put(other, randomUUID(), 0, {title: "Other retained reference", type: "book"});
+  const metadata = {type: "book", title: "Older edition", DOI: "10.5555/paged-capture"};
+  const [identifier] = identifiers(metadata);
+  const rows = Array.from({length: 130}, (_, index) => {
+    const id = "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
+    return {library: scope, id, title: metadata.title, trashed: true, revision: 1,
+      duplicate_of: index === 129 ? other : retained, payload: JSON.stringify({...metadata, id})};
+  });
+  await db.transaction(async tx => {
+    await tx("metis_items").insert(rows);
+    await tx("metis_item_identifiers").insert(rows.map(({id}) => ({library: scope, item: id, ...identifier})));
+  });
+  await assert.rejects(library.capture(randomUUID(), metadata), /Multiple retained references/);
+  await db("metis_items").where({library: scope, id: rows.at(-1).id}).update({duplicate_of: retained});
+  const matched = await library.capture(randomUUID(), metadata);
+  assert.equal(matched.id, retained);
+  assert.equal(matched.created, false);
 });
