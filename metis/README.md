@@ -926,6 +926,8 @@ In the reference inspector, open **Creators** to add or reorder names. Existing 
 
 Open windows using the same browser profile, library, and credential share pending references, collections, reference packages, PDF uploads, and annotation drafts. Saving or discarding a draft updates the other windows even during an outage. Fields you are editing in another window keep their unsaved values.
 
+An expired institutional session pauses queued writes. Sign in again with the same account to resume them with their original request keys.
+
 A rejected draft stays on the device. To recover it after access is revoked, enter the original library ID and credential and download the draft from the sign-in screen. The browser stores the edit and a credential digest for lookup. It keeps the bearer token in memory. Opening the web library after a restart requires reaching the server. Offline editing of an already open reference, and restoring its queued changes after a restart, are covered by the browser tests.
 
 ## Live library changes

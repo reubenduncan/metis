@@ -3,7 +3,7 @@ import {collectionControls} from "./collections.mjs";
 import {editQueue} from "./edit-queue.mjs";
 import {annotationDrafts} from "./annotation-drafts.mjs";
 import {pdfUploads} from "./pdf-uploads.mjs";
-import {temporaryDraftError} from "./draft-replay.mjs";
+import {draftNeedsSignIn, draftSignInStatus, temporaryDraftError} from "./draft-replay.mjs";
 import {sharedNote} from "./notes.mjs";
 import {flushNote, noteOutbox} from "./note-outbox.mjs";
 import {referenceEditor} from "./reference-editor.mjs";
@@ -1198,7 +1198,7 @@ async function showOpenLibraryError(active, error, retrying = false) {
 
 async function connectLibrary(library, {token, sessionId, member, base = "/v1/libraries/" + encodeURIComponent(library), origin, draftKey, institutional}) {
   const active = {library, base, token, sessionId, origin, institutional, notesController: new AbortController(),
-    sourceSaves: new Map(),
+    sourceSaves: new Map(), resumeDraftsAfterSignIn: Boolean(institutional || sessionId),
     headers: sessionId ? {"x-metis-session": sessionId} : {authorization: "Bearer " + token}};
   const signal = active.notesController.signal;
   let retryTimer, backoff = 1000;
@@ -1298,6 +1298,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
       editQueue(active.base + "/discovery-drafts", draftIdentity, {signal, onRemoteChange: onRemoteEdit}),
       noteOutbox(active.base, draftIdentity).catch(() => null),
       origin && annotationDrafts(active.base, draftIdentity, {signal: active.notesController.signal,
+        resumeAfterSignIn: active.resumeDraftsAfterSignIn,
         send: entry => {
           active.notesController.signal.throwIfAborted();
           return json("/items/" + entry.item + "/annotations/" + entry.id, {method: entry.method, body: JSON.stringify(entry.body),
@@ -1322,6 +1323,7 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
     active.annotations = annotations;
     if (origin) await organization.prepare(active, draftIdentity, queue);
     if (origin) active.uploads = await pdfUploads(active.base, draftIdentity, {signal: active.notesController.signal,
+      resumeAfterSignIn: active.resumeDraftsAfterSignIn,
       async send(entry) {
         if ((await queue.get(entry.item))?.method === "PUT") return false;
         active.notesController.signal.throwIfAborted();
@@ -1500,12 +1502,13 @@ async function renderAnnotationDrafts(active) {
   const entries = await active.annotations.list();
   if (session !== active) return;
   const permitted = active.actor && active.actor.role !== "reader";
+  const needsSignIn = active.annotations.needsSignIn();
   el("queuedAnnotations").hidden = !entries.length;
-  el("syncAnnotations").hidden = !permitted || active.notesController.signal.aborted;
+  el("syncAnnotations").hidden = !permitted || needsSignIn || active.notesController.signal.aborted;
   el("annotationQueue").replaceChildren(...entries.map(entry => {
     const row = document.createElement("li");
     const title = document.createElement("span");
-    const state = entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : "Waiting to sync";
+    const state = entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : needsSignIn ? draftSignInStatus : "Waiting to sync";
     title.textContent = `${entry.title} · page ${entry.page} · ${state}`;
     row.append(title);
     if (permitted) {
@@ -1533,13 +1536,15 @@ el("syncAnnotations").onclick = action(() => replayAnnotationDrafts());
 async function renderPdfUploads(active) {
   const entries = await active.uploads.list();
   if (session !== active) return;
-  const writable = active.actor && active.actor.role !== "reader" && !active.notesController.signal.aborted;
+  const needsSignIn = active.uploads.needsSignIn();
+  const writable = active.actor && active.actor.role !== "reader" && !needsSignIn && !active.notesController.signal.aborted;
   el("queuedUploads").hidden = !entries.length;
   el("syncUploads").hidden = !writable || entries.every(entry => entry.error);
   el("uploadQueue").replaceChildren(...entries.map(entry => {
     const row = document.createElement("li");
     const title = document.createElement("span");
-    title.textContent = `${entry.name} · ${entry.title} · ${entry.error ? "Upload blocked: " + entry.error : "Waiting to upload"}`;
+    const state = entry.error ? "Upload blocked: " + entry.error : needsSignIn ? draftSignInStatus : "Waiting to upload";
+    title.textContent = `${entry.name} · ${entry.title} · ${state}`;
     row.append(title);
     function control(label, run) {
       const button = document.createElement("button");
@@ -1645,14 +1650,15 @@ async function renderQueue(message) {
   const entries = await pendingEdits(queue, active.sourceEdits);
   if (active !== session) return entries;
   el("queuedEdits").hidden = !entries.length;
-  el("syncEdits").hidden = !active.actor || active.actor.role === "reader";
+  el("syncEdits").hidden = !active.actor || active.actor.role === "reader" || active.editNeedsSignIn;
   if (message !== undefined) el("queueStatus").textContent = message;
   const list = el("editQueue");
   list.replaceChildren();
   for (const entry of entries) {
     const row = document.createElement("li");
     const label = document.createElement("span");
-    const description = entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : "Waiting to sync";
+    const description = entry.conflict ? "Needs review" : entry.error ? "Sync blocked"
+      : active.editNeedsSignIn ? draftSignInStatus : "Waiting to sync";
     label.textContent = entry.title + " · " + (entry.kind === "discovery" && entry.error ? entry.error : description);
     row.append(label);
     function addButton(text, run) {
@@ -1759,7 +1765,7 @@ async function sendSourceSave(active, entry) {
 }
 
 function replayEdits(retryBlocked = false) {
-  if (!edits || !session?.actor || session.actor.role === "reader") return Promise.resolve();
+  if (!edits || !session?.actor || session.actor.role === "reader" || session.editNeedsSignIn) return Promise.resolve();
   const active = session;
   if (active.editReplay) return active.editReplay;
   const queue = edits;
@@ -1781,6 +1787,10 @@ function replayEdits(retryBlocked = false) {
             signal: AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)])});
         } catch (error) {
           if (active !== session) return;
+          if (active.resumeDraftsAfterSignIn && draftNeedsSignIn(error)) {
+            active.editNeedsSignIn = true;
+            return {pause: draftSignInStatus + "."};
+          }
           if (temporaryDraftError(error)) {
             if (error.retryAfter > 0) await deferUntil(Date.now() + error.retryAfter * 1000);
             return {pause: "Edits remain on this device. Sync will retry when the library is reachable."};

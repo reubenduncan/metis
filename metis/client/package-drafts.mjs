@@ -1,4 +1,4 @@
-import {draftReplay, temporaryDraftError} from "./draft-replay.mjs";
+import {draftNeedsSignIn, draftReplay, temporaryDraftError} from "./draft-replay.mjs";
 import {editQueue} from "./edit-queue.mjs";
 
 function checkedReceipt(receipt) {
@@ -28,23 +28,24 @@ export async function uploadReferencePackage(json, {key, file}, signal, checkRec
       headers: {"content-type": "application/zip", "idempotency-key": key}}));
   } catch (error) {
     signal.throwIfAborted();
+    if (draftNeedsSignIn(error)) throw error;
     // A session can expire after the upload starts and fail the write check with 403.
     if (!temporaryDraftError(error) && error.status !== 403) throw error;
     try {
       const saved = await findReceipt();
       if (saved) return saved;
     } catch (lookup) {
-      if (lookup.status === 401) throw lookup;
+      if (draftNeedsSignIn(lookup)) throw lookup;
     }
     signal.throwIfAborted();
     throw error;
   }
 }
 
-export async function packageDrafts(base, identity, {send, changed, unauthorized, signal}) {
+export async function packageDrafts(base, identity, {send, changed, signal}) {
   const queue = await editQueue(base + "/reference-packages", identity, {signal,
     onRemoteChange: notice => changed(notice, notice.synced, notice.receipt)});
-  const runner = draftReplay(queue, {signal, changed, send, unauthorized, receipt: value => value});
+  const runner = draftReplay(queue, {signal, changed, send, resumeAfterSignIn: true, receipt: value => value});
 
   async function stage(entry, previous) {
     if (!await runner.stage(entry, previous)) throw new Error("This package already has a pending import.");
@@ -53,6 +54,7 @@ export async function packageDrafts(base, identity, {send, changed, unauthorized
   return {
     list: queue.list,
     replay: runner.replay,
+    needsSignIn: runner.needsSignIn,
     stage: entry => stage(entry),
     async discard(entry) {
       if (!await queue.remove(entry)) throw new Error("This package already imported or its draft changed.");

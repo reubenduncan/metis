@@ -20,7 +20,7 @@ import {oidcSettings} from "../service/oidc.mjs";
 import {apiServer} from "../service/server.mjs";
 import {testIssuer} from "../fixtures/oidc-provider.mjs";
 
-test("packaged desktop signs in through an external browser and recovers offline notes after institutional reauthorization", {
+test("packaged desktop signs in through an external browser and recovers offline drafts after institutional reauthorization", {
   timeout: 90000,
   skip: !(process.env.DATABASE_URL && process.env.METIS_PACKAGED_APP) && "Requires a test database and packaged Metis"
 }, async t => {
@@ -34,7 +34,7 @@ test("packaged desktop signs in through an external browser and recovers offline
   await once(edge, "listening");
   const origin = "http://127.0.0.1:" + edge.address().port;
   const settings = oidcSettings(issuer.settings(origin));
-  let app, browser, gateway;
+  let app, browser, gateway, holdLiveRecovery = false;
   async function startGateway() {
     gateway = apiServer(id => id === scope ? context : null,
       {ready: library.ready, provider: null, discover: null, identitySettings: settings});
@@ -43,11 +43,12 @@ test("packaged desktop signs in through an external browser and recovers offline
   }
   await startGateway();
   edge.on("request", (req, res) => {
-    if (gateway.listening) gateway.emit("request", req, res);
+    const hold = holdLiveRecovery && /\/changes(?:\?|$)/.test(req.url);
+    if (gateway.listening && !hold) gateway.emit("request", req, res);
     else res.writeHead(503, {"content-type": "application/json"}).end(JSON.stringify({error: "Gateway offline"}));
   });
   edge.on("upgrade", (req, socket, head) => {
-    if (gateway.listening) gateway.emit("upgrade", req, socket, head);
+    if (gateway.listening && !holdLiveRecovery) gateway.emit("upgrade", req, socket, head);
     else socket.destroy();
   });
   t.after(async () => {
@@ -60,6 +61,10 @@ test("packaged desktop signs in through an external browser and recovers offline
   const enrollment = {name: "Institutional desktop editor", role: "editor", subject: issuer.state.subject};
   const member = await library.members.issue(enrollment, settings.issuer);
   await library.put(item, randomUUID(), 0, {type: "book", title: "Institutional library source"});
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(pdf).digest("hex");
+  await context.blobs.put(sha256, Readable.from([pdf]), (publish, size) =>
+    library.attachPdf(item, randomUUID(), {sha256, size, name: "Institutional evidence.pdf"}, undefined, publish));
   const original = "Shared field notes";
   const initial = new Y.Doc();
   initial.getText("body").insert(0, original);
@@ -101,19 +106,70 @@ test("packaged desktop signs in through an external browser and recovers offline
   assert.match(first.token, /^[0-9a-f]{64}$/);
   assert.doesNotMatch(await readFile(join(profile, "shared-library.json"), "utf8"), /msd_|Institutional desktop editor/);
   await page.waitForFunction(text => document.getElementById("note").value === text, original);
+  const openPdf = page.getByRole("button", {name: "Read Institutional evidence.pdf", exact: true});
+  const reader = page.getByRole("dialog", {name: "Institutional evidence.pdf", exact: true});
+  await openPdf.click();
+  await reader.getByRole("button", {name: "Keep Institutional evidence.pdf offline", exact: true}).click();
+  await reader.getByRole("button", {name: "Remove offline copy of Institutional evidence.pdf", exact: true}).waitFor();
+  await reader.getByRole("button", {name: "Close reader", exact: true}).click();
+
   await gateway.shutdown();
   const draft = original + " with an offline edit";
   await note.fill(draft);
   await page.getByRole("heading", {name: "Pending shared notes"}).waitFor();
+  await openPdf.click();
+  await reader.getByRole("button", {name: "Add page note", exact: true}).click();
+  const comment = "Annotation drafted before signing in again";
+  await reader.getByLabel("Comment", {exact: true}).fill(comment);
+  await reader.getByRole("button", {name: "Save annotation", exact: true}).click();
+  await reader.getByText("Annotation pending sync.", {exact: true}).waitFor();
+  await reader.getByRole("button", {name: "Close reader", exact: true}).click();
+  const annotations = page.getByRole("region", {name: "Pending PDF annotations"});
+  const newPdf = Buffer.concat([pdf, Buffer.from("\n% PDF queued during institutional outage\n")]);
+  const newDigest = createHash("sha256").update(newPdf).digest("hex");
+  await page.getByLabel("PDF file", {exact: true}).setInputFiles({name: "Offline institutional.pdf", mimeType: "application/pdf", buffer: newPdf});
+  await page.getByRole("button", {name: "Attach PDF", exact: true}).click();
+  const uploads = page.getByRole("region", {name: "Pending PDF uploads"});
+  await uploads.getByText(/Waiting to upload/).waitFor();
+  await page.getByRole("button", {name: "Manage collections", exact: true}).click();
+  const collection = page.getByRole("dialog", {name: "Manage collections"});
+  const collectionName = "Institutional fieldwork";
+  await collection.getByLabel("Name", {exact: true}).fill(collectionName);
+  await collection.getByRole("button", {name: "Save collection", exact: true}).click();
+  await collection.getByText("Collection change saved on this device.", {exact: true}).waitFor();
+  await collection.getByRole("button", {name: "Close", exact: true}).click();
+  const collections = page.getByRole("region", {name: "Pending collection changes"});
+  const publisher = "Institutional press";
+  await page.getByText("Bibliographic details", {exact: true}).click();
+  await page.getByLabel("Publisher", {exact: true}).fill(publisher);
+  await page.getByRole("button", {name: "Save reference", exact: true}).click();
+  const edits = page.getByRole("region", {name: "Pending reference edits"});
+  await edits.getByText(/Waiting to sync/).waitFor();
+
   await library.members.revoke(member.id);
   assert.equal((await library.members.issue(enrollment, settings.issuer)).id, member.id);
+  // Let queued writes see the expired credential before the live feed detects it.
+  holdLiveRecovery = true;
   await startGateway();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  const queues = [edits, annotations, uploads, collections];
+  await Promise.all(queues.map(queue => queue.getByText(/Sign in again to resume/).first().waitFor()));
+  assert.equal((await library.get(item)).revision, 2);
+
+  holdLiveRecovery = false;
   await signIn();
   const renewed = await desktopSession();
   assert.equal(renewed.draftKey, first.draftKey);
   assert.notEqual(renewed.token, first.token);
   await page.waitForFunction(text => document.getElementById("note").value === text, draft);
   await page.getByRole("heading", {name: "Pending shared notes"}).waitFor({state: "hidden"});
+  await Promise.all(queues.map(queue => queue.waitFor({state: "hidden"})));
+  const saved = await library.get(item);
+  assert.equal(saved.data.publisher, publisher);
+  assert.ok(saved.data.attachments.some(file => file.sha256 === newDigest));
+  assert.ok((await library.collections.list()).collections.some(entry => entry.name === collectionName));
+  const {annotations: [savedAnnotation]} = await library.annotations.list(item, {attachment: sha256, page: 1});
+  assert.equal(savedAnnotation.comment, comment);
   const state = new Y.Doc();
   Y.applyUpdate(state, Buffer.from((await library.note(item)).snapshot, "base64"));
   assert.equal(state.getText("body").toString(), draft);

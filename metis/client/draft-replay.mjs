@@ -2,7 +2,13 @@ export function temporaryDraftError(error) {
   return !error.status || error.status >= 500 || [408, 425, 429].includes(error.status);
 }
 
-export function draftReplay(queue, {send, changed, conflict, receipt, unauthorized, signal}) {
+export function draftNeedsSignIn(error) {
+  return error.status === 401 || (error.status === 403 && error.details?.code === "session-ended");
+}
+
+export const draftSignInStatus = "Sign in again to resume";
+
+export function draftReplay(queue, {send, changed, conflict, receipt, resumeAfterSignIn, signal}) {
   let replaying, again = false, timer, backoff = 1000, authorizationEnded = false;
   signal.addEventListener("abort", () => clearTimeout(timer), {once: true});
 
@@ -20,9 +26,9 @@ export function draftReplay(queue, {send, changed, conflict, receipt, unauthoriz
             if (result === false) return null;
           } catch (error) {
             if (signal.aborted) return "stop";
-            if (error.status === 401 && unauthorized) {
+            if (resumeAfterSignIn && draftNeedsSignIn(error)) {
               authorizationEnded = true;
-              unauthorized();
+              changed(entry);
               return "stop";
             }
             if (temporaryDraftError(error)) {
@@ -57,7 +63,7 @@ export function draftReplay(queue, {send, changed, conflict, receipt, unauthoriz
     return replaying;
   }
 
-  return {replay, async stage(entry, previous) {
+  return {replay, needsSignIn: () => authorizationEnded, async stage(entry, previous) {
     signal.throwIfAborted();
     if (!await queue.stage(entry, previous?.key, previous?.id)) return false;
     changed(entry);

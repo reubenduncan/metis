@@ -1,9 +1,9 @@
 import {draftReplay} from "./draft-replay.mjs";
 import {editQueue} from "./edit-queue.mjs";
 
-export async function collectionDrafts(base, identity, {references, send, changed, signal}) {
+export async function collectionDrafts(base, identity, {references, send, changed, resumeAfterSignIn, signal}) {
   const queue = await editQueue(base + "/collection-drafts", identity, {signal, onRemoteChange: changed});
-  const runner = draftReplay(queue, {signal,
+  const runner = draftReplay(queue, {signal, resumeAfterSignIn,
     async send(entry) {
       const {collection, item, body, method} = entry;
       const destination = item ? collection : body?.parent;
@@ -33,6 +33,7 @@ export async function collectionDrafts(base, identity, {references, send, change
   return {
     list: queue.list,
     replay: runner.replay,
+    needsSignIn: runner.needsSignIn,
     stage({collection, item, ...entry}) {
       const id = item ? collection + "/" + item : collection;
       return stage({...entry, id, collection, item, key: crypto.randomUUID(), created: Date.now()});

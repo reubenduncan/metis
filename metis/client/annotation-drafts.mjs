@@ -17,9 +17,9 @@ function sameAnchor(entry, annotation) {
     annotation.attachment === entry.attachment && annotation.page === entry.page;
 }
 
-export async function annotationDrafts(base, identity, {send, changed, signal}) {
+export async function annotationDrafts(base, identity, {send, changed, resumeAfterSignIn, signal}) {
   const queue = await editQueue(base + "/annotation-drafts", identity, {signal, onRemoteChange: notice => changed(notice, notice.synced)});
-  const runner = draftReplay(queue, {changed, signal,
+  const runner = draftReplay(queue, {changed, signal, resumeAfterSignIn,
     async send(entry) {
       try { return await send(entry); }
       catch (error) {
@@ -47,6 +47,7 @@ export async function annotationDrafts(base, identity, {send, changed, signal}) 
       return annotationPage(annotations, entries);
     },
     replay: runner.replay,
+    needsSignIn: runner.needsSignIn,
     stage: entry => stage(entry),
     async discard(entry) {
       if (!await queue.remove(entry)) throw new Error("This draft changed. Review the current annotation.");

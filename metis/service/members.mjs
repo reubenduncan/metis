@@ -83,8 +83,9 @@ export async function assertEditor(db, library, actor, capture = false) {
   // Trusted local callers and workers may use the repository directly.
   if (!actor || actor.role === "owner") return;
   const member = await activeRows(db, library).where({id: actor.id}).whereIn("role", capture ? ["editor", "capture"] : ["editor"]).first("id");
-  if (!member || (actor.sessionId && !await validSessions(db, library).where({digest: actor.sessionId, member: actor.id}).first("digest"))) {
-    throw new ApiError(403, "Write access has ended");
+  if (!member) throw new ApiError(403, "Write access has ended");
+  if (actor.sessionId && !await validSessions(db, library).where({digest: actor.sessionId, member: actor.id}).first("digest")) {
+    throw new ApiError(403, "Write access has ended", {code: "session-ended"});
   }
 }
 

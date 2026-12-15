@@ -1,5 +1,5 @@
 import {collectionDrafts} from "./collection-drafts.mjs";
-import {temporaryDraftError} from "./draft-replay.mjs";
+import {draftSignInStatus, temporaryDraftError} from "./draft-replay.mjs";
 
 const el = id => document.getElementById(id);
 const writable = active => ["owner", "editor"].includes(active?.actor?.role);
@@ -92,6 +92,7 @@ export function collectionControls({json, browse, session, reference, pendingRef
 
   async function prepare(active, identity, references) {
     active.collections = await collectionDrafts(active.base, identity, {references, signal: active.notesController.signal,
+      resumeAfterSignIn: active.resumeDraftsAfterSignIn,
       async send(entry) {
         const signal = AbortSignal.any([active.notesController.signal, AbortSignal.timeout(10000)]);
         signal.throwIfAborted();
@@ -112,7 +113,7 @@ export function collectionControls({json, browse, session, reference, pendingRef
     if (active !== session()) return;
     const filter = el("collectionFilter").value;
     await project(active);
-    if (active !== session() || !writable(active)) return;
+    if (active !== session() || !writable(active) || active.collections?.needsSignIn()) return;
     // The server's change feed also refreshes memberships committed by other editors.
     void memberships(reference()).catch(() => {});
     if (filter && (filter !== el("collectionFilter").value || filter === entry?.collection)) {
@@ -121,8 +122,9 @@ export function collectionControls({json, browse, session, reference, pendingRef
   }
 
   function renderDrafts(active) {
-    const canWrite = writable(active);
-    const signature = JSON.stringify([canWrite, pending.map(({key, error, conflict}) => [key, error, conflict]), [...names]]);
+    const needsSignIn = active.collections?.needsSignIn();
+    const canWrite = writable(active) && !needsSignIn;
+    const signature = JSON.stringify([canWrite, needsSignIn, pending.map(({key, error, conflict}) => [key, error, conflict]), [...names]]);
     if (signature === draftSignature) return;
     draftSignature = signature;
     el("queuedCollections").hidden = !pending.length;
@@ -131,7 +133,8 @@ export function collectionControls({json, browse, session, reference, pendingRef
     el("collectionQueue").replaceChildren(...pending.map(entry => {
       const row = document.createElement("li");
       const label = document.createElement("span");
-      label.textContent = entry.label + " · " + (entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : "Waiting to sync");
+      const state = entry.conflict ? "Needs review" : entry.error ? "Sync blocked" : needsSignIn ? draftSignInStatus : "Waiting to sync";
+      label.textContent = entry.label + " · " + state;
       row.append(label);
       const describe = text => {
         const detail = document.createElement("p");

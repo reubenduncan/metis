@@ -127,7 +127,8 @@ test("institutional sign-in uses explicit roles across gateways and ends revoked
   assert.deepEqual((await Promise.all([feed.closed, note.closed])).map(frame => frame[0]), [1008, 1008]);
   assert.equal((await request(ticket, scope, "/session")).status, 401);
   assert.equal((await request(second, scope, "/session")).status, 200);
-  await assert.rejects(library.patch(item, randomUUID(), 1, {title: "Late edit"}, actor), {status: 403});
+  await assert.rejects(library.patch(item, randomUUID(), 1, {title: "Late edit"}, actor),
+    {status: 403, details: {code: "session-ended"}});
 
   await library.members.revoke(member.id);
   assert.equal((await request(second, scope, "/session")).status, 401);
