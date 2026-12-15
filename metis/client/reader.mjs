@@ -257,10 +257,14 @@ export async function openReader({record, file, session, json, startPage = 1, re
       }
       if (pending) {
         const state = document.createElement("p");
-        state.textContent = pending.conflict ? "Annotation needs review." : pending.error ? "Annotation sync blocked: " + pending.error
+        const deleted = pending.conflict?.deleted;
+        state.textContent = deleted ? "Another editor deleted this annotation."
+          : pending.conflict ? "Annotation needs review." : pending.error ? "Annotation sync blocked: " + pending.error
           : pending.method === "DELETE" ? "Deletion pending." : "Annotation pending sync.";
         row.append(state);
-        if (pending.conflict) {
+        if (deleted) {
+          if (writable) row.append(pendingButton("Save as new annotation", () => outbox.saveAsNew(pending)));
+        } else if (pending.conflict) {
           const remote = document.createElement("p");
           remote.textContent = "Server comment: " + (current?.comment || "No comment");
           row.append(remote);
@@ -271,7 +275,8 @@ export async function openReader({record, file, session, json, startPage = 1, re
         } else if (writable && pending.error) {
           row.append(pendingButton("Retry this annotation", () => outbox.retry(pending)));
         }
-        row.append(pendingButton(pending.conflict ? "Keep server version" : "Discard annotation draft", () => outbox.discard(pending)));
+        row.append(pendingButton(deleted ? "Keep deletion" : pending.conflict ? "Keep server version" : "Discard annotation draft",
+          () => outbox.discard(pending)));
       } else if (writable) {
         const change = document.createElement("button");
         change.textContent = "Edit comment";
@@ -476,7 +481,10 @@ export async function openReader({record, file, session, json, startPage = 1, re
       else await refresh();
       announce(outbox ? "Annotation saved on this device." : "Annotation saved.");
     } catch (error) {
-      if (error.details?.current) {
+      if (error.details?.deleted) {
+        announce("Another editor deleted this annotation. Copy your draft before closing.");
+        await refresh().catch(() => {});
+      } else if (error.details?.current) {
         announce("This annotation changed. Copy your draft before opening the current version.");
         await refresh().catch(() => {});
       } else announce(error.message);

@@ -737,6 +737,28 @@ components:
                     required: [retryAfter]
                     properties:
                       retryAfter: {type: integer, minimum: 1}
+    AnnotationConflict:
+      description: Revision or location conflict. A current annotation can appear in details.current. A deleted annotation has its last location and revision in details.deleted.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                properties:
+                  current: {$ref: '#/components/schemas/Annotation'}
+                  deleted:
+                    type: object
+                    required: [id, item, attachment, page, revision]
+                    properties:
+                      id: {type: string, format: uuid}
+                      item: {type: string, format: uuid}
+                      attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+                      page: {type: integer, minimum: 1, maximum: 1000000}
+                      revision: {type: integer, minimum: 1}
     CollectionConflict:
       description: Collection revision or hierarchy conflict. For a revision conflict, details.current contains the current collection or null if it is unavailable.
       content:
@@ -2285,18 +2307,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Receipt'}
-        '409':
-          description: Revision conflict. An existing revision is returned in details.current when available.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error: {type: string}
-                  details:
-                    type: object
-                    properties:
-                      current: {$ref: '#/components/schemas/Annotation'}
+        '409': {$ref: '#/components/responses/AnnotationConflict'}
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: deleteAnnotation
@@ -2315,6 +2326,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/AnnotationConflict'}
         default: {$ref: '#/components/responses/Error'}
   /items/{id}/annotations/zotero:
     parameters:

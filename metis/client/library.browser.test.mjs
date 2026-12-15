@@ -1983,7 +1983,7 @@ test("a remembered shared library recovers from a cold start during a gateway ou
   assert.deepEqual([...new Set(keys)], [keys[0]]);
 });
 
-test("saved annotation links open offline and respect an unavailable mark last checked online", {timeout: 30000}, async t => {
+test("saved annotation links and offline drafts survive edits and deletions from another editor", {timeout: 30000}, async t => {
   const [scope, owner, item, earlier, draftKey] = Array.from({length: 5}, randomUUID);
   const mark = "ffffffff-ffff-4fff-8fff-ffffffffffff";
   const files = await mkdtemp(join(tmpdir(), "metis-offline-links-"));
@@ -2062,9 +2062,69 @@ test("saved annotation links open offline and respect an unavailable mark last c
   await page.reload();
   await openLink(oldLink);
   await selected.waitFor();
+
+  const focusedRow = page.locator("#annotationList [aria-current='true']");
+  async function queueComment(text) {
+    await focusedRow.getByRole("button", {name: "Edit comment", exact: true}).click();
+    await page.getByLabel("Comment", {exact: true}).fill(text);
+    await page.getByRole("button", {name: "Save annotation", exact: true}).click();
+    await focusedRow.getByText("Annotation pending sync.", {exact: true}).waitFor();
+  }
+  async function reconnect() {
+    offline = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  }
+  await queueComment("My first offline correction");
+  const remoteComment = "Correction saved by another editor";
+  await db.annotations.write(item, mark, randomUUID(), {baseRevision: 1, attachment, page: 1, kind: "page-note", comment: remoteComment});
+  await reconnect();
+  await focusedRow.getByText("Server comment: " + remoteComment, {exact: true}).waitFor();
+  assert.equal((await db.annotations.list(item, {attachment, page: 1, focus: mark})).focusedAnnotation.comment, remoteComment);
+  await focusedRow.getByRole("button", {name: "Keep server version", exact: true}).click();
+  await focusedRow.getByText(remoteComment, {exact: true}).waitFor();
+
+  offline = true;
+  const recoveredComment = "My comment from before the deletion";
+  await queueComment(recoveredComment);
+  await db.annotations.write(item, mark, randomUUID(), {baseRevision: 2}, undefined, {remove: true});
+  const rejected = page.waitForResponse(response => response.url().endsWith(`/annotations/${mark}`) && response.status() === 409);
+  await reconnect();
+  assert.deepEqual((await (await rejected).json()).details?.deleted, {id: mark, item, attachment, page: 1, revision: 3});
+  await focusedRow.getByText("Another editor deleted this annotation.", {exact: true}).waitFor();
+  await focusedRow.getByText(recoveredComment, {exact: true}).waitFor();
+  await closeReader.click();
+  await page.reload();
+  const pending = page.getByRole("heading", {name: "Pending PDF annotations", exact: true});
+  await pending.waitFor();
+  await page.getByRole("button", {name: "Open annotated page", exact: true}).click();
+  const recoveryRow = page.locator("#annotationList li").filter({has: page.getByText(recoveredComment, {exact: true})});
+  await recoveryRow.getByText("Another editor deleted this annotation.", {exact: true}).waitFor();
+  const replacement = page.waitForResponse(response => response.url().includes(`/items/${item}/annotations/`) &&
+    response.request().method() === "PUT" && response.status() === 200);
+  await recoveryRow.getByRole("button", {name: "Save as new annotation", exact: true}).click();
+  const {id: recoveredId} = await (await replacement).json();
+  assert.notEqual(recoveredId, mark);
+  const saved = await db.annotations.list(item, {attachment, page: 1, focus: recoveredId});
+  assert.equal(saved.focusedAnnotation.comment, recoveredComment);
+  assert.equal(saved.focusedAnnotation.revision, 1);
+  assert.equal((await db.annotations.list(item, {attachment, page: 1, focus: mark})).focusedAnnotation, null);
+  await pending.waitFor({state: "hidden"});
+
+  // Another editor can complete an offline deletion before its original request is replayed.
+  const firstNote = "00000000-0000-4000-8000-000000000000";
+  const firstRow = page.locator("#annotationList li").filter({has: page.getByText("Earlier note 0", {exact: true})});
+  offline = true;
+  page.once("dialog", confirmation => confirmation.accept());
+  await firstRow.getByRole("button", {name: "Delete annotation", exact: true}).click();
+  await firstRow.getByText("Deletion pending.", {exact: true}).waitFor();
+  await db.annotations.write(item, firstNote, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+  const deleted = page.waitForResponse(response => response.url().endsWith(`/annotations/${firstNote}`) && response.status() === 409);
+  await reconnect();
+  await deleted;
+  await pending.waitFor({state: "hidden"});
+  await firstRow.waitFor({state: "hidden"});
   await closeReader.click();
 
-  await db.annotations.write(item, mark, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
   const unavailable = dialog.getByText("The linked annotation is unavailable in this library", {exact: true});
   offline = false;
   await openLink(oldLink);

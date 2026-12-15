@@ -12,14 +12,29 @@ export function annotationPage(annotations, drafts) {
   return [...rows.values()];
 }
 
+function sameAnchor(entry, annotation) {
+  return annotation && annotation.item === entry.item && annotation.id === entry.id &&
+    annotation.attachment === entry.attachment && annotation.page === entry.page;
+}
+
 export async function annotationDrafts(base, identity, {send, changed, signal}) {
   const queue = await editQueue(base + "/annotation-drafts", identity);
-  const runner = draftReplay(queue, {send, changed, signal, conflict(entry, error) {
-    const current = error.status === 409 && error.details?.current;
-    const same = entry.body.baseRevision > 0 && current?.item === entry.item && current.id === entry.id &&
-      current.attachment === entry.attachment && current.page === entry.page;
-    return same ? {current} : null;
-  }});
+  const runner = draftReplay(queue, {changed, signal,
+    async send(entry) {
+      try { return await send(entry); }
+      catch (error) {
+        // A collaborator already completed this deletion on the same page and PDF version.
+        if (entry.method === "DELETE" && error.status === 409 && sameAnchor(entry, error.details?.deleted)) return;
+        throw error;
+      }
+    },
+    conflict(entry, error) {
+      if (error.status !== 409 || entry.body.baseRevision < 1) return null;
+      const {current, deleted} = error.details ?? {};
+      if (sameAnchor(entry, deleted)) return {deleted: true};
+      return sameAnchor(entry, current) ? {current} : null;
+    }
+  });
   async function stage(entry, previous) {
     if (!await runner.stage(entry, previous)) throw new Error("This annotation already has a pending change.");
   }
@@ -40,6 +55,10 @@ export async function annotationDrafts(base, identity, {send, changed, signal}) 
     retry(entry) {
       const {error, conflict, ...pending} = entry;
       return stage(pending, entry);
+    },
+    saveAsNew(entry) {
+      const {error, conflict, original, retryAt, ...pending} = entry;
+      return stage({...pending, id: crypto.randomUUID(), key: crypto.randomUUID(), body: {...entry.body, baseRevision: 0}}, entry);
     },
     resolve(entry) {
       const {error, conflict: {current}, ...pending} = entry;

@@ -47,9 +47,12 @@ function portableContent(input) {
   return data;
 }
 
+function annotationAnchor({id, item, attachment, page, revision}) {
+  return {id, item, attachment, page, revision};
+}
+
 function view(row) {
-  return {id: row.id, item: row.item, attachment: row.attachment, page: row.page,
-    revision: row.revision, ...JSON.parse(row.payload)};
+  return {...annotationAnchor(row), ...JSON.parse(row.payload)};
 }
 
 function hasAttachment(reference, attachment) {
@@ -258,8 +261,9 @@ export function annotations(db, library) {
         const query = tx("metis_annotations").where({library, id});
         const existing = await query.clone().first();
         if (existing && existing.item !== item) throw new ApiError(409, "Annotation ID belongs to another reference");
-        if (existing?.deleted || (existing?.revision ?? 0) !== baseRevision) {
-          throw new ApiError(409, "Annotation revision conflict", existing && !existing.deleted ? {current: view(existing)} : undefined);
+        if (existing?.deleted) throw new ApiError(409, "Annotation was deleted", {deleted: annotationAnchor(existing)});
+        if ((existing?.revision ?? 0) !== baseRevision) {
+          throw new ApiError(409, "Annotation revision conflict", existing ? {current: view(existing)} : undefined);
         }
         const revision = baseRevision + 1;
         if (remove) {

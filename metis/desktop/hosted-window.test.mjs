@@ -167,13 +167,14 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await saveCollection(remoteParent, "Remote parent");
   await saveCollection(keepCollection, "Keep shelf");
   await library.collections.membership(shelf, item, randomUUID(), true);
-  const edited = randomUUID(), removed = randomUUID(), kept = randomUUID();
+  const edited = randomUUID(), removed = randomUUID(), kept = randomUUID(), recovered = randomUUID();
   const pageNote = (comment, baseRevision = 0) => ({attachment: sha256, page: 1, baseRevision, kind: "page-note", comment});
   const serverRects = [[55, 61, 110, 73]];
   const sharedHighlight = {...pageNote("Shared comment"), kind: "highlight", quote: "Original quotation", rects: [[50, 60, 100, 70]]};
   await library.annotations.write(item, edited, randomUUID(), sharedHighlight);
   await library.annotations.write(item, removed, randomUUID(), pageNote("Note to remove"));
   await library.annotations.write(item, kept, randomUUID(), pageNote("Note under review"));
+  await library.annotations.write(item, recovered, randomUUID(), pageNote("Note removed during the outage"));
   const document = new Y.Doc();
   document.getText("body").insert(0, "Shared library note");
   await library.mergeNote(item, Buffer.from(Y.encodeStateAsUpdate(document)));
@@ -278,6 +279,11 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   window.once("dialog", dialog => dialog.accept());
   await annotation("Note under review").getByRole("button", {name: "Delete annotation"}).click();
   await annotation("Note under review").getByText("Deletion pending.", {exact: true}).waitFor();
+  const recoveryComment = "Draft from before the remote deletion";
+  await annotation("Note removed during the outage").getByRole("button", {name: "Edit comment"}).click();
+  await window.getByLabel("Comment", {exact: true}).fill(recoveryComment);
+  await window.getByRole("button", {name: "Save annotation"}).click();
+  await annotation(recoveryComment).getByText("Annotation pending sync.", {exact: true}).waitFor();
   await window.getByRole("button", {name: "Add page note"}).click();
   await window.getByLabel("Comment", {exact: true}).fill("Offline page note");
   await window.getByRole("button", {name: "Save annotation"}).click();
@@ -341,6 +347,9 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await library.annotations.write(item, edited, randomUUID(), {...sharedHighlight, comment: "Remote comment",
     quote: "Updated quotation", rects: serverRects, baseRevision: 1});
   await library.annotations.write(item, kept, randomUUID(), pageNote("Keep server note", 1));
+  for (const note of [removed, recovered]) {
+    await library.annotations.write(item, note, randomUUID(), {baseRevision: 1}, undefined, {remove: true});
+  }
   await blobs.put(remoteDigest, Readable.from([remotePdf]), (publish, size) =>
     library.attachPdf(item, randomUUID(), {sha256: remoteDigest, size, name: "Another editor.pdf"}, undefined, publish));
   const lostReply = Promise.withResolvers();
@@ -424,6 +433,8 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   await annotation("Desktop comment").getByText("Annotation needs review.", {exact: true}).waitFor({state: "hidden"});
   await annotation("Keep server note").getByRole("button", {name: "Keep server version"}).click();
   await annotation("Keep server note").getByText("Annotation needs review.", {exact: true}).waitFor({state: "hidden"});
+  await annotation(recoveryComment).getByText("Another editor deleted this annotation.", {exact: true}).waitFor();
+  await annotation(recoveryComment).getByRole("button", {name: "Save as new annotation"}).click();
   await window.getByRole("button", {name: "Close reader"}).click();
   await window.getByRole("heading", {name: "Pending PDF annotations"}).waitFor({state: "hidden"});
   const annotations = await serverAnnotations();
@@ -433,6 +444,8 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   assert.equal(updated.quote, "Updated quotation");
   assert.deepEqual(updated.rects, serverRects);
   assert.ok(!annotations.some(note => note.id === removed));
+  assert.ok(!annotations.some(note => note.id === recovered));
+  assert.deepEqual(annotations.filter(note => note.comment === recoveryComment).map(note => note.revision), [1]);
   assert.equal(annotations.find(note => note.id === kept).comment, "Keep server note");
   assert.deepEqual(annotations.filter(note => note.comment === "Offline page note").map(note => note.revision), [1]);
   assert.ok(annotations.some(note => note.kind === "highlight" && note.comment === "Offline highlight" && note.rects.length));

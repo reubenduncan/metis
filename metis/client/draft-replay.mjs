@@ -51,7 +51,7 @@ export function draftReplay(queue, {send, changed, conflict, signal}) {
 
   return {replay, async stage(entry, previous) {
     signal.throwIfAborted();
-    if (!await queue.stage(entry, previous?.key)) return false;
+    if (!await queue.stage(entry, previous?.key, previous?.id)) return false;
     changed(entry);
     if (navigator.onLine) void replay().catch(() => {});
     return true;

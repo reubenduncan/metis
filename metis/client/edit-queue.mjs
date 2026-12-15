@@ -30,8 +30,12 @@ export async function editQueue(base, token) {
       request.onsuccess = () => {
         const previous = request.result;
         if ((previous?.key ?? null) !== expected) return;
-        if (edit) store.put({...edit, scope});
-        else store.delete(key);
+        if (!edit) store.delete(key);
+        else if (edit.id === id) store.put({...edit, scope});
+        else {
+          store.add({...edit, scope});
+          store.delete(key);
+        }
         updated = true;
       };
       tx.oncomplete = () => resolve(updated);
@@ -61,7 +65,7 @@ export async function editQueue(base, token) {
         tx.onabort = () => reject(tx.error);
       });
     },
-    stage: (edit, expected = null) => exclusive(edit.id, () => change(edit.id, expected, edit)),
+    stage: (edit, expected = null, previousId = edit.id) => exclusive(previousId, () => change(previousId, expected, edit)),
     remove: edit => exclusive(edit.id, () => change(edit.id, edit.key, null)),
     withPending(edit, retryBlocked, run) {
       return exclusive(edit.id, async () => {
