@@ -75,18 +75,21 @@ export function apiServer(resolveLibrary, {
       subscribeChanges: (cursor, listener) => events.subscribe(context, scope, actor, cursor, listener),
       zoteroTranslation: Boolean(translate), pmcPdfs: Boolean(pmc), arxivPdfs: Boolean(arxiv)};
   }, live);
+  let draining = false;
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
     if (region) res.setHeader("x-metis-gateway-region", region);
+    if (draining) res.setHeader("connection", "close");
     try {
       const relay = desktopWorkspace?.intercept(req, res);
       if (relay) return await relay;
       const shardReadiness = readyShard && /^\/ready\/shards\/([a-z][a-z0-9-]{0,79})$/.exec(req.url);
       if (req.method === "GET" && (req.url === "/ready" || shardReadiness)) {
-        const available = shardReadiness ? await readyShard(shardReadiness[1]) : await ready().catch(() => false);
-        res.statusCode = available ? 200 : 503;
-        res.end(JSON.stringify({ready: available}));
+        const available = !draining && (shardReadiness ? await readyShard(shardReadiness[1]) : await ready().catch(() => false));
+        const healthy = available && !draining;
+        res.statusCode = healthy ? 200 : 503;
+        res.end(JSON.stringify({ready: healthy}));
         return;
       }
       if (req.method === "GET" && await staticAsset(req.url, res)) return;
@@ -467,17 +470,23 @@ export function apiServer(resolveLibrary, {
   const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade, metrics, live);
   const events = serveEvents(server, resolveLibrary, identity, metrics, live);
   desktopWorkspace?.attach(server);
-  const closeWorkers = () => Promise.all([worker?.close(), webhookWorker?.close()]);
+  let workersClosed;
+  const closeWorkers = () => workersClosed ??= Promise.all([worker?.close(), webhookWorker?.close()]);
   server.on("close", () => { void closeWorkers(); });
   let shutdown;
   server.shutdown = () => shutdown ??= (async () => {
+    draining = true;
     // A client can still request an upgrade on an established connection while the server drains.
     server.removeAllListeners("upgrade");
-    server.on("upgrade", (_req, stream) => stream.destroy());
-    await Promise.all([closeWorkers(), mcp?.close()]);
-    notes.disconnect();
+    server.on("upgrade", (_req, stream) => {
+      stream.once("error", () => stream.destroy());
+      stream.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n",
+        () => stream.destroy());
+    });
     events.disconnect();
     desktopWorkspace?.disconnect();
+    // An admitted agent call can still need the loopback HTTP API before it replies.
+    await Promise.all([notes.drain(), closeWorkers(), mcp?.close()]);
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   })();
   return server;

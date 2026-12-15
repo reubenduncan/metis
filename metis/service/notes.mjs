@@ -16,6 +16,8 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
   const groups = new Map();
   const writes = new Map();
+  const pendingEdits = new Set();
+  let draining = false;
   function send(socket, message) {
     if (socket.readyState !== WebSocket.OPEN) return false;
     if (socket.bufferedAmount > 6_000_000) {
@@ -170,6 +172,7 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
         }
       });
       socket.on("message", async bytes => {
+        if (draining) return;
         let finish;
         try {
           const msg = JSON.parse(bytes.toString());
@@ -218,9 +221,13 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
               return;
             }
             writing = true;
-            const revision = await mergeUpdate(group, libraryId, noteId, Buffer.from(msg.update, "base64"), socket.actor);
-            writing = false;
-            send(socket, JSON.stringify({type: "ack", revision}));
+            const saved = mergeUpdate(group, libraryId, noteId, Buffer.from(msg.update, "base64"), socket.actor);
+            pendingEdits.add(saved);
+            try {
+              const revision = await saved;
+              writing = false;
+              send(socket, JSON.stringify({type: "ack", revision}));
+            } finally { pendingEdits.delete(saved); }
           } else {
             socket.close(1008, "Expected one update at a time");
           }
@@ -242,5 +249,9 @@ export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrad
   const heartbeat = monitorLiveConnections(sockets, socket => send(socket, heartbeatMessage));
   poll.unref();
   server.on("close", () => { clearInterval(poll); clearInterval(heartbeat); sockets.close(); });
-  return {changed, mergeUpdate, disconnect() { for (const client of sockets.clients) client.terminate(); }};
+  return {changed, mergeUpdate, async drain() {
+    draining = true;
+    await Promise.allSettled(pendingEdits);
+    for (const client of sockets.clients) client.close(1012, "Reconnect to the library");
+  }};
 }

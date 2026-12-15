@@ -45,18 +45,27 @@ export function mcpGateway(origin, address, authenticate, live) {
   const handler = createMcpHandler(factory, options);
   const serve = nodeHandler(handler);
   const subscriptions = new Set();
+  const requests = new Set();
   let closing = false;
+
+  function checkOpen(res) {
+    if (!closing) return;
+    res.setHeader("retry-after", "1");
+    throw new ApiError(503, "The MCP gateway is shutting down.");
+  }
 
   async function listen(req, res, auth, slot) {
     const {actor, library} = auth.extra;
     if (actor.role === "capture") throw new ApiError(403, "A library reader credential is required for subscriptions.");
     const body = await readBody(req, options.maxRequestBodySize);
+    if (res.destroyed) return;
+    checkOpen(res);
     if (!scopeChangeSubscription(body, library)) return serve(req, res, body);
 
     // Use the head from before the stream starts so a write during startup still signals the client.
     const after = await actor.changeCursor();
     if (res.destroyed) return;
-    if (closing) throw new ApiError(503, "The MCP gateway is shutting down.");
+    checkOpen(res);
     if (!slot.accept(library)) throw new ApiError(429, "Library live connections are busy", {retryAfter: 1});
     const bus = changeSubscriptionBus(library, res, listener => actor.subscribeChanges(after, listener), () => void stream.close());
     const stream = createMcpHandler(factory, {...options, bus});
@@ -73,7 +82,8 @@ export function mcpGateway(origin, address, authenticate, live) {
     endpoint: library => origin.origin + "/v1/libraries/" + library + "/mcp",
     async close() {
       closing = true;
-      await Promise.all([handler.close(), ...Array.from(subscriptions, stream => stream.close())]);
+      await Promise.all([...requests, ...Array.from(subscriptions, stream => stream.close())]);
+      await handler.close();
     },
     async request(req, res, library) {
       if (req.headers.host?.toLowerCase() !== origin.host ||
@@ -82,9 +92,11 @@ export function mcpGateway(origin, address, authenticate, live) {
       }
       const token = req.headers.authorization?.match(/^Bearer ([!-~]{32,4096})$/i)?.[1];
       const listening = req.headers["mcp-method"] === "subscriptions/listen";
-      if (listening && closing) throw new ApiError(503, "The MCP gateway is shutting down.");
+      checkOpen(res);
       const slot = listening && token ? admission.reserveHttp(res) : null;
       const finish = slot?.begin();
+      const accepted = listening ? null : Promise.withResolvers();
+      if (accepted) requests.add(accepted.promise);
       try {
         const actor = token && await authenticate(library, token);
         if (res.destroyed) return;
@@ -95,7 +107,14 @@ export function mcpGateway(origin, address, authenticate, live) {
         req.auth = {token, clientId: actor.id, scopes: [actor.role], extra: {actor, library, backend: internalOrigin(address())}};
         if (listening) await listen(req, res, req.auth, slot);
         else await serve(req, res);
-      } finally { finish?.(); delete req.auth; }
+      } finally {
+        if (accepted) {
+          requests.delete(accepted.promise);
+          accepted.resolve();
+        }
+        finish?.();
+        delete req.auth;
+      }
     }
   };
 }

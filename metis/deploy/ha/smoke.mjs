@@ -231,9 +231,14 @@ async function verifyRegionalDeployment(fixtureEnv) {
     const sha256 = createHash("sha256").update(pdf).digest("hex");
     const uploaded = await request(west, itemPath + "/pdf/" + sha256, {method: "PUT", body: pdf, type: "application/pdf"});
     assert.equal(uploaded.status, 201);
-    const {revision} = await uploaded.json();
+    const {revision, cursor} = await uploaded.json();
 
+    const departingFeed = await connect(west, scope, token, "/events", cursor);
+    assert.equal((await departingFeed.frame("ready")).cursor, cursor);
     await regionalCompose("west", ["stop", "api"]);
+    assert.equal((await departingFeed.closed)[0], 1012);
+    const survivingFeed = await connect(east, scope, token, "/events", cursor);
+    assert.equal((await survivingFeed.frame("ready")).cursor, cursor);
     const served = await request(east, "/blobs/" + sha256);
     assert.equal(served.status, 200);
     assert.deepEqual(Buffer.from(await served.arrayBuffer()), pdf);
@@ -247,6 +252,12 @@ async function verifyRegionalDeployment(fixtureEnv) {
     const changed = await request(east, itemPath, edit);
     assert.equal(changed.status, 200);
     const receipt = await changed.json();
+    let updates;
+    do { updates = await survivingFeed.frame("changes"); }
+    while (BigInt(updates.cursor) < BigInt(receipt.cursor));
+    assert.deepEqual(updates.changes.filter(change => change.id === id), [receipt]);
+    survivingFeed.socket.close();
+    await survivingFeed.closed;
     await regionalCompose("west", ["up", "-d", "--wait", "--wait-timeout", "35", "api"]);
     const returning = "http://" + await regionalCompose("west", ["port", "api", "8091"]);
     const replayed = await request(returning, itemPath, edit);
@@ -255,7 +266,8 @@ async function verifyRegionalDeployment(fixtureEnv) {
     const restored = await request(returning, itemPath);
     assert.equal(restored.status, 200);
     assert.equal((await restored.json()).data.title, edit.body.fields.title);
-    console.log(JSON.stringify({regionalProjects: regions.length, sharedAttachmentVerified: true, survivingWorkerIndexedPdf: true,
+    console.log(JSON.stringify({regionalProjects: regions.length, liveFeedResumedAfterStop: true,
+      sharedAttachmentVerified: true, survivingWorkerIndexedPdf: true,
       writeReceiptPreservedAfterRestart: true}));
   } finally {
     for (const result of await Promise.allSettled(regions.map(region => regionalCompose(region, ["down"])))) {

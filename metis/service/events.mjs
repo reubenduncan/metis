@@ -218,5 +218,7 @@ export function serveEvents(server, resolveLibrary, identity, metrics, live) {
   const heartbeat = monitorLiveConnections(sockets, socket => send(socket, heartbeatFrame));
   ticker.unref();
   server.on("close", () => { clearInterval(ticker); clearInterval(heartbeat); sockets.close(); });
-  return {subscribe, disconnect() { for (const socket of sockets.clients) socket.terminate(); }};
+  return {subscribe, disconnect() {
+    for (const socket of sockets.clients) socket.close(1012, "Reconnect to the library");
+  }};
 }

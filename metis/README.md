@@ -180,6 +180,8 @@ regional up -d --wait
 
 The HA test starts two independent Compose app projects on one host using this configuration. It stops one app project’s gateway, verifies the other can read the uploaded PDF and index it, and replays an acknowledged edit through the returning gateway. The regional drill exercises the infrastructure on separate hosts. [Regional drill](#regional-gateway-failover)
 
+For a rolling update, remove one gateway at a time from new edge traffic and let the edge preserve active requests while it reroutes. On `SIGTERM`, the gateway returns HTTP 503 from both readiness endpoints and refuses new WebSocket upgrades and MCP requests. It closes subscriptions so clients can reconnect, acknowledges note edits already queued, and finishes active MCP calls before closing its HTTP listener. HTTP requests already accepted can finish while it closes. Clients resume from the last applied cursor and retry interrupted writes with their original idempotency keys.
+
 ### Attachment upload capacity
 
 Each hosted gateway reserves staging space before it reads an attachment body. The same limits cover raw blob uploads, PDFs attached to references, and browser captures. Reservations remain active until validation, publication, and temporary-file cleanup finish. Uploads with a known `Content-Length` reserve that many bytes. Uploads without a length reserve the smaller of the endpoint size limit and the configured staging budgets.
