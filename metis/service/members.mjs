@@ -23,6 +23,11 @@ function activeRows(db, library) {
   return unexpiredMembers(db).where({library});
 }
 
+export function activeInstitutionalSessionRows(db, library) {
+  const members = activeRows(db, library).whereNotNull("identity").select("id");
+  return validSessions(db, library).whereIn("member", members).select("digest", "member", "issuer", "expires_ms");
+}
+
 export function memberAuthenticator(db) {
   let pending;
   const lookupKey = (library, digest) => library + "/" + digest;

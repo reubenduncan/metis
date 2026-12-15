@@ -11,11 +11,11 @@ export const placements = "metis_library_placements";
 
 async function freeze(shard, id, operation) {
   await shard.db.transaction(async tx => {
-    const row = await libraryRow(tx, id).forUpdate().first("write_fence");
-    if (!row || (row.write_fence && row.write_fence !== operation)) {
+    const row = await libraryRow(tx, id).forUpdate().first("write_fence", "tracking_move");
+    if (!row || (row.write_fence && row.write_fence !== operation) || (row.tracking_move && row.tracking_move !== operation)) {
       throw new Error("Source is missing or fenced by another operation");
     }
-    if (!row.write_fence) await libraryRow(tx, id).update({write_fence: operation});
+    if (!row.write_fence || !row.tracking_move) await libraryRow(tx, id).update({write_fence: operation, tracking_move: operation});
     await tx(workerPlacements).where({library: id}).delete();
   });
 }
@@ -28,11 +28,11 @@ async function destinationCopy(target, id, operation) {
   return row;
 }
 
-async function archiveCopy(source, target, id, operation, online = false) {
+async function archiveCopy(source, target, id, operation) {
   const work = await mkdtemp(join(tmpdir(), "metis-move-"));
   try {
     const archive = join(work, "archive");
-    const {sequence} = await backup(source.url, id, source.storage, archive, {trackingMove: online ? operation : undefined});
+    const {sequence} = await backup(source.url, id, source.storage, archive, {trackingMove: operation});
     await restore(target.url, id, target.storage, archive, {moveId: operation, replayFrom: sequence});
     return sequence;
   } finally { await rm(work, {recursive: true, force: true}); }
@@ -48,24 +48,20 @@ async function prepareCopy(source, target, id, operation) {
       if (clock.tracking_move && clock.tracking_move !== operation) throw new Error("Source is tracking another move");
       if (!clock.tracking_move) await libraryRow(tx, id).update({tracking_move: operation});
     });
-    checkpoint = await archiveCopy(source, target, id, operation, true);
+    checkpoint = await archiveCopy(source, target, id, operation);
   }
   await replayMove(source, target, id, operation, checkpoint);
 }
 
 async function freezeAndCopy(source, target, id, operation) {
   const existing = await destinationCopy(target, id, operation);
-  if (existing) {
-    // A cleared checkpoint identifies a copy verified after the source fence.
-    // Recovery can activate it even if the old shard is unavailable.
-    if (existing.move_replayed == null) return;
-    await freeze(source, id, operation);
-    await replayMove(source, target, id, operation, existing.move_replayed, {frozen: true});
-    return;
-  }
-  // Finish moves reserved by the version that made a full copy after fencing.
+  // A cleared checkpoint identifies a verified copy that can be activated even
+  // when the old shard is unavailable.
+  if (existing && existing.move_replayed == null) return;
   await freeze(source, id, operation);
-  await archiveCopy(source, target, id, operation);
+  // Older movers entered cutover before staging a baseline.
+  const checkpoint = existing?.move_replayed ?? await archiveCopy(source, target, id, operation);
+  await replayMove(source, target, id, operation, checkpoint, {frozen: true});
 }
 
 export async function moveLibrary(control, shards, id, destination, {prepareOnly = false} = {}) {

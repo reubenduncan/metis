@@ -2,6 +2,7 @@ import {archiveTables, copyBlob, indexRestoredItem, referencedBlobs, resetJobLea
 import {libraryBlobs, verifyAttachment} from "./blobs.mjs";
 import {ApiError} from "./errors.mjs";
 import {libraryRow} from "./fence.mjs";
+import {activeInstitutionalSessionRows} from "./members.mjs";
 import {indexExtractedPages} from "./pdf-search.mjs";
 import {enqueueAttachmentRepair} from "./attachment-repairs.mjs";
 
@@ -110,6 +111,28 @@ async function ensureBlob(source, target, digest) {
   }
 }
 
+async function finishMove(source, target, library, moveId, after, cursor) {
+  await target.transaction(async tx => {
+    const placement = libraryRow(tx, library).where({restore_id: moveId, write_fence: moveId,
+      move_replayed: String(after), cursor});
+    if (!await placement.clone().forUpdate().first("id")) throw new Error("Destination did not reach the frozen source checkpoint");
+
+    // Session records come directly from the fenced source. The destination
+    // checkpoint and the sessions commit together so activation is retryable.
+    const sessions = activeInstitutionalSessionRows(source, library).orderBy("digest").limit(250);
+    let last;
+    for (;;) {
+      const page = sessions.clone();
+      if (last !== undefined) page.where("digest", ">", last);
+      const rows = await page;
+      if (!rows.length) break;
+      await tx("metis_member_sessions").insert(rows.map(row => ({...row, library})));
+      last = rows.at(-1).digest;
+    }
+    await placement.update({move_replayed: null});
+  });
+}
+
 export async function replayMove(source, target, library, moveId, checkpoint, {frozen = false} = {}) {
   let after = BigInt(checkpoint);
   const from = libraryBlobs(source.storage, library), to = libraryBlobs(target.storage, library);
@@ -122,9 +145,7 @@ export async function replayMove(source, target, library, moveId, checkpoint, {f
       after = delta.sequence;
     }
     if (frozen && after === delta.head) {
-      const ready = await libraryRow(target.db, library).where({restore_id: moveId, write_fence: moveId,
-        move_replayed: String(after), cursor: delta.cursor}).update({move_replayed: null});
-      if (ready !== 1) throw new Error("Destination did not reach the frozen source checkpoint");
+      await finishMove(source.db, target.db, library, moveId, after, delta.cursor);
       return;
     }
     if (!frozen && !delta.tables.length && !delta.files.size) return;

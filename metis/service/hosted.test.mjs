@@ -31,7 +31,7 @@ const requiresShards = {
 };
 
 async function hostedFixture(t, {west = "west", east = "east", provider = null, discover = null, dailyRequests, targets,
-  researchConcurrency} = {}) {
+  researchConcurrency, identitySettings} = {}) {
   const dir = await mkdtemp(join(tmpdir(), "metis-hosted-"));
   const leftUrl = process.env.DATABASE_URL, rightUrl = process.env.RESTORE_DATABASE_URL;
   const env = {DIRECTORY_URL: leftUrl, WEST_URL: leftUrl, EAST_URL: rightUrl,
@@ -65,7 +65,7 @@ async function hostedFixture(t, {west = "west", east = "east", provider = null, 
     const runner = await replica();
     const {hosted: frontend} = runner;
     const server = runner.server = apiServer(frontend.resolveLibrary, {
-      ready: frontend.ready, readyShard: frontend.readyShard, provider, discover, dailyRequests, targets, admission, live
+      ready: frontend.ready, readyShard: frontend.readyShard, provider, discover, dailyRequests, targets, admission, live, identitySettings
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -1265,6 +1265,16 @@ test("an interrupted legacy shard move resumes and fences stale connections", re
     if (response.ok) assert.deepEqual(await retry.json(), await response.json());
   }
   assert.equal(await moved.changeCursor(), String(batch.length + 1));
+
+  const legacy = randomUUID(), issuer = "https://institution.example/oidc";
+  await hosted.provision(legacy, "west", randomBytes(32).toString("hex"));
+  const {library: legacySource} = await hosted.resolveLibrary(legacy);
+  const institutional = await legacySource.members.issue({name: "Library reader", role: "reader", subject: "legacy-reader"}, issuer);
+  const session = await legacySource.members.openInstitution(issuer, "legacy-reader", Date.now() + 60_000);
+  await control("metis_library_placements").where({id: legacy}).update({state: "moving", move_id: randomUUID(), move_target: "east"});
+  await hosted.move(legacy, "east");
+  const {library: legacyDestination} = await hosted.resolveLibrary(legacy);
+  assert.equal((await legacyDestination.members.authenticateSession(tokenDigest(session.token), issuer))?.id, institutional.id);
 });
 
 test("online shard moves serve writes during snapshot and replay, then verify the fenced tail", requiresShards, async t => {
@@ -1402,7 +1412,7 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(await hosted.move(id, "east"), {id, shard: "east", region: "asia"});
   const moved = (await hosted.resolveLibrary(id)).library;
   assert.equal(await moved.changeCursor(), imported.cursor);
-  assert.equal(await moved.members.authenticateSession(tokenDigest(beforeSession.token), issuer), null);
+  assert.equal((await moved.members.authenticateSession(tokenDigest(beforeSession.token), issuer))?.id, institution.id);
   const freshSession = await moved.members.openInstitution(issuer, "moved-account", Date.now() + 60000);
   assert.equal((await moved.members.authenticateSession(tokenDigest(freshSession.token), issuer)).id, institution.id);
   assert.equal((await moved.presence.list([item])).size, 0);
@@ -1465,6 +1475,80 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);
   assert.deepEqual(Buffer.from(await (await send("/blobs/" + parkedDigest)).arrayBuffer()), parkedBytes);
   assert.equal(await source.writable(), false);
+});
+
+test("institutional collaborators resume notes with their active sessions after a shard move", requiresShards, async t => {
+  const issuer = "https://id.example.test/oidc", origin = "https://library.example.test";
+  const {hosted, gateway, sockets, leftUrl, rightUrl} = await hostedFixture(t, {identitySettings: {issuer, origin}});
+  const id = randomUUID(), note = randomUUID(), expires = Date.now() + 120_000;
+  await hosted.provision(id, "west", randomBytes(32).toString("hex"));
+  const source = (await hosted.resolveLibrary(id)).library;
+  const member = await source.members.issue({name: "Institutional editor", role: "editor", subject: "active-editor"}, issuer);
+  const retired = await source.members.issue({name: "Revoked reader", role: "reader", subject: "revoked-reader"}, issuer);
+  const browser = await source.members.openInstitution(issuer, "active-editor", expires);
+  const signedOut = await source.members.openInstitution(issuer, "active-editor", expires);
+  const revoked = await source.members.openInstitution(issuer, "revoked-reader", expires);
+  const primary = await gateway(), replica = await gateway();
+  const left = database(leftUrl), right = database(rightUrl);
+  t.after(() => Promise.all([left.destroy(), right.destroy()]));
+  const sessionId = tokenDigest(browser.token);
+  const cookie = `__Host-metis-session=${id}.${browser.token}`;
+  const notePath = `/v1/libraries/${id}/notes/${note}`;
+  async function connectNotes(gatewayOrigin) {
+    const socket = new WebSocket(gatewayOrigin.replace("http:", "ws:") + notePath, {origin, headers: {cookie}});
+    sockets.push(socket);
+    const signal = AbortSignal.timeout(5000);
+    await once(socket, "open", {signal});
+    const initial = once(socket, "message", {signal});
+    socket.send(JSON.stringify({type: "auth", sessionId}));
+    return {socket, frame: JSON.parse((await initial)[0].toString())};
+  }
+  const existing = await connectNotes(primary);
+  assert.equal(existing.frame.revision, 0);
+  assert.equal((await hosted.prepareMove(id, "east")).state, "copying");
+  assert.equal(await right("metis_member_sessions").where({library: id}).first("digest"), undefined);
+
+  const handoff = tokenDigest(randomUUID());
+  assert.equal(await source.members.issueDesktopSignIn(issuer, "active-editor", handoff, expires), true);
+  const desktop = await source.members.openInstitution(issuer, "active-editor", expires, handoff);
+  const expired = await source.members.openInstitution(issuer, "active-editor", expires);
+  await left("metis_member_sessions").where({library: id, digest: tokenDigest(expired.token)}).update({expires_ms: Date.now() - 1000});
+  await source.members.closeSession(tokenDigest(signedOut.token));
+  await source.members.revoke(retired.id);
+  const extra = Array.from({length: 250}, () => tokenDigest(randomUUID()));
+  await left("metis_member_sessions").insert(extra.map(digest => ({library: id, digest, member: member.id,
+    issuer: tokenDigest(issuer), expires_ms: expires})));
+  const doc = new Y.Doc();
+  t.after(() => doc.destroy());
+  Y.applyUpdate(doc, Buffer.from(existing.frame.snapshot, "base64"));
+  doc.getText("body").insert(0, "Drafted offline during the move");
+  const closed = once(existing.socket, "close");
+  assert.deepEqual(await hosted.move(id, "east"), {id, shard: "east", region: "asia"});
+  assert.equal((await closed)[0], 1012);
+
+  const desktopSession = () => request(replica, id, "/session", {token: desktop.token});
+  assert.equal((await (await desktopSession()).json()).id, member.id);
+  const resumed = await connectNotes(replica);
+  assert.equal(resumed.frame.revision, 0);
+  const ack = once(resumed.socket, "message", {signal: AbortSignal.timeout(5000)});
+  resumed.socket.send(JSON.stringify({type: "update", update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64")}));
+  assert.deepEqual(JSON.parse((await ack)[0].toString()), {type: "ack", revision: 1});
+  const saved = await (await request(replica, id, "/notes/" + note, {token: desktop.token})).json();
+  assert.equal(saved.snapshot, Buffer.from(Y.encodeStateAsUpdate(doc)).toString("base64"));
+
+  const sessions = await right("metis_member_sessions").where({library: id}).orderBy("digest").select("digest", "expires_ms");
+  assert.deepEqual(sessions.map(row => row.digest), [sessionId, tokenDigest(desktop.token), ...extra].sort());
+  assert.ok(sessions.every(row => Number(row.expires_ms) === expires));
+  const current = (await hosted.resolveLibrary(id)).library;
+  for (const session of [signedOut, revoked, expired]) {
+    assert.equal(await current.members.authenticateSession(tokenDigest(session.token), issuer), null);
+  }
+  assert.equal(await current.members.authenticateSession(sessionId, "https://other.example.test"), null);
+  assert.equal((await fetch(replica + "/auth/desktop/sign-out", {method: "POST", body: JSON.stringify({library: id}),
+    headers: {authorization: "Bearer " + desktop.token, "content-type": "application/json"}})).status, 204);
+  assert.equal((await desktopSession()).status, 401);
+  assert.equal(await source.writable(), false);
+  assert.equal((await source.note(note)).revision, 0);
 });
 
 test("PDF search survives both the snapshot and live tail of a shard move", requiresShards, async t => {
