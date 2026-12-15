@@ -503,7 +503,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
   }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-    verifyMcp: true,
+    verifyMcp: true, verifyTransfers: true,
     async failPrimary() {
       await research.killPrimary();
       await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
@@ -533,6 +533,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
     routePrimary: () => setPrimaryRouting("ready")}).finally(research.stopMonitoring);
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
+  assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
   assert.equal(result.mcp.replayedReceipts, 1);
   assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
   assert.ok(result.mcp.failbackNotificationMs >= 0);
@@ -675,9 +676,9 @@ try {
   await verifyObjectStoreLoss(secondary, fixture.west);
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity || error.preOutageCollaboration || error.mcp) {
+  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer) {
     console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-      mcp: error.mcp}));
+      mcp: error.mcp, referenceTransfer: error.referenceTransfer}));
   }
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));

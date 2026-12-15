@@ -7,6 +7,7 @@ import {WebSocket} from "ws";
 import * as Y from "yjs";
 import {openAgentProbe} from "./mcp-probe.mjs";
 import {readProbe, referenceCanary, regionHeader, verifyAttachmentRange} from "./read-continuity.mjs";
+import {referenceTransferProbe} from "./transfer-probe.mjs";
 
 const digest = value => createHash("sha256").update(value).digest("hex");
 const p95 = samples => Math.round([...samples].sort((a, b) => a - b)[Math.ceil(samples.length * 0.95) - 1]);
@@ -32,7 +33,7 @@ async function eventually(description, deadline, check) {
 
 export async function regionalDrill({edge, primary, secondary, library, token, failPrimary, restorePrimary, routePrimary,
   announce = console.log, maxRecoveryMs = 45000, outageWaitMs = 120000, restoreWaitMs = 180000, collaborators = 4,
-  verifyMcp = false}) {
+  verifyMcp = false, verifyTransfers = false}) {
   edge = gatewayUrl(edge);
   primary = gatewayUrl(primary);
   secondary = gatewayUrl(secondary);
@@ -53,9 +54,11 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const sockets = new Set();
   const documents = new Set();
   const members = [];
+  const probeMembers = [];
   const agents = [];
   const mcp = verifyMcp ? {} : null;
-  let agentMember;
+  const referenceTransfer = verifyTransfers ? {} : null;
+  let agentMember, transferProbe;
   const stopReads = new AbortController();
   const phase = {};
   let probes, monitoring = [], readFailure, preOutageCollaboration;
@@ -71,11 +74,11 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     });
   }
   const fetchOptions = {redirect: "error", cache: "no-store"};
-  function request(base, path, {method = "GET", body, key, range, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
+  function request(base, path, {method = "GET", body, key, range, media, credential = token, signal = AbortSignal.timeout(8000)} = {}) {
     return fetch(base + endpoint + path, {...fetchOptions, method, signal,
       body: Buffer.isBuffer(body) ? body : JSON.stringify(body), headers: {authorization: "Bearer " + credential,
         ...(key && {"idempotency-key": key}), ...(range && {range}),
-        ...(body && {"content-type": Buffer.isBuffer(body) ? "application/octet-stream" : "application/json"})}});
+        ...(body && {"content-type": media ?? (Buffer.isBuffer(body) ? "application/octet-stream" : "application/json")})}});
   }
   async function ready(base) {
     const response = await fetch(base + "/ready", {...fetchOptions, signal: AbortSignal.timeout(2500)}).catch(() => null);
@@ -257,7 +260,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     }
   }
 
-  async function verifyFailback({firstRegion, secondRegion, expectedRecord, expectedNote, receipts, duringFile}) {
+  async function verifyFailback({firstRegion, secondRegion, expectedRecord, expectedNote, receipts, resumeCursor, duringFile}) {
     const departedMember = members[0];
     const revoked = await request(edge, "/members/" + departedMember.id, {method: "DELETE"});
     assert.equal(revoked.status, 200);
@@ -289,12 +292,15 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     for (const [operation, receipt] of receipts) assert.deepEqual(await readReturning(itemPath, operation), receipt);
     await checkAttachment(returningOrigin, file, blobPath, fileDigest);
     await checkAttachment(returningOrigin, duringFile.bytes, duringFile.path, duringFile.hash);
+    if (transferProbe) {
+      await transferProbe.verify(returningOrigin, firstRegion);
+      referenceTransfer.verifiedOnReturningGateway = true;
+    }
     assert.equal(await ready(edge), secondRegion, "The edge switched before the returning gateway was verified");
     const verifiedRestoreMs = Math.round(performance.now() - restoreStarted);
 
-    const [, latestReceipt] = receipts.at(-1);
-    const survivingEvents = await connect(secondary, "/events", {after: latestReceipt.cursor, credential});
-    assert.equal((await survivingEvents.frame("ready")).cursor, latestReceipt.cursor);
+    const survivingEvents = await connect(secondary, "/events", {after: resumeCursor, credential});
+    assert.equal((await survivingEvents.frame("ready")).cursor, resumeCursor);
     const survivingNote = await connect(secondary, notePath, {credential});
     const checkpoint = await survivingNote.frame("snapshot");
     assert.deepEqual(checkpoint, {type: "snapshot", ...expectedNote});
@@ -308,7 +314,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const edgeSwitchMs = Math.round(performance.now() - routeStarted);
 
     const returnedAgent = mcp && await openAgent(firstRegion);
-    if (returnedAgent) assert.equal(returnedAgent.cursor, latestReceipt.cursor);
+    if (returnedAgent) assert.equal(returnedAgent.cursor, resumeCursor);
     const write = {method: "PATCH", key: randomUUID(), credential, body: {baseRevision: expectedRecord.revision,
       fields: {title: "Updated after the original gateway returned"}}};
     const writeStarted = performance.now();
@@ -319,7 +325,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(receipt.revision, expectedRecord.revision + 1);
     if (returnedAgent) {
       mcp.failbackNotificationMs = await returnedAgent.notificationMs(writeStarted);
-      assert.deepEqual(await returnedAgent.replay(latestReceipt.cursor), [receipt]);
+      assert.deepEqual(await returnedAgent.replay(resumeCursor), [receipt]);
     }
     const published = await survivingEvents.frame("changes");
     assert.equal(published.cursor, receipt.cursor);
@@ -338,6 +344,10 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const propagated = await survivingNote.frame("snapshot");
     assert.equal(propagated.revision, ack.revision);
     assert.equal(newDocument(propagated.snapshot).getText("body").toString(), note.toString());
+    if (transferProbe) {
+      await transferProbe.verify(edge, firstRegion);
+      referenceTransfer.verifiedAfterFailback = true;
+    }
     return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, attachmentsVerified: 2,
       credentialChangesVerified: 2, noteRevision: ack.revision, crossGatewayUpdatesVerified: true};
   }
@@ -346,9 +356,17 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.ok(firstRegion && secondRegion && firstRegion !== secondRegion, "Both distinct gateway regions must respond before starting");
     assert.equal(entryRegion, firstRegion, "The edge must start on the primary gateway");
     assert.equal((await request(edge, blobPath, {method: "PUT", body: file})).status, 200);
+    const probeLifetime = outageWaitMs + maxRecoveryMs + 2 * restoreWaitMs + 240_000;
+    if (referenceTransfer) {
+      const capture = await issueCredential("Regional drill browser capture", "capture", firstRegion, probeLifetime);
+      probeMembers.push(capture);
+      transferProbe = await referenceTransferProbe({request, checkAttachment, credential: capture.credential});
+      await transferProbe.seed(edge, firstRegion);
+      referenceTransfer.capturedBeforeOutage = true;
+    }
     if (mcp) {
-      const lifetime = outageWaitMs + maxRecoveryMs + 2 * restoreWaitMs + 240_000;
-      agentMember = await issueCredential("Regional MCP drill reader", "reader", firstRegion, lifetime);
+      agentMember = await issueCredential("Regional MCP drill reader", "reader", firstRegion, probeLifetime);
+      probeMembers.push(agentMember);
     }
     const primaryAgent = mcp && await openAgent(firstRegion);
     const write = {method: "PUT", key: randomUUID(), body: {baseRevision: 0,
@@ -496,30 +514,45 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const collaboration = await activeCollaboration({gateways: [{origin: edge, region: secondRegion}],
       checkGateways: [{origin: secondary, region: secondRegion}], itemRevision: changed.revision,
       noteRevision: updatedNote.revision, originalText: body.toString(), offline, phase: "after recovery"});
+    let resumeCursor = changed.cursor;
+    if (transferProbe) {
+      const imported = await transferProbe.import(edge, secondRegion);
+      assert.equal(BigInt(imported), BigInt(changed.cursor) + 1n);
+      referenceTransfer.importedDuringOutage = true;
+      resumeCursor = await eventually("waiting for the transferred PDF to be indexed", performance.now() + maxRecoveryMs, () => {
+        if (readFailure) throw readFailure;
+        return transferProbe.indexedCursor(secondary, secondRegion);
+      });
+      referenceTransfer.indexedDuringOutage = true;
+      await transferProbe.verify(secondary, secondRegion);
+      referenceTransfer.verifiedOnSurvivor = true;
+    }
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
     await checkRecoveredReads();
     const failback = restorePrimary && await verifyFailback({firstRegion, secondRegion, expectedRecord: updatedRecord,
-      expectedNote: collaboration.snapshot, receipts: [[write, original], [edit, changed]],
+      expectedNote: collaboration.snapshot, receipts: [[write, original], [edit, changed]], resumeCursor,
       duringFile: {bytes: next, path: nextPath, hash: nextDigest}});
     const readContinuity = await finishReadProbes();
     if (readFailure) throw readFailure;
     return {primaryRegion: firstRegion, survivingRegion: secondRegion, recoveryMs, readContinuity,
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
       preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
-      acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2, ...(failback && {failback}), ...(mcp && {mcp})};
+      acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2,
+      ...(failback && {failback}), ...(mcp && {mcp}), ...(referenceTransfer && {referenceTransfer})};
   } catch (error) {
     const readContinuity = await finishReadProbes();
     if (error instanceof Error) {
       if (readContinuity) error.readContinuity = readContinuity;
       if (preOutageCollaboration) error.preOutageCollaboration = preOutageCollaboration;
       if (mcp) error.mcp = mcp;
+      if (referenceTransfer) error.referenceTransfer = referenceTransfer;
     }
     throw error;
   } finally {
     for (const socket of sockets) socket.terminate();
     for (const document of documents) document.destroy();
     await Promise.allSettled(agents.map(agent => agent.close()));
-    await Promise.allSettled([...members, ...(agentMember ? [agentMember] : [])].map(async ({id}) => {
+    await Promise.allSettled([...members, ...probeMembers].map(async ({id}) => {
       const response = await request(edge, "/members/" + id, {method: "DELETE"});
       await response.body?.cancel();
     }));
@@ -535,6 +568,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       maxRecoveryMs: Number(env.METIS_REGION_MAX_RECOVERY_MS ?? 45000), outageWaitMs: Number(env.METIS_REGION_OUTAGE_WAIT_MS ?? 120000),
       restoreWaitMs: Number(env.METIS_REGION_RESTORE_WAIT_MS ?? 180000), collaborators: Number(env.METIS_REGION_COLLABORATORS ?? 4),
       verifyMcp: env.METIS_REGION_VERIFY_MCP === "1",
+      verifyTransfers: env.METIS_REGION_VERIFY_TRANSFERS === "1",
       ...(verifyReturn && {
         restorePrimary: () => console.log("Restore the former primary region now. Keep the edge on the surviving region."),
         routePrimary: () => console.log("The returning gateway verified the outage data. Route the test edge back to it now.")
@@ -542,9 +576,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error("Regional drill failed", error.message);
-    if (error.readContinuity || error.preOutageCollaboration || error.mcp) {
+    if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer) {
       console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-        mcp: error.mcp}));
+        mcp: error.mcp, referenceTransfer: error.referenceTransfer}));
     }
     process.exitCode = 1;
   }
