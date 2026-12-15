@@ -85,7 +85,7 @@ Use `windows-x64` or `firefox` for the other targets.
 
 ## Run the single-library service
 
-Use Node 22 or later and a dedicated database. The database account needs permission to create tables in that database. Startup applies versioned migrations.
+Use Node 22 or later and a dedicated database. Startup applies versioned migrations. The database account needs permission to create tables and, on MySQL, to create triggers under the server's binary logging policy.
 
 ```sh
 cd metis

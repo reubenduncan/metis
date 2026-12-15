@@ -120,7 +120,11 @@ export function bibliographyDialog({json, download, refresh, session, action}) {
         if (active !== session() || !writable(active)) return false;
         try { return await uploadReferencePackage(json, entry, signal, true); }
         catch (error) {
-          if (active === session() && dialog.open && active.packageFeedback === entry.id) status.textContent = error.message;
+          if (active === session() && dialog.open && active.packageFeedback === entry.id) {
+            status.textContent = temporaryDraftError(error)
+              ? "Reference package saved on this device. Metis will retry automatically. " + error.message
+              : error.message;
+          }
           throw error;
         }
       },

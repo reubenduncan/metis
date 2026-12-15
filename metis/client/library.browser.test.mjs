@@ -159,7 +159,8 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   });
   const updated = viewer.waitForResponse(pageAnnotations);
   await to.getByRole("button", {name: "Import reference package"}).click();
-  await to.getByText(`Internal service error (error ID ${transferError})`, {exact: true}).waitFor();
+  await to.getByText(`Reference package saved on this device. Metis will retry automatically. Internal service error (error ID ${transferError})`,
+    {exact: true}).waitFor();
   const updatedPage = await updated;
   assert.deepEqual((await updatedPage.json()).annotations.map(mark => mark.id), [annotationId]);
   await viewer.clock.resume();

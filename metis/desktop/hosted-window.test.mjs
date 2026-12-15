@@ -6,9 +6,11 @@ import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Readable} from "node:stream";
+import {buffer} from "node:stream/consumers";
 import test from "node:test";
 import {_electron, chromium} from "playwright";
 import * as Y from "yjs";
+import yazl from "yazl";
 import {desktopReferenceLinkUrl} from "../client/reference-links.mjs";
 import {openHosted} from "../service/hosted.mjs";
 import {libraryContext} from "../service/context.mjs";
@@ -203,7 +205,9 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   assert.equal(await window.evaluate(() => globalThis.metisCopiedLink), referenceLink);
   assert.equal(await window.locator("#openDesktopResearch").isVisible(), false);
   await assert.rejects(window.evaluate(() => window.metisDesktop.saveResearchSettings(null)), /Open the local library/);
-  assert.doesNotMatch(await readFile(join(profile, "shared-library.json"), "utf8"), new RegExp(token));
+  const savedConnection = await readFile(join(profile, "shared-library.json"), "utf8");
+  assert.doesNotMatch(savedConnection, new RegExp(token));
+  assert.ok(JSON.parse(savedConnection).ciphertext, "The system credential store must remember the shared workspace");
   await window.waitForFunction(() => document.getElementById("note").value === "Shared library note");
   const ranged = await window.evaluate(async digest => {
     const session = await window.metisDesktop.session();
@@ -362,6 +366,8 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   app = null;
 
   window = await launch(desktopReferenceLinkUrl({origin, library: scope, reference: item, attachment: sha256, annotation: edited, page: 1}));
+  await window.waitForURL(localOrigin + "/", {waitUntil: "domcontentloaded"});
+  assert.equal((await window.evaluate(() => window.metisDesktop.session())).origin, origin);
   await window.getByText("Showing saved library data.", {exact: false}).waitFor();
   await window.locator("#annotationList [aria-current='true']").getByText("Desktop comment", {exact: true}).waitFor();
   assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "1");
@@ -501,11 +507,31 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
 
   await window.getByRole("button", {name: "Desktop title draft", exact: true}).click();
   const beforeColdStart = (await library.get(item)).revision;
+  const transferred = randomUUID();
+  const transferTitle = "Reference transferred while offline";
+  const transferFile = "Transfer from another library.zip";
+  const transferPath = join(root, transferFile);
+  const archive = new yazl.ZipFile();
+  archive.addBuffer(Buffer.from(JSON.stringify({version: 2, reference: {id: transferred, type: "book", title: transferTitle},
+    files: [{sha256: offlineDigest, size: offlinePdf.length, name: "Transferred.pdf", contentType: "application/pdf"}],
+    annotations: [{id: randomUUID(), attachment: offlineDigest, page: 1, kind: "page-note", comment: "Transferred observation"}]
+  })), "reference.json");
+  archive.addBuffer(offlinePdf, "files/" + offlineDigest);
+  archive.end();
+  await writeFile(transferPath, await buffer(archive.outputStream));
+
   await gateway.shutdown();
   const coldStartTitle = "Saved before reopening offline";
   await window.getByLabel("Title", {exact: true}).fill(coldStartTitle);
   await window.getByRole("button", {name: "Save reference"}).click();
   await window.getByText(coldStartTitle + " · Waiting to sync", {exact: true}).waitFor();
+  await window.getByRole("button", {name: "Bibliography", exact: true}).click();
+  const bibliography = window.getByRole("dialog", {name: "Bibliography", exact: true});
+  await bibliography.getByLabel("Reference package ZIP").setInputFiles(transferPath);
+  await bibliography.getByRole("button", {name: "Import reference package"}).click();
+  await bibliography.getByText("Reference package saved on this device. Metis will retry automatically.").waitFor();
+  await bibliography.getByRole("button", {name: "Close", exact: true}).click();
+  await rm(transferPath);
   assert.equal(await window.evaluate(async () => {
     const {draftKey} = await window.metisDesktop.session();
     return caches.delete("metis-shared-metadata-" + draftKey);
@@ -515,14 +541,34 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   window = await launch();
   await window.getByText("The shared library is unavailable. Reconnecting automatically.", {exact: true}).waitFor();
   await window.getByRole("button", {name: "Download draft", exact: true}).waitFor();
+  const pendingTransfer = window.getByRole("region", {name: "Pending reference packages"});
+  await pendingTransfer.getByText(transferFile + " · Waiting to import", {exact: true}).waitFor();
   const libraryHeading = window.getByRole("heading", {name: "Library", exact: true});
   assert.equal(await libraryHeading.isVisible(), false);
+  let transferAttempts = 0, transferKey;
+  await window.route("**/reference-packages", async route => {
+    transferAttempts++;
+    transferKey = route.request().headers()["idempotency-key"];
+    const response = await route.fetch();
+    assert.equal(response.status(), 201);
+    await route.abort("connectionreset");
+  });
+  const receiptResponse = window.waitForResponse(response => response.status() === 200 &&
+    new URL(response.url()).pathname.endsWith("/receipts/" + transferKey));
   await startGateway();
   await libraryHeading.waitFor();
   await window.getByRole("heading", {name: "Pending reference edits"}).waitFor({state: "hidden"});
   const reopened = await library.get(item);
   assert.equal(reopened.data.title, coldStartTitle);
   assert.equal(reopened.revision, beforeColdStart + 1);
+  const transferReceipt = await (await receiptResponse).json();
+  assert.equal(transferReceipt.id, transferred);
+  assert.equal(transferAttempts, 1);
+  await pendingTransfer.waitFor({state: "hidden"});
+  await window.getByRole("button", {name: transferTitle, exact: true}).click();
+  await window.getByRole("button", {name: "Read Transferred.pdf", exact: true}).click();
+  await window.locator("#annotationList").getByText("Transferred observation", {exact: true}).waitFor();
+  await window.getByRole("button", {name: "Close reader", exact: true}).click();
 
   await window.getByRole("button", {name: coldStartTitle, exact: true}).click();
   await window.getByRole("button", {name: "Read Another editor.pdf", exact: true}).waitFor();
