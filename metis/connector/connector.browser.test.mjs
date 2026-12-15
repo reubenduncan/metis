@@ -48,8 +48,10 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
         return res.end();
       }
       res.setHeader("content-type", "application/json");
-      return res.end(JSON.stringify([{key: "WP62MAR5", itemType: "report", title: "Report found by Zotero", url,
-        creators: [{creatorType: "author", firstName: "Jen", lastName: "Rivera"}]},
+      return res.end(JSON.stringify([{key: "WP62MAR5", itemType: "film", title: "Film found by Zotero", url,
+        videoRecordingFormat: "Celluloid", distributor: "Field Studio",
+        creators: [{creatorType: "director", firstName: "Jen", lastName: "Rivera"},
+          {creatorType: "scriptwriter", name: "Sounding Lab"}]},
       {itemType: "attachment", parentItem: "WP62MAR5", contentType: "application/pdf", url: external + "/translated.pdf"}]));
     }
     if (route === "/field-19.pdf") {
@@ -321,13 +323,17 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       await Promise.race([translatedPdfStarted.promise, translatedCapture.then(result => {
         throw new Error("Capture finished before the translated PDF was requested", {cause: result});
       })]);
-      await settings.locator("#captures li").filter({hasText: "Report found by Zotero"}).waitFor({timeout: 2500});
+      await settings.locator("#captures li").filter({hasText: "Film found by Zotero"}).waitFor({timeout: 2500});
     } finally { sendTranslatedPdf.resolve(); }
     const translated = await translatedCapture;
     assert.equal(translated.pdf, "attached");
     const translatedRecord = (await db.get(translated.id)).data;
-    assert.equal(translatedRecord.title, "Report found by Zotero");
-    assert.deepEqual(translatedRecord.author, [{given: "Jen", family: "Rivera"}]);
+    assert.equal(translatedRecord.title, "Film found by Zotero");
+    assert.equal(translatedRecord.type, "motion_picture");
+    assert.deepEqual(translatedRecord.director, [{given: "Jen", family: "Rivera"}]);
+    assert.deepEqual(translatedRecord["script-writer"], [{literal: "Sounding Lab"}]);
+    assert.equal(translatedRecord.publisher, "Field Studio");
+    assert.equal(translatedRecord.medium, "Celluloid");
     assert.equal(translatedRecord.attachments[0].sha256, sha256);
     await source.goto(external + "/unavailable");
     const fallback = await capturePage(external + "/unavailable");

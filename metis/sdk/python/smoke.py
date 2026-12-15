@@ -53,6 +53,12 @@ with connect() as api:
     assert receipt.id == item and receipt.revision == record.revision and receipt.created is False
     source = CaptureMetadata.from_dict({"title": record.data.title, "type": "book", "DOI": "10.5100/sdk"})
     assert api.capture_reference(idempotency_key=uuid4(), capture_metadata=source).id == item
+    legal = CaptureMetadata.from_dict({"title": "SDK court record", "type": "legal_case", "URL": "https://publisher.example.org/ruling",
+                                      "authority": "Regional Court", "number": "42-R", "jurisdiction": "North District"})
+    court_receipt = api.capture_reference(idempotency_key=uuid4(), capture_metadata=legal)
+    court = api.get_item(court_receipt.id).data.to_dict()
+    assert court_receipt.created and court["authority"] == "Regional Court" and court["number"] == "42-R"
+    assert court["jurisdiction"] == "North District"
     key = uuid4()
     body = PatchItemFieldsRequest(base_revision=record.revision, fields={"publisher": "Verified publisher"})
     edited = api.patch_item_fields(id=item, idempotency_key=key, patch_item_fields_request=body)

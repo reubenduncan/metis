@@ -112,24 +112,89 @@ components:
       properties:
         title: {type: string, minLength: 1}
         type:
-          enum: [article, article-journal, article-magazine, article-newspaper, book, chapter, dataset, paper-conference, post-weblog, report, software, thesis, webpage, manuscript]
+          enum: [
+            article, article-journal, article-magazine, article-newspaper, bill, book, broadcast, chapter,
+            classic, collection, dataset, document, entry, entry-dictionary, entry-encyclopedia, event,
+            figure, graphic, hearing, interview, legal_case, legislation, manuscript, map,
+            motion_picture, musical_score, pamphlet, paper-conference, patent, performance, periodical, personal_communication,
+            post, post-weblog, regulation, report, review, review-book, software, song,
+            speech, standard, thesis, treaty, webpage]
         DOI: {type: string}
         URL: {type: string, format: uri}
-        container-title: {type: string}
-        publisher: {type: string}
-        volume: {type: string}
-        issue: {type: string}
-        page: {type: string}
         ISBN: {type: string}
         ISSN: {type: string}
-        language: {type: string}
-        number: {type: string}
+        PMCID: {type: string}
+        PMID: {type: string}
+        authority: {type: string}
+        call-number: {type: string}
+        chapter-number: {type: string}
+        collection-number: {type: string}
+        collection-title: {type: string}
+        container-title: {type: string}
+        container-title-short: {type: string}
+        dimensions: {type: string}
+        edition: {type: string}
+        event-place: {type: string}
+        event-title: {type: string}
         genre: {type: string}
+        issue: {type: string}
+        jurisdiction: {type: string}
+        language: {type: string}
+        medium: {type: string}
+        number: {type: string}
+        number-of-pages: {type: string}
+        number-of-volumes: {type: string}
+        original-publisher: {type: string}
+        original-publisher-place: {type: string}
+        page: {type: string}
+        part-title: {type: string}
+        publisher: {type: string}
+        publisher-place: {type: string}
+        scale: {type: string}
+        section: {type: string}
+        status: {type: string}
+        title-short: {type: string}
         version: {type: string}
-        author: {type: array, items: {type: object}}
-        editor: {type: array, items: {type: object}}
-        translator: {type: array, items: {type: object}}
+        volume: {type: string}
+        author: {$ref: '#/components/schemas/CaptureCreators'}
+        chair: {$ref: '#/components/schemas/CaptureCreators'}
+        collection-editor: {$ref: '#/components/schemas/CaptureCreators'}
+        compiler: {$ref: '#/components/schemas/CaptureCreators'}
+        composer: {$ref: '#/components/schemas/CaptureCreators'}
+        container-author: {$ref: '#/components/schemas/CaptureCreators'}
+        contributor: {$ref: '#/components/schemas/CaptureCreators'}
+        curator: {$ref: '#/components/schemas/CaptureCreators'}
+        director: {$ref: '#/components/schemas/CaptureCreators'}
+        editor: {$ref: '#/components/schemas/CaptureCreators'}
+        editorial-director: {$ref: '#/components/schemas/CaptureCreators'}
+        executive-producer: {$ref: '#/components/schemas/CaptureCreators'}
+        guest: {$ref: '#/components/schemas/CaptureCreators'}
+        host: {$ref: '#/components/schemas/CaptureCreators'}
+        illustrator: {$ref: '#/components/schemas/CaptureCreators'}
+        interviewer: {$ref: '#/components/schemas/CaptureCreators'}
+        narrator: {$ref: '#/components/schemas/CaptureCreators'}
+        organizer: {$ref: '#/components/schemas/CaptureCreators'}
+        original-author: {$ref: '#/components/schemas/CaptureCreators'}
+        performer: {$ref: '#/components/schemas/CaptureCreators'}
+        producer: {$ref: '#/components/schemas/CaptureCreators'}
+        recipient: {$ref: '#/components/schemas/CaptureCreators'}
+        reviewed-author: {$ref: '#/components/schemas/CaptureCreators'}
+        script-writer: {$ref: '#/components/schemas/CaptureCreators'}
+        series-creator: {$ref: '#/components/schemas/CaptureCreators'}
+        translator: {$ref: '#/components/schemas/CaptureCreators'}
         issued: {type: object}
+        original-date: {type: object}
+        submitted: {type: object}
+        accessed: {type: object}
+    CaptureCreators:
+      type: array
+      maxItems: 100
+      items:
+        type: object
+        properties:
+          literal: {type: string}
+          given: {type: string}
+          family: {type: string}
     PdfPageRange:
       type: object
       required: [from, to]

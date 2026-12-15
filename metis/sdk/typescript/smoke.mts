@@ -8,6 +8,13 @@ const client = createMetisClient({origin, library, token});
 
 const {data: session} = await client.GET("/session");
 if (session?.mcpEndpoint !== process.env.METIS_SMOKE_MCP) throw new Error("The typed client did not get the library MCP endpoint");
+const {data: film} = await client.POST("/capture", {params: {header: {"Idempotency-Key": crypto.randomUUID()}}, body: {
+  type: "motion_picture", title: "SDK film capture", URL: "https://publisher.example.org/film", medium: "Celluloid",
+  director: [{given: "Akira", family: "Mori"}], "script-writer": [{literal: "Sounding Lab"}]
+}});
+if (!film?.created) throw new Error("The typed client could not capture specialist CSL metadata");
+const {data: filmSearch} = await client.GET("/items", {params: {query: {mode: "metadata", q: "Akira Mori Celluloid"}}});
+if (filmSearch?.items?.[0]?.id !== film.id) throw new Error("The typed capture lost film credits or medium");
 const {data: zotero} = await client.GET("/zotero-links", {params: {query: {url: process.env.METIS_SMOKE_ZOTERO_LINK}}});
 if (zotero?.reference !== id || zotero.library !== library) throw new Error("The typed client did not resolve the imported Zotero link");
 const {data: recovered} = await client.GET("/receipts/{idempotencyKey}", {params: {path: {idempotencyKey: process.env.METIS_SMOKE_RECEIPT}}});

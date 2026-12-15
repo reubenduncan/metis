@@ -1,13 +1,11 @@
 import {isIP} from "node:net";
+import {validDateParts} from "../citations/dates.mjs";
+import mapping from "../citations/zotero-mapping.json" with {type: "json"};
 import {captureMetadata} from "./capture.mjs";
 import {ApiError} from "./errors.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
 
-const types = {
-  book: "book", bookSection: "chapter", journalArticle: "article-journal", magazineArticle: "article-magazine",
-  newspaperArticle: "article-newspaper", conferencePaper: "paper-conference", thesis: "thesis", report: "report",
-  preprint: "article", manuscript: "manuscript", dataset: "dataset", blogPost: "post-weblog", webpage: "webpage"
-};
+const {types, baseFields, textFields, dateFields, creatorRoles, primaryAuthors, eventPlaceTypes} = mapping;
 
 function webUrl(value, keepQuery = false) {
   if (typeof value !== "string" || value.length > 4000) return;
@@ -27,26 +25,66 @@ function webUrl(value, keepQuery = false) {
   return url;
 }
 
+function sourceText(value) {
+  return typeof value === "string" ? value.trim() : Number.isFinite(value) ? String(value) : "";
+}
+
+function citationDate(value) {
+  const stored = /^(\d{4}-\d{2}-\d{2}) (.+)$/s.exec(value);
+  const timestamp = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/.exec(value);
+  const parsed = /^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?$/.exec(stored?.[1] ?? timestamp?.[1] ?? value);
+  if (parsed) {
+    const [year, month = 0, day = 0] = parsed.slice(1).map(part => Number(part ?? 0));
+    const parts = [year, ...(month || day ? [month] : []), ...(day ? [day] : [])];
+    if (year && validDateParts(parts) && (!stored || month || stored[2].trim() === String(year))) return {"date-parts": [parts]};
+  }
+  return {literal: stored?.[2] ?? value};
+}
+
+function citationFields(item) {
+  const kind = item.itemType, aliases = baseFields[kind] ?? {};
+  const field = key => sourceText(item[key]) || (aliases[key] ? sourceText(item[aliases[key]]) : "");
+  const data = {type: types[kind]};
+  for (const [key, candidates] of Object.entries(textFields)) {
+    const value = candidates.map(field).find(Boolean);
+    if (value) data[key] = value;
+  }
+  data["container-title"] ??= item.bookTitle ?? item.proceedingsTitle ?? item.websiteTitle;
+  data.publisher ??= item.repository ?? item.institution ?? item.university;
+  data.number ??= item.reportNumber ?? item.archiveID;
+  data.genre ??= item.genre ?? (kind === "preprint" ? "Preprint" : undefined);
+  if (eventPlaceTypes.includes(kind) && data["publisher-place"]) {
+    data["event-place"] ??= data["publisher-place"];
+    delete data["publisher-place"];
+  }
+  for (const [key, candidate] of Object.entries(dateFields)) {
+    const value = field(candidate);
+    if (value) data[key] = citationDate(value);
+  }
+  for (const creator of Array.isArray(item.creators) ? item.creators.slice(0, 200) : []) {
+    const key = creator?.creatorType;
+    const role = Object.hasOwn(creatorRoles, key) ? creatorRoles[key] : key && key === primaryAuthors[kind] ? "author" : undefined;
+    if (!role) continue;
+    const name = typeof creator.name === "string" ? creator.name.trim() : "";
+    const person = name || creator.fieldMode === 1 ? {literal: name || creator.lastName || creator.firstName}
+      : {family: creator.lastName, given: creator.firstName};
+    (data[role] ??= []).push(person);
+  }
+  return data;
+}
+
 function translateItem(item, source, childAttachments) {
-  if (!item || !Object.hasOwn(types, item.itemType) || typeof item.title !== "string" || !item.title.trim()) return null;
+  if (!item || !Object.hasOwn(types, item.itemType)) return null;
+  const metadata = citationFields(item);
+  if (!metadata.title) return null;
   const arxiv = source.hostname === "arxiv.org" &&
     source.pathname.match(/^\/abs\/(\d{4}\.\d{4,5}|[a-z-]+(?:\.[A-Z]{2})?\/\d{7})(v[1-9]\d*)?\/?$/);
   const [, number, version] = arxiv || [];
   const preferred = webUrl(item.url);
-  const date = typeof item.date === "string" && item.date.match(/^(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?(?=T|\s|$)/);
-  const creators = Array.isArray(item.creators) ? item.creators.slice(0, 200) : [];
   const reference = captureMetadata({
-    title: item.title, type: types[item.itemType], URL: preferred?.origin === source.origin ? preferred.href : source.href,
-    DOI: normalizedDoi(item.DOI), issued: date ? {"date-parts": [date.slice(1).filter(Boolean).map(Number)]} : undefined,
-    "container-title": item.publicationTitle ?? item.bookTitle ?? item.proceedingsTitle ?? item.websiteTitle,
-    publisher: item.publisher ?? item.repository ?? item.institution ?? item.university,
-    volume: item.volume, issue: item.issue, page: item.pages, ISBN: item.ISBN, ISSN: item.ISSN,
-    language: item.language, number: item.reportNumber ?? item.archiveID, genre: item.genre ?? (item.itemType === "preprint" ? "Preprint" : undefined),
+    ...metadata, URL: preferred?.origin === source.origin ? preferred.href : source.href, DOI: normalizedDoi(metadata.DOI),
     ...(number && {type: "article", URL: source.origin + "/abs/" + number, DOI: "10.48550/arxiv." + number.toLowerCase(),
-      "container-title": undefined, publisher: "arXiv", number, genre: "Preprint"}),
-    ...Object.fromEntries(["author", "editor", "translator"].map(role => [role, creators
-      .filter(creator => creator?.creatorType === role)
-      .map(creator => ({literal: creator.name, family: creator.lastName, given: creator.firstName}))]))
+      "container-title": undefined, publisher: "arXiv", number, genre: "Preprint"})
   });
   const attachments = Array.isArray(item.attachments) ? [...item.attachments, ...childAttachments] : childAttachments;
   const pdf = version ? source.origin + "/pdf/" + number + version :

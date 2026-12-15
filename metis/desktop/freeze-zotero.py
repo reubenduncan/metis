@@ -9,8 +9,9 @@ import sysconfig
 source = Path(sys.argv[1])
 stage = Path(sys.argv[2])
 name = "metis-zotero"
+mapping = source.resolve().parents[1] / "citations" / "zotero-mapping.json"
 subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--name", name,
-                "--distpath", str(stage), "--workpath", str(stage / "importer-work"),
+                "--add-data", f"{mapping}:.", "--distpath", str(stage), "--workpath", str(stage / "importer-work"),
                 "--specpath", str(stage), str(source)], check=True)
 
 notices = stage / name / "licenses"

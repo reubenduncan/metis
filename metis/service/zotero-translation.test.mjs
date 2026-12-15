@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {once} from "node:events";
 import test from "node:test";
+import mapping from "../citations/zotero-mapping.json" with {type: "json"};
 import {apiServer} from "./server.mjs";
 import {zoteroTranslator} from "./zotero-translation.mjs";
 
@@ -72,6 +73,44 @@ test("Zotero web translation is scoped to capture, limits outgoing page data and
   assert.equal(outbound, 6);
 });
 
+test("Zotero translation carries typed titles, specialist creators and citation metadata through capture", async () => {
+  const legal = {key: "CASE0001", itemType: "case", caseName: "River Watch v. Land Office", court: "Regional Court",
+    docketNumber: "42-R", reporter: "Regional Reports", reporterVolume: 17, firstPage: 21, dateDecided: "2004-03-09",
+    url: "https://press.example.org/case?private=1", notes: [{note: "Private notes"}], archiveLocation: "/local/files"};
+  const film = {itemType: "film", title: "Survey footage", distributor: "Field Studio", genre: "Documentary", videoRecordingFormat: "Film",
+    creators: [{creatorType: "director", firstName: "Akira", lastName: "Mori"},
+      {creatorType: "scriptwriter", lastName: "Sounding Lab", fieldMode: 1}]};
+  const event = {itemType: "presentation", title: "Coastal surveys", meetingName: "Coastal Conference", place: "Bristol",
+    date: "Spring 2024", creators: [{creatorType: "presenter", firstName: "Ana", lastName: "Silva"}]};
+  const records = new Map([["/case", legal], ["/film", film], ["/event", event]]);
+  const translate = zoteroTranslator({endpoint: "http://translator:1969", fetcher: async (_url, {body}) => {
+    const record = records.get(new URL(body).pathname);
+    return Response.json(record === legal ? [legal,
+      {itemType: "attachment", parentItem: legal.key, contentType: "application/pdf", url: "https://press.example.org/case.pdf"}]
+      : [record]);
+  }});
+  assert.deepEqual((await translate("https://press.example.org/case?secret=1")).result, {reference: {
+    type: "legal_case", title: legal.caseName, authority: legal.court, number: legal.docketNumber,
+    "container-title": legal.reporter, volume: "17", page: "21", issued: {"date-parts": [[2004, 3, 9]]},
+    URL: "https://press.example.org/case"}, pdf: "https://press.example.org/case.pdf"});
+  assert.deepEqual((await translate("https://press.example.org/film")).result.reference, {
+    title: film.title, URL: "https://press.example.org/film", type: "motion_picture", publisher: "Field Studio",
+    genre: "Documentary", medium: "Film", director: [{given: "Akira", family: "Mori"}], "script-writer": [{literal: "Sounding Lab"}]
+  });
+  assert.deepEqual((await translate("https://press.example.org/event")).result.reference, {
+    title: event.title, URL: "https://press.example.org/event", type: "speech", "event-title": "Coastal Conference",
+    "event-place": "Bristol", issued: {literal: "Spring 2024"}, author: [{given: "Ana", family: "Silva"}]
+  });
+  const url = "https://press.example.org/reference";
+  for (const [itemType, type] of Object.entries(mapping.types)) {
+    const titleField = mapping.baseFields[itemType]?.title ?? "title";
+    const preview = zoteroTranslator({endpoint: "http://translator:1969",
+      fetcher: async () => Response.json([{itemType, [titleField]: "Pinned example"}])});
+    assert.deepEqual((await preview(url)).result.reference, {title: "Pinned example", URL: url, type,
+      ...(itemType === "preprint" && {genre: "Preprint"})}, itemType);
+  }
+});
+
 test("arXiv translation preserves the preprint identity and explicitly requested PDF revision", async () => {
   const generic = {itemType: "webpage", title: "Preprint from embedded metadata", websiteTitle: "arXiv.org"};
   const translate = zoteroTranslator({endpoint: "http://translator:1969", fetcher: async (_url, {body}) => {
@@ -114,4 +153,8 @@ test("a real Zotero Translation Server returns publisher metadata and ignores ch
   const {result: plosArticle} = await translate(plos + "&tracking=drop#details");
   assert.equal(plosArticle?.reference.DOI, "10.1371/journal.pone.0251194");
   assert.equal(plosArticle.reference.URL, plos);
+  const {result: ruling} = await translate("https://www.law.cornell.edu/supct/html/01-618.ZD1.html");
+  assert.equal(ruling?.reference.type, "legal_case");
+  assert.match(ruling.reference.title, /Eldred/i);
+  assert.ok(ruling.reference.authority);
 });
