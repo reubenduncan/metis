@@ -141,10 +141,23 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   assert.deepEqual(JSON.parse(saved.stdout).policy, policy);
   const webhooks = await exec(process.execPath, [cliEntry, "listResearchWebhooks"], {env: {...env, METIS_TOKEN: owner}});
   assert.deepEqual(JSON.parse(webhooks.stdout), {webhooks: []});
+  const pdfCaptureKey = randomUUID();
+  const pdfCapture = await library.capture(pdfCaptureKey,
+    {type: "book", title: "Earlier PDF capture", URL: "https://publisher.example.org/archived-sdk"},
+    {id: editor.id, role: "editor"});
+  await library.markDuplicate(pdfCapture.id, randomUUID(), {baseRevision: pdfCapture.revision, target: firstChange.id,
+    targetRevision: (await library.get(firstChange.id)).revision});
+  const attachmentKey = randomUUID();
+  env.METIS_SMOKE_PDF_RECEIPT = attachmentKey;
+  const capturedAttachment = await cli("attachCapturedPdf", "--path", "receiptId=" + pdfCaptureKey,
+    "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--header", "Idempotency-Key=" + attachmentKey,
+    "--header", "X-Metis-Filename=Agent%20copy.pdf", "--input", pdf);
+  const captureUpload = JSON.parse(capturedAttachment.stdout);
+  assert.deepEqual([captureUpload.id, captureUpload.attachmentItem, captureUpload.attached], [pdfCapture.id, firstChange.id, true]);
   const attached = await cli("attachPdf", "--path", "id=" + env.METIS_SMOKE_ITEM,
     "--path", "sha256=" + env.METIS_SMOKE_DIGEST, "--header", "Idempotency-Key=" + randomUUID(),
     "--header", "X-Metis-Filename=Agent%20copy.pdf", "--input", pdf);
-  assert.equal(JSON.parse(attached.stdout).attached, true);
+  assert.equal(JSON.parse(attached.stdout).attached, false);
   const importedPdf = randomUUID();
   const pdfImport = await cli("importPdf", "--path", "id=" + importedPdf, "--path", "sha256=" + env.METIS_SMOKE_DIGEST,
     "--header", "Idempotency-Key=" + randomUUID(), "--header", "X-Metis-Filename=CLI%20import.pdf", "--input", pdf);
@@ -167,13 +180,16 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   env.METIS_SMOKE_ZOTERO_LINK = "zotero://select/library/items/SDKREF01";
   const zotero = await cli("resolveZoteroLink", "--query", "url=" + env.METIS_SMOKE_ZOTERO_LINK);
   assert.deepEqual(JSON.parse(zotero.stdout), {library: scope, reference: env.METIS_SMOKE_ITEM});
+  env.METIS_SMOKE_ZOTERO_RECEIPT = randomUUID();
   const shared = await cli("importZoteroAnnotations", "--path", "id=" + env.METIS_SMOKE_ITEM,
-    "--header", "Idempotency-Key=" + randomUUID());
+    "--header", "Idempotency-Key=" + env.METIS_SMOKE_ZOTERO_RECEIPT);
   assert.equal(JSON.parse(shared.stdout).addedAnnotations, 1);
   const referencePackage = join(consumer, "reference.zip");
   await cli("exportReferencePackage", "--path", "id=" + env.METIS_SMOKE_ITEM, "--query", "annotations=true",
     "--query", "archivedPdfs=true", "--output", referencePackage);
-  const imported = await cli("importReferencePackage", "--header", "Idempotency-Key=" + randomUUID(), "--input", referencePackage);
+  env.METIS_SMOKE_PACKAGE_RECEIPT = randomUUID();
+  const imported = await cli("importReferencePackage", "--header", "Idempotency-Key=" + env.METIS_SMOKE_PACKAGE_RECEIPT,
+    "--input", referencePackage);
   const receipt = JSON.parse(imported.stdout);
   assert.deepEqual([receipt.addedFiles, receipt.addedAnnotations, receipt.existingAnnotations], [0, 0, 2]);
   const source = {itemId: env.METIS_SMOKE_ITEM, sha256: env.METIS_SMOKE_DIGEST};

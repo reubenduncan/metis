@@ -17,9 +17,25 @@ const {data: filmSearch} = await client.GET("/items", {params: {query: {mode: "m
 if (filmSearch?.items?.[0]?.id !== film.id) throw new Error("The typed capture lost film credits or medium");
 const {data: zotero} = await client.GET("/zotero-links", {params: {query: {url: process.env.METIS_SMOKE_ZOTERO_LINK}}});
 if (zotero?.reference !== id || zotero.library !== library) throw new Error("The typed client did not resolve the imported Zotero link");
-const {data: recovered} = await client.GET("/receipts/{idempotencyKey}", {params: {path: {idempotencyKey: process.env.METIS_SMOKE_RECEIPT}}});
+const receiptFor = (idempotencyKey: string) => client.GET("/receipts/{idempotencyKey}", {params: {path: {idempotencyKey}}});
+const {data: recovered} = await receiptFor(process.env.METIS_SMOKE_RECEIPT);
 if (!recovered || !("id" in recovered) || recovered.id !== id || !("created" in recovered) || !recovered.created) {
   throw new Error("The typed client did not recover the capture receipt");
+}
+const {data: recoveredPdf} = await receiptFor(process.env.METIS_SMOKE_PDF_RECEIPT);
+if (!recoveredPdf || !("sha256" in recoveredPdf) || !("attached" in recoveredPdf) ||
+    recoveredPdf.id !== id || recoveredPdf.sha256 !== sha256 || !recoveredPdf.attached) {
+  throw new Error("The typed client did not recover the PDF on the retained reference");
+}
+const {data: recoveredPackage} = await receiptFor(process.env.METIS_SMOKE_PACKAGE_RECEIPT);
+if (!recoveredPackage || !("addedFiles" in recoveredPackage) || recoveredPackage.id !== id ||
+    recoveredPackage.status !== "present" || recoveredPackage.addedFiles !== 0 || recoveredPackage.existingAnnotations !== 2) {
+  throw new Error("The typed client did not recover the package import outcome");
+}
+const {data: recoveredZotero} = await receiptFor(process.env.METIS_SMOKE_ZOTERO_RECEIPT);
+if (!recoveredZotero || !("kind" in recoveredZotero) || recoveredZotero.kind !== "zotero-annotations" ||
+    recoveredZotero.id !== id || recoveredZotero.addedAnnotations !== 1) {
+  throw new Error("The typed client did not recover the Zotero annotation import outcome");
 }
 const {data: head} = await client.GET("/changes/head");
 if (!head?.cursor || !/^\d+$/.test(head.cursor)) throw new Error("The typed client did not get a change cursor");

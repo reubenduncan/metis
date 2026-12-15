@@ -636,6 +636,9 @@ components:
               fields: {type: array, maxItems: 64, items: {type: string}}
     ChangeReceipt:
       anyOf:
+        - {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        - {$ref: '#/components/schemas/ReferencePackageReceipt'}
+        - {$ref: '#/components/schemas/ZoteroAnnotationReceipt'}
         - {$ref: '#/components/schemas/Receipt'}
         - {$ref: '#/components/schemas/BibliographyImportReceipt'}
         - {$ref: '#/components/schemas/ResearchJobReceipt'}
@@ -1691,7 +1694,7 @@ paths:
   /receipts/{idempotencyKey}:
     get:
       operationId: getWriteReceipt
-      description: Recover a committed library change using its original idempotency key. Editors and owners can read receipts in their library. Capture credentials can read their own receipts. A 404 means no committed receipt with this key is visible to the caller.
+      description: Recover a committed library change using its original idempotency key. Editors and owners can read receipts in their library. Capture credentials can read their own receipts. A 404 means no committed receipt with this key is visible to the caller. A PDF receipt identifies the reference changed by the upload. When a verified upload archives the capture, duplicateOf and retainedRevision identify the reference holding its PDF.
       parameters:
         - {name: idempotencyKey, in: path, required: true, schema: {type: string, format: uuid}}
       responses:

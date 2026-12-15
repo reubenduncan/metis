@@ -7,8 +7,9 @@ from uuid import UUID, uuid4
 
 from metis_client import DefaultApi, connect, watch_changes
 from metis_client.exceptions import ConflictException, ServiceException
-from metis_client.models import (BibliographyReference, CaptureMetadata, IndexedAnalysisInput, PatchItemFieldsRequest,
-                                 ResearchInput, ResearchJob, ResearchSourceSearch, ReuseBlobRequest, SaveDiscoveryResultRequest)
+from metis_client.models import (BibliographyReference, CaptureMetadata, CapturedPdfReceipt, IndexedAnalysisInput,
+                                 PatchItemFieldsRequest, ReferencePackageReceipt, ResearchInput, ResearchJob,
+                                 ResearchSourceSearch, ReuseBlobRequest, SaveDiscoveryResultRequest, ZoteroAnnotationReceipt)
 
 
 item = UUID(os.environ["METIS_SMOKE_ITEM"])
@@ -21,6 +22,16 @@ with connect() as api:
     assert str(session.mcp_endpoint) == os.environ["METIS_SMOKE_MCP"]
     captured = api.get_write_receipt(UUID(os.environ["METIS_SMOKE_RECEIPT"])).actual_instance
     assert captured.id == item and captured.created is True
+    recovered_pdf = api.get_write_receipt(UUID(os.environ["METIS_SMOKE_PDF_RECEIPT"])).actual_instance
+    assert isinstance(recovered_pdf, CapturedPdfReceipt)
+    assert recovered_pdf.id == item and recovered_pdf.sha256 == digest and recovered_pdf.attached
+    recovered_package = api.get_write_receipt(UUID(os.environ["METIS_SMOKE_PACKAGE_RECEIPT"])).actual_instance
+    assert isinstance(recovered_package, ReferencePackageReceipt)
+    assert recovered_package.id == item and recovered_package.status == "present"
+    assert recovered_package.added_files == 0 and recovered_package.existing_annotations == 2
+    recovered_zotero = api.get_write_receipt(UUID(os.environ["METIS_SMOKE_ZOTERO_RECEIPT"])).actual_instance
+    assert isinstance(recovered_zotero, ZoteroAnnotationReceipt)
+    assert recovered_zotero.id == item and recovered_zotero.added_annotations == 1
     zotero = api.resolve_zotero_link(url=os.environ["METIS_SMOKE_ZOTERO_LINK"])
     assert zotero.reference == item and zotero.library == UUID(os.environ["METIS_LIBRARY_ID"])
     policy = api.get_research_policy()

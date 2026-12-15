@@ -565,7 +565,7 @@ Select **Include PDF annotations** to export up to 1,000 active Metis highlights
 
 Select **Include PDFs from archived duplicates** on a retained reference to add earlier PDF versions. Select **Include PDF annotations** as well to include highlights and page notes whose exact PDF is packaged, including marks on a duplicate that no longer holds its own copy. The ZIP uses the retained reference's metadata and includes each exact PDF once. The same file, annotation, and size limits apply to the full package.
 
-Agents can download the ZIP with `GET /items/{id}/package`. Pass `annotations=true` to select version 2, and `archivedPdfs=true` to include the earlier PDFs. The server confirms the latter option with `X-Metis-Reference-Package-Archived-Pdfs: true`. To transfer the ZIP to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. Reuse the key and original ZIP to retry a lost response. [OpenAPI contract](openapi.yaml)
+Agents can download the ZIP with `GET /items/{id}/package`. Pass `annotations=true` to select version 2, and `archivedPdfs=true` to include the earlier PDFs. The server confirms the latter option with `X-Metis-Reference-Package-Archived-Pdfs: true`. To transfer the ZIP to another library, send `POST /reference-packages` with `Content-Type: application/zip` and an `Idempotency-Key` UUID. After a lost response, look up the key with `GET /receipts/{idempotencyKey}`. The TypeScript and Python SDKs expose the import outcome and the file and annotation counts. If the lookup returns HTTP 404, retry with the original ZIP and key. [OpenAPI contract](openapi.yaml)
 
 ### Share a reference, PDF page, or annotation link
 
