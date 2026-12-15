@@ -39,7 +39,7 @@ async function readMatches(tx, library, sought) {
   return indexed;
 }
 
-async function readSnapshots(tx, library, ids) {
+async function readSnapshots(tx, library, ids, project = bibliographicSnapshot) {
   const snapshots = new Map();
   // Item payloads can include long notes and import evidence. Keep only
   // the portable fields and bound the raw payloads buffered per query.
@@ -48,7 +48,7 @@ async function readSnapshots(tx, library, ids) {
     const rows = await tx("metis_items").where({library}).whereIn("id", batch).select("id", "payload", "duplicate_of");
     for (const {id, payload, duplicate_of: duplicateOf} of rows) {
       let item = null;
-      try { item = bibliographicSnapshot(JSON.parse(payload)); } catch {}
+      try { item = project(JSON.parse(payload)); } catch {}
       snapshots.set(id, {item, duplicateOf});
     }
   }
@@ -56,63 +56,74 @@ async function readSnapshots(tx, library, ids) {
 }
 
 export function citationLinks(db, library, sources) {
-  return db.transaction(async tx => {
-    const exact = await readSnapshots(tx, library, [...sources.keys()].filter(isUuid));
-    const duplicates = [...exact].filter(([, row]) => row.duplicateOf).map(([id, row]) => [id, row.duplicateOf]);
-    const redirects = duplicates.length ? await duplicateTargets(tx, library, duplicates) : new Map();
-    const retainedIds = new Set([...redirects.values()].filter(id => id && !exact.has(id)));
-    const retained = await readSnapshots(tx, library, [...retainedIds]);
-    const claims = new Map(), sought = new Map();
-    for (const [id, snapshots] of sources) {
-      if (exact.has(id)) continue;
-      const entries = snapshots.map(sourceIdentifiers);
-      claims.set(id, entries);
-      for (const entry of entries.flat()) sought.set(key(entry), entry);
+  return db.transaction(tx => resolveCitationLinks(tx, library, sources), {isolationLevel: "repeatable read"});
+}
+
+export async function findReferenceByIdentifiers(tx, library, {doi, isbn, urlDigest, type}) {
+  const sources = new Map([[null, [{DOI: doi, ISBN: isbn, type: type ?? "book"}]]]);
+  const matches = await resolveCitationLinks(tx, library, sources, {
+    project: ({id, type, DOI, ISBN}) => ({id, type, DOI, ISBN}),
+    getIdentifiers: urlDigest ? () => [{kind: "url", value: urlDigest}] : sourceIdentifiers
+  });
+  return matches.get(null);
+}
+
+async function resolveCitationLinks(tx, library, sources, {project, getIdentifiers = sourceIdentifiers} = {}) {
+  const exact = await readSnapshots(tx, library, [...sources.keys()].filter(isUuid), project);
+  const duplicates = [...exact].filter(([, row]) => row.duplicateOf).map(([id, row]) => [id, row.duplicateOf]);
+  const redirects = duplicates.length ? await duplicateTargets(tx, library, duplicates) : new Map();
+  const retainedIds = new Set([...redirects.values()].filter(id => id && !exact.has(id)));
+  const retained = await readSnapshots(tx, library, [...retainedIds], project);
+  const claims = new Map(), sought = new Map();
+  for (const [id, snapshots] of sources) {
+    if (exact.has(id)) continue;
+    const entries = snapshots.map(getIdentifiers);
+    claims.set(id, entries);
+    for (const entry of entries.flat()) sought.set(key(entry), entry);
+  }
+  const indexed = await readMatches(tx, library, sought);
+  const links = new Map(), candidates = new Map();
+  for (const [id, snapshots] of sources) {
+    if (exact.has(id)) {
+      const canonical = redirects.get(id);
+      const replacement = canonical && (exact.get(canonical) ?? retained.get(canonical))?.item;
+      links.set(id, replacement ? {item: replacement, matchedBy: "duplicate"} : {item: exact.get(id).item, matchedBy: "id"});
+      continue;
     }
-    const indexed = await readMatches(tx, library, sought);
-    const links = new Map(), candidates = new Map();
-    for (const [id, snapshots] of sources) {
-      if (exact.has(id)) {
-        const canonical = redirects.get(id);
-        const replacement = canonical && (exact.get(canonical) ?? retained.get(canonical))?.item;
-        links.set(id, replacement ? {item: replacement, matchedBy: "duplicate"} : {item: exact.get(id).item, matchedBy: "id"});
-        continue;
-      }
-      const entries = claims.get(id);
-      const perSnapshot = entries.map(keys => {
-        const hits = keys.map(entry => indexed.get(key(entry))).filter(Boolean);
-        const doi = hits.find(hit => hit.kind === "doi");
-        return doi ? [doi] : hits;
-      });
-      const matches = perSnapshot.flat();
-      const targets = new Set(matches.map(match => match.item));
-      if (targets.size > 1 || matches.some(match => Number(match.count) > 1)) {
-        links.set(id, {status: "ambiguous"});
-        continue;
-      }
-      links.set(id, {status: "embedded"});
-      if (perSnapshot.every(rows => rows.length)) {
-        const [itemId] = targets;
-        const isbns = new Set(matches.filter(match => match.kind === "isbn").map(match => match.value));
-        const matchedBy = matches.some(match => match.kind === "doi") ? "doi" : isbns.size ? "isbn" : "url";
-        const types = new Set(snapshots.filter((_, i) => entries[i][0]?.kind === "url").map(snapshot => snapshot.type));
-        const dois = new Set(entries.flat().filter(entry => entry.kind === "doi").map(entry => entry.value));
-        candidates.set(id, {itemId, matchedBy, types, isbns, dois});
-      }
+    const entries = claims.get(id);
+    const perSnapshot = entries.map(keys => {
+      const hits = keys.map(entry => indexed.get(key(entry))).filter(Boolean);
+      const doi = hits.find(hit => hit.kind === "doi");
+      return doi ? [doi] : hits;
+    });
+    const matches = perSnapshot.flat();
+    const targets = new Set(matches.map(match => match.item));
+    if (targets.size > 1 || matches.some(match => Number(match.count) > 1)) {
+      links.set(id, {status: "ambiguous"});
+      continue;
     }
-    const candidateIds = [...new Set([...candidates.values()].map(({itemId}) => itemId))];
-    const records = await readSnapshots(tx, library, candidateIds);
-    for (const [id, {itemId, matchedBy, types, isbns, dois}] of candidates) {
-      const item = records.get(itemId)?.item;
-      if (!item || (types.size && (types.size !== 1 || !types.has(item.type)))) continue;
-      if (isbns.size) {
-        const present = new Set(bookIsbns(item));
-        if ([...isbns].some(isbn => !present.has(isbn))) continue;
-        const doi = identifiers(item).find(entry => entry.kind === "doi");
-        if (dois.size > 1 || (dois.size && doi && !dois.has(doi.digest))) continue;
-      }
-      links.set(id, {item, matchedBy});
+    links.set(id, {status: "embedded"});
+    if (perSnapshot.every(rows => rows.length)) {
+      const [itemId] = targets;
+      const isbns = new Set(matches.filter(match => match.kind === "isbn").map(match => match.value));
+      const matchedBy = matches.some(match => match.kind === "doi") ? "doi" : isbns.size ? "isbn" : "url";
+      const types = new Set(snapshots.filter((_, i) => entries[i][0]?.kind === "url").map(snapshot => snapshot.type));
+      const dois = new Set(entries.flat().filter(entry => entry.kind === "doi").map(entry => entry.value));
+      candidates.set(id, {itemId, matchedBy, types, isbns, dois});
     }
-    return links;
-  }, {isolationLevel: "repeatable read"});
+  }
+  const candidateIds = [...new Set([...candidates.values()].map(({itemId}) => itemId))];
+  const records = await readSnapshots(tx, library, candidateIds, project);
+  for (const [id, {itemId, matchedBy, types, isbns, dois}] of candidates) {
+    const item = records.get(itemId)?.item;
+    if (!item || (types.size && (types.size !== 1 || !types.has(item.type)))) continue;
+    if (isbns.size) {
+      const present = new Set(bookIsbns(item));
+      if ([...isbns].some(isbn => !present.has(isbn))) continue;
+      const doi = identifiers(item).find(entry => entry.kind === "doi");
+      if (dois.size > 1 || (dois.size && doi && !dois.has(doi.digest))) continue;
+    }
+    links.set(id, {item, matchedBy});
+  }
+  return links;
 }

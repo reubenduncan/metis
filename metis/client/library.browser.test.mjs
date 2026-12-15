@@ -170,6 +170,42 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await to.getByRole("button", {name: "Read Supplement.pdf", exact: true}).click();
   await to.getByRole("button", {name: "Next page", exact: true}).click();
   assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await to.getByRole("button", {name: "Close reader"}).click();
+
+  const portable = randomUUID(), doi = "10.5555/field-guide", ISBN = "0-306-40615-2";
+  await source.put(portable, randomUUID(), 0, {type: "book", title: "Field guide to share", DOI: doi.toUpperCase(), ISBN,
+    URL: "https://private.example/guide"});
+  const {items: [imported]} = await target.importBibliography([{type: "book", title: "Imported field guide", DOI: doi, ISBN}], randomUUID());
+  assert.notEqual(imported.id, portable);
+  await from.getByRole("button", {name: "Field guide to share", exact: true}).click();
+  await from.getByRole("button", {name: "Copy reference link", exact: true}).click();
+  const portableLink = await from.evaluate(() => window.metisCopiedLink);
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(new URL(portableLink).hash.slice(1))),
+    {library: sourceId, reference: portable, doi, isbn: "9780306406157"});
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  await linkDialog.getByLabel("Link").fill(portableLink);
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await to.getByRole("heading", {name: "Imported field guide", exact: true}).waitFor();
+  await target.put(randomUUID(), randomUUID(), 0, {type: "book", title: "Second copy of the guide", DOI: doi});
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  await linkDialog.getByLabel("Link").fill(portableLink);
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await linkDialog.getByText("The link matches multiple references in this library", {exact: true}).waitFor();
+  await linkDialog.getByRole("button", {name: "Close", exact: true}).click();
+
+  const webReference = randomUUID(), webUrl = "https://publisher.example/guide?view=notes";
+  await source.put(webReference, randomUUID(), 0, {type: "webpage", title: "Publisher's field notes", URL: webUrl + "#notes"});
+  await target.importBibliography([{type: "webpage", title: "Imported web capture", URL: webUrl}], randomUUID());
+  await from.getByRole("button", {name: "Publisher's field notes", exact: true}).click();
+  await from.getByRole("button", {name: "Copy reference link", exact: true}).click();
+  await from.waitForFunction(previous => window.metisCopiedLink !== previous, portableLink);
+  const webLink = await from.evaluate(() => window.metisCopiedLink);
+  assert.deepEqual(Object.fromEntries(new URLSearchParams(new URL(webLink).hash.slice(1))), {library: sourceId, reference: webReference,
+    urlDigest: createHash("sha256").update(webUrl).digest("hex"), type: "webpage"});
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  await linkDialog.getByLabel("Link").fill(webLink);
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await to.getByRole("heading", {name: "Imported web capture", exact: true}).waitFor();
 });
 
 test("a saved DOI can import a PubMed Central PDF and open it from the reference inspector", {timeout: 30000}, async t => {

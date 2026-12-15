@@ -205,6 +205,12 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await link(otherId, randomUUID(), sha(pdf))).status, 409);
   const annotationLink = (scope, reference, query, credential = token) => request(scope,
     `/items/${reference}/link?` + new URLSearchParams(query), {credential});
+  const foreign = randomUUID();
+  assert.deepEqual(await (await annotationLink(otherId, foreign, {attachment: sha(pdf), doi})).json(),
+    {id, matchedBy: "doi", attachmentAvailable: true});
+  assert.deepEqual(await (await annotationLink(otherId, foreign, {attachment: "0".repeat(64), doi})).json(),
+    {id, matchedBy: "doi", attachmentAvailable: false});
+  assert.equal((await annotationLink(otherId, foreign, {doi}, reader.token)).status, 401);
   const annotation = {attachment: sha(pdf), annotation: highlightId};
   assert.deepEqual(await (await annotationLink(otherId, alias, annotation)).json(), {
     id, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: highlightId, page: 2}

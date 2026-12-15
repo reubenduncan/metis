@@ -148,7 +148,11 @@ export function apiServer(resolveLibrary, {
         output = await library.capture(req.headers["idempotency-key"], await readBody(req), actor);
         res.statusCode = output.created ? 201 : 200;
       } else if (itemLink && method === "GET") {
-        output = await library.resolveReferenceLink(id, url.searchParams.get("attachment"), url.searchParams.get("annotation"));
+        const {searchParams} = url;
+        const keys = ["doi", "isbn", "urlDigest", "type"];
+        if (keys.some(key => searchParams.getAll(key).length > 1)) throw new ApiError(400, "Supply each link identifier once");
+        output = await library.resolveReferenceLink(id, searchParams.get("attachment"), searchParams.get("annotation"),
+          Object.fromEntries(keys.map(key => [key, searchParams.get(key)])));
       } else if (itemPackage) {
         const annotations = url.searchParams.get("annotations");
         if (annotations !== null && !["true", "false"].includes(annotations)) {

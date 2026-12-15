@@ -17,6 +17,7 @@ import {desktopResearchControl} from "./desktop-research.mjs";
 import {zoteroImportDialog} from "./zotero-import.mjs";
 import {desktopReferenceLinkUrl, readDesktopReferenceLink, readReferenceLink, referenceLinkUrl} from "./reference-links.mjs";
 import {arxivIdentifier, arxivOrigin, arxivReference} from "../citations/arxiv-identifier.mjs";
+import {copyReferenceIdentifiers} from "../citations/reference-identifiers.mjs";
 const el = id => document.getElementById(id);
 let noteSession, researchJob, researchEnabled = false;
 let pmcPdfsEnabled = false, arxivPdfsEnabled = false;
@@ -239,7 +240,7 @@ function pdfAttachment(file) {
 }
 
 function pdfLinkCopier(record, file) {
-  if (pdfAttachment(file)) return (page, status, annotation) => copyReferenceLink(record.id, status, file.sha256, page, annotation);
+  if (pdfAttachment(file)) return (page, status, annotation) => copyReferenceLink(record, status, file.sha256, page, annotation);
 }
 
 async function readPdf(record, file, page = 1, exactPage = false, annotation) {
@@ -270,9 +271,12 @@ function showReferenceLink(value = "", message = "") {
   if (field.value) field.select();
 }
 
-async function copyReferenceLink(reference, status, attachment, page, annotation) {
-  const link = {library: session.library, reference, ...(attachment && {attachment, page}), ...(annotation && {annotation})};
-  const url = window.metisDesktop && !session.origin ? desktopReferenceLinkUrl(link) : referenceLinkUrl(session.origin ?? location.origin, link);
+async function copyReferenceLink(record, status, attachment, page, annotation) {
+  const active = session;
+  const identifiers = annotation ? {annotation} : await copyReferenceIdentifiers(record.data);
+  if (active !== session) return;
+  const link = {library: active.library, reference: record.id, ...(attachment && {attachment, page}), ...identifiers};
+  const url = window.metisDesktop && !active.origin ? desktopReferenceLinkUrl(link) : referenceLinkUrl(active.origin ?? location.origin, link);
   try {
     await navigator.clipboard.writeText(url);
     status.textContent = annotation ? "Annotation link copied." : attachment ? "PDF page link copied." : "Reference link copied.";
@@ -282,8 +286,9 @@ async function copyReferenceLink(reference, status, attachment, page, annotation
 async function openLinkedReference(link) {
   const active = session, ticket = selection;
   const attempt = ++linkAttempt;
-  const query = link.attachment ? "?" + new URLSearchParams({attachment: link.attachment, ...(link.annotation && {annotation: link.annotation})}) : "";
-  const resolved = await json("/items/" + link.reference + "/link" + query);
+  const query = new URLSearchParams();
+  for (const key of ["attachment", "annotation", "doi", "isbn", "urlDigest", "type"]) if (link[key]) query.set(key, link[key]);
+  const resolved = await json("/items/" + link.reference + "/link" + (query.size ? "?" + query : ""));
   if (session !== active || ticket !== selection || attempt !== linkAttempt) return false;
   if (link.annotation && resolved.annotation?.id !== link.annotation) throw new Error("The linked annotation is unavailable in this library.");
   if (el("readerDialog").open) el("closeReader").click();
@@ -335,7 +340,7 @@ el("openReferenceLink").onclick = () => {
   showReferenceLink(link ? referenceLinkUrl(location.origin, link) : pendingDesktopReference ? desktopReferenceLinkUrl(pendingDesktopReference) : "");
 };
 el("closeReferenceLink").onclick = () => el("referenceLinkDialog").close();
-el("copyReferenceLink").onclick = action(() => copyReferenceLink(selected.id, el("status")));
+el("copyReferenceLink").onclick = action(() => copyReferenceLink(selected, el("status")));
 el("referenceLinkForm").onsubmit = async event => {
   event.preventDefault();
   const link = readReferenceLink(el("referenceLinkField").value);

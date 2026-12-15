@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {once} from "node:events";
 import {decodeTransfer, encodeTransfer} from "../citations/manifest.mjs";
 import {catalog} from "../citations/render.mjs";
@@ -62,14 +62,25 @@ test("book ISBN relinks preserve editions and update as the catalogue changes", 
   assert.equal(decodeTransfer(result.occurrences[0].marker).items[0].title, "Receiving book");
   assert.equal(result.occurrences[3].marker, anotherEdition);
   assert.equal(result.occurrences[4].marker, chapterMarker);
+  const foreign = randomUUID();
+  const open = (query, id = foreign) => fetch(`http://127.0.0.1:${server.address().port}/v1/libraries/${libraryId}/items/${id}/link?` +
+    new URLSearchParams(query), {headers: {authorization: "Bearer " + token}});
+  assert.deepEqual(await (await open({isbn: "9780306406157"})).json(), {id: book, matchedBy: "isbn"});
+  assert.deepEqual(await (await open({doi: "10.5100/publisher", isbn: "9780306406157"})).json(), {id: book, matchedBy: "isbn"});
+  assert.equal((await open({isbn: "9780306406158"})).status, 400);
+  assert.equal((await open({doi: "invalid"})).status, 400);
+  assert.equal((await open([["isbn", "9780306406157"], ["isbn", "9780804429573"]])).status, 400);
+  assert.deepEqual(await (await open({isbn: "9780306406157"}, chapter)).json(), {id: chapter, matchedBy: "id"});
 
   await library.put(format, randomUUID(), 0, {type: "book", title: "Separate binding entry", ISBN: "080442957X"});
   assert.deepEqual((await relink(alternate, both)).sources.map(({status}) => status), ["ambiguous", "ambiguous"]);
+  assert.equal((await open({isbn: "9780306406157,9780804429573"})).status, 409);
   await library.patch(book, randomUUID(), 1, {ISBN});
   assert.equal((await relink(alternate)).sources[0].itemId, format);
   assert.equal((await relink(both)).sources[0].status, "ambiguous");
   await library.patch(book, randomUUID(), 2, {type: "chapter"});
   assert.equal((await relink(older)).sources[0].status, "embedded");
+  assert.equal((await open({isbn: "9780306406157"})).status, 404);
   assert.equal((await relink(both)).sources[0].itemId, format);
   await library.patch(book, randomUUID(), 3, {type: "book", DOI: "10.5100/receiving"});
   const matchingDoi = marker("book", "A book with the receiving DOI", "080442957X", {DOI: "10.5100/receiving"});
@@ -78,6 +89,18 @@ test("book ISBN relinks preserve editions and update as the catalogue changes", 
   assert.equal(byNumber.sources[1].status, "embedded");
   assert.equal(byNumber.sources[2].itemId, book);
   assert.equal(byNumber.sources[2].matchedBy, "doi");
+  assert.equal((await open({doi: "10.5100/publisher", isbn: "9780306406157"})).status, 404);
+  assert.deepEqual(await (await open({doi: "10.5100/RECEIVING", isbn: "9780804429573"})).json(), {id: book, matchedBy: "doi"});
+  await library.put(randomUUID(), randomUUID(), 0, {type: "book", title: "Another copy", DOI: "10.5100/receiving"});
+  assert.equal((await open({doi: "10.5100/receiving", isbn: "9780306406157"})).status, 409);
+
+  const website = randomUUID(), webUrl = "https://repository.example/guide?version=2";
+  await library.put(website, randomUUID(), 0, {type: "webpage", title: "Local web capture", URL: webUrl + "#intro"});
+  const urlDigest = createHash("sha256").update(webUrl).digest("hex");
+  assert.deepEqual(await (await open({urlDigest, type: "webpage"})).json(), {id: website, matchedBy: "url"});
+  assert.equal((await open({urlDigest, type: "book"})).status, 404);
+  assert.equal((await open({urlDigest})).status, 400);
+  assert.equal((await open({urlDigest, type: "webpage", doi: "10.5100/receiving"})).status, 400);
 });
 
 test("a transferred citation document relinks to the receiving library and retains unresolved citations", async t => {

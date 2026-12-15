@@ -1,6 +1,10 @@
+import {referenceIdentifiers} from "../citations/reference-identifiers.mjs";
+
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const digest = /^[0-9a-f]{64}$/;
-const keys = new Set(["library", "reference", "attachment", "page", "annotation"]);
+const identifierKeys = ["doi", "isbn", "urlDigest", "type"];
+const keys = new Set(["library", "reference", "attachment", "page", "annotation", ...identifierKeys]);
+const maxLinkLength = 8192;
 
 function readFields(fields, desktop = false) {
   if ([...fields.keys()].some(key => (!keys.has(key) && !(desktop && key === "origin")) || fields.getAll(key).length !== 1)) return null;
@@ -10,10 +14,12 @@ function readFields(fields, desktop = false) {
   const page = fields.get("page");
   const annotation = fields.get("annotation");
   if (!uuid.test(library ?? "") || !uuid.test(reference ?? "")) return null;
-  if (attachment === null && page === null && annotation === null) return {library, reference};
+  const identifiers = referenceIdentifiers(Object.fromEntries(identifierKeys.map(key => [key, fields.get(key)])));
+  if (!identifiers) return null;
+  if (attachment === null && page === null && annotation === null) return {library, reference, ...identifiers};
   if (!digest.test(attachment ?? "") || !/^[1-9]\d{0,6}$/.test(page ?? "") || Number(page) > 1_000_000) return null;
   if (annotation !== null && !uuid.test(annotation)) return null;
-  return {library, reference, attachment, page: Number(page), ...(annotation && {annotation})};
+  return {library, reference, attachment, page: Number(page), ...(annotation && {annotation}), ...identifiers};
 }
 
 function parseUrl(value) {
@@ -21,7 +27,7 @@ function parseUrl(value) {
 }
 
 export function readDesktopReferenceLink(value) {
-  if (typeof value !== "string" || !value || value.length > 2048) return null;
+  if (typeof value !== "string" || !value || value.length > maxLinkLength) return null;
   const url = parseUrl(value);
   if (!url || url.protocol !== "metis:" || url.host !== "open" || !["", "/"].includes(url.pathname) ||
       url.username || url.password || url.hash) return null;
@@ -38,7 +44,7 @@ export function readDesktopReferenceLink(value) {
 export function readReferenceLink(value) {
   if (typeof value !== "string") return null;
   value = value.trim();
-  if (!value || value.length > 2048) return null;
+  if (!value || value.length > maxLinkLength) return null;
   if (value.startsWith("#")) return readFields(new URLSearchParams(value.slice(1)));
   const url = parseUrl(value);
   if (url?.protocol === "metis:") return readDesktopReferenceLink(value);

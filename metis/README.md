@@ -395,6 +395,8 @@ The standalone desktop library copies `metis://` links that can reopen an instal
 
 After transferring a reference or file, sign into the receiving library and paste the original link under **Open reference link**. Metis uses saved UUIDs, follows duplicate redirects, and can recover a PDF link by its digest when exactly one active reference has those bytes. Include annotations in the export to retain annotation links. The receiving library matches the annotation ID and its PDF digest even when multiple references contain that PDF. A deleted or missing annotation is reported as unavailable. The paste action resolves the link within the library you are using, including when the URL came from another server.
 
+Newly copied reference and PDF page links can include the reference's DOI and a book's validated ISBNs. For works identified only by a web link, Metis includes a fingerprint of the normalized URL and the reference type. An updated receiving client and service can use those identifiers to find a unique active match when the original UUID is missing, including after importing a bibliography or capturing the same work independently. To open a PDF page, the receiving copy must contain the exact saved bytes. When several references contain those bytes, a unique bibliographic match can select the right copy. Annotation links continue to use the original annotation ID and PDF digest.
+
 Agents can resolve these links with `GET /items/{id}/link` or the MCP tool `resolve_reference_link`. Pass the `attachment` digest for a PDF link and both `attachment` and `annotation` for an annotation link. The response identifies the item to open and includes the saved annotation page when requested. [OpenAPI contract](openapi.yaml)
 
 ### Move references to Trash

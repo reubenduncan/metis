@@ -11,13 +11,14 @@ import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
 import {captureMetadata} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
-import {citationLinks} from "./citation-links.mjs";
+import {citationLinks, findReferenceByIdentifiers} from "./citation-links.mjs";
 import {identifiers, indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
 import {databaseNotifications} from "./notifications.mjs";
 import {bibliographyBatchSize, bibliographyRecord} from "../citations/bibliography.mjs";
+import {referenceIdentifiers} from "../citations/reference-identifiers.mjs";
 import {arxivIdentifier, arxivReference, mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
 import {arxivRequestGate} from "./arxiv-requests.mjs";
 import {crossrefRequestGate} from "./crossref-requests.mjs";
@@ -261,8 +262,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     return row;
   }
 
-  function resolveReferenceLink(id, attachment = null, annotation = null) {
+  function resolveReferenceLink(id, attachment = null, annotation = null, identifiers = {}) {
     uuid(id);
+    const hints = referenceIdentifiers(identifiers);
+    if (!hints) throw new ApiError(400, "The link contains invalid reference identifiers");
     if (attachment !== null) attachmentDigest(attachment);
     if (annotation !== null) {
       uuid(annotation);
@@ -287,6 +290,12 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       const matchedBy = retained ? "duplicate" : "id";
       if (direct && !attachment) return {id: direct.id, matchedBy};
       if (attachment && hasPdf(retained)) return {id: retained.id, matchedBy, attachmentAvailable: true};
+      const match = !direct && (hints.doi || hints.isbn || hints.urlDigest) && await findReferenceByIdentifiers(tx, library, hints);
+      const identified = match?.item && {id: match.item.id, matchedBy: match.matchedBy};
+      if (identified && !attachment) return identified;
+      if (identified && hasPdf(await rows().where({id: identified.id}).first("payload"))) {
+        return {...identified, attachmentAvailable: true};
+      }
       if (attachment) {
         const copies = await tx("metis_pdf_links as file").where({"file.library": library, "file.sha256": attachment, "items.trashed": false})
           .join("metis_items as items", join => join.on("items.library", "file.library").on("items.id", "file.item"))
@@ -295,6 +304,8 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         if (hasPdf(copies[0])) return {id: copies[0].id, matchedBy: "attachment", attachmentAvailable: true};
       }
       if (direct) return {id: direct.id, matchedBy, attachmentAvailable: false};
+      if (identified) return {...identified, attachmentAvailable: false};
+      if (match?.status === "ambiguous") throw new ApiError(409, "The link matches multiple references in this library");
       throw new ApiError(404, "The linked reference is not in this library");
     }, {isolationLevel: "repeatable read"});
   }

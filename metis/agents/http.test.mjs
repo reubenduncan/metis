@@ -206,7 +206,8 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.deepEqual(subscription.honoredFilter.resourceSubscriptions, [uri]);
   const competingBrowser = await openBrowser();
   assert.equal((await competingBrowser.closed)[0], 1013);
-  const item = {id: randomUUID(), idempotencyKey: randomUUID(), data: {type: "book", title: "Research through HTTP MCP"}};
+  const item = {id: randomUUID(), idempotencyKey: randomUUID(), data: {type: "book", title: "Research through HTTP MCP",
+    DOI: "10.5100/metis-agent", URL: "https://publisher.example/metis-agent"}};
   nextReplica = 1;
   const receipt = await call(writer, "create_reference", item);
   assert.equal(await Promise.race([notification.promise, delay(5000, null, {ref: false})]), uri);
@@ -224,6 +225,10 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   assert.deepEqual(await call(writer, "attach_pdf", upload), attached);
   assert.deepEqual(await call(viewer, "resolve_reference_link", {id: randomUUID(), attachment: sha256}),
     {id: item.id, matchedBy: "attachment", attachmentAvailable: true});
+  assert.deepEqual(await call(viewer, "resolve_reference_link", {id: randomUUID(), doi: item.data.DOI}),
+    {id: item.id, matchedBy: "doi"});
+  assert.deepEqual(await call(viewer, "resolve_reference_link", {id: randomUUID(), type: item.data.type,
+    urlDigest: createHash("sha256").update(item.data.URL).digest("hex")}), {id: item.id, matchedBy: "url"});
   assert.equal((await call(viewer, "get_reference", {id: item.id})).data.attachments[0].size, bytes.length);
   const extraction = await library.jobs.claim({localOnly: true});
   assert.equal(extraction.input.sources[0].sha256, sha256);

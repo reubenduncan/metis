@@ -52,6 +52,8 @@ with connect() as api:
     attachment = api.attach_pdf(idempotency_key=uuid4(), id=item, sha256=digest, body=pdf)
     assert attachment.sha256 == digest and attachment.attached is False
     annotation_id = UUID(os.environ["METIS_SMOKE_OCR_NOTE"])
+    rediscovered = api.resolve_reference_link(id=uuid4(), doi="10.5100/sdk")
+    assert rediscovered.matched_by == "doi" and rediscovered.id == item
     linked = api.resolve_reference_link(id=item, attachment=digest, annotation=annotation_id)
     assert linked.matched_by == "annotation" and linked.annotation.id == annotation_id and linked.annotation.page == 1
     notes = api.list_annotations(id=item, attachment=digest, page=1, focus=annotation_id).annotations

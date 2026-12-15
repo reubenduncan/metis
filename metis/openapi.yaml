@@ -1130,13 +1130,29 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}]
     get:
       operationId: resolveReferenceLink
-      description: Resolve a reference, PDF, or annotation inside the authorized library. An annotation link matches the exact saved annotation and PDF digest, including when several references contain that PDF.
+      description: Resolve a reference, PDF, or annotation inside the authorized library. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint can identify a uniquely matching reference. An annotation link matches the exact saved annotation and PDF digest.
       parameters:
         - {name: attachment, in: query, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
         - name: annotation
           in: query
           description: Stable annotation ID. Also supply the attachment digest from the link.
           schema: {type: string, format: uuid}
+        - name: doi
+          in: query
+          description: DOI from the link. A conflicting DOI prevents an ISBN match.
+          schema: {type: string, maxLength: 500}
+        - name: isbn
+          in: query
+          description: Up to eight comma-separated canonical ISBN-13 values from a book link.
+          schema: {type: string, maxLength: 111, pattern: '^\d{13}(?:,\d{13}){0,7}$'}
+        - name: urlDigest
+          in: query
+          description: SHA-256 fingerprint of the normalized HTTP(S) URL in a link. Supply type with this option.
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+        - name: type
+          in: query
+          description: Reference type from a link carrying a URL fingerprint.
+          schema: {type: string, pattern: '^[a-z][a-z0-9_-]{0,47}$'}
       responses:
         '200':
           description: The reference to open, PDF availability, and the saved page for an annotation link.
@@ -1147,7 +1163,7 @@ paths:
                 required: [id, matchedBy]
                 properties:
                   id: {type: string, format: uuid}
-                  matchedBy: {enum: [id, duplicate, attachment, annotation]}
+                  matchedBy: {enum: [id, duplicate, doi, isbn, url, attachment, annotation]}
                   attachmentAvailable: {type: boolean}
                   annotation:
                     type: object

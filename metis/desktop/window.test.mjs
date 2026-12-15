@@ -162,18 +162,19 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
   const {library, token} = await page.evaluate(() => window.metisDesktop.session());
   const origin = new URL(page.url()).origin;
   const reference = randomUUID();
+  const doi = "10.5100/linked-field-notes";
   const bytes = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
   const attachment = createHash("sha256").update(bytes).digest("hex");
   const path = origin + "/v1/libraries/" + library + "/items/" + reference;
   const send = (url, body, type) => fetch(url, {method: "PUT", body, headers: {authorization: "Bearer " + token,
     "content-type": type, "idempotency-key": randomUUID()}});
-  assert.equal((await send(path, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Linked field notes"}}), "application/json")).status, 200);
+  assert.equal((await send(path, JSON.stringify({baseRevision: 0, data: {type: "book", title: "Linked field notes", DOI: doi}}), "application/json")).status, 200);
   assert.equal((await send(path + "/pdf/" + attachment, bytes, "application/pdf")).status, 201);
   const annotation = randomUUID();
   const comment = "Open the linked note on page two";
   assert.equal((await send(path + "/annotations/" + annotation, JSON.stringify({baseRevision: 0, attachment, page: 2,
     kind: "page-note", comment}), "application/json")).status, 200);
-  const link = desktopReferenceLinkUrl({library, reference, attachment, page: 2});
+  const link = desktopReferenceLinkUrl({library, reference, attachment, page: 2, doi});
   const annotationLink = desktopReferenceLinkUrl({library, reference, attachment, page: 2, annotation});
   const invoke = url => openPackagedReferenceLink(executable, profile, url);
   await invoke(desktopReferenceLinkUrl({library, reference, origin: "https://elsewhere.invalid"}));
@@ -207,6 +208,11 @@ test("packaged desktop opens a PDF link on cold start and in its existing window
   page = await app.firstWindow();
   await verify();
   await page.locator("#annotationList [aria-current='true']").getByText(comment, {exact: true}).waitFor();
+  const foreign = randomUUID();
+  const [resolved] = await Promise.all([page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/items/${foreign}/link`)),
+    invoke(desktopReferenceLinkUrl({library, reference: foreign, doi}))]);
+  assert.deepEqual(await resolved.json(), {id: reference, matchedBy: "doi"});
+  await page.locator("#readerDialog").waitFor({state: "hidden"});
 });
 
 test("the desktop opens versioned PubMed Central article links in the system browser", {timeout: 60000}, async () => {
