@@ -187,8 +187,7 @@ export function apiServer(resolveLibrary, {
         const requestId = uuid(req.headers["idempotency-key"]);
         const sha256 = attachmentDigest(rest[1]);
         const name = pdfUploadName(req.headers["x-metis-filename"], itemPdf ? "Attachment" : undefined);
-        if (capturePdf) await library.checkCapture(id, actor);
-        else uuid(id);
+        const referenceId = capturePdf ? await library.checkCapture(id, actor) : uuid(id);
         const attach = capturePdf ? library.attachCapturedPdf : library.attachPdf;
         const limit = itemPdf ? attachmentPdfLimit : capturePdfLimit;
         const body = pdfUploadBody(req, limit);
@@ -196,6 +195,8 @@ export function apiServer(resolveLibrary, {
           blobs.put(sha256, body, async (publish, size) => {
             output = await attach(id, requestId, {sha256, name, size}, actor, publish);
           }, maxBytes));
+        // The capture response keeps the ID the connector already saved.
+        if (capturePdf && output.id !== referenceId) output = {...output, id: referenceId, attachmentItem: output.id};
         worker?.wake();
         res.statusCode = output.attached ? 201 : 200;
       } else if (pmcPdfs) {

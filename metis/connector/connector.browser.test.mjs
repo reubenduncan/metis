@@ -487,6 +487,9 @@ test("Chromium replays a queued capture across restarts using its original conne
     assert.deepEqual(attempts, Array.from({length: 3}, () => initial), await settings.locator("#captures").textContent());
     const {items: [item]} = await db.list(null, "");
     assert.equal((await db.get(item.id)).data.attachments, undefined);
+    const retained = randomUUID();
+    await db.put(retained, randomUUID(), 0, {type: "article-journal", title: "Retained field report"});
+    await db.markDuplicate(item.id, randomUUID(), {baseRevision: item.revision, target: retained, targetRevision: 1});
 
     mode = "lose-pdf";
     await retryManually();
@@ -497,7 +500,8 @@ test("Chromium replays a queued capture across restarts using its original conne
     assert.deepEqual(firstUpload, secondUpload);
     assert.equal(firstUpload.key, persisted[2]);
     assert.equal(firstUpload.bodyHash, digest);
-    assert.equal((await db.get(item.id)).data.attachments.length, 1);
+    assert.equal((await db.get(item.id)).data.attachments, undefined);
+    assert.equal((await db.get(retained)).data.attachments.length, 1);
 
     await context.close();
     mode = "online";
@@ -508,7 +512,7 @@ test("Chromium replays a queued capture across restarts using its original conne
     assert.deepEqual(attempts.filter(({method}) => method === "POST"), Array.from({length: 4}, () => initial));
     assert.deepEqual(attempts.filter(({method}) => method === "PUT"), Array.from({length: 3}, () => firstUpload));
     assert.equal((await db.list(null, "")).items.length, 1);
-    const record = await db.get(item.id);
+    const record = await db.get(retained);
     assert.deepEqual(record.data.attachments, [{name: "version.pdf", sha256: digest, size: bytes.length,
       contentType: "application/pdf", source: "browser-capture"}]);
     const url = "http://127.0.0.1:" + apiServer.address().port + "/v1/libraries/" + scope + "/blobs/" + digest;

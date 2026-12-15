@@ -219,10 +219,16 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     if (typeof receipt?.created !== "boolean") throw new ApiError(404, "Capture receipt not found");
     return receipt.id;
   }
-  async function appendPdf(tx, id, file, publish, recordChanged, source) {
-    const existing = await tx("metis_items").where({library, id}).first();
+  async function appendPdf(tx, requestedId, file, publish, recordChanged, source) {
+    const item = id => tx("metis_items").where({library, id}).first();
+    let existing = await item(requestedId);
+    if (source === "browser-capture" && existing?.duplicate_of) {
+      const retained = (await duplicateTargets(tx, library, [[requestedId, existing.duplicate_of]])).get(requestedId);
+      if (retained) existing = await item(retained);
+    }
     if (!existing) throw new ApiError(404, "Reference not found");
     if (existing.trashed) throw new ApiError(409, "Restore this reference from Trash before attaching files");
+    const id = existing.id;
     const previous = JSON.parse(existing.payload);
     if (file.pmc && normalizedDoi(previous.DOI) !== file.pmc.doi) throw new ApiError(409, "The reference DOI changed. Look up PubMed Central versions again.");
     const arxiv = file.arxivVersions?.[0];

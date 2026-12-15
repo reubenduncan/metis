@@ -173,7 +173,8 @@ async function deliverStagedCapture(scope, id, force) {
       const attached = await send(target, "/capture/" + id + "/pdf/" + sha256, {method: "PUT", headers: {
         "content-type": "application/pdf", "x-metis-filename": encodeURIComponent(name), "idempotency-key": key
       }, body: data}, receipt => receipt?.id === result.id && receipt.sha256 === sha256 && typeof receipt.attached === "boolean", 25_000);
-      result = {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing", sha256};
+      result = {...result, revision: attached.revision, cursor: attached.cursor, pdf: attached.attached ? "attached" : "existing",
+        sha256, ...(attached.attachmentItem && {attachmentItem: attached.attachmentItem})};
     } catch (error) { failure = error; }
   }
   if (!failure) {

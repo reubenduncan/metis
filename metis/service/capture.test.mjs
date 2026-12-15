@@ -465,3 +465,72 @@ test("browser PDF upload is confined to the submitter's capture receipt and vali
   assert.equal((await db.get(itemId)).data.attachments.length, 2);
   assert.equal((await fetch(base + "/blobs/" + digest(later), {headers: auth(ownerToken, randomUUID())})).status, 404);
 });
+
+test("a capture PDF follows the retained reference at commit and keeps its original upload receipt", {timeout: 15000}, async t => {
+  const [scope, owner, captureId, retained, successor] = Array.from({length: 5}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-capture-retained-"));
+  const library = await openLibrary(process.env.DATABASE_URL, scope);
+  const capturer = await library.members.issue({name: "Capture", role: "capture"});
+  const other = await library.members.issue({name: "Another capture credential", role: "capture"});
+  const server = api(library, scope, owner, root, null, null);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => { await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+  const base = "http://127.0.0.1:" + server.address().port + "/v1/libraries/" + scope;
+  const saved = await fetch(base + "/capture", {method: "POST", headers: {
+    authorization: "Bearer " + capturer.token, "content-type": "application/json", "idempotency-key": captureId
+  }, body: JSON.stringify({title: "Captured source", type: "article-journal", DOI: doi})});
+  assert.equal(saved.status, 201);
+  const {id: original} = await saved.json();
+  await library.put(retained, randomUUID(), 0, {type: "article-journal", title: "Retained source"});
+  await library.put(successor, randomUUID(), 0, {type: "article-journal", title: "Final retained source"});
+  const pdf = await readFile(new URL("../../test/tests/data/test.pdf", import.meta.url));
+  const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+  const path = bytes => base + "/capture/" + captureId + "/pdf/" + digest(bytes);
+  const key = randomUUID();
+  const headers = (token, requestId) => ({
+    authorization: "Bearer " + token, "idempotency-key": requestId, "content-type": "application/pdf",
+    "x-metis-filename": "Capture.pdf"
+  });
+  const upload = (bytes, requestId = key, token = capturer.token) => fetch(path(bytes),
+    {method: "PUT", body: bytes, headers: headers(token, requestId)});
+  assert.equal((await upload(pdf, key, other.token)).status, 404);
+
+  const preflight = Promise.withResolvers();
+  const checkCapture = library.checkCapture;
+  library.checkCapture = async (...args) => {
+    const result = await checkCapture(...args);
+    preflight.resolve();
+    return result;
+  };
+  const request = httpRequest(path(pdf), {method: "PUT", headers: {...headers(capturer.token, key), "content-length": pdf.length}});
+  const answered = once(request, "response");
+  answered.catch(() => {});
+  request.write(pdf.subarray(0, 512));
+  try {
+    await preflight.promise;
+    await library.markDuplicate(original, randomUUID(), {baseRevision: 1, target: retained, targetRevision: 1});
+  } finally { request.end(pdf.subarray(512)); }
+  const [response] = await answered;
+  const receipt = JSON.parse(Buffer.concat(await Array.fromAsync(response)));
+  assert.equal(response.statusCode, 201, JSON.stringify(receipt));
+  assert.deepEqual(receipt, {id: original, revision: 2, sha256: digest(pdf), attached: true, cursor: receipt.cursor,
+    attachmentItem: retained});
+  assert.equal((await library.get(original)).data.attachments, undefined);
+  assert.equal((await library.get(retained)).data.attachments[0].sha256, digest(pdf));
+  const change = (await library.changes("0")).find(change => change.cursor === receipt.cursor);
+  assert.equal(change.id, retained);
+
+  await library.markDuplicate(retained, randomUUID(), {baseRevision: 2, target: successor, targetRevision: 1});
+  assert.deepEqual(await (await upload(pdf)).json(), receipt);
+  assert.equal((await library.get(successor)).data.attachments, undefined);
+  const later = Buffer.concat([pdf, Buffer.from("\n% New capture version\n")]);
+  const attached = await upload(later, randomUUID());
+  assert.equal(attached.status, 201);
+  const latest = await attached.json();
+  assert.equal(latest.id, original);
+  assert.equal(latest.attachmentItem, successor);
+  assert.deepEqual((await library.get(successor)).data.attachments.map(file => file.sha256), [digest(later)]);
+  await library.setTrash(successor, randomUUID(), {baseRevision: latest.revision, trashed: true});
+  assert.equal((await upload(later, randomUUID())).status, 409);
+});

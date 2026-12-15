@@ -339,11 +339,15 @@ test(firefoxTest, {timeout: 90000}, async t => {
     pdfOffline = true;
     await browser.chooseFile(fileInput, savedPdf);
     await eventually(() => browser.run('return document.querySelector("#captures li")?.textContent.includes("Metis is temporarily offline")'), true);
+    const restricted = refs.find(({data}) => data.URL.endsWith("/restricted.pdf"));
+    const retained = randomUUID();
+    await db.put(retained, randomUUID(), 0, {type: "report", title: "Retained Firefox reference"});
+    await db.markDuplicate(restricted.id, randomUUID(), {baseRevision: restricted.revision, target: retained, targetRevision: 1});
     pdfOffline = false;
     await browser.click("#retry");
     await eventually(() => browser.run('return document.querySelector("#capture-status").textContent'), "Pending captures synced.");
-    const restricted = refs.find(({data}) => data.URL.endsWith("/restricted.pdf"));
-    assert.deepEqual((await db.get(restricted.data.id)).data.attachments, [{name: "Saved edition.pdf", sha256: savedDigest,
+    assert.equal((await db.get(restricted.id)).data.attachments, undefined);
+    assert.deepEqual((await db.get(retained)).data.attachments, [{name: "Saved edition.pdf", sha256: savedDigest,
       size: savedBytes.length, contentType: "application/pdf", source: "browser-capture"}]);
     assert.equal((await db.list(null, "")).items.length, 4);
 
@@ -354,13 +358,15 @@ test(firefoxTest, {timeout: 90000}, async t => {
     receivingApi.listen(0, "127.0.0.1");
     await once(receivingApi, "listening");
     const receivingBase = "http://127.0.0.1:" + receivingApi.address().port + "/v1/libraries/" + receivingScope;
-    const exported = await fetch(origin + "/v1/libraries/" + scope + "/items/" + restricted.data.id + "/package",
+    const exported = await fetch(origin + "/v1/libraries/" + scope + "/items/" + retained + "/package",
       {headers: {authorization: "Bearer " + owner}});
     assert.equal(exported.status, 200);
     const imported = await fetch(receivingBase + "/reference-packages", {method: "POST", body: await exported.arrayBuffer(),
       headers: {authorization: "Bearer " + receivingOwner, "content-type": "application/zip", "idempotency-key": randomUUID()}});
     assert.equal(imported.status, 201, await imported.clone().text());
-    assert.equal((await imported.json()).id, restricted.data.id);
+    assert.equal((await imported.json()).id, retained);
+    assert.deepEqual(await receiving.resolveReferenceLink(restricted.id, savedDigest),
+      {id: retained, matchedBy: "alias", attachmentAvailable: true});
     const transferredPdf = await fetch(receivingBase + "/blobs/" + savedDigest, {headers: {authorization: "Bearer " + receivingOwner}});
     assert.equal(transferredPdf.status, 200);
     assert.deepEqual(Buffer.from(await transferredPdf.arrayBuffer()), savedBytes);

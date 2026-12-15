@@ -639,12 +639,25 @@ test("hosted replicas share protected object reads and carry attachments through
   assert.equal(uploaded.status, 201);
   const linked = await uploaded.json();
   assert.equal(linked.id, captured.id);
+  await west.markDuplicate(captured.id, randomUUID(), {baseRevision: linked.revision, target: item, targetRevision: 1});
   await operator.move(scope, "east");
   assert.deepEqual(await readFile(join(root, "east", scope, digest)), bytes);
   assert.deepEqual(await readFile(join(root, "east", scope, tailDigest)), tail);
   assert.deepEqual(await (await request(replica, tailPath, attach)).json(), linked);
   assert.equal((await (await request(replica, "/items/" + captured.id)).json()).data.attachments[0].sha256, tailDigest);
-  assert.equal((await (await request(replica, "/items/" + item)).json()).data.title, "Shared PDF");
+  const latePdf = Buffer.concat([tail, Buffer.from("\n% Captured after the shard moved\n")]);
+  const lateDigest = hash(latePdf);
+  const latePath = "/capture/" + captureId + "/pdf/" + lateDigest;
+  const late = await request(replica, latePath, {...attach, payload: latePdf,
+    headers: {...attach.headers, "idempotency-key": randomUUID()}});
+  assert.equal(late.status, 201);
+  const stored = await late.json();
+  assert.equal(stored.id, captured.id);
+  assert.equal(stored.attachmentItem, item);
+  const retained = await (await request(replica, "/items/" + item)).json();
+  assert.equal(retained.data.title, "Shared PDF");
+  assert.deepEqual(retained.data.attachments.map(file => file.sha256), [digest, lateDigest]);
+  assert.deepEqual(await readFile(join(root, "east", scope, lateDigest)), latePdf);
   await assert.rejects(operator.restore(scope, archive), /Destination library contains changes/);
 
   // Exercise the opposite direction with a separate library and no old row
