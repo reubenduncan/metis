@@ -26,6 +26,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
   const external = "https://press.example.org";
   const translations = [];
   const translationStarted = Promise.withResolvers();
+  let publisherAddedDoi = false;
   let incompleteTranslation;
   const publisher = http.createServer(async (req, res) => {
     const route = new URL(req.url, "http://placeholder").pathname;
@@ -66,6 +67,14 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       untrustedPdfRequests++;
       res.setHeader("content-type", "application/pdf");
       return res.end(bytes);
+    }
+    if (route === "/art/enriched") {
+      res.setHeader("content-type", "text/html");
+      return res.end(`<!doctype html><title>Changing metadata</title>
+        <link rel="canonical" href="${route}">
+        <meta name="citation_title" content="Measurements from the field">
+        <meta name="citation_journal_title" content="Example Journal">
+        ${publisherAddedDoi ? '<meta name="citation_doi" content="10.5555/added-doi"><meta name="citation_pdf_url" content="/field-19.pdf">' : ''}`);
     }
     const field = route === "/art/19";
     const pdf = route === "/art/foreign" ? "http://localhost:" + publisher.address().port + "/outside.pdf"
@@ -190,6 +199,20 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       const response = await fetch(url, {headers: {authorization: "Bearer " + owner}});
       return response.ok && (await response.json()).hits.some(hit => hit.page === 2 && hit.method === "ocr");
     }, {origin: "http://127.0.0.1:" + server.address().port, scope, owner});
+    const enrichedUrl = publisherOrigin + "/art/enriched";
+    await source.goto(enrichedUrl);
+    const plain = await capturePage(enrichedUrl);
+    assert.equal(plain.created, true);
+    await db.patch(plain.id, randomUUID(), (await db.get(plain.id)).revision, {title: "My checked measurements"});
+    publisherAddedDoi = true;
+    await source.reload();
+    const enriched = await capturePage(enrichedUrl);
+    assert.deepEqual({id: enriched.id, created: enriched.created, pdf: enriched.pdf}, {id: plain.id, created: false, pdf: "attached"});
+    const {data: preserved} = await db.get(plain.id);
+    assert.equal(preserved.title, "My checked measurements");
+    assert.equal(preserved.DOI, undefined);
+    assert.deepEqual(preserved.attachments.map(file => file.sha256), [sha256]);
+
     for (const path of ["/art/private", "/art/foreign", "/art/redirect"]) {
       const url = publisherOrigin + path;
       await source.goto(url);

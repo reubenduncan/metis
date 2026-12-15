@@ -1958,6 +1958,7 @@ paths:
   /capture:
     post:
       operationId: captureReference
+      description: Match an existing reference by DOI or URL. When a newly supplied DOI has no match, a unique DOI-free reference with the same normalized URL, compatible type and compatible book ISBNs can receive the capture.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:

@@ -140,6 +140,45 @@ test("Crossref discovery and capture preserve existing references, retries and p
   assert.equal(savedPreprint.status, 200);
   assert.equal((await savedPreprint.json()).id, earlier);
   assert.equal((await db.get(earlier)).data.title, "Earlier URL-only capture");
+
+  const olderArticle = randomUUID(), articleUrl = "https://publisher.example/topics/measurements";
+  await db.put(olderArticle, randomUUID(), 0, {type: "article-journal", title: "Curated measurements",
+    URL: articleUrl + "#overview", publisher: "Verified press"});
+  await db.put(randomUUID(), randomUUID(), 0, {type: "chapter", title: "Chapter at the same address", URL: articleUrl});
+  const enriched = {token: capture.token, method: "POST", body: {type: "article-journal", title: "New publisher metadata",
+    URL: articleUrl, DOI: "10.5555/measurements"}, key: randomUUID()};
+  const recaptured = await request("/capture", enriched);
+  assert.equal(recaptured.status, 200);
+  const recaptureReceipt = await recaptured.json();
+  assert.equal(recaptureReceipt.id, olderArticle);
+  assert.equal(recaptureReceipt.created, false);
+  assert.deepEqual(await (await request("/capture", enriched)).json(), recaptureReceipt);
+  assert.deepEqual((await db.get(olderArticle)).data, {id: olderArticle, type: "article-journal", title: "Curated measurements",
+    URL: articleUrl + "#overview", publisher: "Verified press"});
+
+  const doiRecord = randomUUID();
+  await db.put(doiRecord, randomUUID(), 0, {...enriched.body, title: "Reference matched by DOI"});
+  assert.equal((await (await request("/capture", {...enriched, key: randomUUID()})).json()).id, doiRecord);
+  assert.deepEqual(await (await request("/capture", enriched)).json(), recaptureReceipt);
+  await db.setTrash(doiRecord, randomUUID(), {baseRevision: 1, trashed: true});
+  assert.equal((await request("/capture", {...enriched, key: randomUUID()})).status, 409);
+
+  const editionUrl = "https://publisher.example/book";
+  await db.put(randomUUID(), randomUUID(), 0, {type: "book", title: "Older edition", URL: editionUrl, ISBN: "9780306406157"});
+  const otherEdition = {token: capture.token, method: "POST", body: {type: "book", title: "New edition", URL: editionUrl,
+    DOI: "10.5555/edition2", ISBN: "9780804429573"}};
+  const firstEditionReceipt = await request("/capture", otherEdition);
+  assert.equal(firstEditionReceipt.status, 201);
+  const anotherDoi = await request("/capture", {...otherEdition, body: {...otherEdition.body, DOI: "10.5555/edition3"}});
+  assert.equal(anotherDoi.status, 201);
+  assert.notEqual((await anotherDoi.json()).id, (await firstEditionReceipt.json()).id);
+
+  const sharedUrl = "https://publisher.example/two-copies";
+  for (const title of ["First copy", "Second copy"]) {
+    await db.put(randomUUID(), randomUUID(), 0, {type: "article-journal", title, URL: sharedUrl});
+  }
+  assert.equal((await request("/capture", {...enriched, body: {...enriched.body, URL: sharedUrl, DOI: "10.5555/shared"},
+    key: randomUUID()})).status, 409);
   await db.members.revoke(capture.id);
   assert.equal((await request("/capture", {...args, key: randomUUID()})).status, 401);
 });

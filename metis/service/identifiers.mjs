@@ -17,6 +17,11 @@ export function identifiers(data) {
     .map(([kind, value]) => ({kind, digest: createHash("sha256").update(value).digest("hex")}));
 }
 
+export function referenceTypeValue(db, column) {
+  return db.raw(db.client.config.client === "pg" ? "(cast(?? as json) ->> 'type') collate \"C\""
+    : "cast(json_unquote(json_extract(??, '$.type')) as binary)", [column]);
+}
+
 export async function indexItem(tx, library, item, data, {previous, replace = false} = {}) {
   if (!previous || replace || previous.DOI !== data.DOI || previous.URL !== data.URL) {
     if (previous || replace) await tx("metis_item_identifiers").where({library, item}).delete();

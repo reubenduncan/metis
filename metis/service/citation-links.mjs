@@ -1,5 +1,5 @@
 import {isUuid} from "./errors.mjs";
-import {identifiers} from "./identifiers.mjs";
+import {identifiers, referenceTypeValue} from "./identifiers.mjs";
 import {bookIsbns} from "./isbns.mjs";
 import {bibliographicSnapshot} from "../citations/manifest.mjs";
 import {duplicateTargets} from "./duplicates.mjs";
@@ -30,8 +30,7 @@ async function readMatches(tx, library, sought, trashed = false) {
     for (const row of rows) indexed.set(key(row), row);
   }
   // Shared pages can identify several kinds of reference. Count only the requested type as a match.
-  const itemType = tx.raw(tx.client.config.client === "pg" ? "(cast(?? as json) ->> 'type') collate \"C\""
-    : "cast(json_unquote(json_extract(??, '$.type')) as binary)", ["items.payload"]);
+  const itemType = referenceTypeValue(tx, "items.payload");
   for (let offset = 0; offset < urls.length; offset += 1000) {
     const rows = await tx("metis_item_identifiers as identifiers")
       .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))

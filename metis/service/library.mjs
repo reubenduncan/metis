@@ -9,11 +9,11 @@ import {annotations, annotationsToInsert, exportPackageAnnotations, insertMissin
 import {libraryChange, priorLibraryChange, readChangePage} from "./changes.mjs";
 import {collections} from "./collections.mjs";
 import {listTags, tagDigest, tagRows} from "./tags.mjs";
-import {captureMetadata} from "./capture.mjs";
+import {captureMetadata, findCaptureMatch} from "./capture.mjs";
 import {mergeCatalogueEvidence} from "./discovery-evidence.mjs";
 import {citationLinks, findIndependentReference, findReferenceByIdentifiers} from "./citation-links.mjs";
 import {addReferenceAliases, aliasTable, referenceAliases, referenceTransferHistory} from "./reference-aliases.mjs";
-import {identifiers, indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
+import {indexItem, normalizedDoi, uuidFromText} from "./identifiers.mjs";
 import {libraryRow, lockWritableLibrary, recordMoveChanges} from "./fence.mjs";
 import {managedPdfDigests, searchPdfs, updatePdfLinks} from "./pdf-search.mjs";
 import {filterReferences, indexReference, referenceSearchTimeout} from "./reference-search.mjs";
@@ -407,25 +407,9 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
     return libraryChange(db, library, requestId, command, actor, async (trx, recordChanged) => {
       if (capture) {
         if (catalogue && Date.now() >= catalogue.expiresAt) throw new ApiError(410, "This discovery result expired. Reopen the research result or run the catalogue search again");
-        const [key, url] = identifiers(data);
-        const find = ({kind, digest}, trashed = false) => trx("metis_item_identifiers as identifiers")
-          .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
-          .where({"identifiers.library": library, "identifiers.kind": kind, "identifiers.digest": digest, "items.trashed": trashed})
-          .select("items.id", "items.revision").limit(2);
-        // arXiv assigns both identifiers to the same preprint across versions.
-        const arxiv = "https://arxiv.org/abs/";
-        const arxivAlias = url && data.URL.startsWith(arxiv) &&
-          data.DOI === "10.48550/arxiv." + data.URL.slice(arxiv.length).toLowerCase();
-        async function matching(trashed) {
-          const matches = await find(key, trashed);
-          if (matches.length || !arxivAlias) return matches;
-          return find(url, trashed).whereNotExists(trx("metis_item_identifiers as doi")
-            .where({"doi.library": library, "doi.kind": "doi"}).whereColumn("doi.item", "items.id"));
-        }
-        const matches = await matching(false);
-        if (matches.length > 1) throw new ApiError(409, "Multiple references already match this capture");
-        if (matches[0]) {
-          const result = {...matches[0], created: false};
+        const match = await findCaptureMatch(trx, library, data);
+        if (match) {
+          const result = {...match, created: false};
           if (!catalogue) return result;
           const existing = await trx("metis_items").where({library, id: result.id}).first();
           const previous = JSON.parse(existing.payload);
@@ -436,7 +420,6 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
           }
           return result;
         }
-        if ((await matching(true)).length) throw new ApiError(409, "Restore the matching reference from Trash before capturing it");
       }
       const existing = await trx("metis_items").where({library, id}).first();
       if (!existing && await trx(aliasTable).where({library, id}).first("id")) {
