@@ -98,12 +98,13 @@ jobs:
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
           RESTORE_DATABASE_URL: ${{ env.MYSQL_TEST_URL }}
-      - name: Recover live connections after losing a busy gateway
+      - name: Verify mixed live capacity and recover from gateway loss
         run: npm run bench:hosted-live
         working-directory: metis
         env:
           DATABASE_URL: ${{ env.POSTGRES_TEST_URL }}
           METIS_BENCH_FAILOVER: '1'
+          METIS_BENCH_HTTP_WAITS: '1'
           METIS_BENCH_MANAGED_CREDENTIALS: '1'
           METIS_BENCH_LIBRARIES: '4'
           METIS_BENCH_ROUNDS: '2'

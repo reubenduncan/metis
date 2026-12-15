@@ -214,7 +214,7 @@ These limits apply to uploads in progress. A busy library or gateway returns HTT
 
 ### Live connection capacity
 
-Each hosted gateway shares a connection budget across the library event feed, shared note sockets, and MCP HTTP subscriptions.
+Each hosted gateway shares a connection budget across the library event feed, shared note sockets, MCP HTTP subscriptions, and held HTTP change requests.
 
 | Setting | Default |
 | --- | ---: |
@@ -222,7 +222,7 @@ Each hosted gateway shares a connection budget across the library event feed, sh
 | `METIS_LIVE_PENDING_CONNECTIONS` | 128 waiting for authentication per gateway |
 | `METIS_LIBRARY_LIVE_CONNECTIONS` | 256 authenticated connections per library per gateway |
 
-When the gateway or authentication pool is full, a WebSocket upgrade or MCP subscription request returns HTTP 429 with `Retry-After: 1`. If a library reaches its allowance, the gateway closes a newly authenticated WebSocket with code 1013 or returns HTTP 429 before acknowledging the MCP subscription. Retry with backoff and resume the events feed from the last applied cursor. Note clients can reconnect for a fresh snapshot and merge pending local updates. A closed connection releases its slot. An authentication attempt whose connection closes holds its pending slot until the outstanding check finishes. In Compose, set overrides on the gateway. Setting any of the limits enables shared admission control for a single-library service as well.
+When the gateway or authentication pool is full, a WebSocket upgrade or MCP subscription request returns HTTP 429 with `Retry-After: 1`. If a library reaches its allowance, the gateway closes a newly authenticated WebSocket with code 1013 or returns HTTP 429 before acknowledging the MCP subscription. An HTTP change request that needs to wait also returns HTTP 429 when the live allowance is full. Already available change pages return immediately. Retry with backoff and resume the events feed from the last applied cursor. Note clients can reconnect for a fresh snapshot and merge pending local updates. A closed connection releases its slot. An authentication attempt whose connection closes holds its pending slot until the outstanding check finishes. In Compose, set overrides on the gateway. Setting any of the limits enables shared admission control for a single-library service as well.
 
 #### Measure live connection capacity
 
@@ -238,6 +238,10 @@ To run the same workload against a dedicated staging deployment, run `node bench
 - `libraries` contains entries with `id`, `shard`, and `ownerToken`. The benchmark confirms owner access on both gateways, checks that a newly issued editor credential works on both, and issues one reader for each pair of connections it will open. It revokes the credentials it creates through the surviving gateway after failover. Temporary credentials expire after 30 minutes by default. Set `credentialLifetimeMs` for a longer drill. To run with delegated access, supply a pre-issued `editorToken` and `readerTokens` for the library.
 - Use the shard names reported by the operator inventory. Provide enough libraries on at least two shards to fill both gateways, with room for at least two connections in each neighboring library after the benchmark fills the first library to its limit. The synthetic records and revoked membership history stay in those test libraries.
 - `rounds`, `roundIntervalMs`, `concurrentLibraries`, and `connectConcurrency` are optional. The last option defaults to 48 parallel handshakes per gateway. The initial ramp also keeps parallel handshakes within each gateway's pending-authentication limit.
+
+Set `METIS_BENCH_HTTP_WAITS=1` in the local fixture or `"verifyHttpWaits": true` in staging to add three rounds at mixed capacity. In each library on each gateway, the test replaces half the event WebSockets, rounded down, with HTTP waits from the same readers and cursors. It verifies the shared gateway limit and checks that each waiter receives the exact reference receipt while the remaining WebSockets deliver edits and note updates. `mixedHttp` reports the transport counts, verified deliveries, and p50, p95, and p99 from edit submission to the last subscriber receiving each update. The fixture restores the original WebSocket load before the optional capacity failover phase.
+
+On one Linux ARM64 host, both engines held 3,027 WebSockets and 973 HTTP waits per gateway across 64 libraries. Each run verified 5,838 HTTP receipt deliveries and refused an extra wait on both gateways. Delivery to the last HTTP waiter for each edit took 97 ms p95 on MySQL 8.4 and 59 ms p95 on PostgreSQL 17. Both runs subsequently passed the WebSocket capacity failover.
 
 Set `METIS_BENCH_FAILOVER=1` to add a gateway loss to the local capacity fixture. The run first measures both gateways at their connection limits. It then releases enough connections for the surviving gateway to accept every displaced client, within its gateway and per-library limits. The fixture kills the first gateway and switches a loopback edge to the survivor. It commits reference and note edits during the outage, resumes displaced change feeds from their original cursors, checks current note snapshots, and verifies that both sets of clients continue receiving edits at capacity. The report includes replay and snapshot counts, retries and authentication admission rejections, and the elapsed time from the first failed readiness probe until the survivor has authenticated every displaced client. Set `METIS_BENCH_CONNECT_CONCURRENCY` or `METIS_BENCH_FAILOVER_WAIT_MS` to adjust concurrency and time limits in the local fixture.
 

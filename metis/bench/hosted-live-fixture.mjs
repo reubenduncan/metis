@@ -123,6 +123,7 @@ async function fixture() {
       roundIntervalMs: Number(process.env.METIS_BENCH_ROUND_INTERVAL_MS ?? 1_000),
       concurrentLibraries: Number(process.env.METIS_BENCH_ACTIVE_LIBRARIES ?? 8),
       connectConcurrency: Number(process.env.METIS_BENCH_CONNECT_CONCURRENCY ?? 48),
+      verifyHttpWaits: process.env.METIS_BENCH_HTTP_WAITS === "1",
       failoverOrigin, failoverWaitMs: Number(process.env.METIS_BENCH_FAILOVER_WAIT_MS ?? 120_000)}, {failGateway});
     if (manageCredentials) {
       let revoked = 0;
