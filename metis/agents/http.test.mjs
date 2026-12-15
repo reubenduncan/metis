@@ -333,6 +333,8 @@ test("hosted MCP authenticates each request and works across gateway replicas in
   const reconnected = await subscriber.listen({resourceSubscriptions: [uri]});
   const missed = await call(subscriber, "list_library_changes", {after: receipt.cursor});
   assert.ok(missed.changes.some(change => change.kind === "note-append" && change.id === item.id));
+  const checkpoint = await call(subscriber, "list_library_changes", {after: head, through: receipt.cursor});
+  assert.deepEqual(checkpoint, {through: receipt.cursor, next: null, changes: [receipt]});
   await library.members.revoke(reader.id);
   assert.equal(await Promise.race([reconnected.closed, delay(6000, "timeout", {ref: false})]), "graceful");
   await assert.rejects(viewer.listTools(), /401|Unauthorized|credential/);

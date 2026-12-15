@@ -10,6 +10,10 @@ const {data: session} = await client.GET("/session");
 if (session?.mcpEndpoint !== process.env.METIS_SMOKE_MCP) throw new Error("The typed client did not get the library MCP endpoint");
 const {data: head} = await client.GET("/changes/head");
 if (!head?.cursor || !/^\d+$/.test(head.cursor)) throw new Error("The typed client did not get a change cursor");
+const {data: replay} = await client.GET("/changes", {params: {query: {after: head.cursor, through: head.cursor}}});
+if (replay?.through !== head.cursor || replay.next !== null || replay.changes.length !== 0) {
+  throw new Error("The typed client did not complete a replay at the saved checkpoint");
+}
 const record = await client.GET("/items/{id}", {params: {path: {id}}});
 if (record.data?.data?.publisher !== "Verified publisher") throw new Error("The typed client did not see the Python edit");
 if (record.data.data.catalogueEvidence?.sources[0]?.provider !== "Crossref") {

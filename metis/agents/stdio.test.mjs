@@ -262,6 +262,8 @@ test("stdio subscriptions follow live changes and catch up after the local API r
   for (const client of clients) {
     const {structuredContent: {changes}} = await client.callTool({name: "list_library_changes", arguments: {after: cursor}});
     assert.deepEqual(changes, [first, second]);
+    const bounded = await client.callTool({name: "list_library_changes", arguments: {after: cursor, through: first.cursor}});
+    assert.deepEqual(bounded.structuredContent, {through: first.cursor, next: null, changes: [first]});
   }
   await subscription.close();
   await legacy.unsubscribeResource({uri});

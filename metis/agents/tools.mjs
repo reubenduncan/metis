@@ -131,8 +131,9 @@ export function libraryTools(request, actor, changes) {
     z.strictObject({q: z.string().trim().min(1).max(300), ...requestFilters}), (query, call) => call("/search", {query}));
   tool("list_collections", "List collections and parent IDs. Use a collection ID to scope a search.",
     z.strictObject({after: uuid.optional()}), (query, call) => call("/collections", {query}));
-  tool("list_library_changes", "Read shared library change receipts. Continue with the last returned receipt's cursor.",
-    z.strictObject({after: z.string().regex(/^\d{1,19}$/).default("0")}), (query, call) => call("/changes", {query}));
+  tool("list_library_changes", "Read up to 100 change receipts. Pass through to replay up to a library checkpoint, then use next as after with the same through until next is null. Without through, continue from the last returned receipt's cursor.",
+    z.strictObject({after: z.string().regex(/^\d{1,19}$/).default("0"), through: z.string().regex(/^\d{1,19}$/).optional()
+      .describe("Inclusive checkpoint from the library changes resource.")}), (query, call) => call("/changes", {query}));
   tool("find_sources", "Look up a DOI or search scholarly publications, preprints and datasets in the configured catalogues.",
     z.strictObject({doi: z.string().trim().min(1).max(500).optional(), q: z.string().trim().min(1).max(300).optional()})
       .refine(input => Boolean(input.doi) !== Boolean(input.q), "Supply a DOI or a search query."),

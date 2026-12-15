@@ -417,7 +417,10 @@ export function apiServer(resolveLibrary, {
         if (actor.role !== "owner") throw new ApiError(403, "Edit history requires the installation owner");
         output = {changes: await library.changes(url.searchParams.get("after") ?? "0", true)};
       } else if (resource === "changes" && !id && req.method === "GET") {
-        output = {changes: await library.changes(url.searchParams.get("after") ?? "0")};
+        const after = url.searchParams.get("after") ?? "0";
+        const checkpoints = url.searchParams.getAll("through");
+        if (checkpoints.length > 1) throw new ApiError(400, "Supply the change checkpoint once");
+        output = checkpoints.length ? await library.changeWindow(after, checkpoints[0]) : {changes: await library.changes(after)};
       } else if (resource === "changes" && id === "head" && method === "GET") {
         output = {cursor: await library.changeCursor()};
       } else if (resource === "citations" && id === "export" && req.method === "POST") {

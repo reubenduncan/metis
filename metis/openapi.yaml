@@ -1422,8 +1422,13 @@ paths:
   /changes:
     get:
       operationId: listChanges
+      description: Read ordered receipts after a cursor. Supply through to drain a fixed window up to a saved library checkpoint. A checkpoint ahead of the library or a gap in the requested window returns 409.
       parameters:
-        - {name: after, in: query, schema: {type: string, default: '0'}}
+        - {name: after, in: query, schema: {type: string, pattern: '^[0-9]{1,19}$', default: '0'}}
+        - name: through
+          in: query
+          description: Include receipts through this checkpoint from GET /changes/head. Keep the same checkpoint when requesting the next page.
+          schema: {type: string, pattern: '^[0-9]{1,19}$'}
       responses:
         '200':
           description: Up to 100 receipts in cursor order.
@@ -1431,10 +1436,14 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [changes]
                 properties:
                   changes:
                     type: array
                     items: {$ref: '#/components/schemas/ChangeReceipt'}
+                  through: {type: string, pattern: '^[0-9]{1,19}$', description: Checkpoint returned when through was requested.}
+                  next: {type: string, nullable: true, pattern: '^[0-9]{1,19}$', description: Cursor for the next page of a fixed window. Null means the checkpoint was reached.}
+        '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /changes/head:
     get:

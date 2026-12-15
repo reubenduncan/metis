@@ -5,6 +5,7 @@ import {once} from "node:events";
 import {setTimeout as delay} from "node:timers/promises";
 import {WebSocket} from "ws";
 import {api, apiServer} from "./server.mjs";
+import {database} from "./database.mjs";
 import {openLibrary} from "./library.mjs";
 import {liveAdmission} from "./live-admission.mjs";
 
@@ -81,6 +82,36 @@ test("live library events resume from a cursor across replicas and disconnect re
   assert.deepEqual(await reconnect.take(), {type: "ready", cursor: "5"});
   assert.deepEqual(await reconnect.take(), {type: "changes", cursor: "105", changes: backlog.slice(0, 100)});
   assert.deepEqual(await reconnect.take(), {type: "changes", cursor: "108", changes: backlog.slice(100)});
+  reconnect.socket.terminate();
+  await reconnect.close;
+
+  const endpoint = origin.replace(/^ws:/, "http:").replace(/\/events$/, "/changes");
+  const get = (path, credential = token) => fetch(endpoint + path, {headers: {authorization: "Bearer " + credential}});
+  const {cursor: through} = await (await get("/head")).json();
+  const page = await get("?after=5&through=" + through);
+  assert.equal(page.status, 200);
+  const firstPage = await page.json();
+  assert.deepEqual(firstPage, {through: "108", next: "105", changes: backlog.slice(0, 100)});
+  const subsequent = await writer.patch(item, randomUUID(), 107, {title: "After the replay checkpoint"});
+  const lastPage = await (await get(`?after=${firstPage.next}&through=${firstPage.through}`)).json();
+  assert.deepEqual(lastPage, {through: "108", next: null, changes: backlog.slice(100)});
+  assert.deepEqual(await (await get("?after=8&through=000108")).json(), {through: "108", next: null, changes: backlog.slice(3)});
+  assert.deepEqual(await (await get("?after=108&through=108")).json(), {through: "108", next: null, changes: []});
+  assert.deepEqual(await (await get("?after=108")).json(), {changes: [subsequent]});
+  assert.equal((await get("?after=108&through=108", capture.token)).status, 403);
+  assert.equal((await get("?after=109&through=108")).status, 400);
+  assert.equal((await get("?after=5&through=-1")).status, 400);
+  assert.equal((await get("?after=5&through=108&through=109")).status, 400);
+  const ahead = await get("?after=110&through=110");
+  assert.equal(ahead.status, 409);
+  assert.deepEqual((await ahead.json()).details, {cursor: "109"});
+
+  const sql = database(process.env.DATABASE_URL);
+  t.after(() => sql.destroy());
+  await sql("metis_changes").where({library: scope, cursor: "106"}).delete();
+  const gap = await get("?after=105&through=108");
+  assert.equal(gap.status, 409);
+  assert.match((await gap.json()).error, /missing a receipt/i);
 });
 
 test("a directory stall during WebSocket authentication leaves both feeds reconnectable", {timeout: 10000}, async t => {

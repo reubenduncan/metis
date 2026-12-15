@@ -66,7 +66,10 @@ test("the installed SDKs and CLI share authenticated reference workflows and own
   const data = join(consumer, "reference.json");
   await writeFile(data, JSON.stringify({type: "book", title: "SDK contract reference", DOI: "10.5100/sdk"}));
   const capture = await cli("captureReference", "--header", "Idempotency-Key=" + randomUUID(), "--json", data);
-  env.METIS_SMOKE_ITEM = JSON.parse(capture.stdout).id;
+  const firstChange = JSON.parse(capture.stdout);
+  env.METIS_SMOKE_ITEM = firstChange.id;
+  const replay = await cli("listChanges", "--query", "after=0", "--query", "through=" + firstChange.cursor);
+  assert.deepEqual(JSON.parse(replay.stdout), {through: firstChange.cursor, next: null, changes: [firstChange]});
   const discovered = await cli("discoverReferences", "--query", "doi=10.5100/sdk");
   const [candidate] = JSON.parse(discovered.stdout).results;
   env.METIS_SMOKE_CANDIDATE = JSON.stringify(candidate);
