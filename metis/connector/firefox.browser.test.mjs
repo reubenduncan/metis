@@ -206,6 +206,13 @@ test(firefoxTest, {timeout: 90000}, async t => {
     const downloads = [];
     const downloadStarted = Promise.withResolvers();
     publisher = https.createServer({key: await readFile(key), cert: await readFile(cert)}, (req, res) => {
+      if (req.url === "/film") {
+        const film = {"@context": "https://schema.org", "@type": "Movie", name: "Firefox survey film",
+          director: {"@type": "Person", givenName: "Amina", familyName: "Bell"}, datePublished: "2025-06-08"};
+        res.setHeader("content-type", "text/html; charset=utf-8");
+        return res.end('<!doctype html><title>Publisher</title>' +
+          `<script type="application/ld+json">${JSON.stringify(film)}</script>`);
+      }
       if (req.url === "/interrupted.pdf") {
         incompleteDownload = res;
         res.writeHead(200, {"content-type": "application/pdf", "content-length": bytes.length});
@@ -394,5 +401,12 @@ test(firefoxTest, {timeout: 90000}, async t => {
     const interrupted = (await db.list(null, "Firefox interrupted measurements")).items[0];
     assert.equal((await db.get(interrupted.id)).data.DOI, "10.5555/ff003");
     assert.equal((await db.get(interrupted.id)).data.attachments, undefined);
+
+    await browser.navigate(publisherOrigin + "/film");
+    await capture("Reference saved in Metis");
+    const {items: [film]} = await db.list(null, "Amina Bell", {mode: "metadata"});
+    assert.ok(film);
+    assert.deepEqual((await db.get(film.id)).data, {id: film.id, title: "Firefox survey film", type: "motion_picture",
+      URL: publisherOrigin + "/film", director: [{given: "Amina", family: "Bell"}], issued: {"date-parts": [[2025, 6, 8]]}});
   } finally { t.after(cleanup); }
 });

@@ -13,6 +13,68 @@ import {openLibrary} from "../service/library.mjs";
 import {libraryContext} from "../service/context.mjs";
 import {tokenDigest} from "../service/members.mjs";
 import {api, apiServer} from "../service/server.mjs";
+import {pageReference} from "./extract.mjs";
+
+test("page capture selects the primary Schema.org work and keeps explicit citation tags", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const host = "https://press.example.org";
+  const scholarly = {"@context": "https://schema.org", "@graph": [
+    {"@type": "Book", name: "Related book", url: host + "/elsewhere", isbn: "9780306406157"},
+    {"@type": "WebPage", "@id": "#page", mainEntity: {"@id": "#paper"}},
+    {"@type": "https://schema.org/ScholarlyArticle", "@id": "#paper", headline: "Publisher's short heading",
+      author: {"@id": "#author"}, sameAs: "https://doi.org/10.5555/Field",
+      datePublished: "2023-09-08", pageStart: 21, pageEnd: 37, isPartOf: {"@id": "#issue"}},
+    {"@type": "Person", "@id": "#author", givenName: "Ana", familyName: "Pérez"},
+    {"@type": "PublicationIssue", "@id": "#issue", issueNumber: 2, isPartOf: {"@id": "#volume"}},
+    {"@type": "PublicationVolume", "@id": "#volume", volumeNumber: 17, isPartOf: {"@id": "#journal"}},
+    {"@type": "Periodical", "@id": "#journal", name: "Estuary Studies", issn: "1234-5679"}
+  ]};
+  const unrelated = {"@context": "https://schema.org", "@type": "Book", name: "Not this page", url: host + "/other"};
+  const ambiguous = {"@context": "https://schema.org", "@graph": [
+    {"@type": "Book", name: "Book one"}, {"@type": "Movie", name: "Film two"}
+  ]};
+  const unrelatedToPrimary = {"@context": "https://schema.org", "@graph": [
+    {"@type": "WebPage", mainEntity: {"@type": "Product", name: "Featured product"}}, {"@type": "Book", name: "Book recommendation"}
+  ]};
+  const legislation = {"@context": "https://schema.org", "@type": "Legislation", name: "Coastal protection ordinance",
+    legislationPassedBy: {"@type": "Organization", name: "Coastal Assembly"}, jurisdiction: {name: "North District"},
+    legislationIdentifier: "ND-12", legislationType: "Ordinance", legislationDate: "2024-02-29"};
+  const dataset = {"@context": "https://schema.org", "@type": "Dataset", name: "Tidal observations",
+    identifier: {"@type": "PropertyValue", propertyID: "DOI", value: "10.5555/Dataset"}};
+  const pages = new Map([
+    ["/paper", {structured: scholarly, head: '<meta name="citation_title" content="Tidal surveys">' +
+      '<meta name="citation_author" content="A. Pérez"><link rel="canonical" href="/paper">' +
+      '<script type="application/ld+json">{broken</script>'}],
+    ["/unrelated", {structured: unrelated}], ["/ambiguous", {structured: ambiguous}],
+    ["/product", {structured: unrelatedToPrimary}], ["/ordinance", {structured: legislation}], ["/dataset", {structured: dataset}],
+    ["/conflicting-identifiers", {structured: {...dataset, sameAs: "https://doi.org/10.5555/DifferentDataset"}}]
+  ]);
+  await page.route(host + "/**", async route => {
+    const {structured, head = ""} = pages.get(new URL(route.request().url()).pathname);
+    await route.fulfill({contentType: "text/html; charset=utf-8", body: `<!doctype html><title>Plain page</title>${head}` +
+      `<script type="application/ld+json">${JSON.stringify(structured)}</script>`});
+  });
+  await page.goto(host + "/paper?tracking=1");
+  assert.deepEqual((await page.evaluate(pageReference)).reference, {title: "Tidal surveys", URL: host + "/paper",
+    type: "article-journal", author: [{literal: "A. Pérez"}], DOI: "10.5555/field", "container-title": "Estuary Studies",
+    ISSN: "1234-5679", volume: "17", issue: "2", page: "21-37", issued: {"date-parts": [[2023, 9, 8]]}});
+  for (const path of ["/unrelated", "/ambiguous", "/product"]) {
+    await page.goto(host + path);
+    assert.deepEqual((await page.evaluate(pageReference)).reference, {title: "Plain page", type: "webpage", URL: host + path});
+  }
+  await page.goto(host + "/ordinance");
+  assert.deepEqual((await page.evaluate(pageReference)).reference, {title: "Coastal protection ordinance", type: "legislation",
+    URL: host + "/ordinance", authority: "Coastal Assembly", jurisdiction: "North District", number: "ND-12", genre: "Ordinance",
+    issued: {"date-parts": [[2024, 2, 29]]}});
+  await page.goto(host + "/dataset");
+  assert.deepEqual((await page.evaluate(pageReference)).reference, {title: "Tidal observations", type: "dataset",
+    URL: host + "/dataset", DOI: "10.5555/dataset"});
+  await page.goto(host + "/conflicting-identifiers");
+  assert.deepEqual((await page.evaluate(pageReference)).reference, {title: "Tidal observations", type: "dataset",
+    URL: host + "/conflicting-identifiers"});
+});
 
 test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revisions and falls back during outages", {timeout: 30000}, async t => {
   const scope = randomUUID(), owner = randomUUID();
@@ -309,10 +371,18 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
 
     const translatedPdfStarted = Promise.withResolvers(), sendTranslatedPdf = Promise.withResolvers();
     await context.route(external + "/**", async route => {
-      if (new URL(route.request().url()).pathname === "/translated.pdf") {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/translated.pdf") {
         translatedPdfStarted.resolve();
         await sendTranslatedPdf.promise;
         return route.fulfill({contentType: "application/pdf", body: bytes});
+      }
+      if (path === "/unavailable") {
+        const movie = {"@context": "https://schema.org", "@type": "Movie", name: "Film from page metadata",
+          director: [{"@type": "Person", name: "Amina Bell"}], actor: [{"@type": "Person", name: "Sam Ng"}],
+          genre: "Documentary", datePublished: "2025-06-08"};
+        return route.fulfill({contentType: "text/html", body: '<!doctype html><title>Publisher title</title>' +
+          `<script type="application/ld+json">${JSON.stringify(movie)}</script>`});
       }
       return route.fulfill({contentType: "text/html", body: "<!doctype html><title>Fallback title from the page</title>"});
     });
@@ -337,7 +407,9 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     assert.equal(translatedRecord.attachments[0].sha256, sha256);
     await source.goto(external + "/unavailable");
     const fallback = await capturePage(external + "/unavailable");
-    assert.equal((await db.get(fallback.id)).data.title, "Fallback title from the page");
+    assert.deepEqual((await db.get(fallback.id)).data, {id: fallback.id, URL: external + "/unavailable",
+      type: "motion_picture", title: "Film from page metadata", director: [{literal: "Amina Bell"}],
+      performer: [{literal: "Sam Ng"}], genre: "Documentary", issued: {"date-parts": [[2025, 6, 8]]}});
     assert.deepEqual(translations, [external + "/translated", external + "/unavailable"]);
 
     const slowPage = external + "/slow-translator", fallbackTitle = "Report awaiting Zotero metadata";
