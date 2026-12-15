@@ -24,6 +24,8 @@ composeEnv.METIS_HA_SECONDARY_PORT = "";
 composeEnv.METIS_HA_EDGE_PORT = "";
 composeEnv.METIS_HA_EAST_EDGE_PORT = "";
 composeEnv.METIS_MCP_ORIGIN = "";
+composeEnv.METIS_HA_RESEARCH_URL = "http://127.0.0.1:8092/chat/completions";
+composeEnv.METIS_HA_RESEARCH_MODEL = "metis-regional-research-fixture";
 composeEnv.METIS_HA_METRICS_PORT = "9093";
 composeEnv.METIS_HA_METRICS_TOKEN = randomBytes(32).toString("hex");
 composeEnv.METIS_HA_LINK_DELAY_MS = process.env.METIS_HA_LINK_DELAY_MS || "30";
@@ -36,17 +38,23 @@ async function compose(args, env = {}) {
   return stdout.trim();
 }
 
+async function provision(shard, id, token) {
+  await compose(["exec", "-T", "-e", "METIS_TOKEN", "api", "node", "service/hosted.mjs", "provision", id, shard],
+    {METIS_TOKEN: token});
+}
+
 async function proxyCommand(service, command) {
   const response = await compose(["exec", "-T", service, "sh", "-c", `printf '%s\n' "$1" | nc -w 3 127.0.0.1 19999`, "sh", command]);
   assert.equal(response, "", "The proxy rejected a fixture routing change");
 }
 
-async function eventually(name, check, seconds = 55) {
+async function eventually(name, check, seconds = 55, signal) {
   const end = Date.now() + seconds * 1000;
   while (Date.now() < end) {
+    signal?.throwIfAborted();
     const value = await check();
     if (value) return value;
-    await delay(350);
+    await delay(350, undefined, {signal});
   }
   throw new Error("Timed out " + name);
 }
@@ -149,11 +157,118 @@ async function init() {
   const west = {id: randomUUID(), token: env.METIS_HA_WEST_TOKEN};
   const east = {id: randomUUID(), token: env.METIS_HA_EAST_TOKEN};
   for (const [shard, {id, token}] of [["west", west], ["east", east]]) {
-    await compose(["exec", "-T", "-e", "METIS_TOKEN", "api", "node", "service/hosted.mjs", "provision", id, shard],
-      {METIS_TOKEN: token});
+    await provision(shard, id, token);
   }
   const address = await compose(["port", "api", "8091"]);
   return {http: "http://" + address, edge, eastEdge, west, east};
+}
+
+async function regionalResearch({edge, secondary}) {
+  const scope = randomUUID(), token = randomBytes(32).toString("hex"), itemId = randomUUID(), jobId = randomUUID();
+  await provision("west", scope, token);
+  const primaryWorker = project + "-research-west", survivingWorker = project + "-research-east";
+  const modelFile = fileURLToPath(new URL("./research-model.mjs", import.meta.url));
+  const modelLogs = name => execute("docker", ["logs", name], {env: composeEnv, timeout: 5000}).then(({stdout}) =>
+    stdout.split("\n").filter(line => line === "Research fixture received the PDF passage").length);
+  const start = (service, name, behaviour) => compose(["run", "-d", "--rm", "--no-deps", "--name", name,
+    "-e", "METIS_WORKER_SHARDS=west", "-e", "METIS_WORKER_CONCURRENCY=1", "-e", "METIS_HA_RESEARCH_BEHAVIOUR=" + behaviour,
+    "-v", modelFile + ":/etc/metis/research-model.mjs:ro", service, "node", "--import", "/etc/metis/research-model.mjs", "service/worker.mjs"]);
+
+  async function request(origin, path, {method = "GET", body, key = randomUUID(), status = 200, region = "west", recoverySignal} = {}) {
+    const timeout = AbortSignal.timeout(6000);
+    const signal = recoverySignal ? AbortSignal.any([timeout, recoverySignal]) : timeout;
+    const response = await fetch(origin + "/v1/libraries/" + scope + path, {method, signal,
+      headers: {authorization: "Bearer " + token, "idempotency-key": key,
+        "content-type": Buffer.isBuffer(body) ? "application/pdf" : "application/json"},
+      body: Buffer.isBuffer(body) ? body : JSON.stringify(body)}).catch(error => {
+      recoverySignal?.throwIfAborted();
+      if (!recoverySignal) throw error;
+      return null;
+    });
+    if (!response) return null;
+    if (recoverySignal && [502, 503, 504].includes(response.status)) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
+    if (response.status !== status) assert.fail(`${method} ${path} returned HTTP ${response.status}. ${await response.text()}`);
+    assert.equal(response.headers.get("x-metis-gateway-region"), region);
+    return response.json();
+  }
+
+  const pdf = await readFile(new URL("../../../test/tests/data/test.pdf", import.meta.url));
+  const sha256 = createHash("sha256").update(pdf).digest("hex");
+  const itemPath = "/items/" + itemId, jobPath = "/jobs/" + jobId;
+  const annotationPath = itemPath + "/annotations?" + new URLSearchParams({attachment: sha256, page: "1"});
+  const submit = {method: "POST", key: jobId, status: 202, body: {mode: "summarise", question: "How does Zotero help with research sources?",
+    sources: [{itemId, sha256, pageRange: {from: 1, to: 1}}]}};
+  await request(edge, itemPath, {method: "PUT", body: {baseRevision: 0, data: {type: "report", title: "Regional research canary"}}});
+  const attached = await request(edge, itemPath + "/pdf/" + sha256, {method: "PUT", body: pdf, status: 201});
+  const queued = await request(edge, "/jobs", submit);
+  assert.equal(queued.state, "queued");
+  await start("api", primaryWorker, "hold");
+  await eventually("waiting for the primary worker to reach model inference", async () => await modelLogs(primaryWorker) === 1, 30);
+  const running = await request(secondary, jobPath, {region: "east"});
+  assert.equal(running.state, "running");
+  assert.equal(running.attempts, 1);
+  await start("api-secondary", survivingWorker, "complete");
+  const expectedStates = ["queued", "running", "running", "succeeded"];
+  const monitor = new AbortController();
+  const recoveryLimitMs = 85_000;
+  let completion, completed, saved, report, primaryRequests;
+  async function changes(origin, region) {
+    const {changes} = await request(origin, "/changes?after=0", {region});
+    return changes.filter(change => change.kind === "research-job" && change.id === jobId).map(change => change.state);
+  }
+  return {
+    stopMonitoring: () => monitor.abort(),
+    async killPrimary() {
+      assert.equal((await request(secondary, jobPath, {region: "east"})).attempts, 1);
+      primaryRequests = await modelLogs(primaryWorker);
+      assert.equal(primaryRequests, 1);
+      assert.equal(await modelLogs(survivingWorker), 0, "The surviving worker ran while the primary lease was active");
+      const stoppedAt = performance.now();
+      await execute("docker", ["kill", "--signal", "SIGKILL", primaryWorker], {env: composeEnv, timeout: 10000});
+      completion = eventually("waiting for the surviving worker to recover the expired research lease", async () => {
+        const job = await request(secondary, jobPath, {region: "east", recoverySignal: monitor.signal});
+        if (!job) return null;
+        assert.notEqual(job.state, "failed", job.error);
+        if (job.state === "succeeded") return {job, recoveryMs: Math.round(performance.now() - stoppedAt)};
+      }, (recoveryLimitMs - (performance.now() - stoppedAt)) / 1000, monitor.signal);
+      completion.catch(() => {});
+    },
+    async verifySurvivor() {
+      const {job, recoveryMs} = await completion;
+      completed = job;
+      assert.ok(recoveryMs <= recoveryLimitMs, "Research recovery exceeded the fixture deadline");
+      assert.equal(completed.attempts, 2);
+      assert.equal(completed.result.model, composeEnv.METIS_HA_RESEARCH_MODEL);
+      const inferenceRequests = primaryRequests + await modelLogs(survivingWorker);
+      assert.equal(inferenceRequests, 2);
+      report = {recoveryMs, attempts: completed.attempts, inferenceRequests};
+      assert.deepEqual(completed.input.sources, [{itemId, sha256, pageRange: {from: 1, to: 1}, revision: attached.revision,
+        title: "Regional research canary"}]);
+      const [finding] = completed.result.findings;
+      const [evidence] = finding.evidence;
+      assert.deepEqual({itemId: evidence.itemId, sha256: evidence.sha256, page: evidence.page, quote: evidence.quote, method: evidence.method},
+        {itemId, sha256, page: 1, quote: "your research sources.", method: "pdf-text"});
+      assert.deepEqual(await request(edge, "/jobs", {...submit, region: "east"}), completed);
+      assert.deepEqual(await changes(secondary, "east"), expectedStates);
+      const annotation = await request(edge, jobPath + "/annotations", {method: "POST", region: "east",
+        body: {findingIndex: 0, evidenceIndex: 0}});
+      const {annotations: [note]} = await request(secondary, annotationPath, {region: "east"});
+      assert.equal(note.id, annotation.id);
+      assert.deepEqual(note.researchEvidence, {jobId, findingIndex: 0, evidenceIndex: 0, model: completed.result.model,
+        method: evidence.method, start: evidence.start, end: evidence.end, quote: evidence.quote});
+      saved = note;
+    },
+    async verifyFailback() {
+      assert.deepEqual(await request(edge, jobPath), completed);
+      assert.deepEqual(await changes(edge, "west"), expectedStates);
+      assert.deepEqual((await request(edge, annotationPath)).annotations, [saved]);
+      await execute("docker", ["stop", "--time", "8", survivingWorker], {env: composeEnv, timeout: 15000});
+      return {...report, evidenceNotePreserved: true};
+    }
+  };
 }
 
 async function verify({http, west, east}) {
@@ -382,17 +497,22 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
   assert.ok(survivingGateway);
   const [directoryWriter, shardWriter] = await Promise.all([primary("directory"), primary("west")]);
   assert.ok(directoryWriter && shardWriter, "Both PostgreSQL writers must be active before the regional outage");
+  const research = await regionalResearch({edge, secondary});
   async function setPrimaryRouting(state) {
     await proxyCommand("edge", "set server gateways/west state " + state);
   }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
     verifyMcp: true,
-    failPrimary: () => compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]),
+    async failPrimary() {
+      await research.killPrimary();
+      await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
+    },
     async restorePrimary() {
       const [directoryPromoted, shardPromoted] = await Promise.all([primary("directory", "regional-link"), primary("west", "regional-link")]);
       assert.ok(directoryPromoted && directoryPromoted !== directoryWriter, "The surviving region did not promote another directory writer");
       assert.ok(shardPromoted && shardPromoted !== shardWriter, "The surviving region did not promote another shard writer");
+      await research.verifySurvivor();
       await setPrimaryRouting("maint");
       await compose(["start", "witness-a", directoryWriter, shardWriter, "router"]);
       await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
@@ -410,7 +530,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
       await compose(["start", "api"]);
       return "http://" + await compose(["port", "api", "8091"]);
     },
-    routePrimary: () => setPrimaryRouting("ready")});
+    routePrimary: () => setPrimaryRouting("ready")}).finally(research.stopMonitoring);
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
   assert.equal(result.mcp.replayedReceipts, 1);
@@ -430,7 +550,8 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east}) {
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="references",outcome="2xx"}') >=
     result.readSamples + result.concurrentReadSamples + reference.survivingGatewayReads);
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);
-  console.log(JSON.stringify({...result, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores: 1, metricsVerified: true}));
+  const researchRecovery = await research.verifyFailback();
+  console.log(JSON.stringify({...result, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores: 1, metricsVerified: true}));
   return secondary;
 }
 
