@@ -68,13 +68,19 @@ function queued(draft) {
   return {queued: true, blocked: draft.blocked === true, pdf: draft.pdf ? "queued" : draft.pdfUnavailable ? "unavailable" : undefined};
 }
 
-export function queueCapture(draft, downloadPdf) {
+export function queueCapture(draft, {translate, downloadPdf} = {}) {
   const {scope, id} = draft;
   return captureLock(scope, id, async () => {
     await scheduleCaptureRetry(Date.now() + 60_000);
+    // Preserve the page metadata if the browser closes while an enrichment request is in flight.
     await stageCapture(draft);
-    // A restart can resume this reference even if the publisher never finishes sending the PDF.
-    const pdf = downloadPdf && await downloadPdf().catch(() => null);
+    const translated = translate && await translate();
+    if (translated) {
+      const {reference, pdfUnavailable, pdfNameHint} = translated;
+      await updateCapture({...draft, reference, pdfUnavailable, pdfNameHint});
+    }
+    const fetchPdf = translated ? translated.downloadPdf : downloadPdf;
+    const pdf = fetchPdf && await fetchPdf().catch(() => null);
     if (pdf) await storeCapturePdf(scope, id, pdf, {keepReferenceOnFullQueue: true});
     return deliverStagedCapture(scope, id, false);
   });

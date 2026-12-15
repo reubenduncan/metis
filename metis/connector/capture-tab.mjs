@@ -64,6 +64,19 @@ function pdfName(url, title) {
   return tail && /\.pdf$/i.test(tail) ? tail : title + ".pdf";
 }
 
+function captureDetails(tab, page, direct, extracted) {
+  const details = {reference: extracted.reference, pdfUnavailable: Boolean(extracted.pdf || extracted.pdfAdvertised)};
+  if (!extracted.pdf) return details;
+  let pdf;
+  try { pdf = new URL(extracted.pdf); }
+  catch { return details; }
+  details.pdfNameHint = pdfFilename(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title));
+  if (pdf.origin !== page.origin || pdf.username || pdf.password ||
+      !(pdf.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(pdf.hostname))) return details;
+  details.downloadPdf = async () => preparePdfAttachment(await downloadPdf(tab, pdf, direct), details.pdfNameHint);
+  return details;
+}
+
 export async function captureTab(tab, config) {
   const target = await captureDestination(config);
   if (!tab?.id || !/^https?:\/\//.test(tab.url ?? "")) throw new Error("Open a web page to save a reference.");
@@ -79,28 +92,23 @@ export async function captureTab(tab, config) {
     extracted = frame?.result;
   }
   if (!extracted?.reference?.title || extracted.origin !== page.origin) throw new Error("No reference metadata was found on this page.");
-  if (config.zoteroTranslation === true && !direct && page.protocol === "https:" && extracted.extractor !== "arxiv") {
-    try {
-      const {result: translation} = await request(target, "/capture/translate", {method: "POST",
-        headers: {"content-type": "application/json"}, body: JSON.stringify({url: page.origin + page.pathname + page.search})}, 7000);
-      if (translation) {
-        extracted.reference = translation.reference.type === "webpage"
-          ? {...translation.reference, ...extracted.reference}
-          : {...extracted.reference, ...translation.reference};
-        extracted.pdf ??= translation.pdf;
-      }
-    } catch { /* The page metadata remains usable during a translator outage. */ }
+  const {downloadPdf: fetchPdf, ...metadata} = captureDetails(tab, page, direct, extracted);
+  const draft = {scope: target.scope, id: crypto.randomUUID(), createdAt: Date.now(), ...metadata};
+  if (config.zoteroTranslation !== true || direct || page.protocol !== "https:" || extracted.extractor === "arxiv") {
+    return queueCapture(draft, {downloadPdf: fetchPdf});
   }
-  const draft = {scope: target.scope, id: crypto.randomUUID(), reference: extracted.reference, createdAt: Date.now(),
-    pdfUnavailable: Boolean(extracted.pdf || extracted.pdfAdvertised)};
-  if (!extracted.pdf) return queueCapture(draft);
-  let pdf;
-  try { pdf = new URL(extracted.pdf); }
-  catch { return queueCapture(draft); }
-  draft.pdfNameHint = pdfFilename(pdfName(pdf, extracted.pdfTitle ?? extracted.reference.title));
-  if (pdf.origin !== page.origin || pdf.username || pdf.password ||
-      !(pdf.protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(pdf.hostname))) {
-    return queueCapture(draft);
-  }
-  return queueCapture(draft, async () => preparePdfAttachment(await downloadPdf(tab, pdf, direct), draft.pdfNameHint));
+  return queueCapture(draft, {
+    downloadPdf: fetchPdf,
+    async translate() {
+      try {
+        const {result: translated} = await request(target, "/capture/translate", {method: "POST",
+          headers: {"content-type": "application/json"}, body: JSON.stringify({url: page.origin + page.pathname + page.search})}, 7000);
+        if (!translated) return;
+        const reference = translated.reference.type === "webpage"
+          ? {...translated.reference, ...extracted.reference}
+          : {...extracted.reference, ...translated.reference};
+        return captureDetails(tab, page, direct, {...extracted, reference, pdf: extracted.pdf ?? translated.pdf});
+      } catch { /* The queued page metadata remains usable during a translator outage. */ }
+    }
+  });
 }

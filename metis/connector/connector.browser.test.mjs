@@ -23,6 +23,8 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
   let untrustedPdfRequests = 0;
   const external = "https://press.example.org";
   const translations = [];
+  const translationStarted = Promise.withResolvers();
+  let incompleteTranslation;
   const publisher = http.createServer(async (req, res) => {
     const route = new URL(req.url, "http://placeholder").pathname;
     if (route === "/web" && req.method === "POST") {
@@ -30,6 +32,12 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       for await (const chunk of req) chunks.push(chunk);
       const url = Buffer.concat(chunks).toString("utf8");
       translations.push(url);
+      if (url === external + "/slow-translator") {
+        incompleteTranslation = res;
+        res.writeHead(200, {"content-type": "application/json"});
+        res.write("[", () => translationStarted.resolve());
+        return;
+      }
       if (url !== external + "/translated") {
         res.writeHead(502);
         return res.end();
@@ -88,6 +96,7 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(async () => {
+    incompleteTranslation?.destroy();
     await server.shutdown();
     await new Promise(resolve => publisher.close(resolve));
     await db.close();
@@ -99,14 +108,18 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
   manifest.host_permissions.push("https://arxiv.org/*", external + "/*");
   await writeFile(manifestPath, JSON.stringify(manifest));
-  const context = await chromium.launchPersistentContext("", {channel: "chromium",
-    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]});
-  try {
+  let context, settings;
+  async function openProfile() {
+    context = await chromium.launchPersistentContext(join(fileRoot, "profile"), {channel: "chromium",
+      args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]});
     const [running] = context.serviceWorkers();
     const worker = running ?? await context.waitForEvent("serviceworker", {timeout: 10000});
     const extensionId = new URL(worker.url()).hostname;
-    const settings = context.pages()[0];
+    settings = context.pages()[0];
     await settings.goto("chrome-extension://" + extensionId + "/settings.html");
+  }
+  try {
+    await openProfile();
     await settings.getByLabel("Server origin").fill("http://127.0.0.1:" + server.address().port);
     await settings.getByLabel("Library ID").fill(scope);
     await settings.getByLabel("Browser capture token").fill(member.token);
@@ -233,12 +246,25 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
       {name: `arXiv ${number}v4.pdf`, sha256}
     ]);
 
-    await context.route(external + "/**", route => new URL(route.request().url()).pathname === "/translated.pdf"
-      ? route.fulfill({contentType: "application/pdf", body: bytes})
-      : route.fulfill({contentType: "text/html", body: "<!doctype html><title>Fallback title from the page</title>"}));
+    const translatedPdfStarted = Promise.withResolvers(), sendTranslatedPdf = Promise.withResolvers();
+    await context.route(external + "/**", async route => {
+      if (new URL(route.request().url()).pathname === "/translated.pdf") {
+        translatedPdfStarted.resolve();
+        await sendTranslatedPdf.promise;
+        return route.fulfill({contentType: "application/pdf", body: bytes});
+      }
+      return route.fulfill({contentType: "text/html", body: "<!doctype html><title>Fallback title from the page</title>"});
+    });
     const translatedPage = external + "/translated?utm_source=test#details";
     await source.goto(translatedPage);
-    const translated = await capturePage(translatedPage);
+    const translatedCapture = capturePage(translatedPage);
+    try {
+      await Promise.race([translatedPdfStarted.promise, translatedCapture.then(result => {
+        throw new Error("Capture finished before the translated PDF was requested", {cause: result});
+      })]);
+      await settings.locator("#captures li").filter({hasText: "Report found by Zotero"}).waitFor({timeout: 2500});
+    } finally { sendTranslatedPdf.resolve(); }
+    const translated = await translatedCapture;
     assert.equal(translated.pdf, "attached");
     const translatedRecord = (await db.get(translated.id)).data;
     assert.equal(translatedRecord.title, "Report found by Zotero");
@@ -248,9 +274,36 @@ test("Chromium captures Zotero metadata and publisher PDFs, preserves arXiv revi
     const fallback = await capturePage(external + "/unavailable");
     assert.equal((await db.get(fallback.id)).data.title, "Fallback title from the page");
     assert.deepEqual(translations, [external + "/translated", external + "/unavailable"]);
+
+    const slowPage = external + "/slow-translator", fallbackTitle = "Report awaiting Zotero metadata";
+    await context.route(slowPage, route => route.fulfill({contentType: "text/html",
+      body: `<!doctype html><title>${fallbackTitle}</title><meta name="citation_doi" content="10.5555/slow-translation">`}));
+    await source.goto(slowPage);
+    const captureInProgress = capturePage(slowPage).catch(error => error);
+    await Promise.race([translationStarted.promise, captureInProgress.then(result => {
+      throw new Error("Capture finished before the translator began responding", {cause: result});
+    })]);
+    await settings.locator("#captures li").filter({hasText: fallbackTitle}).waitFor({timeout: 2500});
+    assert.equal((await db.list(null, fallbackTitle)).items.length, 0);
+    await context.close();
+    await captureInProgress;
+    incompleteTranslation.destroy();
+    await openProfile();
+    await settings.waitForFunction(async ({origin, scope, owner, title}) => {
+      const response = await fetch(origin + "/v1/libraries/" + scope + "/items?q=" + encodeURIComponent(title),
+        {headers: {authorization: "Bearer " + owner}});
+      const {items} = await response.json();
+      return response.ok && items.length === 1;
+    }, {origin: "http://127.0.0.1:" + server.address().port, scope, owner, title: fallbackTitle});
+    const {items: [recovered]} = await db.list(null, fallbackTitle);
+    const {data} = await db.get(recovered.id);
+    assert.equal(data.title, fallbackTitle);
+    assert.equal(data.DOI, "10.5555/slow-translation");
+    assert.equal(data.URL, slowPage);
+    assert.deepEqual(translations, [external + "/translated", external + "/unavailable", slowPage]);
     await settings.getByRole("button", {name: "Disconnect"}).click();
     assert.equal(await settings.evaluate(() => chrome.storage.local.get("connection").then(value => Object.hasOwn(value, "connection"))), false);
-  } finally { await context.close(); }
+  } finally { await context?.close(); }
 });
 
 test("Chromium replays a queued capture across restarts using its original connection and receipts", {timeout: 100000}, async t => {
