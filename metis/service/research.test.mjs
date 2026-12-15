@@ -393,8 +393,9 @@ test("local extraction works without a chat model and preserves native and scann
 });
 
 test("research API verifies page quotes and allows a failed job to be retried", async t => {
-  let inventQuote = true;
+  let inventQuote = true, calls = 0;
   const provider = http.createServer(async (req, res) => {
+    calls++;
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const prompt = JSON.parse(Buffer.concat(chunks));
@@ -416,6 +417,7 @@ test("research API verifies page quotes and allows a failed job to be retried", 
   const failed = await finish(id);
   assert.equal(failed.state, "failed");
   assert.match(failed.error, /quote does not match/);
+  assert.equal(calls, 2);
   inventQuote = false;
   assert.equal((await request("/jobs/" + id + "/retry", "POST", {})).status, 200);
   const completed = await finish(id);
@@ -425,6 +427,7 @@ test("research API verifies page quotes and allows a failed job to be retried", 
   assert.equal(ref.page, 1);
   assert.match(ref.quote, /research sources/);
   assert.equal(completed.attempts, 2);
+  assert.equal(calls, 3);
   const another = await db.jobs.submit(randomUUID(), input);
   await db.jobs.cancel(another.id);
   assert.equal((await db.jobs.job(another.id)).state, "cancelled");
@@ -461,15 +464,18 @@ test("metadata extraction anchors exact text for one reference and rejects ambig
   assert.match((await run({...parse, sources: [...parse.sources, {itemId: second, sha256}]})).error, /without evidence/);
 });
 
-test("model findings from a scanned page include OCR provenance and reject invented quotes", {timeout: 20000}, async t => {
-  const expected = "the archive opened in 1974";
-  let quote = "the archive opened in 1984";
+test("one correction can recover an exact OCR quote and counts against the research budget", {timeout: 20000}, async t => {
+  const quote = "the archive opened in 1974";
+  const prompts = [];
   const provider = http.createServer(async (req, res) => {
     const input = JSON.parse(Buffer.concat(await req.toArray()));
-    const {passages} = JSON.parse(input.messages.at(-1).content);
-    const scan = passages.find(passage => passage.text.includes(expected));
+    const [system, user] = input.messages.map(message => message.content);
+    prompts.push({system, user});
+    const {passages} = JSON.parse(user);
+    const scan = passages.find(passage => passage.text.includes(quote));
     const content = JSON.stringify({findings: [{claim: "The archive opened in 1974.",
-      evidence: [{passage: scan?.id, quote, ocrRects: [[0, 0, 1, 1]]}]}]});
+      evidence: [{passage: scan?.id, quote: prompts.length === 2 ? quote : "the archive opened in 1984",
+        ocrRects: [[0, 0, 1, 1]]}]}]});
     res.end(JSON.stringify({choices: [{message: {content}}]}));
   });
   provider.listen(0, "127.0.0.1");
@@ -477,13 +483,17 @@ test("model findings from a scanned page include OCR provenance and reject inven
   t.after(() => new Promise(resolve => provider.close(resolve)));
   const {request, input, finish, itemId, sha256} = await researchLibrary(t,
     {url: new URL("http://127.0.0.1:" + provider.address().port), model: "test-model"}, mixedScan);
+  const policy = {inference: "local", dailyRequests: 3, externalDiscovery: false};
+  assert.equal((await request("/research/policy", "PUT", policy)).status, 200);
   const id = randomUUID();
   assert.equal((await request("/jobs", "POST", input, id)).status, 202);
-  assert.match((await finish(id)).error, /quote does not match/);
-  quote = expected;
-  assert.equal((await request("/jobs/" + id + "/retry", "POST", {})).status, 200);
   const job = await finish(id);
   assert.equal(job.state, "succeeded", job.error);
+  assert.equal(job.attempts, 1);
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].user, prompts[0].user);
+  assert.match(prompts[1].system, /previous answer/i);
+  assert.equal((await (await request("/research/policy")).json()).usage.attempts, 2);
   const [{ocrRects, ...evidence}] = job.result.findings[0].evidence;
   assert.deepEqual(evidence, {itemId, sha256, page: 2, method: "ocr", quote, start: 26, end: 26 + quote.length});
   assert.equal(ocrRects.length, 1);
@@ -494,6 +504,14 @@ test("model findings from a scanned page include OCR provenance and reject inven
   const {annotations: [note]} = await marks.json();
   assert.deepEqual(note.researchEvidence.ocrRects, ocrRects);
   assert.deepEqual(job.result.coverage[0].ocrPages, [2]);
+
+  const denied = randomUUID();
+  assert.equal((await request("/jobs", "POST", input, denied)).status, 202);
+  const limited = await finish(denied);
+  assert.equal(limited.state, "failed");
+  assert.match(limited.error, /daily inference request limit/i);
+  assert.equal(prompts.length, 3);
+  assert.equal((await (await request("/research/policy")).json()).usage.attempts, 3);
 });
 
 test("configured live model summarises a PDF with verified evidence", {

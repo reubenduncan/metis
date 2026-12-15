@@ -6,9 +6,10 @@ import {proposalField, proposalValue} from "./metadata-proposals.mjs";
 import {retrievePassages} from "./research-retrieval.mjs";
 import {embeddingSimilarity} from "./research-embeddings.mjs";
 
-const promptVersion = "research-evidence-v3";
-const metadataPromptVersion = "research-metadata-v2";
+const promptVersion = "research-evidence-v4";
+const metadataPromptVersion = "research-metadata-v3";
 const discoveryPromptVersion = "discovery-queries-v2";
+const inferenceTimeoutMs = 120_000;
 export const reasoningEfforts = Object.freeze(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const literalFields = new Set(["title", "container-title", "collection-title", "publisher", "DOI", "ISBN", "ISSN", "URL"]);
 const instructions = {
@@ -60,7 +61,7 @@ async function researchCompletion(provider, system, input, signal, beforeInferen
     headers: {"content-type": "application/json", ...(provider.key ? {authorization: "Bearer " + provider.key} : {})},
     body: JSON.stringify({model: provider.model, ...completion, response_format: {type: "json_object"},
       messages: [{role: "system", content: system}, {role: "user", content: JSON.stringify(input)}]}),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(120000)])});
+    signal: AbortSignal.any([signal, AbortSignal.timeout(inferenceTimeoutMs)])});
   if (!response.ok) throw new Error("Research provider returned HTTP " + response.status);
   const answer = await response.json();
   try {
@@ -131,6 +132,39 @@ function literalEvidence(finding, field, passages) {
   }
 }
 
+class InvalidEvidenceError extends Error {}
+
+function verifiedFindings(output, passages, input) {
+  const findings = output?.findings;
+  if (!Array.isArray(findings) || findings.length > 64) throw new Error("Provider returned invalid findings");
+  const singleReferenceParse = input.mode === "parse" && new Set(input.sources.map(source => source.itemId)).size === 1;
+  return findings.map(finding => {
+    const field = proposalField(finding?.field);
+    const suppliedEvidence = finding?.evidence;
+    const missingEvidence = suppliedEvidence === undefined || (Array.isArray(suppliedEvidence) && !suppliedEvidence.length);
+    const literal = singleReferenceParse && finding && missingEvidence ? literalEvidence(finding, field, passages) : undefined;
+    const supplied = literal ? [literal] : finding?.evidence;
+    if (typeof finding?.claim !== "string" || !finding.claim.trim() || !Array.isArray(supplied) || !supplied.length) {
+      throw new Error("Provider returned a claim without evidence");
+    }
+    const evidence = supplied.map(ref => {
+      const passage = passages.find(p => p.id === ref?.passage);
+      if (!passage || typeof ref.quote !== "string" || !ref.quote.trim()) throw new InvalidEvidenceError("Unknown evidence passage");
+      const offset = literal ? literal.offset : passage.text.indexOf(ref.quote);
+      if (offset < 0) throw new InvalidEvidenceError("Evidence quote does not match the PDF passage");
+      const start = passage.start + offset;
+      const ocrRects = ocrEvidenceRects(passage.ocrWords, start, ref.quote);
+      return {itemId: passage.source.itemId, sha256: passage.source.sha256, page: passage.page,
+        start, end: start + ref.quote.length, quote: ref.quote, method: passage.method,
+        ...(ocrRects && {ocrRects}), ...(literal && {attribution: "literal-match"})};
+    });
+    const metadata = input.mode === "parse" && typeof field === "string" ? {
+      field, ...(Object.hasOwn(finding, "value") && {value: proposalValue(field, finding.value) ?? null})
+    } : {};
+    return {claim: finding.claim, ...metadata, evidence};
+  });
+}
+
 export async function runResearch(input, blobs, provider, signal, ocr = ocrSettings(), {beforeInference, beforeEmbedding} = {}) {
   const extractOnly = input.mode === "extract";
   if (!extractOnly && !provider) throw new Error("Research provider is unavailable");
@@ -176,36 +210,20 @@ export async function runResearch(input, blobs, provider, signal, ocr = ocrSetti
     'and copy a verbatim substring from that passage into "quote". ' +
     "Every finding requires evidence. Return an empty findings array if evidence is insufficient.";
   const context = passages.map(({id, text}) => ({id, text}));
-  const {output, model} = await researchCompletion(provider, system, {question: input.question, passages: context}, signal, beforeInference);
-  const findings = output?.findings;
-  if (!Array.isArray(findings) || findings.length > 64) throw new Error("Provider returned invalid findings");
-  const singleReferenceParse = input.mode === "parse" && new Set(input.sources.map(source => source.itemId)).size === 1;
-  const result = findings.map(finding => {
-    const field = proposalField(finding?.field);
-    const suppliedEvidence = finding?.evidence;
-    const missingEvidence = suppliedEvidence === undefined || (Array.isArray(suppliedEvidence) && !suppliedEvidence.length);
-    const literal = singleReferenceParse && finding && missingEvidence ? literalEvidence(finding, field, passages) : undefined;
-    const supplied = literal ? [literal] : finding?.evidence;
-    if (typeof finding?.claim !== "string" || !finding.claim.trim() || !Array.isArray(supplied) || !supplied.length) {
-      throw new Error("Provider returned a claim without evidence");
-    }
-    const evidence = supplied.map(ref => {
-      const passage = passages.find(p => p.id === ref?.passage);
-      if (!passage || typeof ref.quote !== "string" || !ref.quote.trim()) throw new Error("Unknown evidence passage");
-      const offset = literal ? literal.offset : passage.text.indexOf(ref.quote);
-      if (offset < 0) throw new Error("Evidence quote does not match the PDF passage");
-      const start = passage.start + offset;
-      const ocrRects = ocrEvidenceRects(passage.ocrWords, start, ref.quote);
-      return {itemId: passage.source.itemId, sha256: passage.source.sha256, page: passage.page,
-        start, end: start + ref.quote.length, quote: ref.quote, method: passage.method,
-        ...(ocrRects && {ocrRects}), ...(literal && {attribution: "literal-match"})};
-    });
-    const metadata = input.mode === "parse" && typeof field === "string" ? {
-      field, ...(Object.hasOwn(finding, "value") && {value: proposalValue(field, finding.value) ?? null})
-    } : {};
-    return {claim: finding.claim, ...metadata, evidence};
-  });
-  return {findings: result, coverage, retrieval, ocrLanguages: ocr.languages, provider: provider.url.origin, model,
+  const inferenceSignal = AbortSignal.any([signal, AbortSignal.timeout(inferenceTimeoutMs)]);
+  const prompt = {question: input.question, passages: context};
+  let completion = await researchCompletion(provider, system, prompt, inferenceSignal, beforeInference);
+  let findings;
+  try { findings = verifiedFindings(completion.output, passages, input); }
+  catch (error) {
+    if (!(error instanceof InvalidEvidenceError) || inferenceSignal.aborted) throw error;
+    const correction = " The previous answer used an unknown passage ID or a quote that was not in its cited passage. " +
+      "Answer again using short, contiguous quotes copied character for character, including case and punctuation. " +
+      "Check that every quote appears in the passage with the stated ID.";
+    completion = await researchCompletion(provider, system + correction, prompt, inferenceSignal, beforeInference);
+    findings = verifiedFindings(completion.output, passages, input);
+  }
+  return {findings, coverage, retrieval, ocrLanguages: ocr.languages, provider: provider.url.origin, model: completion.model,
     promptVersion: input.mode === "parse" ? metadataPromptVersion : promptVersion,
     inputHash: createHash("sha256").update(JSON.stringify({input, context})).digest("hex")};
 }
