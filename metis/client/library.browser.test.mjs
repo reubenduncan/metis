@@ -2060,6 +2060,80 @@ test("saved annotation links open offline and respect an unavailable mark last c
   assert.equal(await page.locator("#readerDialog").isVisible(), false);
 });
 
+test("desktop links resume after a transient lookup failure and yield to a newer selection", {timeout: 30000}, async t => {
+  const [scope, token, first, linked, draftKey] = Array.from({length: 5}, randomUUID);
+  const files = await mkdtemp(join(tmpdir(), "metis-deferred-link-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  await db.put(first, randomUUID(), 0, {type: "book", title: "Current selection"});
+  await db.put(linked, randomUUID(), 0, {type: "book", title: "Linked document"});
+  const server = api(db, scope, token, files);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const path = `/v1/libraries/${scope}/items/${linked}`;
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const attachment = createHash("sha256").update(pdf).digest("hex");
+  const uploaded = await fetch(origin + path + "/pdf/" + attachment, {method: "PUT", body: pdf,
+    headers: {authorization: "Bearer " + token, "content-type": "application/pdf", "idempotency-key": randomUUID(),
+      "x-metis-filename": "Linked.pdf"}});
+  assert.equal(uploaded.status, 201);
+  await uploaded.body.cancel();
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.clock.install();
+  await page.addInitScript(credentials => {
+    let pending;
+    window.metisDesktop = {session: async () => credentials, async takeReferenceLink() {
+      const link = pending;
+      pending = undefined;
+      return link;
+    }, onReferenceLink(callback) { window.openExternalReference = link => { pending = link; callback(); }; }};
+  }, {library: scope, token, origin, draftKey});
+  let unavailable = true, attempts = 0;
+  await page.route(url => url.pathname === path + "/link", route => {
+    attempts++;
+    return unavailable ? route.fulfill({status: 503, headers: {"retry-after": "12"}, json: {error: "Gateway unavailable"}}) : route.continue();
+  });
+  await page.goto(origin);
+  const current = page.getByRole("button", {name: "Current selection", exact: true});
+  const reader = page.getByRole("dialog", {name: "Linked.pdf", exact: true});
+  await current.click();
+  async function sendLink(status, annotation) {
+    const response = page.waitForResponse(response => response.url().includes(path + "/link") && response.status() === status);
+    await page.evaluate(link => window.openExternalReference(link), {origin, library: scope, reference: linked, attachment, page: 2, annotation});
+    await (await response).finished();
+  }
+
+  await sendLink(503);
+  unavailable = false;
+  await page.clock.runFor(10_000);
+  assert.equal(attempts, 1);
+  assert.equal(await reader.isVisible(), false);
+  await page.clock.runFor(7000);
+  await reader.locator("#readerSheet").waitFor({state: "visible"});
+  assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await page.getByRole("button", {name: "Close reader", exact: true}).click();
+
+  unavailable = true;
+  await sendLink(503);
+  await current.click();
+  await page.getByRole("heading", {name: "Current selection", exact: true}).waitFor();
+  unavailable = false;
+  await page.clock.runFor(18_000);
+  assert.equal(attempts, 3);
+  assert.equal(await reader.isVisible(), false);
+
+  await sendLink(404, randomUUID());
+  await page.getByText("The linked annotation is unavailable in this library", {exact: true}).waitFor();
+  await page.clock.runFor(18_000);
+  assert.equal(attempts, 4);
+  assert.equal(await reader.isVisible(), false);
+});
+
 test("read an uploaded PDF, highlight selected text and recover annotations after reopening", {timeout: 30000}, async t => {
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-browser-pdf-"));

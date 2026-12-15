@@ -466,6 +466,20 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   assert.equal(reopened.data.title, coldStartTitle);
   assert.equal(reopened.revision, beforeColdStart + 1);
 
+  await window.getByRole("button", {name: coldStartTitle, exact: true}).click();
+  await window.getByRole("button", {name: "Read Another editor.pdf", exact: true}).waitFor();
+  await gateway.shutdown();
+  await app.close();
+  app = null;
+  window = await launch(desktopReferenceLinkUrl({origin, library: scope, reference: item, attachment: remoteDigest, page: 2}));
+  await window.getByText("The link will open when the shared library is reachable.", {exact: true}).waitFor();
+  const deferredPdf = window.getByRole("dialog", {name: "Another editor.pdf", exact: true});
+  assert.equal(await deferredPdf.isVisible(), false);
+  await startGateway();
+  await deferredPdf.locator("#readerSheet").waitFor({state: "visible"});
+  assert.equal(await window.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await window.getByRole("button", {name: "Close reader", exact: true}).click();
+
   await window.getByRole("button", {name: "Library connection"}).click();
   await window.getByRole("button", {name: "Use local library"}).click();
   await window.getByText("Research library", {exact: true}).waitFor();

@@ -28,7 +28,8 @@ let viewingTrash = false;
 const trashAttempts = new WeakMap();
 const signInReferenceKey = "metis:reference-before-sign-in";
 const pendingDesktopReferenceKey = "metis:pending-desktop-reference";
-let pendingDesktopReference, linkAttempt = 0;
+const pendingDesktopReferenceMessage = "The link will open when the shared library is reachable.";
+let pendingDesktopReference, desktopReferenceRetry, linkAttempt = 0;
 if (!window.metisDesktop) {
   try {
     const pending = sessionStorage.getItem(signInReferenceKey);
@@ -312,10 +313,10 @@ async function resolveLinkedTarget(active, link, path) {
         resolved = {id: item.id, ...(link.annotation && {annotation: {id: link.annotation, page: link.page}})};
       }
     }
-    if (!resolved) throw new Error("This link is unavailable offline.");
+    if (!resolved) throw new Error("This link is unavailable offline.", {cause: error});
     if (link.attachment) {
       const offlinePdf = await cache.file(link.attachment).catch(() => undefined);
-      if (!offlinePdf) throw new Error("This PDF has no offline copy.");
+      if (!offlinePdf) throw new Error("This PDF has no offline copy.", {cause: error});
       await offlinePdf.body?.cancel().catch(() => {});
     }
     if (link.annotation) {
@@ -324,7 +325,7 @@ async function resolveLinkedTarget(active, link, path) {
       const mark = view?.focusedAnnotation ?? view?.annotations.find(mark => mark.id === link.annotation);
       if (resolved.annotation?.id !== link.annotation || mark?.id !== link.annotation || mark.item !== resolved.id ||
           mark.attachment !== link.attachment || mark.page !== resolved.annotation.page) {
-        throw new Error("The linked annotation is unavailable offline.");
+        throw new Error("The linked annotation is unavailable offline.", {cause: error});
       }
     }
     if (session === active) el("hostedOffline").hidden = false;
@@ -333,25 +334,34 @@ async function resolveLinkedTarget(active, link, path) {
 }
 
 async function openLinkedReference(link) {
-  const active = session, ticket = selection;
+  const active = session;
+  let ticket = selection;
   const attempt = ++linkAttempt;
+  const stillOpening = () => session === active && Boolean(active?.actor) && ticket === selection && attempt === linkAttempt;
   const query = new URLSearchParams();
   for (const key of ["attachment", "annotation", "doi", "isbn", "urlDigest", "type"]) if (link[key]) query.set(key, link[key]);
-  const resolved = await resolveLinkedTarget(active, link, "/items/" + link.reference + "/link" + (query.size ? "?" + query : ""));
-  if (session !== active || ticket !== selection || attempt !== linkAttempt) return false;
-  if (link.annotation && resolved.annotation?.id !== link.annotation) throw new Error("The linked annotation is unavailable in this library.");
-  if (el("readerDialog").open) el("closeReader").click();
-  if (el("readerDialog").open) return false;
-  const record = await openReference(resolved.id);
-  if (!record || active !== session || attempt !== linkAttempt) return false;
-  if (link.attachment) {
-    const attachmentRecord = resolved.attachmentItem ? await json("/items/" + encodeURIComponent(resolved.attachmentItem)) : record;
-    if (active !== session || attempt !== linkAttempt || selected !== record) return false;
-    const file = objectList(attachmentRecord.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
-    if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page, {exactPage: true, annotation: resolved.annotation?.id, attachmentRecord});
-    else el("status").textContent = "The linked PDF version is unavailable in this library.";
+  try {
+    const resolved = await resolveLinkedTarget(active, link, "/items/" + link.reference + "/link" + (query.size ? "?" + query : ""));
+    if (!stillOpening()) return false;
+    if (link.annotation && resolved.annotation?.id !== link.annotation) throw new Error("The linked annotation is unavailable in this library.");
+    if (el("readerDialog").open) el("closeReader").click();
+    if (el("readerDialog").open) return false;
+    const opening = openReference(resolved.id);
+    ticket = selection;
+    const record = await opening;
+    if (!record || !stillOpening()) return false;
+    if (link.attachment) {
+      const attachmentRecord = resolved.attachmentItem ? await json("/items/" + encodeURIComponent(resolved.attachmentItem)) : record;
+      if (!stillOpening() || selected !== record) return false;
+      const file = objectList(attachmentRecord.data.attachments).find(candidate => candidate.sha256 === link.attachment && pdfAttachment(candidate));
+      if (file) await readPdf(record, file, resolved.annotation?.page ?? link.page, {exactPage: true, annotation: resolved.annotation?.id, attachmentRecord});
+      else el("status").textContent = "The linked PDF version is unavailable in this library.";
+    }
+    return true;
+  } catch (error) {
+    if (stillOpening()) throw error;
+    return false;
   }
-  return true;
 }
 
 async function openAddressReference(active = session) {
@@ -370,20 +380,54 @@ async function openAddressReference(active = session) {
   else el("status").textContent = "This link names another library. Use Open reference link to look for it here.";
 }
 
-async function openPendingDesktopReference(active = session) {
+function clearPendingDesktopReference(link) {
+  if (pendingDesktopReference !== link) return;
+  pendingDesktopReference = null;
+  if (desktopReferenceRetry?.link === link) desktopReferenceRetry = undefined;
+  if (el("status").textContent === pendingDesktopReferenceMessage) el("status").textContent = "";
+  try { sessionStorage.removeItem(pendingDesktopReferenceKey); } catch {}
+}
+
+async function openPendingDesktopReference(active = session, backoff = 1000) {
   const link = pendingDesktopReference;
-  if (!link || !active?.actor) return;
+  if (!link || !active?.actor || active.openingDesktopLink === link) return;
   const matchingOrigin = link.origin ? link.origin === (active.origin ?? location.origin) : !active.origin;
   if (!matchingOrigin || link.library !== active.library) {
     el("status").textContent = "Open the linked library from Library connection to view this reference.";
     return;
   }
-  await action(async () => {
-    if (await openLinkedReference(link) && pendingDesktopReference === link) {
-      pendingDesktopReference = null;
-      try { sessionStorage.removeItem(pendingDesktopReferenceKey); } catch {}
+  active.openingDesktopLink = link;
+  try {
+    await openLinkedReference(link);
+    if (session === active) clearPendingDesktopReference(link);
+  } catch (error) {
+    if (session !== active || pendingDesktopReference !== link || !active.actor) return;
+    const failure = error.cause ?? error;
+    if (active.origin && (libraryReadUnavailable(error) || libraryReadUnavailable(failure) ||
+        (failure.status && temporaryDraftError(failure)))) {
+      const delay = Math.max(backoff, (failure.retryAfter ?? 0) * 1000) + Math.random() * backoff / 4;
+      desktopReferenceRetry = {active, link, selection, attempt: linkAttempt, at: Date.now() + delay, backoff: Math.min(backoff * 2, 15_000)};
+      el("status").textContent = pendingDesktopReferenceMessage;
+    } else {
+      clearPendingDesktopReference(link);
+      el("status").textContent = error.message;
     }
-  })();
+  } finally {
+    if (active.openingDesktopLink === link) active.openingDesktopLink = undefined;
+  }
+}
+
+function retryPendingDesktopReference() {
+  const retry = desktopReferenceRetry;
+  if (!retry) return;
+  if (session !== retry.active || pendingDesktopReference !== retry.link || !session.actor) {
+    desktopReferenceRetry = undefined;
+  } else if (selection !== retry.selection || linkAttempt !== retry.attempt) {
+    clearPendingDesktopReference(retry.link);
+  } else if (Date.now() >= retry.at) {
+    desktopReferenceRetry = undefined;
+    void openPendingDesktopReference(retry.active, retry.backoff);
+  }
 }
 
 el("openReferenceLink").onclick = () => {
@@ -831,6 +875,7 @@ function trackLibrary(active) {
     void replayAnnotationDrafts(active).catch(() => {});
     void replayPdfUploads(active).catch(() => {});
     void organization.sync(active)?.catch(() => {});
+    retryPendingDesktopReference();
   }, receive(changes) {
     if (session !== active) return;
     const collectionChanged = changes.some(change => change.kind === "collection" || change.kind === "collection-membership");
@@ -1461,6 +1506,7 @@ window.addEventListener("online", action(() => replayPdfUploads()));
 window.addEventListener("online", action(() => organization.sync()));
 setInterval(() => {
   if (!navigator.onLine) return;
+  retryPendingDesktopReference();
   void replayEdits().catch(() => {});
   void replayNotes().catch(() => {});
 }, 5000);
