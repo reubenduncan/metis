@@ -697,25 +697,38 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   async function setPrimaryRouting(state) {
     await proxyCommand("edge", "set server gateways/west state " + state);
   }
-  const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
-    collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-    verifyMcp: true, verifyTransfers: true, dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
-    async failPrimary() {
-      await research.killPrimary();
-      await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
-    },
-    async restorePrimary() {
-      await research.verifySurvivor();
-      await setPrimaryRouting("maint");
-      await compose(["start", "witness-a", directoryWriter, shardWriter, "router"]);
-      await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
-      await compose(["start", "api"]);
-      return "http://" + await compose(["port", "api", "8091"]);
-    },
-    routePrimary: () => setPrimaryRouting("ready")}).finally(() => {
+  let reader, readerRecovery, browserReader, result;
+  try {
+    if (process.env.METIS_HA_BROWSER === "1") {
+      const library = randomUUID(), token = randomBytes(32).toString("hex");
+      await provision("west", library, token);
+      const {browserReaderProbe} = await import("./browser-reader.mjs");
+      reader = await browserReaderProbe({edge, library, token, buildRevision});
+    }
+    result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
+      collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
+      verifyMcp: true, verifyTransfers: true, dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
+      async failPrimary() {
+        await research.killPrimary();
+        await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
+        readerRecovery = reader?.recover();
+        void readerRecovery?.catch(() => {});
+      },
+      async restorePrimary() {
+        browserReader = await readerRecovery;
+        await research.verifySurvivor();
+        await setPrimaryRouting("maint");
+        await compose(["start", "witness-a", directoryWriter, shardWriter, "router"]);
+        await restoreObjectStore("objects", "METIS_OBJECT_ENDPOINT");
+        await compose(["start", "api"]);
+        return "http://" + await compose(["port", "api", "8091"]);
+      },
+      routePrimary: () => setPrimaryRouting("ready")});
+  } finally {
     attachmentReplicas.close();
     research.stopMonitoring();
-  });
+    await reader?.close();
+  }
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
   assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
@@ -743,7 +756,8 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);
   const researchRecovery = await research.verifyFailback();
   const unavailableObjectStores = result.dependencies.outage.objectStores.filter(store => store.health !== 200).length;
-  console.log(JSON.stringify({...result, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2, unavailableObjectStores, metricsVerified: true}));
+  console.log(JSON.stringify({...result, browserReader, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2,
+    unavailableObjectStores, metricsVerified: true}));
   return secondary;
 }
 

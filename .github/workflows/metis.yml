@@ -172,10 +172,14 @@ jobs:
           docker build --platform "linux/$IMAGE_ARCH" --build-arg "METIS_BUILD_REVISION=$GITHUB_SHA" \
             --tag "$METIS_HA_IMAGE" --file metis/deploy/Dockerfile .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$METIS_HA_IMAGE")" = "linux/$IMAGE_ARCH"
+      - name: Install Chromium for the gateway failover drill
+        run: npx playwright install --with-deps chromium
+        working-directory: metis
       - name: Verify automatic shard, directory, and regional gateway recovery
         run: npm run test:ha
         working-directory: metis
         env:
+          METIS_HA_BROWSER: '1'
           METIS_HA_LINK_DELAY_MS: '60'
           METIS_REGION_COLLABORATORS: '20'
       - name: Archive the tested server image

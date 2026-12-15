@@ -21,6 +21,7 @@ import {api, apiServer} from "../service/server.mjs";
 import {ApiError} from "../service/errors.mjs";
 import {oidcSettings} from "../service/oidc.mjs";
 import {testIssuer} from "../fixtures/oidc-provider.mjs";
+import {rangedPdf, secondPageRange} from "../fixtures/ranged-pdf.mjs";
 
 test("the browser transfers a reference with its PDFs and updates annotations in an open reader", {timeout: 30000}, async t => {
   const [sourceId, targetId, id, owner] = Array.from({length: 4}, randomUUID);
@@ -2371,30 +2372,7 @@ test("the PDF reader retries interrupted ranges and keeps the linked page and an
   await once(server, "listening");
   const origin = "http://127.0.0.1:" + server.address().port;
   const base = `${origin}/v1/libraries/${scope}`;
-  const stream = content => `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
-  // The second page's text needs a separate range from the header and cross-reference table.
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] /Resources << /Font << /F 5 0 R >> >> >>",
-    "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
-    "<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    stream("BT /F 18 Tf 20 250 Td (First page) Tj ET"),
-    stream(" ".repeat(160000)),
-    stream("BT /F 18 Tf 20 250 Td (Second page) Tj ET"),
-    stream(" ".repeat(160000))
-  ];
-  let pdf = "%PDF-1.4\n";
-  const offsets = objects.map((object, index) => {
-    const offset = pdf.length;
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    return offset;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-  for (const offset of offsets) pdf += String(offset).padStart(10, "0") + " 00000 n \n";
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  const bytes = Buffer.from(pdf);
+  const bytes = rangedPdf();
   const attachment = createHash("sha256").update(bytes).digest("hex");
   const uploaded = await fetch(`${base}/items/${item}/pdf/${attachment}`, {method: "PUT", body: bytes,
     headers: {authorization: "Bearer " + token, "idempotency-key": randomUUID(), "content-type": "application/pdf",
@@ -2408,19 +2386,18 @@ test("the PDF reader retries interrupted ranges and keeps the linked page and an
   page.on("pageerror", error => errors.push(error.message));
   const blob = `${base}/blobs/${attachment}`;
   const headerRange = "bytes=0-131071";
-  const pageRange = "bytes=131072-262143";
   let mode = "recover";
   await page.route(blob, async route => {
     const headers = route.request().headers();
     const range = headers.range;
     const first = requests.length === 0;
-    const pageFault = range === pageRange && !requests.some(request => request.range === pageRange);
+    const pageFault = range === secondPageRange && !requests.some(request => request.range === secondPageRange);
     requests.push({range, authorization: headers.authorization, validator: headers["if-range"], at: performance.now()});
     if (mode === "wait" || (mode === "recover" && first)) {
       return route.fulfill({status: 503, headers: {"retry-after": mode === "wait" ? "2" : "1"}});
     }
     if (mode === "forbidden") return route.fulfill({status: 403});
-    if (mode === "invalid" && range === pageRange) {
+    if (mode === "invalid" && range === secondPageRange) {
       return route.fulfill({status: 206, headers: {"content-range": "bytes 131073-262143/" + bytes.length}});
     }
     if (mode === "whole") return route.continue({headers: {...headers, range: undefined}});
@@ -2447,7 +2424,7 @@ test("the PDF reader retries interrupted ranges and keeps the linked page and an
   const headerRequests = requests.filter(request => request.range === headerRange);
   assert.equal(headerRequests.length, 2);
   assert.ok(headerRequests[1].at - headerRequests[0].at >= 950, "the server's Retry-After is honored");
-  assert.equal(requests.filter(request => request.range === pageRange).length, 2);
+  assert.equal(requests.filter(request => request.range === secondPageRange).length, 2);
   assert.ok(requests.every(request => request.authorization === "Bearer " + token && request.validator === '"' + attachment + '"'));
   await close.click();
 
@@ -2469,7 +2446,7 @@ test("the PDF reader retries interrupted ranges and keeps the linked page and an
   const beforeInvalid = requests.length;
   await openLink();
   await page.getByText("The PDF server returned an invalid byte range.", {exact: true}).waitFor();
-  assert.equal(requests.slice(beforeInvalid).filter(request => request.range === pageRange).length, 1);
+  assert.equal(requests.slice(beforeInvalid).filter(request => request.range === secondPageRange).length, 1);
   assert.equal(await page.getByLabel("Page", {exact: true}).isDisabled(), true);
   await close.click();
 
