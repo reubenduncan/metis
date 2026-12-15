@@ -309,6 +309,26 @@ test("portable packages carry verified files and keep citation links and metadat
   const archivedAndAliased = await target.importBibliography([{...published, id: publishedId}, {...published, id: localId}], randomUUID());
   assert.deepEqual(archivedAndAliased.items, [{id: replacement, status: "present"}, {id: localId, status: "trashed"}]);
   assert.deepEqual(await target.referencePackageAliases(replacement), [localId, previousId, publishedId].sort());
+
+  // The retained record can acquire its own PDF version before a later duplicate review.
+  assert.equal((await request(targetId, `/items/${replacement}/pdf/${sha(version)}`, {method: "PUT", body: version,
+    media: "application/pdf"})).status, 201);
+  const currentId = randomUUID();
+  await target.put(currentId, randomUUID(), 0, {...published, title: "Current expedition guide"});
+  await target.markDuplicate(replacement, randomUUID(), {baseRevision: (await target.get(replacement)).revision,
+    target: currentId, targetRevision: 1});
+  // The active atlas has the same PDF bytes but is outside the guide's redirect chain.
+  assert.deepEqual(await (await link(targetId, publishedId, sha(version))).json(),
+    {id: replacement, matchedBy: "alias", attachmentAvailable: true});
+  assert.deepEqual(await (await link(targetId, localId, sha(version))).json(),
+    {id: replacement, matchedBy: "duplicate", attachmentAvailable: true});
+  assert.deepEqual(await (await link(targetId, publishedId)).json(), {id: currentId, matchedBy: "alias"});
+  assert.deepEqual(await (await annotationLink(targetId, publishedId, {attachment: sha(pdf), annotation: newMark})).json(),
+    {id: localId, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
+  assert.equal((await request(targetId, `/items/${currentId}/pdf/${sha(version)}`, {method: "PUT", body: version,
+    media: "application/pdf"})).status, 201);
+  assert.deepEqual(await (await link(targetId, publishedId, sha(version))).json(),
+    {id: currentId, matchedBy: "alias", attachmentAvailable: true});
 });
 
 test("an older library writer cannot replace a transferred reference ID or acknowledge the write", async t => {

@@ -26,7 +26,7 @@ import {crossrefRequestGate} from "./crossref-requests.mjs";
 import {attachmentDigest} from "./blobs.mjs";
 
 import {ApiError, isUuid, uuid} from "./errors.mjs";
-import {duplicateReview, duplicateTargets} from "./duplicates.mjs";
+import {duplicatePath, duplicateReview, duplicateTargets} from "./duplicates.mjs";
 import {referencePresence} from "./presence.mjs";
 import {activeCredentialRows, actorsWithAccess, assertEditor, memberAccessKey, memberships} from "./members.mjs";
 export {ApiError, uuid} from "./errors.mjs";
@@ -309,12 +309,24 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       const alias = !original && await tx(aliasTable).where({library, id}).first("item");
       if (alias) original = await rows().where({id: alias.item}).first("id", "duplicate_of", "payload");
       if (attachment && hasPdf(original)) return {id: original.id, matchedBy: alias ? "alias" : "id", attachmentAvailable: true};
-      const canonical = original?.duplicate_of && (await duplicateTargets(tx, library, [[original.id, original.duplicate_of]])).get(original.id);
+      const path = original?.duplicate_of ? await duplicatePath(tx, library, original.id, original.duplicate_of) : [];
+      const canonical = path.at(-1);
       const retained = canonical && await rows().where({id: canonical}).first("id", "payload");
       const direct = retained ?? original;
       const matchedBy = alias ? "alias" : retained ? "duplicate" : "id";
       if (direct && !attachment) return {id: direct.id, matchedBy};
       if (attachment && hasPdf(retained)) return {id: retained.id, matchedBy, attachmentAvailable: true};
+      if (attachment) {
+        const archived = path.slice(1, -1);
+        for (let offset = 0; offset < archived.length; offset += 500) {
+          const batch = archived.slice(offset, offset + 500);
+          const linked = tx("metis_pdf_links").where({library, sha256: attachment}).whereIn("item", batch).select("item");
+          const candidates = await rows().whereIn("id", linked).select("id", "payload");
+          const copies = new Set(candidates.filter(hasPdf).map(row => row.id));
+          const archivedId = batch.find(id => copies.has(id));
+          if (archivedId) return {id: archivedId, matchedBy: alias ? "alias" : "duplicate", attachmentAvailable: true};
+        }
+      }
       const match = !direct && (hints.doi || hints.isbn || hints.urlDigest) && await findReferenceByIdentifiers(tx, library, hints);
       const identified = match?.item && {id: match.item.id, matchedBy: match.matchedBy};
       if (identified && !attachment) return identified;

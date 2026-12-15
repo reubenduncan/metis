@@ -89,7 +89,7 @@ export function canonicalIds(links) {
   return resolved;
 }
 
-export async function duplicateTargets(tx, library, seeds) {
+async function duplicateEdges(tx, library, seeds) {
   const links = new Map(seeds);
   let pending = [...new Set(links.values())].filter(id => !links.has(id));
   while (pending.length) {
@@ -105,5 +105,19 @@ export async function duplicateTargets(tx, library, seeds) {
     for (const id of pending) if (!links.has(id)) links.set(id, null);
     pending = [...next].filter(id => !links.has(id));
   }
-  return canonicalIds(links);
+  return links;
+}
+
+export async function duplicateTargets(tx, library, seeds) {
+  return canonicalIds(await duplicateEdges(tx, library, seeds));
+}
+
+export async function duplicatePath(tx, library, id, target) {
+  const links = await duplicateEdges(tx, library, [[id, target]]);
+  const path = new Set();
+  for (let current = id; current; current = links.get(current)) {
+    if (path.has(current)) return [];
+    path.add(current);
+  }
+  return [...path];
 }

@@ -222,6 +222,18 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await linkDialog.getByLabel("Link").fill(webLink);
   await linkDialog.getByRole("button", {name: "Open in this library"}).click();
   await to.getByRole("heading", {name: "Imported web capture", exact: true}).waitFor();
+
+  const earlier = randomUUID(), retained = randomUUID();
+  await target.put(earlier, randomUUID(), 0, {type: "book", title: "Earlier copy of the shared source"});
+  await target.put(retained, randomUUID(), 0, {type: "book", title: "Latest record for the shared source"});
+  const {revision} = await target.get(id);
+  await target.markDuplicate(earlier, randomUUID(), {baseRevision: 1, target: id, targetRevision: revision});
+  await target.markDuplicate(id, randomUUID(), {baseRevision: revision, target: retained, targetRevision: 1});
+  await to.goto(origin + "/#" + new URLSearchParams({library: targetId, reference: earlier, attachment: sha256, page: "2"}));
+  await to.locator("#annotationList").getByText("Field note 0", {exact: true}).waitFor();
+  await to.getByRole("button", {name: "Load more annotations"}).click();
+  await to.locator("#annotationList").getByText("Verify the page evidence", {exact: true}).waitFor();
+  assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
 });
 
 test("a saved DOI can import a PubMed Central PDF and open it from the reference inspector", {timeout: 30000}, async t => {
