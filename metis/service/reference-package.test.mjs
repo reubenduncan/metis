@@ -425,6 +425,22 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await transferred.json()).addedAnnotations, 1);
   assert.deepEqual(await (await annotationLink(finalScope, previousId, savedLink)).json(),
     {id: newest, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: newMark, page: 2}});
+
+  const [webId, enrichedId, chapterId] = Array.from({length: 3}, randomUUID);
+  const notesUrl = "https://repository.example/expedition/notes";
+  await source.put(webId, randomUUID(), 0, {type: "webpage", title: "Earlier notes", URL: notesUrl + "#field"});
+  assert.equal((await request(sourceId, `/items/${webId}/pdf/${sha(pdf)}`, {method: "PUT", body: pdf, media: "application/pdf"})).status, 201);
+  const webPackage = Buffer.from(await (await request(sourceId, `/items/${webId}/package`)).arrayBuffer());
+  await receiving.put(enrichedId, randomUUID(), 0, {type: "webpage", title: "Curated field notes", URL: notesUrl, DOI: "10.5555/field-notes"});
+  await receiving.put(chapterId, randomUUID(), 0, {type: "chapter", title: "Chapter on the shared page", URL: notesUrl});
+  const receivedWebPackage = await send(receivingScope, webPackage);
+  assert.equal(receivedWebPackage.status, 200);
+  const {id: matchedReference, matchedBy, addedFiles} = await receivedWebPackage.json();
+  assert.deepEqual({matchedReference, matchedBy, addedFiles}, {matchedReference: enrichedId, matchedBy: "url", addedFiles: 1});
+  assert.deepEqual(await (await link(receivingScope, webId, sha(pdf))).json(),
+    {id: enrichedId, matchedBy: "alias", attachmentAvailable: true});
+  assert.equal((await receiving.get(enrichedId)).data.DOI, "10.5555/field-notes");
+  assert.equal((await receiving.get(chapterId)).data.attachments, undefined);
 });
 
 test("an older library writer cannot replace a transferred reference ID or acknowledge the write", async t => {

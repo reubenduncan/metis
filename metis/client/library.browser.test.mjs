@@ -211,7 +211,10 @@ test("the browser transfers a reference with its PDFs and updates annotations in
 
   const webReference = randomUUID(), webUrl = "https://publisher.example/guide?view=notes";
   await source.put(webReference, randomUUID(), 0, {type: "webpage", title: "Publisher's field notes", URL: webUrl + "#notes"});
-  await target.importBibliography([{type: "webpage", title: "Imported web capture", URL: webUrl}], randomUUID());
+  await target.importBibliography([
+    {type: "webpage", title: "Imported web capture", URL: webUrl, DOI: "10.5555/enriched-field-notes"},
+    {type: "chapter", title: "A chapter on the same publisher page", URL: webUrl}
+  ], randomUUID());
   await from.getByRole("button", {name: "Publisher's field notes", exact: true}).click();
   await from.getByRole("button", {name: "Copy reference link", exact: true}).click();
   await from.waitForFunction(previous => window.metisCopiedLink !== previous, portableLink);

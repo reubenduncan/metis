@@ -1152,7 +1152,7 @@ paths:
           schema: {type: string, pattern: '^[a-f0-9]{64}$'}
         - name: type
           in: query
-          description: Reference type from a link carrying a URL fingerprint.
+          description: Reference type from a link carrying a URL fingerprint. Only references of that type participate in the URL match.
           schema: {type: string, pattern: '^[a-z][a-z0-9_-]{0,47}$'}
       responses:
         '200':

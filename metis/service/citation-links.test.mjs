@@ -18,7 +18,7 @@ test("ISBN normalization validates legacy and current numbers, including catalog
     ISBN: "ISBN (invalid) 9780306406157; 9780306406158; 0306406153; 9790000000001"}), []);
 });
 
-test("book ISBN relinks preserve editions and update as the catalogue changes", async t => {
+test("ISBN relinks preserve editions and URL relinks distinguish reference types", async t => {
   const libraryId = randomUUID(), token = randomUUID();
   const library = await openLibrary(process.env.DATABASE_URL, libraryId);
   const context = libraryContext(library, libraryId, tokenDigest(token), "/unused");
@@ -98,9 +98,21 @@ test("book ISBN relinks preserve editions and update as the catalogue changes", 
   await library.put(website, randomUUID(), 0, {type: "webpage", title: "Local web capture", URL: webUrl + "#intro"});
   const urlDigest = createHash("sha256").update(webUrl).digest("hex");
   assert.deepEqual(await (await open({urlDigest, type: "webpage"})).json(), {id: website, matchedBy: "url"});
+  await library.patch(website, randomUUID(), 1, {DOI: "10.5100/enriched-guide"});
+  const chapterAtUrl = randomUUID();
+  await library.put(chapterAtUrl, randomUUID(), 0, {type: "chapter", title: "Chapter on the same page", URL: webUrl});
+  await library.put(randomUUID(), randomUUID(), 0, {type: "WEBPAGE", title: "Legacy type with different case", URL: webUrl});
+  assert.deepEqual(await (await open({urlDigest, type: "webpage"})).json(), {id: website, matchedBy: "url"});
+  assert.deepEqual(await (await open({urlDigest, type: "chapter"})).json(), {id: chapterAtUrl, matchedBy: "url"});
   assert.equal((await open({urlDigest, type: "book"})).status, 404);
   assert.equal((await open({urlDigest})).status, 400);
   assert.equal((await open({urlDigest, type: "webpage", doi: "10.5100/receiving"})).status, 400);
+  const duplicateWebsite = randomUUID();
+  await library.put(duplicateWebsite, randomUUID(), 0, {type: "webpage", title: "Another capture of the guide", URL: webUrl});
+  assert.equal((await open({urlDigest, type: "webpage"})).status, 409);
+  assert.deepEqual(await (await open({urlDigest, type: "chapter"})).json(), {id: chapterAtUrl, matchedBy: "url"});
+  await library.setTrash(duplicateWebsite, randomUUID(), {baseRevision: 1, trashed: true});
+  assert.deepEqual(await (await open({urlDigest, type: "webpage"})).json(), {id: website, matchedBy: "url"});
 });
 
 test("a transferred citation document relinks to the receiving library and retains unresolved citations", async t => {
@@ -142,7 +154,8 @@ test("a transferred citation document relinks to the receiving library and retai
     put(target, persistedId, "Receiving library title"),
     put(target, newDoi, "Receiving library study", {DOI: "doi:10.5100/study",
       note: "Private destination note", attachments: [{name: "private.pdf"}]}),
-    put(target, newUrl, "Receiving library online book", {URL: scopedURL + "#local"}),
+    put(target, newUrl, "Receiving library online book", {URL: scopedURL + "#local", DOI: "10.5100/online-book"}),
+    put(target, randomUUID(), "A chapter on the same catalog page", {type: "chapter", URL: scopedURL}),
     put(target, randomUUID(), "First duplicate", {DOI: duplicate}),
     put(target, randomUUID(), "Second duplicate", {DOI: duplicate}),
     put(target, randomUUID(), "A chapter on the series page", {type: "chapter", URL: sharedURL}),

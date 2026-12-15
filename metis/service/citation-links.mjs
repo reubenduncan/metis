@@ -5,28 +5,44 @@ import {bibliographicSnapshot} from "../citations/manifest.mjs";
 import {duplicateTargets} from "./duplicates.mjs";
 import {referenceAliases} from "./reference-aliases.mjs";
 
-const key = ({kind, value}) => kind + ":" + value;
+const key = ({kind, value, type}) => kind + ":" + value + (kind === "url" ? ":" + type : "");
 
 function sourceIdentifiers(snapshot) {
   const [identifier] = identifiers(snapshot);
   const isbns = bookIsbns(snapshot).map(value => ({kind: "isbn", value}));
   if (identifier?.kind === "doi") return [{kind: "doi", value: identifier.digest}, ...isbns];
   if (isbns.length) return isbns;
-  return identifier ? [{kind: "url", value: identifier.digest}] : [];
+  return identifier ? [{kind: "url", value: identifier.digest, type: snapshot.type}] : [];
 }
 
 async function readMatches(tx, library, sought, trashed = false) {
   const values = [...sought.values()];
-  const identifiers = values.filter(entry => entry.kind !== "isbn").map(({kind, value}) => [kind, value]);
+  const dois = values.filter(entry => entry.kind === "doi").map(entry => entry.value);
+  const urls = [...new Set(values.filter(entry => entry.kind === "url").map(entry => entry.value))];
   const isbns = values.filter(entry => entry.kind === "isbn").map(entry => entry.value);
   const indexed = new Map();
   const minimum = {item: tx.raw("cast(?? as char(36))", ["item"])};
   const eligible = () => tx("metis_items").where({library, trashed}).select("id");
-  if (identifiers.length) {
-    const rows = await tx("metis_item_identifiers").where({library})
-      .whereIn("item", eligible()).whereIn(["kind", "digest"], identifiers).groupBy("kind", "digest")
+  if (dois.length) {
+    const rows = await tx("metis_item_identifiers").where({library, kind: "doi"})
+      .whereIn("item", eligible()).whereIn("digest", dois).groupBy("kind", "digest")
       .select("kind", "digest as value").count({count: "*"}).min(minimum);
     for (const row of rows) indexed.set(key(row), row);
+  }
+  // Shared pages can identify several kinds of reference. Count only the requested type as a match.
+  const itemType = tx.raw(tx.client.config.client === "pg" ? "(cast(?? as json) ->> 'type') collate \"C\""
+    : "cast(json_unquote(json_extract(??, '$.type')) as binary)", ["items.payload"]);
+  for (let offset = 0; offset < urls.length; offset += 1000) {
+    const rows = await tx("metis_item_identifiers as identifiers")
+      .join("metis_items as items", join => join.on("items.library", "identifiers.library").on("items.id", "identifiers.item"))
+      .where({"identifiers.library": library, "identifiers.kind": "url", "items.trashed": trashed})
+      .whereIn("identifiers.digest", urls.slice(offset, offset + 1000)).groupBy("identifiers.digest", itemType)
+      .select("identifiers.digest as value", {type: itemType}).count({count: "*"}).min(minimum);
+    for (const {type, ...row} of rows) {
+      if (type == null) continue;
+      const match = {...row, kind: "url", type: type.toString()};
+      if (sought.has(key(match))) indexed.set(key(match), match);
+    }
   }
   for (let offset = 0; offset < isbns.length; offset += 1000) {
     const rows = await tx("metis_item_isbns").where({library}).whereIn("item", eligible())
@@ -68,7 +84,7 @@ export async function findIndependentReference(tx, library, reference, {urlDiges
   const sources = new Map([[null, [reference]]]);
   const matches = await resolveCitationLinks(tx, library, sources, {
     project: ({id, type, DOI, ISBN}) => ({id, type, DOI, ISBN}),
-    getIdentifiers: urlDigest ? () => [{kind: "url", value: urlDigest}] : sourceIdentifiers,
+    getIdentifiers: urlDigest ? ({type}) => [{kind: "url", value: urlDigest, type}] : sourceIdentifiers,
     trashed
   });
   return matches.get(null);
