@@ -260,6 +260,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y xvfb gnome-keyring "./$package"
           test "$(dpkg-query --showformat='${Architecture}' --show metis-reference-manager)" = "$METIS_DEBIAN_ARCH"
+          test -x /opt/metis/Metis
+          test -x /opt/metis/resources/mysql/sbin/mysqld
+      - name: Verify upgrading private application directories
+        working-directory: metis
+        run: |
+          sudo chmod 700 /opt/metis /opt/metis/resources/mysql
+          sudo dpkg --install "build/Metis-linux-$METIS_DEBIAN_ARCH.deb"
+          test -x /opt/metis/Metis
+          test -x /opt/metis/resources/mysql/sbin/mysqld
       - name: Install Chromium for desktop sign-in tests
         run: npx playwright install --with-deps chromium
         working-directory: metis
