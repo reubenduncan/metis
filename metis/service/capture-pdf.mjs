@@ -4,8 +4,8 @@ import {ApiError} from "./errors.mjs";
 
 export const capturePdfLimit = 32 * 1024 * 1024;
 export const attachmentPdfLimit = 64 * 1024 * 1024;
-const pdfHeaderBytes = 1024;
-const hasPdfHeader = prefix => prefix.includes("%PDF-");
+export const pdfHeaderBytes = 1024;
+export const hasPdfHeader = prefix => prefix.includes("%PDF-");
 
 export async function storedPdfHeader(blobs, digest) {
   try {

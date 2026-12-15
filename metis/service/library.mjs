@@ -242,8 +242,10 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
       const prior = files[duplicate];
       let revision = existing.revision;
       const versions = arxiv && mergeArxivVersions(prior.arxivVersions, file.arxivVersions);
-      if (versions && versions !== prior.arxivVersions) {
-        const attachments = files.map((entry, index) => index === duplicate ? {...entry, arxivVersions: versions} : entry);
+      const newType = !managedPdfDigests(previous).has(file.sha256);
+      if (newType || (versions && versions !== prior.arxivVersions)) {
+        const updated = {...prior, ...(newType && {contentType: "application/pdf"}), ...(versions && {arxivVersions: versions})};
+        const attachments = files.map((entry, index) => index === duplicate ? updated : entry);
         revision = await saveItem(tx, id, existing, previous, {...previous, attachments}, fieldState(existing), recordChanged);
       }
       return {id, revision, sha256: file.sha256, attached: false};
@@ -736,22 +738,22 @@ export function libraryStore(db, library, {close = async () => {}, signals, rese
         return target;
       }, {isolationLevel: "repeatable read"});
     },
-    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = []} = {}) {
+    importReferencePackage(requestId, digest, reference, files, actor, {annotations: marks, aliases = [], verifiedPdfs = []} = {}) {
       return libraryChange(db, library, requestId, referencePackageCommand(digest), actor, async (tx, recordChanged) => {
         const {existing, matchedBy, missingAliases} = await packageTarget(tx, reference, aliases);
         const id = existing?.id ?? reference.id;
         const previous = existing ? JSON.parse(existing.payload) : {};
         const currentFiles = Array.isArray(previous.attachments) ? previous.attachments : [];
         const incoming = new Map(files.map(file => [file.sha256, file]));
-        const annotated = new Set(marks?.map(mark => mark.attachment));
-        const currentPdfs = annotated.size && managedPdfDigests(previous);
+        const incomingPdfs = new Set([...verifiedPdfs, ...(marks ?? []).map(mark => mark.attachment)]);
+        const currentPdfs = incomingPdfs.size && managedPdfDigests(previous);
         let changed = false;
         const retained = currentFiles.map(file => {
           const imported = incoming.get(file?.sha256);
           if (!imported) return file;
           incoming.delete(imported.sha256);
           const versions = mergeArxivVersions(file.arxivVersions, imported.arxivVersions);
-          const newType = annotated.has(file.sha256) && !currentPdfs.has(file.sha256);
+          const newType = incomingPdfs.has(file.sha256) && !currentPdfs.has(file.sha256);
           if (versions === file.arxivVersions && !newType) return file;
           changed = true;
           return {...file, ...(versions !== file.arxivVersions && {arxivVersions: versions}), ...(newType && {contentType: "application/pdf"})};

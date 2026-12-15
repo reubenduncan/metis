@@ -1143,7 +1143,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/item'}, {$ref: '#/components/parameters/digest'}]
     put:
       operationId: attachPdf
-      description: Verify and attach a PDF to the current reference without replacing its existing attachments.
+      description: Verify and attach a PDF to the current reference. A file already attached with the same digest is recognized as a PDF using its local name.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
         - {name: X-Metis-Filename, in: header, schema: {type: string}, description: Optional URI-encoded PDF filename.}
@@ -1154,7 +1154,7 @@ paths:
             schema: {type: string, format: binary, description: Up to 64 MiB. The SHA-256 of the bytes must match the path.}
       responses:
         '200':
-          description: The identical PDF was already attached.
+          description: The identical bytes were already attached.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
@@ -1245,7 +1245,7 @@ paths:
   /reference-packages:
     post:
       operationId: importReferencePackage
-      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Keep existing metadata and annotations and add files and new PDF annotations. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs as aliases of the receiving reference. Requires editor or owner access.
+      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. Add files and new PDF annotations to the receiving reference. An attachment with the same digest as a verified PDF can acquire its PDF type under its local name. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs as aliases of the receiving reference. Requires editor or owner access.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:

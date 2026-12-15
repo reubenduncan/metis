@@ -10,7 +10,7 @@ import {bibliographyBatchBytes, bibliographyRecord} from "../citations/bibliogra
 import {mergeArxivVersions} from "../citations/arxiv-identifier.mjs";
 import {packagedAnnotations} from "./annotations.mjs";
 import {withCheckedUpload} from "./blobs.mjs";
-import {checkedPdfBody} from "./capture-pdf.mjs";
+import {checkedPdfBody, hasPdfHeader, pdfHeaderBytes} from "./capture-pdf.mjs";
 import {ApiError, isUuid} from "./errors.mjs";
 import {normalizedDoi} from "./identifiers.mjs";
 import {managedPdfDigests} from "./pdf-search.mjs";
@@ -146,16 +146,26 @@ async function openPackage(path, budget) {
     const pdfs = managedPdfDigests({attachments: [...files.values()]});
     const annotations = parsed.version === 2 ? packagedAnnotations(parsed.annotations, pdfs) : undefined;
     const annotated = new Set(annotations?.map(mark => mark.attachment));
+    const verifiedPdfs = new Set();
     for (const [sha256, file] of files) {
       const entry = entries.get(sha256);
       const raw = await zip.openReadStreamPromise(entry);
-      const stream = annotated.has(sha256) ? checkedPdfBody(raw, file.size, file.size) : raw;
+      const hasAnnotations = annotated.has(sha256);
+      const stream = hasAnnotations ? checkedPdfBody(raw, file.size, file.size) : raw;
+      const prefix = !hasAnnotations && pdfs.has(sha256) ? Buffer.alloc(Math.min(pdfHeaderBytes, file.size)) : null;
+      let copied = 0;
       const digest = createHash("sha256");
-      for await (const bytes of stream) digest.update(bytes);
+      for await (const bytes of stream) {
+        digest.update(bytes);
+        if (prefix && copied < prefix.length) copied += bytes.copy(prefix, copied, 0, prefix.length - copied);
+      }
       if (digest.digest("hex") !== sha256) throw new ApiError(422, "A file in the reference package does not match its SHA-256 digest");
-      if (annotated.has(sha256)) file.contentType = "application/pdf";
+      if (hasAnnotations || (prefix && hasPdfHeader(prefix.subarray(0, copied)))) {
+        file.contentType = "application/pdf";
+        verifiedPdfs.add(sha256);
+      }
     }
-    return {reference, files, annotations, aliases, zip, entries};
+    return {reference, files, annotations, aliases, verifiedPdfs, zip, entries};
   } catch (error) {
     zip.close();
     throw error instanceof ApiError ? error : invalidZip();
@@ -175,14 +185,14 @@ export async function importReferencePackage({scope, library, blobs, req, actor,
       await withCheckedUpload(work, undefined, req.iterator({destroyOnReturn: false}), async (path, _size, digest) => {
         result = await library.priorReferencePackage(key, digest);
         if (result) return;
-        const {reference, files, annotations, aliases, zip, entries} = await openPackage(path, budget);
+        const {reference, files, annotations, aliases, verifiedPdfs, zip, entries} = await openPackage(path, budget);
         try {
           await library.referencePackageTarget(reference, aliases, annotations);
           for (const [sha256, file] of files) {
             await blobs.put(sha256, await zip.openReadStreamPromise(entries.get(sha256)),
               publish => library.publishBlob(actor, publish, sha256), file.size);
           }
-          result = await library.importReferencePackage(key, digest, reference, [...files.values()], actor, {annotations, aliases});
+          result = await library.importReferencePackage(key, digest, reference, [...files.values()], actor, {annotations, aliases, verifiedPdfs});
         } finally { zip.close(); }
       }, budget);
     } finally { await rmdir(work); }

@@ -443,6 +443,81 @@ test("portable packages carry verified files and keep citation links and metadat
   assert.equal((await receiving.get(chapterId)).data.attachments, undefined);
 });
 
+test("verified PDF imports make a generic attachment readable while keeping its local name", async t => {
+  const [sourceId, targetId, sourceItem, targetItem, token] = Array.from({length: 5}, randomUUID);
+  const root = await mkdtemp(join(tmpdir(), "metis-generic-package-"));
+  const source = await openLibrary(process.env.DATABASE_URL, sourceId);
+  const target = await openLibrary(process.env.RESTORE_DATABASE_URL ?? process.env.DATABASE_URL, targetId);
+  const contexts = new Map([[sourceId, source], [targetId, target]].map(([scope, library]) =>
+    [scope, libraryContext(library, scope, tokenDigest(token), root)]));
+  const server = apiServer(scope => contexts.get(scope), {ready: async () => true, provider: null, discover: null});
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await server.shutdown();
+    await Promise.all([source.close(), target.close()]);
+    await rm(root, {recursive: true, force: true});
+  });
+
+  const request = (scope, path, {method = "GET", body, media, key = randomUUID()} = {}) =>
+    fetch(`http://127.0.0.1:${server.address().port}/v1/libraries/${scope}${path}`, {method, body,
+      headers: {authorization: "Bearer " + token, "idempotency-key": key, ...(media && {"content-type": media})}});
+  const file = (scope, bytes, path = "/blobs/" + sha(bytes), media = "application/octet-stream") =>
+    request(scope, path, {method: "PUT", body: bytes, media});
+  const pdf = await readFile(new URL("../../test/tests/data/wonderland_short.pdf", import.meta.url));
+  const laterPdf = Buffer.concat([pdf, Buffer.from("\n% Different PDF version\n")]);
+  const mislabeled = Buffer.from("This is a text attachment with the wrong media type.");
+  const [digest, laterDigest, textDigest] = [pdf, laterPdf, mislabeled].map(sha);
+  for (const [scope, bytes] of [[sourceId, mislabeled], [targetId, pdf], [targetId, mislabeled], [targetId, laterPdf]]) {
+    const uploaded = await file(scope, bytes);
+    assert.equal(uploaded.status, 200);
+    await uploaded.body.cancel();
+  }
+  const reference = {type: "book", DOI: "10.5555/recovered-media"};
+  await source.put(sourceItem, randomUUID(), 0, {...reference, title: "Published edition",
+    attachments: [{sha256: textDigest, name: "Catalogued as.pdf", contentType: "application/pdf"}]});
+  const attached = await file(sourceId, pdf, "/items/" + sourceItem + "/pdf/" + digest, "application/pdf");
+  assert.equal(attached.status, 201);
+  await attached.body.cancel();
+  const storedFiles = [[digest, "Local original"], [textDigest, "Local text"], [laterDigest, "Local second version"]]
+    .map(([sha256, name]) => ({sha256, name, contentType: "application/octet-stream"}));
+  await target.put(targetItem, randomUUID(), 0, {...reference, title: "Curated catalogue entry", attachments: storedFiles});
+  assert.deepEqual(await target.resolveReferenceLink(targetItem, digest), {id: targetItem, matchedBy: "id", attachmentAvailable: false});
+
+  const exported = await request(sourceId, "/items/" + sourceItem + "/package");
+  assert.equal(exported.status, 200);
+  assert.equal(exported.headers.get("x-metis-reference-package-version"), "1");
+  const body = Buffer.from(await exported.arrayBuffer());
+  const key = randomUUID();
+  const send = (requestKey = key) => request(targetId, "/reference-packages", {method: "POST", body, key: requestKey, media: "application/zip"});
+  const result = await send();
+  assert.equal(result.status, 200);
+  const receipt = await result.json();
+  assert.deepEqual(receipt, {id: targetItem, status: "present", revision: 2, matchedBy: "doi", addedFiles: 0, cursor: receipt.cursor});
+  assert.deepEqual(await (await send()).json(), receipt);
+  const recovered = await target.get(targetItem);
+  assert.equal(recovered.data.title, "Curated catalogue entry");
+  assert.deepEqual(recovered.data.attachments, [{...storedFiles[0], contentType: "application/pdf"}, ...storedFiles.slice(1)]);
+  assert.deepEqual(await target.resolveReferenceLink(sourceItem, digest), {id: targetItem, matchedBy: "alias", attachmentAvailable: true});
+  assert.equal((await target.jobs.claim({localOnly: true})).input.sources[0].sha256, digest);
+  assert.equal(await target.jobs.claim({localOnly: true}), null);
+  const freshImport = await (await send(randomUUID())).json();
+  assert.equal(freshImport.revision, receipt.revision);
+
+  const laterKey = randomUUID();
+  const putLater = () => request(targetId, "/items/" + targetItem + "/pdf/" + laterDigest,
+    {method: "PUT", body: laterPdf, media: "application/pdf", key: laterKey});
+  const response = await putLater();
+  assert.equal(response.status, 200);
+  const second = await response.json();
+  assert.equal(second.attached, false);
+  assert.equal(second.revision, recovered.revision + 1);
+  assert.deepEqual(await (await putLater()).json(), second);
+  assert.deepEqual((await target.get(targetItem)).data.attachments.at(-1), {...storedFiles[2], contentType: "application/pdf"});
+  assert.deepEqual(await target.resolveReferenceLink(sourceItem, laterDigest), {id: targetItem, matchedBy: "alias", attachmentAvailable: true});
+  assert.equal((await target.jobs.claim({localOnly: true})).input.sources[0].sha256, laterDigest);
+});
+
 test("an older library writer cannot replace a transferred reference ID or acknowledge the write", async t => {
   const [scope, otherScope, canonical, alias, otherItem, writeKey] = Array.from({length: 6}, randomUUID);
   const db = database(process.env.DATABASE_URL);

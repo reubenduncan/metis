@@ -179,6 +179,9 @@ test("the browser transfers a reference with its PDFs and updates annotations in
     URL: "https://private.example/guide"});
   const {items: [imported]} = await target.importBibliography([{type: "book", title: "Imported field guide", DOI: doi, ISBN}], randomUUID());
   assert.notEqual(imported.id, portable);
+  assert.equal(await attach(sourceId, pdf, "Publisher guide.pdf", portable), sha256);
+  await target.patch(imported.id, randomUUID(), (await target.get(imported.id)).revision,
+    {attachments: [{sha256, name: "Local guide attachment", contentType: "application/octet-stream"}]});
   await from.getByRole("button", {name: "Field guide to share", exact: true}).click();
   await from.getByRole("button", {name: "Copy reference link", exact: true}).click();
   const portableLink = await from.evaluate(() => window.metisCopiedLink);
@@ -196,6 +199,7 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await linkDialog.getByText("The link matches multiple references in this library", {exact: true}).waitFor();
   await linkDialog.getByRole("button", {name: "Close", exact: true}).click();
   await target.setTrash(duplicateGuide, randomUUID(), {baseRevision: 1, trashed: true});
+  await from.getByLabel("Include PDF annotations", {exact: true}).uncheck();
   const portableDownload = from.waitForEvent("download");
   await from.getByRole("button", {name: "Export reference package"}).click();
   const guidePackage = join(root, "field-guide.zip");
@@ -205,6 +209,16 @@ test("the browser transfers a reference with its PDFs and updates annotations in
   await to.getByRole("button", {name: "Import reference package"}).click();
   await to.getByText(/^Matched an existing reference · 0 files added/).waitFor();
   await to.getByRole("dialog", {name: "Bibliography"}).getByRole("button", {name: "Close"}).click();
+  await to.getByRole("button", {name: "Open reference link", exact: true}).click();
+  await linkDialog.getByLabel("Link").fill(origin + "/#" + new URLSearchParams({
+    library: sourceId, reference: portable, attachment: sha256, page: "2"
+  }));
+  await linkDialog.getByRole("button", {name: "Open in this library"}).click();
+  await to.locator("#readerSheet").waitFor({state: "visible"});
+  assert.equal(await to.getByLabel("Page", {exact: true}).inputValue(), "2");
+  await to.getByRole("heading", {name: "Imported field guide", exact: true}).waitFor();
+  await to.getByRole("button", {name: "Close reader"}).click();
+  await to.getByRole("button", {name: "Read Local guide attachment", exact: true}).waitFor();
   await to.getByRole("button", {name: "Team's saved source", exact: true}).click();
   await to.getByRole("button", {name: "Open reference link", exact: true}).click();
   await linkDialog.getByLabel("Link").fill(origin + "/#library=" + sourceId + "&reference=" + portable);
