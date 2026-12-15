@@ -254,6 +254,7 @@ test("a write quorum tolerates stalled optional copies and repairs them after re
   const corrupt = Buffer.from("Wrong bytes already stored under this digest");
   const valid = Buffer.from("Expected correct bytes");
   await primary.s3.send(new PutObjectCommand({Bucket: primary.bucket, Key: key(hash(valid)), Body: corrupt}));
+  await assert.rejects(blobs.replicationStatus(hash(valid)), {status: 409});
   await assert.rejects(put(valid), error => error.status === 409);
   assert.equal(acknowledged, 3);
   for (const copy of [primary, secondary, tertiary]) {
@@ -360,6 +361,13 @@ test("hosted workers fill replica gaps left by uploads, annotated transfers and 
     assert.equal((await upload(b, other, snapshot)).status, 200);
     await operator.prepareMove(b, west);
     assert.equal((await upload(b, other, tail)).status, 200);
+    await primary.s3.send(new PutObjectCommand({Bucket: primary.bucket, Key: "west/libraries/" + b + "/" + hash(tail), Body: tail}));
+    secondaryOffline = true;
+    await assert.rejects(operator.prepareMove(b, west), {status: 503});
+    assert.equal((await operator.resolveLibrary(b)).shard, east);
+    const retained = await send(b, other, "/blobs/" + hash(tail), undefined, "GET");
+    assert.deepEqual(Buffer.from(await retained.arrayBuffer()), tail);
+    secondaryOffline = false;
     const exported = await send(a, token, item + "/package?annotations=true", undefined, "GET");
     assert.equal(exported.status, 200);
     assert.equal(exported.headers.get("x-metis-reference-package-version"), "2");

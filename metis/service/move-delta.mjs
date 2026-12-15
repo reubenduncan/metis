@@ -1,5 +1,5 @@
 import {archiveTables, copyBlob, indexRestoredItem, referencedBlobs, resetJobLease} from "./backup.mjs";
-import {libraryBlobs} from "./blobs.mjs";
+import {libraryBlobs, verifyAttachment} from "./blobs.mjs";
 import {ApiError} from "./errors.mjs";
 import {libraryRow} from "./fence.mjs";
 import {indexExtractedPages} from "./pdf-search.mjs";
@@ -96,13 +96,15 @@ async function applyDelta(target, library, moveId, after, delta, repairs) {
 async function ensureBlob(source, target, digest) {
   if (target.replicationStatus) {
     const state = await target.replicationStatus(digest);
-    if (state.available) return state.degraded;
+    if (state.hasQuorum) return state.degraded;
     let degraded;
     await copyBlob(source, target, digest, async commit => { degraded = (await commit()).degraded; });
     return degraded;
   }
-  try { await target.describe(digest); }
-  catch (error) {
+  try {
+    const {stream} = await target.open(digest);
+    await verifyAttachment(stream, digest);
+  } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 404) throw error;
     await copyBlob(source, target, digest);
   }

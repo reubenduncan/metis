@@ -307,10 +307,11 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
         return true;
       }
       return {list, repair,
-        ...(copies.length > 1 && {async replicationStatus(digest) {
-          const states = await copyStates(copy => copy.size(digest));
-          return {available: states.includes("present"), degraded: states.some(state => state !== "present")};
-        }}),
+        async replicationStatus(digest) {
+          const states = await copyStates(copy => copy.verifyExisting(digest, undefined, true));
+          const verified = states.filter(state => state === "present").length;
+          return {hasQuorum: verified >= writeQuorum, degraded: verified < copies.length};
+        },
         put: (digest, input, publish = commit => commit(), maxBytes) => write(digest, input, publish, copies, writeQuorum, maxBytes),
         async describe(digest) {
           const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}));

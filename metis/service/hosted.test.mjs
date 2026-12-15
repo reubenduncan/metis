@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {on, once} from "node:events";
-import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from "node:fs/promises";
+import {mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile} from "node:fs/promises";
 import {createServer, request as streamRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -1268,7 +1268,7 @@ test("an interrupted legacy shard move resumes and fences stale connections", re
 });
 
 test("online shard moves serve writes during snapshot and replay, then verify the fenced tail", requiresShards, async t => {
-  const {hosted, gateway, leftUrl, rightUrl, westFiles} = await hostedFixture(t);
+  const {hosted, gateway, leftUrl, rightUrl, westFiles, eastFiles} = await hostedFixture(t);
   const [id, item, collection, replacement, annotation, note, job] = Array.from({length: 7}, randomUUID);
   const owner = randomBytes(32).toString("hex");
   await hosted.provision(id, "west", owner);
@@ -1320,6 +1320,14 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   assert.ok(checkpointAfterFailure > firstCheckpoint);
   assert.equal((await placement()).state, "copying");
   assert.equal((await upload(liveDigest, liveBytes)).status, 200);
+  const destinationFile = join(eastFiles, id, liveDigest);
+  await mkdir(join(eastFiles, id), {recursive: true});
+  await writeFile(destinationFile, Buffer.alloc(liveBytes.length));
+  await assert.rejects(hosted.prepareMove(id, "east"), {status: 409});
+  assert.equal(BigInt((await staged()).move_replayed), checkpointAfterFailure);
+  assert.equal((await placement()).shard, "west");
+  assert.deepEqual(Buffer.from(await (await send("/blobs/" + liveDigest)).arrayBuffer()), liveBytes);
+  await unlink(destinationFile);
   await source.patch(item, randomUUID(), revision++, {tags: ["Moved live"], DOI: "10.1000/online-move",
     attachments: [{sha256: liveDigest}]});
 
@@ -1385,6 +1393,12 @@ test("online shard moves serve writes during snapshot and replay, then verify th
   const blobs = fileBlobs(westFiles, id);
   await blobs.put(parkedDigest, Readable.from(parkedBytes));
   await blobs.put(parkedDigest, Readable.from(parkedBytes), publish => source.publishBlob(undefined, publish, parkedDigest));
+  const fencedFile = join(eastFiles, id, parkedDigest);
+  await writeFile(fencedFile, Buffer.alloc(parkedBytes.length));
+  await assert.rejects(hosted.move(id, "east"), {status: 409});
+  assert.equal((await placement()).state, "moving");
+  assert.equal(await source.writable(), false);
+  await unlink(fencedFile);
   assert.deepEqual(await hosted.move(id, "east"), {id, shard: "east", region: "asia"});
   const moved = (await hosted.resolveLibrary(id)).library;
   assert.equal(await moved.changeCursor(), imported.cursor);
