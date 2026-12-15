@@ -12,8 +12,9 @@ const heartbeatMessage = JSON.stringify(heartbeatFrame);
 
 // Wire messages are JSON. Binary Yjs updates use base64. A connection is
 // confined to one library/note; the first frame authenticates the client.
-export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade, metrics, live) {
+export function serveNotes(server, resolveLibrary, identity, ownsAlternateUpgrade, metrics, live, upgradeHeaders) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
+  sockets.on("headers", headers => headers.push(...upgradeHeaders));
   const groups = new Map();
   const writes = new Map();
   const pendingEdits = new Set();

@@ -7,8 +7,9 @@ import {authenticateSocket, socketCredential} from "./context.mjs";
 import {memberAccessKey} from "./members.mjs";
 import {heartbeatFrame, monitorLiveConnections} from "./live-heartbeat.mjs";
 
-export function serveEvents(server, resolveLibrary, identity, metrics, live) {
+export function serveEvents(server, resolveLibrary, identity, metrics, live, upgradeHeaders) {
   const sockets = new WebSocketServer({noServer: true, maxPayload: 8192, perMessageDeflate: false});
+  sockets.on("headers", headers => headers.push(...upgradeHeaders));
   const groups = new Map();
 
   function send(socket, message) {

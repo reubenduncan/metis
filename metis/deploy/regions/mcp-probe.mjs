@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import {setTimeout as delay} from "node:timers/promises";
 import {changeResourceUri} from "../../agents/live.mjs";
+import {buildRevisionHeader} from "../../service/build-revision.mjs";
 import {regionHeader} from "./read-continuity.mjs";
 
-export async function openAgentProbe({edge, library, credential, region, deadline}) {
+export async function openAgentProbe({edge, library, credential, region, deadline, verifyBuild}) {
   const {Client, StreamableHTTPClientTransport} = await import("@modelcontextprotocol/client");
   const uri = changeResourceUri(library);
   const client = new Client({name: "metis-regional-drill", version: "1.0.0"}, {versionNegotiation: {mode: "modern"}});
@@ -21,9 +22,14 @@ export async function openAgentProbe({edge, library, credential, region, deadlin
       try {
         const signal = init?.signal ? AbortSignal.any([init.signal, timeout.signal]) : timeout.signal;
         const response = await fetch(input, {...init, signal, redirect: "error", cache: "no-store"});
-        if (response.ok && response.headers.get(regionHeader) !== region) {
-          await response.body?.cancel();
-          throw new Error("MCP traffic did not reach the expected region " + region);
+        try {
+          if (response.ok) {
+            assert.equal(response.headers.get(regionHeader), region, "MCP traffic did not reach the expected region " + region);
+            verifyBuild(response.headers.get(buildRevisionHeader), "MCP " + edge);
+          }
+        } catch (error) {
+          await response.body?.cancel().catch(() => {});
+          throw error;
         }
         return response;
       } finally { clearTimeout(timer); }

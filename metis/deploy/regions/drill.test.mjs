@@ -160,6 +160,34 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     assert.ok(probeMembers.every(({role, revokedAt}) => role === expectedRole && Number.isFinite(revokedAt)));
   }
 
+  // Keep ordinary edge requests on the candidate, then simulate a separate route for each live protocol.
+  const staleGateway = await start(west, "west", previousRevision);
+  const noOutage = {...options, primary: returning.origin, verifyTransfers: false,
+    failPrimary() { assert.fail("The drill must reject the live route before starting the outage"); }};
+  const requestListener = returning.server.listeners("request")[0];
+  function splitRequest(request, response) {
+    if (request.url.endsWith("/mcp")) staleGateway.server.emit("request", request, response);
+    else requestListener(request, response);
+  }
+  returning.server.off("request", requestListener).on("request", splitRequest);
+  await assert.rejects(regionalDrill(noOutage), new RegExp("MCP .*reported " + previousRevision));
+  returning.server.off("request", splitRequest).on("request", requestListener);
+
+  const upgradeListeners = returning.server.listeners("upgrade");
+  returning.server.removeAllListeners("upgrade");
+  let splitNotes = false;
+  function splitUpgrade(request, stream, head) {
+    if (!splitNotes && request.url.endsWith("/events")) staleGateway.server.emit("upgrade", request, stream, head);
+    else if (splitNotes && request.url.includes("/notes/")) secondary.server.emit("upgrade", request, stream, head);
+    else for (const listener of upgradeListeners) listener(request, stream, head);
+  }
+  returning.server.on("upgrade", splitUpgrade);
+  await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), new RegExp("WebSocket .*reported " + previousRevision));
+  splitNotes = true;
+  await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /WebSocket did not reach the expected region west/);
+  returning.server.off("upgrade", splitUpgrade);
+  for (const listener of upgradeListeners) returning.server.on("upgrade", listener);
+
   await assert.rejects(regionalDrill({...options, primary: returning.origin,
     async failPrimary() {
       await returning.server.shutdown();

@@ -69,6 +69,10 @@ export function apiServer(resolveLibrary, {
 }) {
   if (region && !/^[a-z][a-z0-9-]{0,79}$/.test(region)) throw new Error("Invalid METIS_GATEWAY_REGION");
   if (buildRevision !== undefined && !isBuildRevision(buildRevision)) throw new Error("Invalid server build revision");
+  const gatewayHeaders = Object.entries({
+    ...(region && {"x-metis-gateway-region": region}), ...(buildRevision && {[buildRevisionHeader]: buildRevision})
+  });
+  const upgradeHeaders = gatewayHeaders.map(([name, value]) => `${name}: ${value}`);
   const identity = institutionalAccess(identitySettings, resolveLibrary);
   const readProvider = typeof provider === "function" ? provider : () => provider;
   const admitUpload = admission?.admit ?? ((_scope, _length, _limit, upload) => upload());
@@ -83,8 +87,7 @@ export function apiServer(resolveLibrary, {
   const server = http.createServer(async (req, res) => {
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.setHeader("cache-control", "no-store");
-    if (region) res.setHeader("x-metis-gateway-region", region);
-    if (buildRevision) res.setHeader(buildRevisionHeader, buildRevision);
+    for (const [name, value] of gatewayHeaders) res.setHeader(name, value);
     if (draining) res.setHeader("connection", "close");
     try {
       const relay = desktopWorkspace?.intercept(req, res);
@@ -481,8 +484,8 @@ export function apiServer(resolveLibrary, {
     }
   });
   if (metrics) server.prependListener("request", metrics.request);
-  const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade, metrics, live);
-  const events = serveEvents(server, resolveLibrary, identity, metrics, live);
+  const notes = serveNotes(server, resolveLibrary, identity, desktopWorkspace?.ownsUpgrade, metrics, live, upgradeHeaders);
+  const events = serveEvents(server, resolveLibrary, identity, metrics, live, upgradeHeaders);
   desktopWorkspace?.attach(server);
   let workersClosed;
   const closeWorkers = () => workersClosed ??= Promise.all([worker?.close(), webhookWorker?.close()]);

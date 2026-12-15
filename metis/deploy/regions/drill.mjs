@@ -95,16 +95,15 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
         ...(body && {"content-type": media ?? (Buffer.isBuffer(body) ? "application/octet-stream" : "application/json")})}});
   }
 
-  function verifyBuild(response, origin) {
-    if (expectedBuildRevision === undefined || !response?.ok) return;
-    const seen = response.headers.get(buildRevisionHeader);
+  function verifyBuild(seen, origin) {
+    if (expectedBuildRevision === undefined) return;
     assert.equal(seen, expectedBuildRevision, `${origin} reported ${isBuildRevision(seen) ? seen : "no valid build revision"}` +
       ` while testing ${expectedBuildRevision}`);
   }
 
   async function checked(response, origin) {
     try {
-      verifyBuild(response, origin);
+      if (response?.ok) verifyBuild(response.headers.get(buildRevisionHeader), origin);
       return response;
     } catch (error) {
       await response.body?.cancel().catch(() => {});
@@ -120,10 +119,10 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const response = await fetch(base + "/ready", {...fetchOptions, signal: AbortSignal.timeout(2500)}).catch(() => null);
     if (!response) return null;
     await response.body?.cancel();
-    verifyBuild(response, base);
+    if (response.ok) verifyBuild(response.headers.get(buildRevisionHeader), base);
     return response.ok ? response.headers.get(regionHeader) : null;
   }
-  async function connect(base, path, {after, credential = token, deltas} = {}) {
+  async function connect(base, path, {region, after, credential = token, deltas}) {
     const url = new URL(base + endpoint + path);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url, {handshakeTimeout: 6000});
@@ -131,7 +130,18 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     socket.once("close", () => sockets.delete(socket));
     const frames = on(socket, "message", {close: ["close"]});
     const closed = once(socket, "close").then(() => true, () => true);
+    let headers;
+    socket.once("upgrade", response => { headers = response.headers; });
     await once(socket, "open", {signal: AbortSignal.timeout(6500)});
+    try {
+      verifyBuild(headers[buildRevisionHeader], "WebSocket " + url.href);
+      if (expectedBuildRevision !== undefined || headers[regionHeader] !== undefined) {
+        assert.equal(headers[regionHeader], region, "WebSocket did not reach the expected region " + region);
+      }
+    } catch (error) {
+      socket.terminate();
+      throw error;
+    }
     socket.send(JSON.stringify({type: "auth", token: credential, after, deltas}));
     return {socket, closed, async frame(type) {
       const timeout = delay(8000, null, {ref: false});
@@ -181,7 +191,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   }
 
   async function openAgent(region, deadline = performance.now() + 8000) {
-    const agent = await openAgentProbe({edge, library, credential: agentMember.credential, region, deadline});
+    const agent = await openAgentProbe({edge, library, credential: agentMember.credential, region, deadline, verifyBuild});
     agents.push(agent);
     return agent;
   }
@@ -189,7 +199,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   function openEditors(gateways, noteRevision, originalText) {
     return Promise.all(members.map(async ({credential}, index) => {
       const gateway = gateways[index % gateways.length];
-      const connection = await connect(gateway.origin, notePath, {credential, deltas: true});
+      const connection = await connect(gateway.origin, notePath, {region: gateway.region, credential, deltas: true});
       const snapshot = await connection.frame("snapshot");
       assert.equal(snapshot.revision, noteRevision);
       const document = newDocument(snapshot.snapshot);
@@ -339,9 +349,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(await ready(edge), secondRegion, "The edge switched before the returning gateway was verified");
     const verifiedRestoreMs = Math.round(performance.now() - restoreStarted);
 
-    const survivingEvents = await connect(secondary, "/events", {after: resumeCursor, credential});
+    const survivingEvents = await connect(secondary, "/events", {region: secondRegion, after: resumeCursor, credential});
     assert.equal((await survivingEvents.frame("ready")).cursor, resumeCursor);
-    const survivingNote = await connect(secondary, notePath, {credential});
+    const survivingNote = await connect(secondary, notePath, {region: secondRegion, credential});
     const checkpoint = await survivingNote.frame("snapshot");
     assert.deepEqual(checkpoint, {type: "snapshot", ...expectedNote});
     await checkCanaryReads(secondRegion, phase.writeAcknowledged, "before failback");
@@ -377,7 +387,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.deepEqual(published.changes, [receipt]);
     assert.deepEqual(await (await request(secondary, itemPath, write)).json(), receipt);
 
-    const returnedNote = await connect(edge, notePath, {credential});
+    const returnedNote = await connect(edge, notePath, {region: firstRegion, credential});
     const initialNote = await returnedNote.frame("snapshot");
     assert.deepEqual(initialNote, {type: "snapshot", ...expectedNote});
     const document = newDocument(initialNote.snapshot);
@@ -429,9 +439,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.deepEqual(await (await request(secondary, itemPath, write)).json(), original);
     await checkAttachment(secondary, file, blobPath, fileDigest);
 
-    const events = await connect(edge, "/events", {after: original.cursor});
+    const events = await connect(edge, "/events", {region: firstRegion, after: original.cursor});
     assert.equal((await events.frame("ready")).cursor, original.cursor);
-    const seeded = await connect(edge, notePath);
+    const seeded = await connect(edge, notePath, {region: firstRegion});
     assert.equal((await seeded.frame("snapshot")).revision, 0);
     const document = newDocument();
     const body = document.getText("body");
@@ -448,7 +458,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     Y.applyUpdate(document, Buffer.from(beforeOutage.snapshot.snapshot, "base64"));
     const baselineRevision = beforeOutage.snapshot.revision;
     preOutageCollaboration = beforeOutage.measurements;
-    const notes = await connect(edge, notePath);
+    const notes = await connect(edge, notePath, {region: firstRegion});
     assert.deepEqual(await notes.frame("snapshot"), {type: "snapshot", ...beforeOutage.snapshot});
     const primaryEditors = await openEditors([{origin: edge, region: firstRegion}], baselineRevision, body.toString());
 
@@ -460,12 +470,12 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     const checkReference = referenceCanary(originalRecord, updatedRecord, phase);
     const reference = readProbe({...routes, name: "Reference read", status: 200,
       request: signal => send(edge, itemPath, {signal}), verify: (bytes, response, started) => {
-        verifyBuild(response, edge);
+        verifyBuild(response.headers.get(buildRevisionHeader), edge);
         checkReference(bytes, response, started);
       }});
     const attachment = readProbe({...routes, name: "Attachment read", status: 206,
       request: signal => send(edge, blobPath, {range: "bytes=3-14", signal}), verify: (bytes, response) => {
-        verifyBuild(response, edge);
+        verifyBuild(response.headers.get(buildRevisionHeader), edge);
         verifyAttachmentRange(response, bytes, file, fileDigest);
       }});
     probes = {reference, attachment};
@@ -523,7 +533,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.deepEqual(await (await request(edge, itemPath, write)).json(), original);
     assert.deepEqual(await (await request(edge, itemPath, edit)).json(), changed);
     await checkAttachment(edge, file, blobPath, fileDigest);
-    const resumed = await connect(edge, "/events", {after: original.cursor});
+    const resumed = await connect(edge, "/events", {region: secondRegion, after: original.cursor});
     assert.equal((await resumed.frame("ready")).cursor, original.cursor);
     const changes = await resumed.frame("changes");
     assert.equal(changes.cursor, changed.cursor);
@@ -536,7 +546,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       dependencies.evidence.recoveryMs = Math.round(performance.now() - lost);
       assert.ok(dependencies.evidence.recoveryMs <= maxRecoveryMs, "Dependency recovery exceeded the configured limit");
     }
-    const resumedNote = await connect(edge, notePath);
+    const resumedNote = await connect(edge, notePath, {region: secondRegion});
     const snapshot = await resumedNote.frame("snapshot");
     assert.deepEqual(snapshot, {type: "snapshot", ...beforeOutage.snapshot});
     const recovered = newDocument(snapshot.snapshot);
