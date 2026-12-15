@@ -11,6 +11,7 @@ import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
+import {regionalAttachmentProbe} from "../regions/attachment-replicas.mjs";
 import {regionalDependencyProbe} from "../regions/dependencies.mjs";
 import {regionalDrill} from "../regions/drill.mjs";
 
@@ -654,7 +655,7 @@ async function verifyGatewayShardPath({http, edge, eastEdge, west, east}) {
     shardWriterPreserved: true, gatewayProcessPreserved: true}));
 }
 
-async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId, buildRevision}) {
+async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, imageId, buildRevision}) {
   await compose(["up", "-d", "--wait", "api-secondary"]);
   const secondary = "http://" + await compose(["port", "api-secondary", "8091"]);
   await eventually("waiting for the edge to route to the primary", async () => {
@@ -671,25 +672,34 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId, buil
     const id = scope + "-" + suffix;
     return {id, region: id === writer ? "west" : "east", url: "http://" + id + ":8008"};
   });
-  const dependencies = regionalDependencyProbe({
+  const {shards} = JSON.parse(await readFile(new URL("./topology.json", import.meta.url), "utf8"));
+  const {replicas, writeQuorum, ...primaryStore} = shards.find(shard => shard.id === "west").objectStorage;
+  const storageConfigs = [primaryStore, ...replicas];
+  const inventory = {
     directory: databaseMembers("directory", directoryWriter),
     shard: databaseMembers("west", shardWriter),
     witnesses: ["witness-a", "witness-b", "witness-c"].map((id, index) =>
       ({id, region: index === 0 ? "west" : "east", url: "http://" + id + ":2379/readyz"})),
     objectStores: ["objects", "objects-secondary", "objects-tertiary"].map((id, index) =>
-      ({id, region: index === 0 ? "west" : "east", url: "http://" + id + ":9000/health/live"})),
-    attachmentWriteQuorum: 2
-  }, async urls => JSON.parse(await compose(["exec", "-T", "regional-link", "node", "--input-type=module", "-e", `
+      ({id, region: index === 0 ? "west" : "east", url: "http://" + id + ":9000/health/live",
+        storage: {...storageConfigs[index], accessKeyEnv: "AWS_ACCESS_KEY_ID", secretKeyEnv: "AWS_SECRET_ACCESS_KEY"}})),
+    attachmentWriteQuorum: writeQuorum
+  };
+  const dependencies = regionalDependencyProbe(inventory, async urls => JSON.parse(await compose(["exec", "-T", "regional-link", "node", "--input-type=module", "-e", `
     import {dependencyStatuses} from "/etc/metis/dependencies.mjs";
     console.log(JSON.stringify(await dependencyStatuses(process.argv.slice(1))));
   `, ...urls])));
   const research = await regionalResearch({edge, secondary});
+  const endpoints = await Promise.all(storageConfigs.map(async ({endpointEnv}, index) =>
+    [endpointEnv, "http://" + await compose(["port", "regional-link", String(9000 + index)])]));
+  const attachmentReplicas = regionalAttachmentProbe(inventory, {...Object.fromEntries(endpoints),
+    AWS_ACCESS_KEY_ID: "METISHAOBJECTS", AWS_SECRET_ACCESS_KEY: fixtureEnv.METIS_HA_OBJECT_PASSWORD});
   async function setPrimaryRouting(state) {
     await proxyCommand("edge", "set server gateways/west state " + state);
   }
   const result = await regionalDrill({edge, primary: http, secondary, library: west.id, token: west.token,
     collaborators: Number(process.env.METIS_REGION_COLLABORATORS ?? 4),
-    verifyMcp: true, verifyTransfers: true, dependencies, expectedBuildRevision: buildRevision,
+    verifyMcp: true, verifyTransfers: true, dependencies, attachmentReplicas, expectedBuildRevision: buildRevision,
     async failPrimary() {
       await research.killPrimary();
       await compose(["kill", "-s", "SIGKILL", "api", "router", directoryWriter, shardWriter, "witness-a", "objects"]);
@@ -702,10 +712,16 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, imageId, buil
       await compose(["start", "api"]);
       return "http://" + await compose(["port", "api", "8091"]);
     },
-    routePrimary: () => setPrimaryRouting("ready")}).finally(research.stopMonitoring);
+    routePrimary: () => setPrimaryRouting("ready")}).finally(() => {
+    attachmentReplicas.close();
+    research.stopMonitoring();
+  });
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
   assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
+  assert.equal(result.attachmentReplicas.restored.files.length, 2);
+  assert.ok(result.attachmentReplicas.restored.files.every(file => file.copies.length === inventory.objectStores.length &&
+    file.copies.every(copy => copy.state === "verified")));
   assert.equal(result.mcp.replayedReceipts, 1);
   assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
   assert.ok(result.mcp.failbackNotificationMs >= 0);
@@ -853,9 +869,9 @@ try {
   console.log(JSON.stringify({serverImageId: fixture.imageId}));
 } catch (error) {
   console.error("HA smoke failed", error.stack);
-  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies) {
+  if (error.readContinuity || error.preOutageCollaboration || error.mcp || error.referenceTransfer || error.dependencies || error.attachmentReplicas) {
     console.error(JSON.stringify({readContinuity: error.readContinuity, preOutageCollaboration: error.preOutageCollaboration,
-      mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies}));
+      mcp: error.mcp, referenceTransfer: error.referenceTransfer, dependencies: error.dependencies, attachmentReplicas: error.attachmentReplicas}));
   }
   if (error.stderr) console.error(error.stderr);
   console.error(await compose(["ps", "-a"]).catch(() => ""));

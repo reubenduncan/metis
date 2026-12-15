@@ -115,6 +115,7 @@ services:
     command: [node, /etc/metis/regional-link.mjs]
     environment:
       METIS_HA_LINK_DELAY_MS: ${METIS_HA_LINK_DELAY_MS:-30}
+    ports: ["127.0.0.1::9000", "127.0.0.1::9001", "127.0.0.1::9002"]
     networks: [default, regional-data]
     volumes:
       - ./ha/regional-link.mjs:/etc/metis/regional-link.mjs:ro

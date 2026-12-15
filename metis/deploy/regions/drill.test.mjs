@@ -108,7 +108,15 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
     assert.deepEqual(error.referenceTransfer, {capturedBeforeOutage: true});
     return true;
   });
-  const result = await regionalDrill({...options,
+  const replicaChecks = [];
+  let restoreChecks = 0;
+  const attachmentReplicas = {evidence: replicaChecks, verify(stage, scope, files, primaryRegion) {
+    assert.equal(scope, library);
+    assert.equal(primaryRegion, "west");
+    replicaChecks.push({stage, files});
+    return stage !== "restored" || ++restoreChecks === 2;
+  }};
+  const result = await regionalDrill({...options, attachmentReplicas,
     async failPrimary() {
       await primary.server.shutdown();
       gateways.delete(primary.server);
@@ -119,7 +127,13 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
       returning = await start(west, "west");
       return returning.origin;
     },
-    routePrimary: () => route(returning.origin)});
+    routePrimary() {
+      assert.equal(restoreChecks, 2, "The edge must wait for the restored attachment replicas");
+      route(returning.origin);
+    }});
+  assert.deepEqual(result.attachmentReplicas, replicaChecks);
+  assert.deepEqual(replicaChecks.map(({stage}) => stage), ["baseline", "outage", "restored", "restored"]);
+  assert.deepEqual(replicaChecks.at(-1).files, [replicaChecks[0].files[0], replicaChecks[1].files[0]]);
   const baseline = result.preOutageCollaboration;
   assert.equal(result.buildRevision, candidateRevision);
   assert.deepEqual(baseline.regions.map(({readP95Ms, ...traffic}) => traffic), [

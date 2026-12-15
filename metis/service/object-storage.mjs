@@ -317,7 +317,7 @@ export function objectStorage({replicas = [], writeQuorum = replicas.length + 1,
           const {copy, size} = await available(async copy => ({copy, size: await copy.size(digest)}));
           return {size, stream: async range => (await available(candidate => candidate.get(digest, range, size), copy)).stream};
         },
-        open: digest => available(copy => copy.get(digest)),
+        open: (digest, {signal} = {}) => available(copy => copy.get(digest, undefined, undefined, {signal})),
         async reconcile(publish) {
           if (copies.length < 2) throw new Error("Configure at least one secondary attachment store");
           let checked = 0, repaired = 0;
