@@ -3,28 +3,35 @@ import {createHash, randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {buffer} from "node:stream/consumers";
 import yazl from "yazl";
+import {decodeTransfer, encodeTransfer} from "../../citations/manifest.mjs";
 import {regionHeader} from "./read-continuity.mjs";
 
 export async function referenceTransferProbe({request, checkAttachment, credential}) {
-  const publishedId = randomUUID(), earlierId = randomUUID(), annotationId = randomUUID();
+  const publishedId = randomUUID(), earlierId = randomUUID(), annotationId = randomUUID(), legacyId = randomUUID();
   const doi = "10.5555/metis-drill-" + publishedId;
+  const earlierDoi = "10.5555/metis-drill-earlier-" + earlierId;
+  const type = "article-journal";
   const title = "Reference captured in the receiving library";
   const comment = "Page note from the published reference";
   const fixture = await readFile(new URL("../../../test/tests/data/test.pdf", import.meta.url));
   // Give each drill an independent PDF digest so publishing its replicas is part of the outage.
   const pdf = Buffer.concat([fixture, Buffer.from("\n% " + publishedId + "\n")]);
   const sha256 = createHash("sha256").update(pdf).digest("hex");
+  const fingerprint = createHash("sha256").update(earlierDoi).digest("hex");
   const zip = new yazl.ZipFile();
-  const manifest = {version: 2, reference: {id: publishedId, type: "article-journal", title: "Published reference", DOI: doi},
-    referenceAliases: [earlierId], files: [{sha256, size: pdf.length, name: "regional-transfer.pdf", contentType: "application/pdf"}],
+  const manifest = {version: 2, reference: {id: publishedId, type, title: "Published reference", DOI: doi},
+    referenceAliases: [earlierId], referenceAliasIdentifiers: [{id: earlierId, kind: "doi", value: fingerprint}],
+    files: [{sha256, size: pdf.length, name: "regional-transfer.pdf", contentType: "application/pdf"}],
     annotations: [{id: annotationId, attachment: sha256, page: 1, kind: "page-note", comment}]};
   zip.addBuffer(Buffer.from(JSON.stringify(manifest)), "reference.json");
   zip.addBuffer(pdf, "files/" + sha256);
   zip.end();
   const bytes = await buffer(zip.outputStream);
-  const capture = {method: "POST", key: randomUUID(), credential, body: {type: "article-journal", title, DOI: doi}};
+  const capture = {method: "POST", key: randomUUID(), credential, body: {type, title, DOI: doi}};
   const transfer = {method: "POST", key: randomUUID(), media: "application/zip", body: bytes};
-  let captureReceipt, transferReceipt;
+  const legacyPdf = `/items/${legacyId}/link?` + new URLSearchParams({doi: earlierDoi, attachment: sha256});
+  const locator = {locator: "12", label: "page"};
+  let captureReceipt, transferReceipt, marker;
 
   async function read(origin, region, path, options, status = 200) {
     const response = await request(origin, path, options);
@@ -34,10 +41,16 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
   }
 
   return {
+    attachment: {digest: sha256, size: pdf.length},
     async seed(origin, region) {
       captureReceipt = await read(origin, region, "/capture", capture, 201);
       assert.equal(captureReceipt.created, true);
       assert.equal(captureReceipt.revision, 1);
+      await read(origin, region, legacyPdf, undefined, 404);
+      const {styleVersion, localeVersion} = await read(origin, region, "/citations/styles");
+      marker = encodeTransfer({version: 1, style: "apa", locale: "en-US", styleVersion, localeVersion,
+        items: [{id: legacyId, type, title: "Earlier cited reference", DOI: earlierDoi}],
+        clusters: [{id: "earlier-citation", references: [{id: legacyId, ...locator}]}]});
     },
     async import(origin, region) {
       assert.deepEqual(await read(origin, region, "/capture", capture, 201), captureReceipt);
@@ -64,8 +77,14 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
       const pdfLink = "/items/" + earlierId + "/link?attachment=" + sha256;
       assert.deepEqual(await read(origin, region, link), {id, matchedBy: "alias"});
       assert.deepEqual(await read(origin, region, pdfLink), {id, matchedBy: "alias", attachmentAvailable: true});
+      assert.deepEqual(await read(origin, region, legacyPdf), {id, matchedBy: "alias", attachmentAvailable: true});
       assert.deepEqual(await read(origin, region, link + "?attachment=" + sha256 + "&annotation=" + annotationId),
         {id, matchedBy: "annotation", attachmentAvailable: true, annotation: {id: annotationId, page: 1}});
+      const relinked = await read(origin, region, "/citations/relink", {method: "POST", body: {markers: [marker]}});
+      assert.deepEqual(relinked.sources, [{sourceId: legacyId, status: "linked", itemId: id, matchedBy: "alias"}]);
+      const citation = decodeTransfer(relinked.occurrences[0].marker);
+      assert.deepEqual(citation.items, [{id, type, title, DOI: doi}]);
+      assert.deepEqual(citation.clusters, [{id: "earlier-citation", references: [{id, ...locator}]}]);
       const record = await read(origin, region, path);
       assert.equal(record.revision, transferReceipt.revision);
       assert.equal(record.data.title, title);
@@ -75,7 +94,7 @@ export async function referenceTransferProbe({request, checkAttachment, credenti
       assert.equal(annotations.length, 1);
       assert.equal(annotations[0].id, annotationId);
       assert.equal(annotations[0].comment, comment);
-      await checkAttachment(origin, pdf, "/blobs/" + sha256, sha256);
+      await checkAttachment(origin, pdf, "/blobs/" + sha256, sha256, region);
       assert.deepEqual(await read(origin, region, "/capture", capture, 201), captureReceipt);
       assert.deepEqual(await read(origin, region, "/reference-packages", transfer), transferReceipt);
     }

@@ -732,8 +732,14 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   assert.equal(await compose(["ps", "-q", "api-secondary"]), survivingGateway);
   assert.equal(result.failback.crossGatewayUpdatesVerified, true);
   assert.equal(result.referenceTransfer.verifiedAfterFailback, true);
-  assert.equal(result.attachmentReplicas.restored.files.length, 2);
-  assert.ok(result.attachmentReplicas.restored.files.every(file => file.copies.length === inventory.objectStores.length &&
+  const transferredPdf = result.referenceTransfer.attachment.digest;
+  const {outage, restored} = result.attachmentReplicas;
+  assert.equal(outage.files.length, 2);
+  assert.ok(outage.files.some(file => file.digest === transferredPdf &&
+    file.copies.filter(copy => copy.state === "verified").length >= outage.required));
+  assert.equal(restored.files.length, 3);
+  assert.ok(restored.files.some(file => file.digest === transferredPdf));
+  assert.ok(restored.files.every(file => file.copies.length === inventory.objectStores.length &&
     file.copies.every(copy => copy.state === "verified")));
   assert.equal(result.mcp.replayedReceipts, 1);
   assert.ok(result.mcp.recoveryMs >= result.recoveryMs);

@@ -159,12 +159,14 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
   const fileDigest = digest(file);
   const blobPath = "/blobs/" + fileDigest;
   const baselineFile = {digest: fileDigest, size: file.length};
-  async function checkAttachment(base, bytes, path, hash) {
+  async function checkAttachment(base, bytes, path, hash, region) {
     const response = await request(base, path, {range: "bytes=3-14"});
     verifyAttachmentRange(response, Buffer.from(await response.arrayBuffer()), bytes, hash);
+    assert.equal(response.headers.get(regionHeader), region, "Attachment range did not reach the expected region " + region);
     const complete = await request(base, path);
     assert.equal(complete.status, 200);
     assert.equal(digest(Buffer.from(await complete.arrayBuffer())), hash);
+    assert.equal(complete.headers.get(regionHeader), region, "Attachment download did not reach the expected region " + region);
   }
   function newDocument(snapshot) {
     const document = new Y.Doc();
@@ -338,9 +340,11 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     await denied.body?.cancel();
     assert.deepEqual(await readReturning(notePath, {credential}), expectedNote);
     for (const [operation, receipt] of receipts) assert.deepEqual(await readReturning(itemPath, operation), receipt);
-    await checkAttachment(returningOrigin, file, blobPath, fileDigest);
-    await checkAttachment(returningOrigin, duringFile.bytes, duringFile.path, duringFile.hash);
-    await verifyCopies("restored", [baselineFile, {digest: duringFile.hash, size: duringFile.bytes.length}], firstRegion,
+    await checkAttachment(returningOrigin, file, blobPath, fileDigest, firstRegion);
+    await checkAttachment(returningOrigin, duringFile.bytes, duringFile.path, duringFile.hash, firstRegion);
+    const restoredFiles = [baselineFile, {digest: duringFile.hash, size: duringFile.bytes.length}];
+    if (transferProbe) restoredFiles.push(transferProbe.attachment);
+    await verifyCopies("restored", restoredFiles, firstRegion,
       restoreStarted + restoreWaitMs, "waiting for every restored attachment replica to verify");
     if (transferProbe) {
       await transferProbe.verify(returningOrigin, firstRegion);
@@ -404,7 +408,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       referenceTransfer.verifiedAfterFailback = true;
     }
     await checkCanaryReads(firstRegion, phase.returning.acknowledged, "after the failback edit");
-    return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, attachmentsVerified: 2,
+    return {verifiedRestoreMs, edgeSwitchMs, receiptsVerified: receipts.length, attachmentsVerified: restoredFiles.length,
       credentialChangesVerified: 2, noteRevision: ack.revision, crossGatewayUpdatesVerified: true};
   }
   try {
@@ -437,7 +441,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       assert.deepEqual(await primaryAgent.replay(primaryAgent.cursor), [original]);
     }
     assert.deepEqual(await (await request(secondary, itemPath, write)).json(), original);
-    await checkAttachment(secondary, file, blobPath, fileDigest);
+    await checkAttachment(secondary, file, blobPath, fileDigest, secondRegion);
 
     const events = await connect(edge, "/events", {region: firstRegion, after: original.cursor});
     assert.equal((await events.frame("ready")).cursor, original.cursor);
@@ -532,7 +536,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     }
     assert.deepEqual(await (await request(edge, itemPath, write)).json(), original);
     assert.deepEqual(await (await request(edge, itemPath, edit)).json(), changed);
-    await checkAttachment(edge, file, blobPath, fileDigest);
+    await checkAttachment(edge, file, blobPath, fileDigest, secondRegion);
     const resumed = await connect(edge, "/events", {region: secondRegion, after: original.cursor});
     assert.equal((await resumed.frame("ready")).cursor, original.cursor);
     const changes = await resumed.frame("changes");
@@ -572,8 +576,9 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
     assert.equal(stored.status, 200);
     assert.equal(stored.headers.get(regionHeader), secondRegion);
     await stored.body?.cancel();
-    await checkAttachment(secondary, next, nextPath, nextDigest);
-    await verifyCopies("outage", [{digest: nextDigest, size: next.length}], firstRegion, performance.now() + maxRecoveryMs,
+    await checkAttachment(secondary, next, nextPath, nextDigest, secondRegion);
+    const outageFile = {digest: nextDigest, size: next.length};
+    await verifyCopies("outage", [outageFile], firstRegion, performance.now() + maxRecoveryMs,
       "verifying the outage attachment on a write quorum");
 
     const samples = [];
@@ -597,12 +602,15 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       const imported = await transferProbe.import(edge, secondRegion);
       assert.equal(BigInt(imported), BigInt(changed.cursor) + 1n);
       referenceTransfer.importedDuringOutage = true;
+      referenceTransfer.attachment = transferProbe.attachment;
       resumeCursor = await eventually("waiting for the transferred PDF to be indexed", performance.now() + maxRecoveryMs, () => {
         if (readFailure) throw readFailure;
         return transferProbe.indexedCursor(secondary, secondRegion);
       });
       referenceTransfer.indexedDuringOutage = true;
       await transferProbe.verify(secondary, secondRegion);
+      await verifyCopies("outage", [outageFile, transferProbe.attachment], firstRegion, performance.now() + maxRecoveryMs,
+        "verifying the transferred PDF and outage attachment on a write quorum");
       referenceTransfer.verifiedOnSurvivor = true;
     }
     assert.equal(await ready(primary), null, "Primary gateway returned before the probe ended");
@@ -617,7 +625,7 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
       ...(expectedBuildRevision && {buildRevision: expectedBuildRevision}),
       readP95Ms: p95(samples), readSamples: samples.length, ...collaboration.measurements,
       preOutageCollaboration: {...preOutageCollaboration, preservedRevision: baselineRevision},
-      acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: 2,
+      acknowledgedReceiptsPreserved: 2, liveNoteRevisionsPreserved: 2, attachmentsVerified: transferProbe ? 3 : 2,
       ...(failback && {failback}), ...(mcp && {mcp}), ...(referenceTransfer && {referenceTransfer}),
       ...(dependencies && {dependencies: dependencies.evidence}),
       ...(attachmentReplicas && {attachmentReplicas: attachmentReplicas.evidence})};

@@ -132,8 +132,14 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
       route(returning.origin);
     }});
   assert.deepEqual(result.attachmentReplicas, replicaChecks);
-  assert.deepEqual(replicaChecks.map(({stage}) => stage), ["baseline", "outage", "restored", "restored"]);
-  assert.deepEqual(replicaChecks.at(-1).files, [replicaChecks[0].files[0], replicaChecks[1].files[0]]);
+  assert.deepEqual(replicaChecks.map(({stage}) => stage), ["baseline", "outage", "outage", "restored", "restored"]);
+  const {attachment: transferredPdf, ...transferStages} = result.referenceTransfer;
+  assert.match(transferredPdf.digest, /^[a-f0-9]{64}$/);
+  assert.ok(transferredPdf.size > 0);
+  assert.deepEqual(replicaChecks[2].files, [...replicaChecks[1].files, transferredPdf]);
+  assert.deepEqual(replicaChecks.at(-1).files, [...replicaChecks[0].files, ...replicaChecks[2].files]);
+  assert.equal(result.attachmentsVerified, 3);
+  assert.equal(result.failback.attachmentsVerified, 3);
   const baseline = result.preOutageCollaboration;
   assert.equal(result.buildRevision, candidateRevision);
   assert.deepEqual(baseline.regions.map(({readP95Ms, ...traffic}) => traffic), [
@@ -151,7 +157,7 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   assert.ok(result.mcp.recoveryMs >= result.recoveryMs);
   assert.ok(result.mcp.primaryNotificationMs >= 0);
   assert.ok(result.mcp.failbackNotificationMs >= 0);
-  assert.deepEqual(result.referenceTransfer, {capturedBeforeOutage: true, importedDuringOutage: true, indexedDuringOutage: true,
+  assert.deepEqual(transferStages, {capturedBeforeOutage: true, importedDuringOutage: true, indexedDuringOutage: true,
     verifiedOnSurvivor: true, verifiedOnReturningGateway: true, verifiedAfterFailback: true});
   const members = await west.members.list();
   for (const [name, expectedRole] of [["Regional MCP drill reader", "reader"], ["Regional drill browser capture", "capture"]]) {
@@ -163,8 +169,21 @@ test("the regional drill preserves shared notes, reference transfers and MCP sub
   // Keep ordinary edge requests on the candidate, then simulate a separate route for each live protocol.
   const staleGateway = await start(west, "west", previousRevision);
   const noOutage = {...options, primary: returning.origin, verifyTransfers: false,
-    failPrimary() { assert.fail("The drill must reject the live route before starting the outage"); }};
+    failPrimary() { assert.fail("The drill must reject the misrouted request before starting the outage"); }};
   const requestListener = returning.server.listeners("request")[0];
+  const secondaryListener = secondary.server.listeners("request")[0];
+  let splitRange = true;
+  function splitAttachment(request, response) {
+    if (request.method === "GET" && request.url.includes("/blobs/") && Boolean(request.headers.range) === splitRange) {
+      requestListener(request, response);
+    } else secondaryListener(request, response);
+  }
+  secondary.server.off("request", secondaryListener).on("request", splitAttachment);
+  await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /Attachment range did not reach the expected region east/);
+  splitRange = false;
+  await assert.rejects(regionalDrill({...noOutage, verifyMcp: false}), /Attachment download did not reach the expected region east/);
+  secondary.server.off("request", splitAttachment).on("request", secondaryListener);
+
   function splitRequest(request, response) {
     if (request.url.endsWith("/mcp")) staleGateway.server.emit("request", request, response);
     else requestListener(request, response);
