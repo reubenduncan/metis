@@ -2,8 +2,8 @@ export function temporaryDraftError(error) {
   return !error.status || error.status >= 500 || [408, 425, 429].includes(error.status);
 }
 
-export function draftReplay(queue, {send, changed, conflict, receipt, signal}) {
-  let replaying, again = false, timer, backoff = 1000;
+export function draftReplay(queue, {send, changed, conflict, receipt, unauthorized, signal}) {
+  let replaying, again = false, timer, backoff = 1000, authorizationEnded = false;
   signal.addEventListener("abort", () => clearTimeout(timer), {once: true});
 
   async function drain() {
@@ -20,6 +20,11 @@ export function draftReplay(queue, {send, changed, conflict, receipt, signal}) {
             if (result === false) return null;
           } catch (error) {
             if (signal.aborted) return "stop";
+            if (error.status === 401 && unauthorized) {
+              authorizationEnded = true;
+              unauthorized();
+              return "stop";
+            }
             if (temporaryDraftError(error)) {
               const delay = (error.retryAfter ?? 0) * 1000;
               const nextAttempt = Date.now() + Math.max(delay, backoff);
@@ -45,7 +50,7 @@ export function draftReplay(queue, {send, changed, conflict, receipt, signal}) {
   }
 
   function replay() {
-    if (signal.aborted || !navigator.onLine) return Promise.resolve();
+    if (signal.aborted || authorizationEnded || !navigator.onLine) return Promise.resolve();
     if (replaying) { again = true; return replaying; }
     clearTimeout(timer);
     replaying = drain().finally(() => { replaying = null; });

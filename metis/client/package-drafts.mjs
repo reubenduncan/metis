@@ -28,17 +28,23 @@ export async function uploadReferencePackage(json, {key, file}, signal, checkRec
       headers: {"content-type": "application/zip", "idempotency-key": key}}));
   } catch (error) {
     signal.throwIfAborted();
-    if (!temporaryDraftError(error)) throw error;
-    const saved = await findReceipt().catch(() => null);
-    if (saved) return saved;
+    // A session can expire after the upload starts and fail the write check with 403.
+    if (!temporaryDraftError(error) && error.status !== 403) throw error;
+    try {
+      const saved = await findReceipt();
+      if (saved) return saved;
+    } catch (lookup) {
+      if (lookup.status === 401) throw lookup;
+    }
+    signal.throwIfAborted();
     throw error;
   }
 }
 
-export async function packageDrafts(base, identity, {send, changed, signal}) {
+export async function packageDrafts(base, identity, {send, changed, unauthorized, signal}) {
   const queue = await editQueue(base + "/reference-packages", identity, {signal,
     onRemoteChange: notice => changed(notice, notice.synced, notice.receipt)});
-  const runner = draftReplay(queue, {signal, changed, send, receipt: value => value});
+  const runner = draftReplay(queue, {signal, changed, send, unauthorized, receipt: value => value});
 
   async function stage(entry, previous) {
     if (!await runner.stage(entry, previous)) throw new Error("This package already has a pending import.");

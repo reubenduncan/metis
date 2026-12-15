@@ -473,7 +473,7 @@ test("an editor can choose an arXiv edition and import it after the upstream pac
   assert.equal(await page.getByLabel("Page", {exact: true}).inputValue(), "2");
 });
 
-test("institutional sign-in gives collaborators access to the reader and their recoverable note drafts", {timeout: 40000}, async t => {
+test("institutional sign-in resumes offline notes and recovers a committed package after a session ends", {timeout: 40000}, async t => {
   const issuer = await testIssuer(t);
   const [scope, owner, item] = Array.from({length: 3}, randomUUID);
   const files = await mkdtemp(join(tmpdir(), "metis-oidc-browser-"));
@@ -568,6 +568,48 @@ test("institutional sign-in gives collaborators access to the reader and their r
   await signIn();
   await pending.waitFor({state: "hidden"});
   await admin.waitForFunction(() => document.querySelector("#note").value === "Institutional field notes and an offline addition");
+
+  const importedId = randomUUID();
+  const archive = new yazl.ZipFile();
+  archive.addBuffer(Buffer.from(JSON.stringify({version: 1, files: [],
+    reference: {id: importedId, type: "book", title: "Transfer committed before sign-in ended"}})), "reference.json");
+  archive.end();
+  const zip = await buffer(archive.outputStream);
+  const base = origin + "/v1/libraries/" + scope;
+  let posts = 0, key, committed;
+  await editor.route(base + "/reference-packages", async route => {
+    assert.equal(++posts, 1);
+    const headers = route.request().headers();
+    key = headers["idempotency-key"];
+    const response = await route.fetch();
+    assert.equal(response.status(), 201, await response.text());
+    committed = await response.json();
+    await library.members.closeSession(headers["x-metis-session"]);
+    await route.abort("connectionreset");
+  });
+  await editor.getByRole("button", {name: "Bibliography", exact: true}).click();
+  const transfer = editor.getByRole("dialog", {name: "Bibliography"});
+  await transfer.getByLabel("Reference package ZIP").setInputFiles({name: "Session transfer.zip", mimeType: "application/zip", buffer: zip});
+  await Promise.all([
+    editor.waitForResponse(response => key && response.url().endsWith("/receipts/" + key) && response.status() === 401),
+    transfer.getByRole("button", {name: "Import reference package"}).click()
+  ]);
+  await transfer.getByText("Sign in again to resume importing this reference package.", {exact: true}).waitFor();
+  await transfer.getByRole("button", {name: "Close", exact: true}).click();
+  const packages = editor.getByRole("region", {name: "Pending reference packages"});
+  await packages.getByText("Session transfer.zip · Sign in again to resume", {exact: true}).waitFor();
+  await packages.getByRole("button", {name: "Retry package imports"}).waitFor({state: "hidden"});
+
+  await editor.reload();
+  const [recovered] = await Promise.all([
+    editor.waitForResponse(response => response.url().endsWith("/receipts/" + key) && response.ok()),
+    signIn()
+  ]);
+  assert.deepEqual(await recovered.json(), committed);
+  await packages.waitFor({state: "hidden"});
+  assert.equal(posts, 1);
+  assert.equal((await library.get(importedId)).revision, 1);
+
   await editor.getByRole("button", {name: "Disconnect", exact: true}).click();
   await editor.getByRole("button", {name: "Sign in with your institution", exact: true}).waitFor();
   assert.ok(!(await editor.context().cookies()).some(cookie => cookie.name === "__Host-metis-session"));

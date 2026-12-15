@@ -93,12 +93,14 @@ export function bibliographyDialog({json, download, refresh, session, action}) {
     if (!active.packages || active !== session()) return;
     const entries = await active.packages.list();
     if (active !== session()) return;
-    const canWrite = writable(active);
+    const canWrite = writable(active) && !active.packageNeedsSignIn;
     el("queuedPackages").hidden = !entries.length;
     el("syncPackages").hidden = !canWrite || entries.every(entry => entry.error);
     el("packageQueue").replaceChildren(...entries.map(entry => {
       const row = document.createElement("li"), label = document.createElement("span");
-      label.textContent = `${entry.file.name} · ${entry.error ? "Import blocked: " + entry.error : "Waiting to import"}`;
+      const state = entry.error ? "Import blocked: " + entry.error
+        : active.packageNeedsSignIn ? "Sign in again to resume" : "Waiting to import";
+      label.textContent = `${entry.file.name} · ${state}`;
       row.append(label);
       function button(text, run) {
         const control = document.createElement("button");
@@ -121,12 +123,17 @@ export function bibliographyDialog({json, download, refresh, session, action}) {
         try { return await uploadReferencePackage(json, entry, signal, true); }
         catch (error) {
           if (active === session() && dialog.open && active.packageFeedback === entry.id) {
-            status.textContent = temporaryDraftError(error)
-              ? "Reference package saved on this device. Metis will retry automatically. " + error.message
-              : error.message;
+            let message = error.message;
+            if (error.status === 401) message = "Sign in again to resume importing this reference package.";
+            else if (temporaryDraftError(error)) message = "Reference package saved on this device. Metis will retry automatically. " + error.message;
+            status.textContent = message;
           }
           throw error;
         }
+      },
+      unauthorized() {
+        active.packageNeedsSignIn = true;
+        void render(active).catch(() => {});
       },
       changed(entry, synced, receipt) {
         if (active !== session()) return;
@@ -257,7 +264,7 @@ export function bibliographyDialog({json, download, refresh, session, action}) {
         signal.throwIfAborted();
         status.textContent = describePackageReceipt(receipt);
       } catch (error) {
-        attempt.interrupted ||= temporaryDraftError(error);
+        attempt.interrupted ||= error.status === 401 || temporaryDraftError(error);
         throw error;
       }
       packageAttempts.delete(file);
