@@ -434,8 +434,34 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
   const result = new Y.Doc();
   Y.applyUpdate(result, Buffer.from((await library.note(item)).snapshot, "base64"));
   assert.equal(result.getText("body").toString(), "Remote prefix. Shared library note with an offline edit");
+
+  await window.getByRole("button", {name: "Desktop title draft", exact: true}).click();
+  const beforeColdStart = (await library.get(item)).revision;
+  await gateway.shutdown();
+  const coldStartTitle = "Saved before reopening offline";
+  await window.getByLabel("Title", {exact: true}).fill(coldStartTitle);
+  await window.getByRole("button", {name: "Save reference"}).click();
+  await window.getByText(coldStartTitle + " · Waiting to sync", {exact: true}).waitFor();
+  assert.equal(await window.evaluate(async () => {
+    const {draftKey} = await window.metisDesktop.session();
+    return caches.delete("metis-shared-metadata-" + draftKey);
+  }), true);
+  await app.close();
+  app = null;
+  window = await launch();
+  await window.getByText("The shared library is unavailable. Reconnecting automatically.", {exact: true}).waitFor();
+  await window.getByRole("button", {name: "Download draft", exact: true}).waitFor();
+  const libraryHeading = window.getByRole("heading", {name: "Library", exact: true});
+  assert.equal(await libraryHeading.isVisible(), false);
+  await startGateway();
+  await libraryHeading.waitFor();
+  await window.getByRole("heading", {name: "Pending reference edits"}).waitFor({state: "hidden"});
+  const reopened = await library.get(item);
+  assert.equal(reopened.data.title, coldStartTitle);
+  assert.equal(reopened.revision, beforeColdStart + 1);
+
   await window.getByRole("button", {name: "Library connection"}).click();
   await window.getByRole("button", {name: "Use local library"}).click();
   await window.getByText("Research library", {exact: true}).waitFor();
-  assert.equal(await window.getByRole("button", {name: "Desktop title draft", exact: true}).count(), 0);
+  assert.equal(await window.getByRole("button", {name: coldStartTitle, exact: true}).count(), 0);
 });

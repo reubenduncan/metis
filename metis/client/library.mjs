@@ -828,9 +828,23 @@ async function refreshResearchCapabilities(active) {
   return capabilities;
 }
 
+async function showOpenLibraryError(active, error, retrying = false) {
+  if (session !== active) return;
+  el("status").textContent = retrying ? "The shared library is unavailable. Reconnecting automatically."
+    : active.institutional && error.status === 401 ? "Your institutional session ended. Sign in again from Library connection." : error.message;
+  if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
+  if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
+  if (active.annotations) await renderAnnotationDrafts(active).catch(() => {});
+  if (active.uploads) await renderPdfUploads(active).catch(() => {});
+  if (active.collections) await organization.project(active).catch(() => {});
+}
+
 async function connectLibrary(library, {token, sessionId, member, base = "/v1/libraries/" + encodeURIComponent(library), origin, draftKey, institutional}) {
   const active = {library, base, token, sessionId, origin, institutional, notesController: new AbortController(),
     headers: sessionId ? {"x-metis-session": sessionId} : {authorization: "Bearer " + token}};
+  const signal = active.notesController.signal;
+  let retryTimer, backoff = 1000;
+  signal.addEventListener("abort", () => clearTimeout(retryTimer), {once: true});
   if (origin && draftKey) active.cache = hostedCache(draftKey);
   const draftIdentity = draftKey ?? (sessionId ? "institution:" + member : token);
   libraryEvents?.close();
@@ -853,6 +867,60 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
   el("queuedAnnotations").hidden = true;
   el("queuedUploads").hidden = true;
   organization.reset();
+
+  function canRetryOpen(error) {
+    return error instanceof TypeError || error.name === "TimeoutError" || (error.status && temporaryDraftError(error));
+  }
+
+  async function openWorkspace() {
+    let caps, actor;
+    try {
+      const responses = await Promise.allSettled([json("/session"), json("/research/capabilities"), browse()]);
+      if (signal.aborted) return;
+      const failures = responses.filter(response => response.status === "rejected").map(response => response.reason);
+      if (failures.length) {
+        const denied = failures.find(error => !canRetryOpen(error));
+        throw denied ?? failures.reduce((longest, error) => (error.retryAfter ?? 0) > (longest.retryAfter ?? 0) ? error : longest);
+      }
+      actor = responses[0].value;
+      caps = responses[1].value;
+      active.actor = actor;
+      await organization.load();
+    } catch (error) {
+      if (signal.aborted) return;
+      active.actor = null;
+      if (!origin || !canRetryOpen(error)) throw error;
+      await showOpenLibraryError(active, error, true);
+      if (signal.aborted) return;
+      const wait = Math.max((error.retryAfter ?? 0) * 1000, backoff + Math.random() * backoff / 4);
+      backoff = Math.min(backoff * 2, 15_000);
+      retryTimer = setTimeout(() => { void openWorkspace().catch(error => showOpenLibraryError(active, error)); },
+        Math.min(wait, 2_147_483_647));
+      return;
+    }
+    if (signal.aborted) return;
+    el("new").hidden = actor.role === "reader";
+    bibliography.setWritable(["owner", "editor"].includes(actor.role));
+    duplicates.setWritable(["owner", "editor"].includes(actor.role));
+    el("team").hidden = actor.role !== "owner";
+    applyResearchCapabilities(caps, actor.role);
+    el("token").value = "";
+    el("connection").hidden = true;
+    el("workspace").hidden = false;
+    el("disconnect").hidden = Boolean(window.metisDesktop);
+    el("search").focus();
+    libraryEvents = trackLibrary(active);
+    void replayNotes(active).catch(() => {});
+    void replayAnnotationDrafts(active).catch(() => {});
+    void replayPdfUploads(active).catch(() => {});
+    void organization.sync(active)?.catch(() => {});
+    await replayEdits();
+    if (session === active) {
+      await openAddressReference(active);
+      await openPendingDesktopReference(active);
+    }
+  }
+
   try {
     const [queue, notes, annotations] = await Promise.all([
       editQueue(active.base, draftIdentity), noteOutbox(active.base, draftIdentity).catch(() => null),
@@ -890,39 +958,9 @@ async function connectLibrary(library, {token, sessionId, member, base = "/v1/li
       }
     }).catch(() => null);
     if (session !== active) return;
-    const [, caps, actor] = await Promise.all([browse(), json("/research/capabilities"), json("/session")]);
-    if (session !== active) return;
-    active.actor = actor;
-    await organization.load();
-    if (session !== active) return;
-    el("new").hidden = actor.role === "reader";
-    bibliography.setWritable(["owner", "editor"].includes(actor.role));
-    duplicates.setWritable(["owner", "editor"].includes(actor.role));
-    el("team").hidden = actor.role !== "owner";
-    applyResearchCapabilities(caps, actor.role);
-    el("token").value = "";
-    el("connection").hidden = true;
-    el("workspace").hidden = false;
-    el("disconnect").hidden = Boolean(window.metisDesktop);
-    el("search").focus();
-    libraryEvents = trackLibrary(active);
-    void replayNotes(active).catch(() => {});
-    void replayAnnotationDrafts(active).catch(() => {});
-    void replayPdfUploads(active).catch(() => {});
-    void organization.sync(active)?.catch(() => {});
-    await replayEdits();
-    if (session === active) {
-      await openAddressReference(active);
-      await openPendingDesktopReference(active);
-    }
+    await openWorkspace();
   } catch (error) {
-    if (session !== active) return;
-    el("status").textContent = institutional && error.status === 401 ? "Your institutional session ended. Sign in again from Library connection." : error.message;
-    if (edits) await renderQueue("Drafts saved with this credential can be downloaded.").catch(() => {});
-    if (active.notes) await renderNotes(active, "Drafts saved with this credential can be downloaded.").catch(() => {});
-    if (active.annotations) await renderAnnotationDrafts(active).catch(() => {});
-    if (active.uploads) await renderPdfUploads(active).catch(() => {});
-    if (active.collections) await organization.project(active).catch(() => {});
+    await showOpenLibraryError(active, error);
   }
 }
 el("connect").onsubmit = event => {

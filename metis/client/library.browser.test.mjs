@@ -1876,6 +1876,72 @@ test("queued PDF uploads honor gateway pacing after reconnecting and reloading",
   assert.deepEqual(data.attachments.map(pdf => pdf.name), ["test.pdf"]);
 });
 
+test("a remembered shared library recovers from a cold start during a gateway outage", {timeout: 30000}, async t => {
+  const [scope, token, item, draftKey] = Array.from({length: 4}, randomUUID);
+  const files = await mkdtemp(join(tmpdir(), "metis-cold-start-"));
+  const db = await openLibrary(process.env.DATABASE_URL, scope);
+  const title = "Remembered shared reference";
+  await db.put(item, randomUUID(), 0, {type: "report", title});
+  const server = api(db, scope, token, files);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const browser = await chromium.launch();
+  t.after(async () => {
+    await browser.close(); await server.shutdown(); await db.close(); await rm(files, {recursive: true, force: true});
+  });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.addInitScript(credentials => {
+    window.metisDesktop = {session: async () => credentials, takeReferenceLink: async () => null, onReferenceLink() {}};
+  }, {library: scope, token, origin, draftKey});
+  await page.clock.install();
+  let offline = false, rejectedReads = 0, sessionReads = 0;
+  const keys = [];
+  await page.route(`**/v1/libraries/${scope}/**`, route => {
+    const request = route.request();
+    const sessionRead = request.url().endsWith("/session");
+    if (sessionRead) sessionReads++;
+    if (request.method() === "PUT" && request.url().includes(`/items/${item}/pdf/`)) {
+      keys.push(request.headers()["idempotency-key"]);
+    }
+    if (!offline) return route.continue();
+    if (request.method() === "GET") rejectedReads++;
+    return route.fulfill({status: 503, headers: sessionRead ? {"retry-after": "4"} : {}, json: {error: "Gateway unavailable"}});
+  });
+  const library = page.getByRole("heading", {name: "Library", exact: true});
+  const pending = page.getByRole("heading", {name: "Pending PDF uploads"});
+  await page.goto(origin);
+  await page.getByRole("button", {name: title, exact: true}).click();
+  await page.getByText("Connected", {exact: true}).waitFor();
+  offline = true;
+  const uploadRejected = page.waitForResponse(response => response.url().includes(`/items/${item}/pdf/`) && response.status() === 503);
+  await page.getByLabel("PDF file").setInputFiles(fileURLToPath(new URL("../../test/tests/data/test.pdf", import.meta.url)));
+  await page.getByRole("button", {name: "Attach PDF", exact: true}).click();
+  await (await uploadRejected).finished();
+  await pending.waitFor();
+  assert.equal(await page.evaluate(key => caches.delete("metis-shared-metadata-" + key), draftKey), true);
+  await page.reload();
+  await pending.waitFor();
+  await page.getByRole("button", {name: "Download queued PDF"}).waitFor();
+  assert.equal(await library.isVisible(), false);
+  assert.ok(rejectedReads > 0);
+  assert.equal((await db.get(item)).revision, 1);
+
+  const bootReads = sessionReads;
+  offline = false;
+  await page.clock.runFor(2000);
+  assert.equal(sessionReads, bootReads);
+  await page.clock.fastForward(4000);
+  await library.waitFor();
+  await pending.waitFor({state: "hidden"});
+  const {revision, data} = await db.get(item);
+  assert.equal(revision, 2);
+  assert.deepEqual(data.attachments.map(pdf => pdf.name), ["test.pdf"]);
+  assert.ok(keys.length >= 2);
+  assert.deepEqual([...new Set(keys)], [keys[0]]);
+});
+
 test("read an uploaded PDF, highlight selected text and recover annotations after reopening", {timeout: 30000}, async t => {
   const scope = randomUUID(), token = randomUUID(), id = randomUUID();
   const files = await mkdtemp(join(tmpdir(), "metis-browser-pdf-"));
