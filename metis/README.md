@@ -41,6 +41,8 @@ The Debian builder sets the package architecture from the bundled Linux executab
 
 Dispatch **Metis database and API contracts** from the candidate ref to build the Debian installers on native AMD64 and ARM64 runners. Each job installs its own package, checks the installed application against the checkout, and exercises the private database, transferred PDF links, and shared library. Download the corresponding `metis-linux-<arch>-installer-<commit>` artifact and run `sha256sum --check Metis-linux-<arch>.deb.sha256` in the extracted artifact directory before using that installer.
 
+Feature-branch pushes run the contract job. Pull requests, default-branch pushes, tags, and manual dispatches also run the native installer and hosted failover matrices.
+
 On an Apple Silicon Mac, stage the pinned MySQL distribution, build the `.app` and create a disk image with an Applications shortcut. Run these commands from `metis` after setting up its npm dependencies, `uv` and the CSL submodules above.
 
 ```sh

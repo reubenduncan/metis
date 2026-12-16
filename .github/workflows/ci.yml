@@ -1,7 +1,15 @@
 name: CI
 on:
   push:
+    paths-ignore:
+      - 'metis/**'
+      - '.github/workflows/metis.yml'
+      - '.github/workflows/metis-signed-upgrade.yml'
   pull_request:
+    paths-ignore:
+      - 'metis/**'
+      - '.github/workflows/metis.yml'
+      - '.github/workflows/metis-signed-upgrade.yml'
   workflow_dispatch:
   schedule:
     # Monthly, to catch runner image and OS changes

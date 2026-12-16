@@ -4,10 +4,22 @@ on:
     paths:
       - 'metis/**'
       - '.github/workflows/metis.yml'
+      - 'styles'
+      - 'chrome/content/zotero/locale/csl'
+      - 'resource/schema/userdata.sql'
+      - 'test/tests/data/book_and_child_note.ris'
+      - 'test/tests/data/test.pdf'
+      - 'test/tests/data/wonderland_short.pdf'
   pull_request:
     paths:
       - 'metis/**'
       - '.github/workflows/metis.yml'
+      - 'styles'
+      - 'chrome/content/zotero/locale/csl'
+      - 'resource/schema/userdata.sql'
+      - 'test/tests/data/book_and_child_note.ris'
+      - 'test/tests/data/test.pdf'
+      - 'test/tests/data/wonderland_short.pdf'
   workflow_dispatch:
 concurrency:
   group: metis-contracts-${{ github.ref }}
@@ -145,6 +157,7 @@ jobs:
           path: metis/build/connector-firefox-release/*.zip
           if-no-files-found: error
   hosted-failover:
+    if: github.event_name != 'push' || github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -202,6 +215,7 @@ jobs:
           compression-level: 0
   desktop-linux:
     name: Desktop installer (linux-${{ matrix.arch }})
+    if: github.event_name != 'push' || github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -303,6 +317,7 @@ jobs:
           compression-level: 0
   desktop-native:
     name: Desktop installer (${{ matrix.target }})
+    if: github.event_name != 'push' || github.ref_type == 'tag' || github.ref_name == github.event.repository.default_branch
     strategy:
       fail-fast: false
       matrix:
