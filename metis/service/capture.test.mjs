@@ -489,20 +489,59 @@ test("live model discovery returns independently retrievable Crossref metadata",
     "Requires a configured model and live Crossref access",
   timeout: 150000
 }, async t => {
-  const library = process.env.DATABASE_URL ? await openLibrary(process.env.DATABASE_URL, randomUUID()) : null;
-  if (library) t.after(() => library.close());
+  const scope = randomUUID();
+  const library = process.env.DATABASE_URL ? await openLibrary(process.env.DATABASE_URL, scope) : null;
   const catalog = crossrefCatalog({enabled: true, requestSlot: library?.crossrefRequestSlot});
-  const result = await runDiscovery("What papers measure temperature inside living cells with nitrogen-vacancy centers in nanodiamonds?",
-    catalog, researchProvider(), AbortSignal.timeout(140000));
+  const provider = researchProvider();
+  const question = "What papers measure temperature inside living cells with nitrogen-vacancy centers in nanodiamonds?";
+  const signal = AbortSignal.timeout(140000);
+  let result, request;
+  if (library) {
+    const root = await mkdtemp(join(tmpdir(), "metis-live-discovery-"));
+    const server = api(library, scope, randomUUID(), root, provider, catalog);
+    t.after(async () => { await server.shutdown(); await library.close(); await rm(root, {recursive: true, force: true}); });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const agent = await library.members.issue({name: "Discovery agent", role: "editor"});
+    const base = `http://127.0.0.1:${server.address().port}/v1/libraries/${scope}`;
+    request = (path, body, key = randomUUID()) => fetch(base + path, {signal, method: body ? "POST" : "GET",
+      body: JSON.stringify(body), headers: {authorization: "Bearer " + agent.token, "content-type": "application/json", "idempotency-key": key}});
+    const submitted = await request("/jobs", {mode: "discover", question});
+    assert.equal(submitted.status, 202, await submitted.clone().text());
+    const {id} = await submitted.json();
+    let job;
+    do {
+      const status = await request("/jobs/" + id);
+      assert.equal(status.status, 200);
+      job = await status.json();
+      if (!["queued", "running"].includes(job.state)) break;
+      await delay(250, undefined, {signal});
+    } while (!signal.aborted);
+    assert.equal(job.state, "succeeded", job.error);
+    result = job.result;
+  } else {
+    result = await runDiscovery(question, catalog, provider, signal);
+  }
   assert.ok(result.searches.some(search => search.state === "succeeded"));
   assert.ok(result.results.length > 0);
   const match = result.results.find(({data}) => data.type !== "webpage" &&
     /nanodiamond/i.test(data.title) && /thermometry|temperature|thermal/i.test(data.title));
   assert.ok(match, "Expected temperature-related research among the discovered records. " +
     JSON.stringify({searches: result.searches, titles: result.results.map(({data}) => data.title)}));
-  const {results: [record]} = await catalog(new URLSearchParams({doi: match.data.DOI}));
+  const {results: [record]} = await catalog(new URLSearchParams({doi: match.data.DOI}), {signal});
   assert.equal(record?.data.title, match.data.title);
   assert.equal(record.evidence.url, match.evidence.url);
+  if (request) {
+    assert.deepEqual((await (await request("/items")).json()).items, []);
+    const key = randomUUID();
+    const saved = await request("/discovery/save", match, key);
+    assert.equal(saved.status, 201, await saved.clone().text());
+    const receipt = await saved.json();
+    assert.deepEqual(await (await request("/discovery/save", match, key)).json(), receipt);
+    const {data} = await (await request("/items/" + receipt.id)).json();
+    assert.equal(data.title, match.data.title);
+    assert.deepEqual(data.catalogueEvidence, {doi: match.data.DOI, sources: [match.evidence]});
+  }
   t.diagnostic(JSON.stringify({searches: result.searches, doi: match.data.DOI, title: match.data.title}));
 });
 
