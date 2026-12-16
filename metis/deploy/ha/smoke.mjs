@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {execFile} from "node:child_process";
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {once, on} from "node:events";
-import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {chmod, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {request as streamRequest} from "node:http";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -23,6 +23,9 @@ const root = await mkdtemp(join(tmpdir(), "metis-ha-"));
 const envFile = join(root, "credentials.env");
 const project = "metis-ha-check-" + randomBytes(5).toString("hex");
 const definition = fileURLToPath(new URL("../hosted-ha.compose.yaml", import.meta.url));
+const composeFiles = ["-f", definition];
+const edgeTlsPem = process.env.METIS_HA_EDGE_TLS_PEM;
+const edgeProtocol = edgeTlsPem ? "https" : "http";
 const composeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("METIS_HA_")));
 const suppliedImage = process.env.METIS_HA_IMAGE;
 const appImage = suppliedImage || project + "-api";
@@ -42,9 +45,27 @@ const sockets = new Set();
 
 async function compose(args, env = {}) {
   const {stdout} = await execute("docker", ["compose", "--progress", "plain",
-    "-p", project, "--env-file", envFile, "-f", definition, "--profile", "regional", ...args],
+    "-p", project, "--env-file", envFile, ...composeFiles, "--profile", "regional", ...args],
   {env: {...composeEnv, ...env}, timeout: 300000, maxBuffer: 4 * 1024 * 1024});
   return stdout.trim();
+}
+
+async function configureEdgeTls() {
+  if (!edgeTlsPem) return;
+  const config = join(root, "edge.cfg");
+  const pem = join(root, "edge.pem");
+  const override = join(root, "edge-tls.json");
+  const cleartext = await readFile(new URL("./edge.cfg", import.meta.url), "utf8");
+  await writeFile(config, cleartext.replace(/^( *bind :808[01])\r?$/gm, "$1 ssl crt /etc/metis-ha/edge.pem alpn h2,http/1.1"));
+  await writeFile(pem, await readFile(edgeTlsPem));
+  // The fixture directory is private on the host. HAProxy reads only the mounted files as its container user.
+  await Promise.all([chmod(config, 0o644), chmod(pem, 0o644)]);
+  const volumes = [
+    {type: "bind", source: config, target: "/usr/local/etc/haproxy/haproxy.cfg", read_only: true},
+    {type: "bind", source: pem, target: "/etc/metis-ha/edge.pem", read_only: true}
+  ];
+  await writeFile(override, JSON.stringify({services: {edge: {volumes}}}));
+  composeFiles.push("-f", override);
 }
 
 async function assertAppImage(container, imageId) {
@@ -125,8 +146,10 @@ async function primary(scope, observer) {
   return leaders[0];
 }
 
-async function connect(http, scope, token, path, cursor) {
-  const socket = new WebSocket(http.replace("http:", "ws:") + "/v1/libraries/" + scope + path);
+async function connect(origin, scope, token, path, cursor) {
+  const url = new URL("/v1/libraries/" + scope + path, origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(url);
   sockets.add(socket);
   socket.once("close", () => sockets.delete(socket));
   const messages = on(socket, "message", {signal: AbortSignal.timeout(75000), close: ["close"]});
@@ -148,6 +171,7 @@ async function connect(http, scope, token, path, cursor) {
 
 async function init() {
   await execute(process.execPath, [fileURLToPath(new URL("./init.mjs", import.meta.url)), envFile]);
+  await configureEdgeTls();
   console.log("Starting the isolated HA fixture");
   if (suppliedImage) await execute("docker", ["image", "inspect", appImage], {timeout: 10000});
   await compose(["build", "directory-a", ...(suppliedImage ? [] : ["api"])]);
@@ -173,8 +197,8 @@ async function init() {
     } finally { await east.destroy(); }
   `]);
   await compose(["up", "-d", "--no-deps", "edge"]);
-  const edge = "http://" + await compose(["port", "edge", "8080"]);
-  const eastEdge = "http://" + await compose(["port", "edge", "8081"]);
+  const edge = edgeProtocol + "://" + await compose(["port", "edge", "8080"]);
+  const eastEdge = edgeProtocol + "://" + await compose(["port", "edge", "8081"]);
   composeEnv.METIS_MCP_ORIGIN = edge;
   await compose(["up", "-d", "--wait", "api"]);
   await assertAppImage(await compose(["ps", "-q", "api"]), imageId);
@@ -810,7 +834,7 @@ async function verifyRegionLoss({http, edge, eastEdge, west, east, fixtureEnv, i
   assert.ok(sample(survivingMetrics, 'metis_http_requests_total{route="attachments",outcome="2xx"}') >= attachment.survivingGatewayReads);
   const researchRecovery = await research.verifyFailback();
   const unavailableObjectStores = result.dependencies.outage.objectStores.filter(store => store.health !== 200).length;
-  console.log(JSON.stringify({...result, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2,
+  console.log(JSON.stringify({...result, edgeProtocol, researchRecovery, simulatedOneWayLinkMs, promotedWriters: 2,
     unavailableObjectStores, metricsVerified: true}));
   return secondary;
 }
