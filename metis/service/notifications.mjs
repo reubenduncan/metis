@@ -6,7 +6,7 @@ const payload = /^([a-f0-9-]{36})\/(changes|access|notes|presence)(?:\/([a-f0-9-
 export const liveRecheckMs = 2000;
 
 export function databaseNotifications(db, connection, env = process.env) {
-  return mysqlNotifications(db, env) ?? postgresNotifications(connection, env);
+  return db.client.config.client === "mysql2" ? mysqlNotifications(db, env) : postgresNotifications(connection, env);
 }
 
 export function signalLive(tx, library, kind) {

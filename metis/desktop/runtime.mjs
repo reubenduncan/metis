@@ -1,7 +1,8 @@
 import {spawn} from "node:child_process";
 import {createHash} from "node:crypto";
 import {once} from "node:events";
-import {access, lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile} from "node:fs/promises";
+import {access, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile} from "node:fs/promises";
+import {connect} from "node:net";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
@@ -27,6 +28,16 @@ async function socketFor(home) {
   if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o077)) throw new Error("Private socket directory unavailable");
   const socket = join(dir, "mysql.sock");
   return {server: socket, client: socket};
+}
+
+function connectWindowsPipe(path) {
+  const pipe = connect(path);
+  pipe.on("error", error => {
+    // Windows reports a closed pipe as EPIPE. mysql2 handles an equivalent
+    // connection reset during shutdown without treating it as a fatal error.
+    if (error.code === "EPIPE") error.code = "ECONNRESET";
+  });
+  return pipe;
 }
 
 async function initialize(binary, common, home, settings, childOptions) {
@@ -105,18 +116,23 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
     }
     const childOptions = {stdio: "ignore", windowsHide: true, env};
     const data = await initialize(binary, common, home, settings, childOptions);
-    const options = {user: "metis", password: settings.password, database: "metis", socketPath: socket.client,
-      connectTimeout: 1000, allowPublicKeyRetrieval: true};
-    adminOptions = {...options, user: "root", password: settings.admin};
+    const namedPipe = process.platform === "win32";
+    // mysql2 treats socketPath as a secure Unix socket. A Windows named pipe
+    // needs RSA authentication, so supply the pipe as a stream and pin its key.
+    const transport = namedPipe ? {stream: () => connectWindowsPipe(socket.client)} : {socketPath: socket.client};
+    const options = {user: "metis", password: settings.password, database: "metis", ...transport};
     async function running() {
       let session;
       try {
-        session = await mysql.createConnection(options);
+        if (namedPipe && !options.serverPublicKey) {
+          options.serverPublicKey = await readFile(join(data, "public_key.pem"), "utf8");
+        }
+        session = await mysql.createConnection({...options, connectTimeout: 1000});
         const [[row]] = await session.query("SELECT @@datadir AS directory");
         if (await realpath(row.directory) !== data) throw new Error("MySQL data directory does not match this profile");
         return true;
       } catch (error) {
-        if (["ENOENT", "ECONNREFUSED", "ETIMEDOUT", "PROTOCOL_CONNECTION_LOST"].includes(error.code)) return false;
+        if (["ENOENT", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "PROTOCOL_CONNECTION_LOST"].includes(error.code)) return false;
         throw error;
       } finally { if (session) await session.end(); }
     }
@@ -126,7 +142,8 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
       const args = [...common, "--datadir=" + data, "--socket=" + socket.server, "--skip-networking",
         "--mysqlx=OFF", "--skip-log-bin", "--innodb-buffer-pool-size=64M", "--innodb-redo-log-capacity=64M",
         "--pid-file=" + join(home, "mysql.pid")];
-      if (process.platform === "win32") args.push("--named-pipe");
+      // Keep the server itself under this process's supervision on Windows.
+      if (namedPipe) args.push("--named-pipe", "--no-monitor");
       daemon = spawn(binary, args, childOptions);
       daemonExit = once(daemon, "exit");
       // Observe spawn failure immediately, including while readiness is being polled.
@@ -140,14 +157,12 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
         await delay(100);
       }
     }
+    adminOptions = {...options, user: "root", password: settings.admin, connectTimeout: 1000};
     owned = true;
-    const connection = new URL("mysql://metis@localhost/metis");
-    connection.password = settings.password;
-    connection.searchParams.set("socketPath", socket.client);
-    connection.searchParams.set("allowPublicKeyRetrieval", "true");
-    const library = await recoverLibraryRestore(connection.href, home, settings);
+    const connection = {mysql: options};
+    const library = await recoverLibraryRestore(connection, home, settings);
     const blobs = join(home, "blobs");
-    db = await openLibrary(connection.href, library);
+    db = await openLibrary(connection, library);
     async function listen(localPort) {
       server = api(db, library, settings.token, blobs, research.provider, undefined, workspace);
       server.listen(localPort, "127.0.0.1");
@@ -184,11 +199,11 @@ export async function startDesktop({profile, binary, basedir, messages, port, cr
       zoteroFolder: path => forLocal(() => importer.folder(path)),
       importZotero: (input, progress) => forLocal(() => importer.run(input, library, settings.token, url, progress)),
       cancelZotero: () => importer.cancel(),
-      backup: directory => transferLibrary(() => backup(connection.href, library, blobs, directory)),
+      backup: directory => transferLibrary(() => backup(connection, library, blobs, directory)),
       restore: directory => transferLibrary(async () => {
         const manifest = await readArchiveManifest(directory);
         await server.shutdown();
-        try { await restoreDesktopLibrary(connection.href, home, library, directory, manifest.scope); }
+        try { await restoreDesktopLibrary(connection, home, library, directory, manifest.scope); }
         catch (error) {
           if (await pendingLibraryRestore(home)) {
             restarting = true;

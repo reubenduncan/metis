@@ -88,16 +88,20 @@ export function databaseEpochMs(db) {
 export function database(connection, {
   directory = "./migrations/", tableName = "metis_migrations", maxConnections = 10, acquireConnectionTimeout
 } = {}) {
-  const protocol = new URL(connection).protocol;
+  const mysql = connection?.mysql;
+  const protocol = mysql ? "mysql:" : new URL(connection).protocol;
   const client = { "postgres:": "pg", "postgresql:": "pg", "mysql:": "mysql2" }[protocol];
   if (!client) throw new Error("Expected a MySQL or PostgreSQL connection URL");
   // Keep BIGINT change cursors exact on mysql2 and pg.
-  const options = client === "mysql2" ? new URL(connection) : null;
-  if (options) {
-    options.searchParams.set("supportBigNumbers", "true");
-    options.searchParams.set("bigNumberStrings", "true");
+  let settings = connection;
+  if (mysql) settings = {...mysql, supportBigNumbers: true, bigNumberStrings: true};
+  else if (client === "mysql2") {
+    const url = new URL(connection);
+    url.searchParams.set("supportBigNumbers", "true");
+    url.searchParams.set("bigNumberStrings", "true");
+    settings = url.href;
   }
-  return knex({client, connection: options?.href ?? connection, acquireConnectionTimeout,
+  return knex({client, connection: settings, acquireConnectionTimeout,
     pool: {min: 0, max: maxConnections},
     migrations: {
       directory: fileURLToPath(new URL(directory, import.meta.url)),
