@@ -113,10 +113,22 @@ test("desktop shared workspaces isolate API traffic, validate live connections a
   const saved = await readFile(join(home, "shared-library.json"), "utf8");
   assert.ok(!saved.includes(token) && !saved.includes(origin));
   const restarted = hostedWorkspace(home, credentialStore);
+  const restartedProxy = apiServer(() => null, {ready: async () => true, provider: null, discover: null, desktopWorkspace: restarted});
+  const reopened = await listen(restartedProxy);
   try {
     await restarted.resume();
-    assert.equal(restarted.session.origin, origin);
-    assert.equal(restarted.session.draftKey, active.draftKey);
-    assert.notEqual(restarted.session.token, active.token);
-  } finally { restarted.close(); }
+    const restored = restarted.session;
+    assert.equal(restored.origin, origin);
+    assert.equal(restored.draftKey, active.draftKey);
+    assert.notEqual(restored.token, active.token);
+    restarted.close();
+    const requestCount = requests.length;
+    const closing = await fetch(reopened + restored.base + "/session", {headers: {authorization: "Bearer " + restored.token}});
+    await closing.body.cancel();
+    assert.equal(closing.status, 503);
+    assert.equal(requests.length, requestCount);
+  } finally {
+    restarted.close();
+    await restartedProxy.shutdown();
+  }
 });

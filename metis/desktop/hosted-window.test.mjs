@@ -418,8 +418,13 @@ test("packaged desktop reopens a shared library offline and syncs drafts after r
     for (const request of requests) await cache.delete(request);
     return requests.length;
   }, item) >= 2);
+  const gracefulQuit = join(root, "will-quit");
+  await app.evaluate(({app}, marker) => {
+    app.once("will-quit", () => process.getBuiltinModule("fs").writeFileSync(marker, "complete"));
+  }, gracefulQuit);
   await app.close();
   app = null;
+  assert.equal(await readFile(gracefulQuit, "utf8"), "complete");
 
   window = await launch(desktopReferenceLinkUrl({origin, library: scope, reference: item, attachment: sha256, annotation: edited, page: 1}));
   await window.waitForURL(localOrigin + "/", {waitUntil: "domcontentloaded"});

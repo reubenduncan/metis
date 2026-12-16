@@ -176,13 +176,18 @@ else {
     if (window && !window.isDestroyed()) { window.restore(); window.focus(); }
   });
   app.on("window-all-closed", () => app.quit());
+  let shutdownComplete = false;
   app.on("before-quit", event => {
-    if (exiting) return;
+    if (shutdownComplete) return;
     event.preventDefault();
+    if (exiting) return;
     exiting = true;
     institutionalSignIn?.abort();
-    Promise.resolve(startup).catch(() => {}).then(() => archiveOperation).then(() => runtime?.close()).then(() => app.exit(0),
-      error => { console.error(error.message); app.exit(1); });
+    Promise.resolve(startup).catch(() => {}).then(() => archiveOperation).then(() => runtime?.close()).then(() => {
+      shutdownComplete = true;
+      // Let Chromium close its windows and persist the shared library cache.
+      app.quit();
+    }, error => { console.error(error.message); app.exit(1); });
   });
   app.whenReady().then(() => {
     startup = openWindow();

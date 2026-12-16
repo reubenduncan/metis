@@ -41,7 +41,7 @@ function relayError(res, status, error) {
 export function hostedWorkspace(home, credentialStore) {
   const file = join(home, "shared-library.json");
   const sockets = new WebSocketServer({noServer: true, maxPayload: 360_000, perMessageDeflate: false});
-  let selected;
+  let selected, closing = false;
 
   function disconnect() {
     for (const socket of sockets.clients) socket.terminate();
@@ -74,6 +74,10 @@ export function hostedWorkspace(home, credentialStore) {
   }
 
   async function forward(req, res, url, target) {
+    if (closing) {
+      relayError(res, 503, "The desktop is closing the shared library.");
+      return;
+    }
     const path = remotePath(url, target);
     if (!path || !matches(req.headers.authorization?.slice(7), target.capability) || !req.headers.authorization.startsWith("Bearer ")) {
       relayError(res, 401, "No shared workspace session");
@@ -210,6 +214,11 @@ export function hostedWorkspace(home, credentialStore) {
       const url = route(req.url);
       return url && forward(req, res, url, selected);
     },
-    close() { choose(); sockets.close(); }
+    close() {
+      if (closing) return;
+      closing = true;
+      choose();
+      sockets.close();
+    }
   };
 }
