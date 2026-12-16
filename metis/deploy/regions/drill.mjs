@@ -4,6 +4,7 @@ import {once, on} from "node:events";
 import {readFile} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
+import {parseArgs} from "node:util";
 import {WebSocket} from "ws";
 import * as Y from "yjs";
 import {buildRevisionHeader, isBuildRevision} from "../../service/build-revision.mjs";
@@ -889,24 +890,37 @@ export async function regionalDrill({edge, primary, secondary, library, token, f
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
-  const verifyReturn = env.METIS_REGION_VERIFY_FAILBACK === "1";
   let attachmentReplicas;
   try {
-    const inventory = env.METIS_REGION_DEPENDENCIES_FILE && JSON.parse(await readFile(env.METIS_REGION_DEPENDENCIES_FILE, "utf8"));
-    const dependencies = env.METIS_REGION_DEPENDENCIES_FILE && regionalDependencyProbe(inventory);
-    if (dependencies) attachmentReplicas = regionalAttachmentProbe(inventory, env);
+    const {values: {release}} = parseArgs({options: {release: {type: "boolean", default: false}}});
+    const expectedBuildRevision = env.METIS_REGION_EXPECT_REVISION;
+    const inventoryFile = env.METIS_REGION_DEPENDENCIES_FILE;
+    if (release && !isBuildRevision(expectedBuildRevision)) {
+      throw new Error("Set METIS_REGION_EXPECT_REVISION to the full Git commit SHA of the server candidate");
+    }
+    if (release && !inventoryFile) {
+      throw new Error("Set METIS_REGION_DEPENDENCIES_FILE to the regional dependency inventory");
+    }
+    let dependencies;
+    if (inventoryFile) {
+      const inventory = JSON.parse(await readFile(inventoryFile, "utf8"));
+      dependencies = regionalDependencyProbe(inventory);
+      attachmentReplicas = regionalAttachmentProbe(inventory, env);
+      if (release && !attachmentReplicas) throw new Error("Configure direct storage access for every object store in the inventory");
+    }
+    const verify = setting => release || env[setting] === "1";
     const result = await regionalDrill({edge: env.METIS_REGION_EDGE_URL, primary: env.METIS_REGION_PRIMARY_URL,
       secondary: env.METIS_REGION_SECONDARY_URL, library: env.METIS_REGION_LIBRARY_ID, token: env.METIS_REGION_TOKEN,
       maxRecoveryMs: Number(env.METIS_REGION_MAX_RECOVERY_MS ?? 45000), outageWaitMs: Number(env.METIS_REGION_OUTAGE_WAIT_MS ?? 120000),
       restoreWaitMs: Number(env.METIS_REGION_RESTORE_WAIT_MS ?? 180000), collaborators: Number(env.METIS_REGION_COLLABORATORS ?? 4),
-      verifyMcp: env.METIS_REGION_VERIFY_MCP === "1",
-      verifyTransfers: env.METIS_REGION_VERIFY_TRANSFERS === "1",
-      verifyAttachmentReuse: env.METIS_REGION_VERIFY_ATTACHMENT_REUSE === "1",
-      verifyResearch: env.METIS_REGION_VERIFY_RESEARCH === "1", researchWaitMs: Number(env.METIS_REGION_RESEARCH_WAIT_MS ?? 120000),
-      verifyBrowser: env.METIS_REGION_VERIFY_BROWSER === "1",
-      expectedBuildRevision: env.METIS_REGION_EXPECT_REVISION,
+      verifyMcp: verify("METIS_REGION_VERIFY_MCP"),
+      verifyTransfers: verify("METIS_REGION_VERIFY_TRANSFERS"),
+      verifyAttachmentReuse: verify("METIS_REGION_VERIFY_ATTACHMENT_REUSE"),
+      verifyResearch: verify("METIS_REGION_VERIFY_RESEARCH"), researchWaitMs: Number(env.METIS_REGION_RESEARCH_WAIT_MS ?? 120000),
+      verifyBrowser: verify("METIS_REGION_VERIFY_BROWSER"),
+      expectedBuildRevision,
       dependencies, attachmentReplicas,
-      ...(verifyReturn && {
+      ...(verify("METIS_REGION_VERIFY_FAILBACK") && {
         restorePrimary: () => console.log("Restore the former primary region now. Keep the edge on the surviving region."),
         routePrimary: () => console.log("The returning gateway verified the outage data. Route the test edge back to it now.")
       })});

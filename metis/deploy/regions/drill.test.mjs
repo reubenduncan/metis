@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
 import {randomBytes, randomUUID} from "node:crypto";
 import {once} from "node:events";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, rm, writeFile} from "node:fs/promises";
 import {createServer as createHttpServer} from "node:http";
 import {createConnection, createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 import test from "node:test";
+import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
 import {libraryContext} from "../../service/context.mjs";
 import {openLibrary} from "../../service/library.mjs";
 import {tokenDigest} from "../../service/members.mjs";
@@ -18,6 +21,31 @@ import {regionalDrill} from "./drill.mjs";
 
 const candidateRevision = "a".repeat(40);
 const previousRevision = "b".repeat(40);
+
+test("the release command requires candidate identity, dependency inventory and direct replica checks", async t => {
+  const execute = promisify(execFile);
+  const script = fileURLToPath(new URL("./drill.mjs", import.meta.url));
+  const run = env => execute(process.execPath, [script, "--release"], {env, timeout: 5000});
+  await assert.rejects(run({}), /Set METIS_REGION_EXPECT_REVISION/);
+  const env = {METIS_REGION_EXPECT_REVISION: candidateRevision};
+  await assert.rejects(run(env), /Set METIS_REGION_DEPENDENCIES_FILE/);
+
+  const root = await mkdtemp(join(tmpdir(), "metis-regional-release-"));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  env.METIS_REGION_DEPENDENCIES_FILE = join(root, "dependencies.json");
+  const members = id => [{id, region: "west", url: `https://${id}.example.test`}];
+  const inventory = {directory: members("directory"), shard: members("shard"), witnesses: members("witness"),
+    objectStores: members("objects"), attachmentWriteQuorum: 1};
+  await writeFile(env.METIS_REGION_DEPENDENCIES_FILE, JSON.stringify(inventory));
+  await assert.rejects(run(env), /Configure direct storage access for every object store/);
+
+  inventory.objectStores[0].storage = {bucket: "metis-test-objects", region: "us-west-2"};
+  await writeFile(env.METIS_REGION_DEPENDENCIES_FILE, JSON.stringify(inventory));
+  await assert.rejects(run({...env, METIS_REGION_EDGE_URL: "https://edge.example.test",
+    METIS_REGION_PRIMARY_URL: "https://west.example.test", METIS_REGION_SECONDARY_URL: "https://east.example.test",
+    METIS_REGION_LIBRARY_ID: randomUUID(), METIS_REGION_TOKEN: randomBytes(32).toString("hex"),
+    METIS_REGION_VERIFY_RESEARCH: "0", METIS_REGION_RESEARCH_WAIT_MS: "0"}), /Configure a research deadline/);
+});
 
 test("a release drill rejects a stale readiness response and a stale successful library response", async t => {
   let mutations = 0;
