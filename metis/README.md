@@ -66,6 +66,12 @@ npm run package:desktop
 node desktop/installer.mjs
 ```
 
+Run the Windows installer check on a disposable account using the candidate checkout, initialized citation submodules, Node dependencies, and `uv`. From `metis`, pass the setup executable to the same verifier used in CI. It installs Metis for the current user, checks the installed payload, and tests that reinstalling preserves the private library and removes obsolete application files.
+
+```powershell
+.\deploy\verify-windows.ps1 -Installer .\build\installers\Metis-0.1.0-x64-setup.exe
+```
+
 Installers are written to `metis/build/installers`. MySQL 8.4.13.1 archives are verified against pinned SHA-256 digests before extracting server binaries, libraries, messages and license notices. The staging script also accepts an existing copy as its third argument after `darwin-arm64` or `win32-x64`. [MySQL Community Server downloads](https://dev.mysql.com/downloads/mysql/8.4.html)
 
 For Mac release builds, set `METIS_MAC_SIGN_IDENTITY` before packaging and creating the disk image. Set `METIS_MAC_NOTARY_PROFILE` to an Xcode `notarytool` Keychain profile to submit the signed image and staple the ticket. For Windows release builds, set `METIS_WIN_CERT_THUMBPRINT` to an installed Authenticode certificate before creating the installer. A Windows SDK SignTool on `PATH` is used by default. `METIS_WIN_SIGNTOOL` and `METIS_ISCC` accept explicit tool paths. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)

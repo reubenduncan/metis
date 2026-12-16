@@ -344,16 +344,14 @@ jobs:
           trap 'hdiutil detach "$RUNNER_TEMP/metis-volume"' EXIT
           ditto "$RUNNER_TEMP/metis-volume/Metis.app" "$RUNNER_TEMP/Metis Installed/Metis.app"
           echo "METIS_PACKAGED_APP=$RUNNER_TEMP/Metis Installed/Metis.app/Contents/MacOS/Metis" >> "$GITHUB_ENV"
-      - name: Run the per-user setup program
+      - name: Exercise the installed Windows desktop
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $setup = Get-Item build/installers/*-setup.exe
-          $process = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw "Metis Setup exited with $($process.ExitCode)" }
-          "METIS_PACKAGED_APP=$env:LOCALAPPDATA\Programs\Metis\Metis.exe" >> $env:GITHUB_ENV
-          "METIS_TEST_INSTALLER=$($setup.FullName)" >> $env:GITHUB_ENV
-      - name: Exercise the installed desktop and restart the private library
+          ./deploy/verify-windows.ps1 -Installer $setup.FullName
+      - name: Exercise the installed macOS desktop and restart the private library
+        if: runner.os == 'macOS'
         run: node --test desktop/window.test.mjs
       - uses: actions/upload-artifact@v4
         with:
