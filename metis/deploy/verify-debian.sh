@@ -21,7 +21,8 @@ if [[ $(dpkg-deb --field "$archive" Package) != metis-reference-manager || $(dpk
   exit 1
 fi
 
-sudo apt-get install -y "$archive"
+# The reference-link test launches the installed desktop entry through gio.
+sudo apt-get install -y libglib2.0-bin "$archive"
 installed=$(dpkg-query --showformat='${Architecture} ${Version}' --show metis-reference-manager)
 test "$installed" = "$arch $version"
 
