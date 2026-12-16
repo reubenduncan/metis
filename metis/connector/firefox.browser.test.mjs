@@ -25,7 +25,7 @@ async function marionettePort() {
   return port;
 }
 
-async function firefox(t, root, {id, profile}) {
+async function firefox(root, {id, profile, closeBrowsers}) {
   const executable = process.env.METIS_GECKODRIVER ??
     (process.env.GECKOWEBDRIVER ? join(process.env.GECKOWEBDRIVER, "geckodriver") : "geckodriver");
   const port = profile && await marionettePort();
@@ -53,7 +53,7 @@ async function firefox(t, root, {id, profile}) {
       lines.close();
     }
   })();
-  t.after(close);
+  closeBrowsers.push(close);
   endpoint = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error("Geckodriver did not start\n" + logs)), 10000);
     lines.on("line", line => {
@@ -145,13 +145,17 @@ const firefoxTest = signedCandidate ? "signed Firefox connector retains access a
 test(firefoxTest, {timeout: 90000}, async t => {
   const root = await mkdtemp(join(process.env.METIS_FIREFOX_TEST_ROOT ?? tmpdir(), "metis-firefox-"));
   const scope = randomUUID(), owner = randomUUID();
-  let db, server, publisher, incompleteDownload;
+  const closeBrowsers = [];
+  let db, server, publisher, incompleteDownload, receiving, receivingApi;
   const cleanup = async () => {
     incompleteDownload?.destroy();
-    if (server) await server.shutdown();
-    if (publisher?.listening) await new Promise(resolve => publisher.close(resolve));
-    await db?.close();
+    const browsers = await Promise.allSettled(closeBrowsers.map(close => close()));
+    const servers = await Promise.allSettled([server?.shutdown(), receivingApi?.shutdown(),
+      publisher?.listening && new Promise(resolve => publisher.close(resolve))]);
+    const libraries = await Promise.allSettled([db?.close(), receiving?.close()]);
     await rm(root, {recursive: true, force: true});
+    const errors = [...browsers, ...servers, ...libraries].filter(result => result.status === "rejected");
+    if (errors.length) throw new AggregateError(errors.map(({reason}) => reason), "Firefox test cleanup failed");
   };
   try {
     assert.ok(!signedPrevious || signedCandidate, "Supply a signed candidate XPI when testing a previous release");
@@ -163,7 +167,8 @@ test(firefoxTest, {timeout: 90000}, async t => {
       profile = join(root, "profile");
       await mkdir(profile);
     }
-    let browser = await firefox(t, root, {id, profile});
+    const launchBrowser = () => firefox(root, {id, profile, closeBrowsers});
+    let browser = await launchBrowser();
     let initialVersion;
     if (signedCandidate) {
       await browser.install(signedPrevious || signedCandidate, false);
@@ -325,11 +330,13 @@ test(firefoxTest, {timeout: 90000}, async t => {
           assert.equal(await browser.run("return Services.vc.compare(arguments[0], arguments[1]) > 0",
             connector.manifest.version, initialVersion), true, "The candidate must be newer than the previous XPI");
         } finally { await browser.context("content"); }
+        // Replacing the add-on destroys its options tab while WebDriver is waiting for the install response.
+        await browser.navigate("about:blank");
         await browser.install(signedCandidate, false);
       }
       assert.equal(await browser.signedVersion(), connector.manifest.version);
       await browser.close();
-      browser = await firefox(t, root, {id, profile});
+      browser = await launchBrowser();
       assert.equal(await browser.signedVersion(), connector.manifest.version);
       assert.equal((await browser.installedAddon()).settings, settings);
       await browser.pin();
@@ -381,9 +388,8 @@ test(firefoxTest, {timeout: 90000}, async t => {
     assert.equal((await db.list(null, "")).items.length, 4);
 
     const receivingScope = randomUUID(), receivingOwner = randomUUID();
-    const receiving = await openLibrary(process.env.DATABASE_URL, receivingScope);
-    const receivingApi = api(receiving, receivingScope, receivingOwner, join(root, "receiving-blobs"), null, null);
-    t.after(async () => { await receivingApi.shutdown(); await receiving.close(); });
+    receiving = await openLibrary(process.env.DATABASE_URL, receivingScope);
+    receivingApi = api(receiving, receivingScope, receivingOwner, join(root, "receiving-blobs"), null, null);
     receivingApi.listen(0, "127.0.0.1");
     await once(receivingApi, "listening");
     const receivingBase = "http://127.0.0.1:" + receivingApi.address().port + "/v1/libraries/" + receivingScope;
