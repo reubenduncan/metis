@@ -259,7 +259,7 @@ jobs:
           METIS_MYSQLD: ${{ runner.temp }}/mysql/sbin/mysqld
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
           METIS_MYSQL_MESSAGES: ${{ runner.temp }}/mysql/share/mysql-8.4
-      - name: Build and install application
+      - name: Build Debian installer
         working-directory: metis
         env:
           METIS_MYSQL_HOME: ${{ runner.temp }}/mysql
@@ -271,36 +271,16 @@ jobs:
           desktop/debian.sh "build/desktop/Metis-linux-$METIS_NODE_ARCH" "$package"
           test "$(dpkg-deb --field "$package" Architecture)" = "$METIS_DEBIAN_ARCH"
           (cd build && sha256sum "${package##*/}" > "${package##*/}.sha256")
-          sudo apt-get update -qq
-          sudo apt-get install -y xvfb gnome-keyring "./$package"
-          test "$(dpkg-query --showformat='${Architecture}' --show metis-reference-manager)" = "$METIS_DEBIAN_ARCH"
-          test -x /opt/metis/Metis
-          test -x /opt/metis/resources/mysql/sbin/mysqld
-      - name: Verify upgrading private application directories
+      - name: Install dependencies for desktop verification
         working-directory: metis
         run: |
-          sudo chmod 700 /opt/metis /opt/metis/resources/mysql
-          sudo dpkg --install "build/Metis-linux-$METIS_DEBIAN_ARCH.deb"
-          test -x /opt/metis/Metis
-          test -x /opt/metis/resources/mysql/sbin/mysqld
-      - name: Install Chromium for desktop sign-in tests
-        run: npx playwright install --with-deps chromium
-        working-directory: metis
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb gnome-keyring
+          npx playwright install --with-deps chromium
       - name: Exercise installed desktop
         working-directory: metis
-        run: |
-          credential_fixture=$(mktemp -d)
-          trap 'rm -rf "$credential_fixture"' EXIT
-          mkdir -m 700 "$credential_fixture/data" "$credential_fixture/runtime"
-          export XDG_DATA_HOME="$credential_fixture/data" XDG_RUNTIME_DIR="$credential_fixture/runtime" XDG_CURRENT_DESKTOP=GNOME
-          dbus-run-session -- bash -ec '
-            printf %s metis-test-only | gnome-keyring-daemon --unlock --components=secrets
-            xvfb-run -a node --test --test-concurrency=1 desktop/window.test.mjs desktop/hosted-window.test.mjs
-          '
+        run: deploy/verify-debian.sh "build/Metis-linux-$METIS_DEBIAN_ARCH.deb"
         env:
-          METIS_PACKAGED_APP: /opt/metis/Metis
-          METIS_TEST_DESKTOP_ENTRY: /usr/share/applications/metis.desktop
-          METIS_TEST_PROTECTED_CREDENTIALS: '1'
           DATABASE_URL: postgresql://metis:test_password@127.0.0.1:5432/metis
       - name: Recheck the installed package archive
         if: github.event_name == 'workflow_dispatch'

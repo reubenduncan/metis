@@ -24,7 +24,7 @@ The shared desktop library keeps up to four recently read pages of research hist
 
 Editors can stage new references, update saved references, attach PDFs, edit shared notes and PDF annotations, and organize collections while disconnected. Metis replays those drafts when the server reconnects, using revision checks for bibliographic fields, annotations and collections and CRDT updates for shared notes. Drafts are scoped to the server, library ID, and credential. [Offline reference edits](#offline-reference-edits)
 
-Build a Linux desktop package on the target architecture from the checkout root. Install `uv` on the build machine to bundle the Zotero importer. The installed app includes the importer and its Python runtime. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [PyInstaller platform support](https://pyinstaller.org/en/stable/usage.html)
+Build a Linux desktop package on the target architecture from the checkout root. Install `uv` and `objdump` to bundle the Zotero importer. On Debian and Ubuntu, `binutils` provides `objdump`. The installed app includes the importer and its Python runtime. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [PyInstaller platform support](https://pyinstaller.org/en/stable/usage.html)
 
 ```sh
 git submodule update --init styles chrome/content/zotero/locale/csl
@@ -40,6 +40,12 @@ The staging script uses Docker at build time to extract the MySQL Community Serv
 The Debian builder sets the package architecture from the bundled Linux executable and checks that the sandbox, Chromium crash handler, MySQL server, and bundled Zotero importer match. Package inspection can run on either host architecture. Run the installed desktop tests on the architecture being released.
 
 Dispatch **Metis database and API contracts** from the candidate ref to build the Debian installers on native AMD64 and ARM64 runners. Each job installs its own package, checks the installed application against the checkout, and exercises the private database, transferred PDF links, and shared library. Download the corresponding `metis-linux-<arch>-installer-<commit>` artifact and run `sha256sum --check Metis-linux-<arch>.deb.sha256` in the extracted artifact directory before using that installer.
+
+Run the same installer and desktop checks on a disposable native Debian or Ubuntu host with the candidate checkout, initialized citation submodules, Node dependencies, and `uv`. Install `xvfb` and `gnome-keyring`, then run `npx playwright install --with-deps chromium` from `metis`. Set `DATABASE_URL` to a disposable PostgreSQL database. As a regular user with `sudo`, pass the candidate archive to the verifier. It installs the archive under `/opt/metis`, checks that a reinstall repairs older directory modes, and runs the desktop tests with a fresh keyring.
+
+```sh
+deploy/verify-debian.sh /path/to/Metis-linux-amd64.deb
+```
 
 Feature-branch pushes run the contract job. Pull requests, default-branch pushes, tags, and manual dispatches also run the native installer and hosted failover matrices.
 
