@@ -51,7 +51,7 @@ METIS_MYSQL_HOME="$PWD/build/mysql" npm run package:desktop
 node desktop/installer.mjs
 ```
 
-On Windows x64, install Inno Setup 6.3 or newer and the Microsoft Visual C++ v14 x64 Redistributable. Use PowerShell from `metis` after setting up the same npm dependencies, `uv` and CSL submodules. Setup installs Metis into the current user's Programs directory and registers a Start menu entry. The user profile lives separately from the installation. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
+On Windows x64, install Inno Setup 6.3 or newer and the Microsoft Visual C++ v14 x64 Redistributable. Use PowerShell from `metis` after setting up the same npm dependencies, `uv` and CSL submodules. Setup installs Metis into the current user's Programs directory and registers a Start menu entry. On upgrade, Setup copies the replacement files before removing obsolete files from the installed application payload. The user profile lives separately from the installation. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
 
 ```powershell
 node desktop/fetch-mysql.mjs build/mysql

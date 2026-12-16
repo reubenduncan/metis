@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {execFile, execFileSync} from "node:child_process";
 import {createHash, randomUUID} from "node:crypto";
 import {EventEmitter, once} from "node:events";
-import {cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from "node:fs/promises";
+import {access, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from "node:fs/promises";
 import {createServer} from "node:http";
 import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
@@ -351,7 +351,11 @@ test(persistenceTest, {timeout: previousInstaller ? 360000 : 180000}, async () =
     app = null;
     if (upgrade) installed = await upgrade.installCandidate();
     else if (process.platform === "win32" && process.env.METIS_TEST_INSTALLER) {
+      const packaged = process.env.METIS_PACKAGED_APP;
+      const obsolete = packaged && join(installedDesktopPayload(packaged), "metis", "service", "migrations", "999_retired_preview.cjs");
+      if (obsolete) await writeFile(obsolete, 'throw new Error("The installer should remove obsolete migrations");\n');
       execFileSync(process.env.METIS_TEST_INSTALLER, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], {timeout: 90000});
+      if (obsolete) await assert.rejects(access(obsolete), {code: "ENOENT"});
     }
     if (!upgrade && process.env.METIS_PACKAGED_APP) {
       await verifyDesktopPayload(installedDesktopPayload(process.env.METIS_PACKAGED_APP));

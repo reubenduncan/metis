@@ -38,6 +38,9 @@ test("a Windows installer replaces the existing artifact only after verifying it
   const paths = await fixture(t);
   const executable = join(paths.bundle, "Metis-win32-x64", "Metis.exe");
   const payload = await stageBundle(executable, "win32");
+  const dependency = join(payload, "metis", "node_modules", "écrivain");
+  await mkdir(dependency, {recursive: true});
+  await writeFile(join(dependency, "package.json"), "{}");
   await mkdir(paths.output);
   const filename = `Metis-${version}-x64-setup.exe`;
   const finalPath = join(paths.output, filename);
@@ -50,6 +53,14 @@ test("a Windows installer replaces the existing artifact only after verifying it
     if (tool === "ISCC.exe") {
       const output = args.find(arg => arg.startsWith("/O")).slice(2);
       assert.notEqual(output, paths.output);
+      const inventoryArg = "/DMetisAppInventory=";
+      const inventory = args.find(arg => arg.startsWith(inventoryArg)).slice(inventoryArg.length);
+      const contents = readFileSync(inventory, "utf8");
+      assert.ok(contents.startsWith("\uFEFF"));
+      const files = contents.slice(1).trimEnd().split("\r\n");
+      assert.ok(files.includes("metis\\client\\build\\library.mjs"));
+      assert.ok(files.includes("metis\\node_modules\\écrivain"));
+      assert.ok(files.includes("metis\\node_modules\\écrivain\\package.json"));
       writeFileSync(join(output, filename), "new installer");
     } else if (args[0] === "verify") {
       assert.deepEqual(args.slice(0, 3), ["verify", "/pa", "/tw"]);

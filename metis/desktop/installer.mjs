@@ -1,7 +1,7 @@
 import {execFileSync} from "node:child_process";
-import {access, mkdir, mkdtemp, readFile, rename, rm, symlink} from "node:fs/promises";
+import {access, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {dirname, join, resolve} from "node:path";
+import {dirname, join, relative, resolve, sep} from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {parseArgs} from "node:util";
 import {installedDesktopPayload, verifyDesktopPayload} from "./package-payload.mjs";
@@ -60,11 +60,16 @@ async function windowsInstaller({bundle, output, env, signedRelease, run}) {
   }
   const app = join(bundle, "Metis-win32-x64");
   const executable = join(app, "Metis.exe");
+  const payload = installedDesktopPayload(executable, "win32");
   await access(executable);
-  if (signedRelease) await verifyDesktopPayload(installedDesktopPayload(executable, "win32"));
+  if (signedRelease) await verifyDesktopPayload(payload);
   const compiler = env.METIS_ISCC ?? join(env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Inno Setup 6", "ISCC.exe");
-  return stageInstaller(output, `Metis-${version}-x64-setup.exe`, image => {
-    const args = [`/DMetisVersion=${version}`, `/DMetisAppDir=${app}`, `/O${dirname(image)}`];
+  return stageInstaller(output, `Metis-${version}-x64-setup.exe`, async image => {
+    const inventory = join(dirname(image), "metis-app-inventory.txt");
+    const paths = (await readdir(payload, {recursive: true, withFileTypes: true}))
+      .map(entry => relative(payload, join(entry.parentPath, entry.name)).split(sep).join("\\")).sort();
+    await writeFile(inventory, "\uFEFF" + paths.join("\r\n") + "\r\n");
+    const args = [`/DMetisVersion=${version}`, `/DMetisAppDir=${app}`, `/DMetisAppInventory=${inventory}`, `/O${dirname(image)}`];
     if (thumbprint) {
       const signature = ["sign", "/sha1", thumbprint, "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256"];
       run(signtool, [...signature, executable]);
