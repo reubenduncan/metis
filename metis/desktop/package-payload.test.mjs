@@ -42,7 +42,16 @@ test("the installed desktop must contain the candidate source and built renderer
   await assert.rejects(verifyDesktopPayload(app), /differs from the checkout in .*server\.mjs/);
   await writeFile(server, original);
 
+  const staleMigration = join(app, "metis", "service", "migrations", "999_old_release.cjs");
+  await writeFile(staleMigration, "exports.up = async () => {};\n");
+  await assert.rejects(verifyDesktopPayload(app), /Unexpected desktop package entry .*999_old_release\.cjs/);
+  await unlink(staleMigration);
+
   const renderer = join(app, "metis", "client", "build", "library.mjs");
+  const staleRenderer = join(app, "metis", "client", "build", "old-library.mjs");
+  await writeFile(staleRenderer, "// From another renderer build\n");
+  await assert.rejects(verifyDesktopPayload(app), /Unexpected desktop package entry .*old-library\.mjs/);
+  await unlink(staleRenderer);
   await appendFile(renderer, "\n// Stale renderer\n");
   await assert.rejects(verifyDesktopPayload(app), /differs from the checkout in .*library\.mjs/);
   await unlink(renderer);

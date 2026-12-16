@@ -77,11 +77,19 @@ export async function verifyDesktopPayload(app) {
     compare(target, text ? sourceText(expected) === sourceText(actual) : expected.equals(actual));
   }
 
+  async function verifyDirectory(path, names) {
+    const expected = new Set(names);
+    for (const name of await readdir(join(app, path))) {
+      if (!expected.has(name)) throw new Error("Unexpected desktop package entry " + join(path, name));
+    }
+  }
+
   async function verifySource(path) {
-    if (!packagedSource(path)) return;
     const sourcePath = join(source, path);
     if ((await lstat(sourcePath)).isDirectory()) {
-      for (const name of await readdir(sourcePath)) await verifySource(join(path, name));
+      const names = (await readdir(sourcePath)).filter(packagedSource);
+      await verifyDirectory(join("metis", path), path === "client" ? [...names, "build"] : names);
+      for (const name of names) await verifySource(join(path, name));
       return;
     }
     const isText = /\.(?:mjs|cjs|html|css|json|yaml|sh)$/.test(path) || basename(path) === ".gitignore";
@@ -107,6 +115,7 @@ export async function verifyDesktopPayload(app) {
   const {outputFiles: [rebuilt]} = await bundleDesktopRenderer(app, {write: false});
   const target = join("metis", renderer);
   compare(target, (await requirePackageFile(app, target)).equals(rebuilt.contents));
+  await verifyDirectory(dirname(target), [basename(target)]);
 }
 
 export function installedDesktopPayload(executable, platform = process.platform) {
