@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Eşitle">
 <!ENTITY zotero.preferences.sync.username "Kullanıcı:">
 <!ENTITY zotero.preferences.sync.password "Şifre:">
-<!ENTITY zotero.preferences.sync.syncServer "Veri Eşitleme">
-<!ENTITY zotero.preferences.sync.setUpSync "Eşitlemeyi Kur">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Hesabı İlişkisizlendir...">
 <!ENTITY zotero.preferences.sync.createAccount "Hesap Oluştur">
 <!ENTITY zotero.preferences.sync.lostPassword "Unutulan Şifre?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Kendiliğinden eşitle">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Dosya Eşitlemesi">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Kitaplığımda kullanılan ek dosyalarını bununla eşitle:">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Grup kitaplıklarının ek dosyalarını Zotero depolamasını kullanarak eşitle">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Dosyaları bu anlarda indir:">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "Eşitleme anında">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "Gerek duyulduğunda">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Sunucuyu Doğrula">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Zotero depolamasını kullandığınızda, bu koşulları kabul etmiş oluyorsunuz:">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "Şartlar ve Koşullar">
 <!ENTITY zotero.preferences.sync.librariesToSync "Eşitlenecek Kitaplıklar">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Kitaplıkları Seç...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Eşitle">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Alıntı Yap">
 <!ENTITY zotero.preferences.cite.wordProcessors "Sözcük İşlemcileri">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Klasik Alıntı Ekleme İletişim Kutusunu kullan">
 <!ENTITY zotero.preferences.styleEditor "Stil Düzenleyicisi">
 <!ENTITY zotero.preferences.stylePreview "Stil Önizleyicisi">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Başlık">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Güncellenme">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Ek stiller indir...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Zotero'ya Kaydet (adres çubuğu ikonu)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Dermeler Bölmesine Odaklan">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Veritabanı Bütünlüğünü Denetle">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Çevirmenleri ve Stilleri Sıfırla...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Çevirmenleri Sıfırla...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Stilleri Sıfırla...">
 
 <!ENTITY zotero.preferences.configEditor "Yapılandırma Düzenleyicisi">

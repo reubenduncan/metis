@@ -24,7 +24,12 @@
 */
 
 Zotero.Attachments = new function () {
-	const { HiddenBrowser } = ChromeUtils.import("chrome://zotero/content/HiddenBrowser.jsm");
+	const { HiddenBrowser } = ChromeUtils.importESModule("chrome://zotero/content/HiddenBrowser.mjs");
+	let lazy = {};
+	ChromeUtils.defineESModuleGetters(lazy, {
+		generateHTMLFromTemplate: "chrome://zotero/content/modules/templates.mjs",
+		isTemplateValid: "chrome://zotero/content/modules/templates.mjs",
+	});
 	
 	// Keep in sync with Zotero.Schema.integrityCheck() and this.linkModeToName()
 	this.LINK_MODE_IMPORTED_FILE = 0;
@@ -39,7 +44,6 @@ Zotero.Attachments = new function () {
 	
 	var _findFileQueue = [];
 	var _findFileQueuePromise = null;
-	
 	var self = this;
 	
 	
@@ -56,7 +60,7 @@ Zotero.Attachments = new function () {
 	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
 	 * @return {Promise<Zotero.Item>}
 	 */
-	this.importFromFile = Zotero.Promise.coroutine(function* (options) {
+	this.importFromFile = async function (options) {
 		Zotero.debug('Importing attachment from file');
 		
 		var libraryID = options.libraryID;
@@ -88,7 +92,7 @@ Zotero.Attachments = new function () {
 		
 		var attachmentItem, newFile, destDir;
 		try {
-			yield Zotero.DB.executeTransaction(async function () {
+			await Zotero.DB.executeTransaction(async function () {
 				// Create a new attachment
 				attachmentItem = new Zotero.Item('attachment');
 				if (parentItemID) {
@@ -143,7 +147,7 @@ Zotero.Attachments = new function () {
 				await attachmentItem.save(saveOptions);
 			}.bind(this));
 			try {
-				yield _postProcessFile(attachmentItem);
+				await _postProcessFile(attachmentItem);
 			}
 			catch (e) {
 				Zotero.logError(e);
@@ -155,8 +159,8 @@ Zotero.Attachments = new function () {
 			
 			// Clean up
 			try {
-				if (destDir && (yield OS.File.exists(destDir))) {
-					yield OS.File.removeDir(destDir);
+				if (destDir && ((await OS.File.exists(destDir)))) {
+					await OS.File.removeDir(destDir);
 				}
 			}
 			catch (e) {
@@ -167,7 +171,7 @@ Zotero.Attachments = new function () {
 		}
 		
 		return attachmentItem;
-	});
+	};
 	
 	
 	/**
@@ -180,14 +184,14 @@ Zotero.Attachments = new function () {
 	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
 	 * @return {Promise<Zotero.Item>}
 	 */
-	this.linkFromFile = Zotero.Promise.coroutine(function* (options) {
+	this.linkFromFile = async function (options) {
 		Zotero.debug('Linking attachment from file');
 		
 		var file = Zotero.File.pathToFile(options.file);
 		var parentItemID = options.parentItemID;
 		var title = options.title;
 		var collections = options.collections;
-		var contentType = options.contentType || (yield Zotero.MIME.getMIMETypeFromFile(file));
+		var contentType = options.contentType || ((await Zotero.MIME.getMIMETypeFromFile(file)));
 		var charset = options.charset;
 		var saveOptions = options.saveOptions;
 		
@@ -195,7 +199,7 @@ Zotero.Attachments = new function () {
 			throw new Error("parentItemID and collections cannot both be provided");
 		}
 		
-		var item = yield _addToDB({
+		var item = await _addToDB({
 			file,
 			title,
 			linkMode: this.LINK_MODE_LINKED_FILE,
@@ -206,13 +210,13 @@ Zotero.Attachments = new function () {
 			saveOptions
 		});
 		try {
-			yield _postProcessFile(item);
+			await _postProcessFile(item);
 		}
 		catch (e) {
 			Zotero.logError(e);
 		}
 		return item;
-	});
+	};
 	
 	
 	/**
@@ -268,7 +272,7 @@ Zotero.Attachments = new function () {
 		// If the file is found (which requires a base directory being set and the file existing),
 		// index it
 		var file = this.resolveRelativePath(path);
-		if (file && await OS.File.exists(file)) {
+		if (file && (await OS.File.exists(file))) {
 			try {
 				await _postProcessFile(item);
 			}
@@ -286,7 +290,7 @@ Zotero.Attachments = new function () {
 	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
 	 * @return {Promise<Zotero.Item>}
 	 */
-	this.importSnapshotFromFile = Zotero.Promise.coroutine(function* (options) {
+	this.importSnapshotFromFile = async function (options) {
 		Zotero.debug('Importing snapshot from file');
 		
 		var file = Zotero.File.pathToFile(options.file);
@@ -317,7 +321,7 @@ Zotero.Attachments = new function () {
 		
 		var attachmentItem, itemID, destDir, newPath;
 		try {
-			yield Zotero.DB.executeTransaction(async function () {
+			await Zotero.DB.executeTransaction(async function () {
 				// Create a new attachment
 				attachmentItem = new Zotero.Item('attachment');
 				if (libraryID) {
@@ -347,7 +351,7 @@ Zotero.Attachments = new function () {
 						await OS.File.move(file.path, newPath);
 					}
 					else {
-						await OS.File.copy(file.path, newPath);
+						await Zotero.File.copyFile(file.path, newPath);
 					}
 				}
 				// Copy entire parent directory (for HTML snapshots)
@@ -356,7 +360,7 @@ Zotero.Attachments = new function () {
 				}
 			}.bind(this));
 			try {
-				yield _postProcessFile(attachmentItem);
+				await _postProcessFile(attachmentItem);
 			}
 			catch (e) {
 				Zotero.logError(e);
@@ -378,7 +382,7 @@ Zotero.Attachments = new function () {
 			throw e;
 		}
 		return attachmentItem;
-	});
+	};
 
 
 	/**
@@ -489,7 +493,7 @@ Zotero.Attachments = new function () {
 			throw new Error("'attachment' must be an embedded image");
 		}
 		
-		if (!await attachment.fileExists()) {
+		if (!(await attachment.fileExists())) {
 			throw new Error("Image attachment file doesn't exist");
 		}
 		
@@ -518,11 +522,10 @@ Zotero.Attachments = new function () {
 	 * @param {Boolean} [options.renameIfAllowedType=false]
 	 * @param {String} [options.contentType]
 	 * @param {String} [options.referrer]
-	 * @param {CookieSandbox} [options.cookieSandbox]
 	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
 	 * @return {Promise<Zotero.Item>} - A promise for the created attachment item
 	 */
-	this.importFromURL = Zotero.Promise.coroutine(function* (options) {
+	this.importFromURL = async function (options) {
 		var libraryID = options.libraryID;
 		var url = options.url;
 		var parentItemID = options.parentItemID;
@@ -532,7 +535,6 @@ Zotero.Attachments = new function () {
 		var renameIfAllowedType = options.renameIfAllowedType;
 		var contentType = options.contentType;
 		var referrer = options.referrer;
-		var cookieSandbox = options.cookieSandbox;
 		var saveOptions = options.saveOptions;
 		
 		Zotero.debug('Importing attachment from URL ' + url);
@@ -556,7 +558,6 @@ Zotero.Attachments = new function () {
 			try {
 				browser = new HiddenBrowser({
 					docShell: { allowImages: true },
-					cookieSandbox,
 				});
 				await browser.load(url, { requireSuccessfulStatus: true });
 				return await Zotero.Attachments.importFromDocument({
@@ -580,7 +581,7 @@ Zotero.Attachments = new function () {
 		// Save using remote web browser persist
 		var externalHandlerImport = async function (contentType) {
 			// Rename attachment
-			if (renameIfAllowedType && !fileBaseName && this.isRenameAllowedForType(contentType)) {
+			if (renameIfAllowedType && !fileBaseName && this.isRenameAllowedForType(contentType, libraryID)) {
 				let parentItem = Zotero.Items.get(parentItemID);
 				fileBaseName = this.getFileBaseNameFromItem(parentItem, { attachmentTitle: title });
 			}
@@ -605,7 +606,6 @@ Zotero.Attachments = new function () {
 					url,
 					tmpFile,
 					{
-						cookieSandbox,
 						referrer,
 						enforceFileType: Zotero.Attachments.FIND_AVAILABLE_FILE_TYPES.includes(contentType),
 						shouldDisplayCaptcha: true
@@ -654,9 +654,9 @@ Zotero.Attachments = new function () {
 			return process(contentType, Zotero.MIME.hasNativeHandler(contentType));
 		}
 		
-		var args = yield Zotero.MIME.getMIMETypeFromURL(url, cookieSandbox);
+		var args = await Zotero.MIME.getMIMETypeFromURL(url);
 		return process(...args);
-	});
+	};
 	
 	
 	/**
@@ -681,7 +681,7 @@ Zotero.Attachments = new function () {
 	 */
 	this.createURLAttachmentFromTemporaryStorageDirectory = async function (options) {
 		if (!options.directory) throw new Error("'directory' not provided");
-		if (!options.libraryID) throw new Error("'libraryID' not provided");
+		if (!options.libraryID && !options.parentItemID) throw new Error("'libraryID' or 'parentItemID' not provided");
 		if (!options.filename) throw new Error("'filename' not provided");
 		if (!options.url) throw new Error("'directory' not provided");
 		if (!options.contentType) throw new Error("'contentType' not provided");
@@ -743,7 +743,7 @@ Zotero.Attachments = new function () {
 	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
 	 * @return {Promise<Zotero.Item>} - A promise for the created attachment item
 	 */
-	this.linkFromURL = Zotero.Promise.coroutine(function* (options) {
+	this.linkFromURL = async function (options) {
 		Zotero.debug('Linking attachment from URL');
 	 
 		var url = options.url;
@@ -807,7 +807,7 @@ Zotero.Attachments = new function () {
 			collections,
 			saveOptions,
 		});
-	});
+	};
 	
 	
 	/**
@@ -817,7 +817,7 @@ Zotero.Attachments = new function () {
 	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
 	 * @return {Promise<Zotero.Item>}
 	 */
-	this.linkFromDocument = Zotero.Promise.coroutine(function* (options) {
+	this.linkFromDocument = async function (options) {
 		Zotero.debug('Linking attachment from document');
 		
 		var document = options.document;
@@ -833,7 +833,7 @@ Zotero.Attachments = new function () {
 		var title = document.title; // TODO: don't use Mozilla-generated title for images, etc.
 		var contentType = document.contentType;
 		
-		var item = yield _addToDB({
+		var item = await _addToDB({
 			url,
 			title,
 			linkMode: this.LINK_MODE_LINKED_URL,
@@ -845,11 +845,11 @@ Zotero.Attachments = new function () {
 		});
 		
 		if (Zotero.MIME.isTextType(document.contentType)) {
-			yield Zotero.Fulltext.indexDocument(document, item.id);
+			await Zotero.Fulltext.indexDocument(document, item.id);
 		}
 		
 		return item;
-	});
+	};
 	
 	
 	/**
@@ -859,7 +859,7 @@ Zotero.Attachments = new function () {
 	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
 	 * @return {Promise<Zotero.Item>} - A promise for the created attachment item
 	 */
-	this.importFromDocument = Zotero.Promise.coroutine(function* (options) {
+	this.importFromDocument = async function (options) {
 		Zotero.debug('Importing attachment from ' + (options.document ? 'document' : 'browser'));
 		
 		var libraryID = options.libraryID;
@@ -885,7 +885,7 @@ Zotero.Attachments = new function () {
 			contentType = "application/pdf";
 		}
 		
-		var tmpDir = (yield this.createTemporaryStorageDirectory()).path;
+		var tmpDir = ((await this.createTemporaryStorageDirectory())).path;
 		try {
 			var fileName = Zotero.File.truncateFileName(this._getFileNameFromURL(url, contentType), 100);
 			var tmpFile = OS.Path.join(tmpDir, fileName);
@@ -909,37 +909,24 @@ Zotero.Attachments = new function () {
 				if (browser) {
 					// If we have a full hidden browser, use SingleFile
 					Zotero.debug('Getting snapshot with HiddenBrowser.snapshot()');
-					let snapshotContent = yield browser.snapshot();
+					let snapshotContent = await browser.snapshot();
 
 					// Write main HTML file to disk
-					yield Zotero.File.putContentsAsync(tmpFile, snapshotContent);
+					await Zotero.File.putContentsAsync(tmpFile, snapshotContent);
 				}
 				else {
 					// Fallback to nsIWebBrowserPersist
 					Zotero.debug('Saving document with saveDocument()');
-					yield Zotero.Utilities.Internal.saveDocument(document, tmpFile);
+					await Zotero.Utilities.Internal.saveDocument(document, tmpFile);
 				}
 			}
 			else {
-				Zotero.debug("Saving file with saveURI()");
-				const nsIWBP = Components.interfaces.nsIWebBrowserPersist;
-				var wbp = Components.classes["@mozilla.org/embedding/browser/nsWebBrowserPersist;1"]
-					.createInstance(nsIWBP);
-				wbp.persistFlags = nsIWBP.PERSIST_FLAGS_FROM_CACHE;
-				var ioService = Components.classes["@mozilla.org/network/io-service;1"]
-					.getService(Components.interfaces.nsIIOService);
-				var nsIURL = ioService.newURI(url, null, null);
-				var deferred = Zotero.Promise.defer();
-				wbp.progressListener = new Zotero.WebProgressFinishListener(function () {
-					deferred.resolve();
-				});
-				Zotero.Utilities.Internal.saveURI(wbp, nsIURL, tmpFile);
-				yield deferred.promise;
+				await Zotero.HTTP.download(url, tmpFile);
 			}
 			
 			var attachmentItem;
 			var destDir;
-			yield Zotero.DB.executeTransaction(async function () {
+			await Zotero.DB.executeTransaction(async function () {
 				// Create a new attachment
 				attachmentItem = new Zotero.Item('attachment');
 				if (libraryID) {
@@ -967,7 +954,7 @@ Zotero.Attachments = new function () {
 				await OS.File.move(tmpDir, destDir);
 			}.bind(this));
 			
-			yield Zotero.FullText.queueItem(attachmentItem);
+			await Zotero.FullText.queueItem(attachmentItem);
 		}
 		catch (e) {
 			Zotero.debug(e, 1);
@@ -975,10 +962,10 @@ Zotero.Attachments = new function () {
 			// Clean up
 			try {
 				if (tmpDir) {
-					yield OS.File.removeDir(tmpDir, { ignoreAbsent: true });
+					await OS.File.removeDir(tmpDir, { ignoreAbsent: true });
 				}
 				if (destDir) {
-					yield OS.File.removeDir(destDir, { ignoreAbsent: true });
+					await OS.File.removeDir(destDir, { ignoreAbsent: true });
 				}
 			}
 			catch (e) {
@@ -989,7 +976,97 @@ Zotero.Attachments = new function () {
 		}
 		
 		return attachmentItem;
-	});
+	};
+
+	/**
+	 * Save an attachment from a nsIInputStream
+	 *
+	 * @param {Object} options
+	 * @param {String} options.url
+	 * @param {nsIStream} options.stream - Stream with data
+	 * @param {Integer} options.byteCount - Number of bytes in the stream, usually from the
+	 * 										'Content-Length' HTTP header.
+	 * @param {String} options.contentType - Expected content type
+	 * @param {Integer} [options.libraryID] Parent item ID if child attachment
+	 * @param {Integer} [options.parentItemID] Parent item ID if child attachment
+	 * 			Either options.libraryID or options.parentItemID are mandatory
+	 * @param {Array<String|Integer>} [options.collections] Collection ids or keys
+	 * @param {String} [options.title]
+	 * @param {Object} [options.saveOptions] - Options to pass to Zotero.Item::save()
+	 * @return {Promise<Zotero.Item>} - A promise for the created attachment item
+	 */
+	this.importFromNetworkStream = async (options) => {
+		if (!options.url) throw new Error("'url' not provided");
+		if (!options.stream) throw new Error("'stream' not provided");
+		if (!options.byteCount) throw new Error("'byteCount' not provided");
+		if (!options.contentType) throw new Error("'contentType' not provided");
+		Zotero.debug("Importing attachment item from network stream");
+
+		let url = options.url;
+		let stream = options.stream;
+		let contentType = options.contentType;
+		let libraryID = options.libraryID;
+		let parentItemID = options.parentItemID;
+		let collections = options.collections;
+		let title = options.title;
+		let saveOptions = options.saveOptions;
+
+		if (parentItemID && collections) {
+			throw new Error("parentItemID and collections cannot both be provided");
+		}
+		
+		// Create a temporary file
+		let filename;
+		if (parentItemID) {
+			let parentItem = Zotero.Items.get(parentItemID);
+			let fileBaseName = this.getFileBaseNameFromItem(parentItem, { attachmentTitle: title });
+			let ext = this._getExtensionFromURL(url, contentType);
+			filename = fileBaseName + (ext != '' ? '.' + ext : '');
+		}
+		else {
+			filename = Zotero.File.truncateFileName(this._getFileNameFromURL(url, contentType), 100);
+		}
+		
+		let tmpDirectory = (await this.createTemporaryStorageDirectory()).path;
+		let destDirectory;
+		let attachmentItem;
+		try {
+			let tmpFile = OS.Path.join(tmpDirectory, filename);
+			await Zotero.File.putNetworkStream(tmpFile, stream, options.byteCount);
+
+			attachmentItem = await this.createURLAttachmentFromTemporaryStorageDirectory({
+				directory: tmpDirectory,
+				libraryID,
+				parentItemID,
+				title,
+				filename,
+				url,
+				contentType,
+				collections,
+				saveOptions
+			});
+		}
+		catch (e) {
+			Zotero.debug(e, 1);
+
+			// Clean up
+			try {
+				if (tmpDirectory) {
+					await OS.File.removeDir(tmpDirectory, { ignoreAbsent: true });
+				}
+				if (destDirectory) {
+					await OS.File.removeDir(destDirectory, { ignoreAbsent: true });
+				}
+			}
+			catch (e) {
+				Zotero.debug(e, 1);
+			}
+
+			throw e;
+		}
+
+		return attachmentItem;
+	};
 	
 	
 	/**
@@ -1090,7 +1167,6 @@ Zotero.Attachments = new function () {
 	 * @param {String} url
 	 * @param {String} path
 	 * @param {Object} [options]
-	 * @param {Object} [options.cookieSandbox]
 	 * @param {String} [options.referrer]
 	 * @param {Boolean} [options.enforceFileType] - Delete file if not one of SUPPORTED_FILE_TYPES
 	 * @param {Boolean} [options.shouldDisplayCaptcha]
@@ -1098,25 +1174,20 @@ Zotero.Attachments = new function () {
 	this.downloadFile = async function (url, path, options = {}) {
 		Zotero.debug(`Downloading file from ${url}`);
 		
-		let enforcingFileType = false;
 		try {
-			await new Zotero.Promise(function (resolve) {
-				var wbp = Components.classes["@mozilla.org/embedding/browser/nsWebBrowserPersist;1"]
-					.createInstance(Components.interfaces.nsIWebBrowserPersist);
-				if (options.cookieSandbox) {
-					options.cookieSandbox.attachToInterfaceRequestor(wbp);
+			let headers = {};
+			if (options.referrer) {
+				headers.Referer = options.referrer;
+			}
+			await Zotero.HTTP.download(
+				url,
+				path,
+				{
+					headers,
 				}
-				
-				wbp.progressListener = new Zotero.WebProgressFinishListener(() => resolve());
-				var headers = {};
-				if (options.referrer) {
-					headers.Referer = options.referrer;
-				}
-				Zotero.Utilities.Internal.saveURI(wbp, url, path, headers);
-			});
-			
+			);
+			// Check that the downloaded file is the expected type
 			if (options.enforceFileType) {
-				enforcingFileType = true;
 				await _enforceFileType(path);
 			}
 		}
@@ -1127,11 +1198,15 @@ Zotero.Attachments = new function () {
 			catch (e) {
 				Zotero.logError(e);
 			}
-			// Custom handling for PDFs that are bot-guarded
-			// via a JS-redirect
-			if (enforcingFileType && e instanceof this.InvalidPDFException) {
-				if (Zotero.BrowserDownload.shouldAttemptDownloadViaBrowser(url)) {
-					return Zotero.BrowserDownload.downloadPDF(url, path, options);
+			// Custom handling for files that are bot-guarded via a JS redirect and/or that require
+			// a CAPTCHA
+			if (options.enforceFileType
+					// Thrown by _enforceFileType()
+					&& (e instanceof this.InvalidPDFException
+						// Thrown by HTTP.download()
+						|| (e instanceof Zotero.HTTP.UnexpectedStatusException && e.status == 403))) {
+				if (Zotero.BrowserRequest.getEntryForURL(url)) {
+					return Zotero.BrowserRequest.downloadPDF(url, path, options);
 				}
 			}
 			throw e;
@@ -1161,7 +1236,7 @@ Zotero.Attachments = new function () {
 	}
 	
 	
-	this.InvalidPDFException = function() {
+	this.InvalidPDFException = function () {
 		this.message = "Downloaded file was not a supported type (PDF or EPUB)";
 		this.stack = new Error().stack;
 	};
@@ -1171,7 +1246,7 @@ Zotero.Attachments = new function () {
 	this.canFindFileForItem = function (item) {
 		return item.isRegularItem()
 			&& !item.isFeedItem
-			&& (!!item.getField('DOI') || !!item.getField('url') || !!item.getExtraField('DOI'))
+			&& (!!item.getField('DOI') || !!item.getField('url') || !!item.getExtraField('DOI') || !!item.getField('PMCID'))
 			&& this.FIND_AVAILABLE_FILE_TYPES.every(type => item.numFileAttachmentsWithContentType(type) == 0);
 	};
 
@@ -1206,6 +1281,11 @@ Zotero.Attachments = new function () {
 		var resolvers = [];
 		var doi = item.getField('DOI') || item.getExtraField('DOI');
 		doi = Zotero.Utilities.cleanDOI(doi);
+		var pmcid = item.getField('PMCID');
+		if (pmcid) {
+			let matches = pmcid.match(/\bPMC\d+\b/i);
+			pmcid = matches && matches[0].toUpperCase();
+		}
 		
 		if (useDOI && doi) {
 			doi = Zotero.Utilities.cleanDOI(doi);
@@ -1243,7 +1323,16 @@ Zotero.Attachments = new function () {
 				});
 			});
 		}
-		
+
+		// The open-access lookup often supplies a PMC URL of its own, in which
+		// case this one is skipped as an already-tried redirect target
+		if (useOA && pmcid) {
+			resolvers.push({
+				pageURL: `https://pmc.ncbi.nlm.nih.gov/articles/${pmcid}/`,
+				accessMethod: 'oa'
+			});
+		}
+
 		if (useCustom && doi) {
 			let customResolvers;
 			try {
@@ -1975,7 +2064,7 @@ Zotero.Attachments = new function () {
 			if (!url && !pageURL) {
 				continue;
 			}
-			
+
 			if (urlResolver.referrer) {
 				options.referrer = urlResolver.referrer;
 			}
@@ -2015,7 +2104,6 @@ Zotero.Attachments = new function () {
 				try {
 					Zotero.debug(`Looking for file on ${pageURL}`);
 					
-					let redirects = 0;
 					let nextURL = pageURL;
 					let req;
 					let blob;
@@ -2048,7 +2136,7 @@ Zotero.Attachments = new function () {
 										responseType: 'blob',
 										followRedirects: false,
 										// Use our own error handling
-										errorDelayMax: 0
+										errorDelayMax: 0,
 									}
 								);
 							}
@@ -2115,6 +2203,13 @@ Zotero.Attachments = new function () {
 								}
 								doc = null;
 								nextURL = refreshURL;
+								continue;
+							}
+							// ProQuest does a JS redirect back to the original page after authenticating
+							// Simulate that ourselves
+							else if (responseURL === 'https://www.proquest.com/intermediateredirectforezproxy') {
+								doc = null;
+								nextURL = pageURL;
 								continue;
 							}
 						}
@@ -2187,8 +2282,8 @@ Zotero.Attachments = new function () {
 		}
 		return false;
 	};
-	
-	
+
+
 	/**
 	 * @deprecated Use Zotero.Utilities.cleanURL instead
 	 */
@@ -2198,19 +2293,52 @@ Zotero.Attachments = new function () {
 	}
 	
 	
+	// Shared so validation, rendering and the settings dialog all judge the same string
+	this.normalizeRenameTemplate = function (formatString) {
+		return formatString.replace(/\r?\n|\r/g, "").trim();
+	};
+
+	/**
+	 * Resolve a library's rename template from synced settings, validating it and falling back to
+	 * the default so an invalid (e.g. synced) template never reaches the engine. Callers that rename
+	 * many items should resolve once and pass the result as `formatString` to getFileBaseNameFromItem().
+	 *
+	 * @param {Number} libraryID
+	 * @returns {String} A valid rename template
+	 */
+	this.getAttachmentRenameTemplate = function (libraryID) {
+		const { DEFAULT_ATTACHMENT_RENAME_TEMPLATE } = ChromeUtils.importESModule("chrome://zotero/content/renameFiles.mjs");
+		let formatString = Zotero.SyncedSettings.get(libraryID, 'attachmentRenameTemplate') ?? DEFAULT_ATTACHMENT_RENAME_TEMPLATE;
+		let normalized = typeof formatString === 'string' ? this.normalizeRenameTemplate(formatString) : '';
+		if (!normalized) {
+			formatString = DEFAULT_ATTACHMENT_RENAME_TEMPLATE;
+		}
+		else if (!lazy.isTemplateValid(normalized)) {
+			Zotero.warn(`Attachment rename template "${formatString}" is invalid; falling back to the default template`);
+			formatString = DEFAULT_ATTACHMENT_RENAME_TEMPLATE;
+		}
+		return formatString;
+	};
+
 	/*
 	 * Returns a formatted string to use as the basename of an attachment
 	 * based on the metadata of the specified item and a format string
 	 *
-	 * (Optional) |formatString| specifies the format string -- otherwise
-	 * the 'attachmentRenameTemplate' pref is used
+	 * Without a formatString, the 'attachmentRenameTemplate' synced setting
+	 * for the item's library is used, falling back to the default template
 	 *
 	 * @param {Zotero.Item} item
-	 * @param {String} formatString
+	 * @param {Object} [options]
+	 * @param {String} [options.formatString] - Format string, assumed valid; if omitted, the library's rename template is resolved and validated
+	 * @param {String} [options.attachmentTitle] - Value for the {{ attachmentTitle }} placeholder
+	 * @returns {String}
 	 */
 	this.getFileBaseNameFromItem = function (item, options = {}) {
 		if (!(item instanceof Zotero.Item)) {
 			throw new Error("'item' must be a Zotero.Item");
+		}
+		if (!item.libraryID) {
+			throw new Error("Item must have a libraryID");
 		}
 		if (typeof options === 'string') {
 			Zotero.warn("Zotero.Attachments.getFileBaseNameFromItem(item, formatString) is deprecated -- use Zotero.Attachments.getFileBaseNameFromItem(item, options)");
@@ -2218,15 +2346,14 @@ Zotero.Attachments = new function () {
 		}
 
 		let { formatString = null, attachmentTitle = '' } = options;
-
 		if (!formatString) {
-			formatString = Zotero.Prefs.get('attachmentRenameTemplate');
+			formatString = this.getAttachmentRenameTemplate(item.libraryID);
 		}
 
 		let chunks = [];
 		let protectedLiterals = new Set();
 
-		formatString = formatString.replace(/\r?\n|\r/g, "").trim();
+		formatString = this.normalizeRenameTemplate(formatString);
 
 		const getSlicedCreatorsOfType = (creatorType, slice) => {
 			let creatorTypeIDs;
@@ -2260,7 +2387,7 @@ Zotero.Attachments = new function () {
 		};
 
 
-		const common = (value, { start = false, truncate = false, prefix = '', suffix = '', match = '', replaceFrom = '', replaceTo = '', regexOpts = 'i', case: textCase = '' } = {}) => {
+		const common = (value, { start = false, truncate = false, prefix = '', suffix = '', match = '', replaceFrom = '', replaceTo = '', regexOpts = 'vi', case: textCase = '' } = {}) => {
 			if (value === '' || value === null || typeof value === 'undefined') {
 				return '';
 			}
@@ -2348,7 +2475,11 @@ Zotero.Attachments = new function () {
 					value = value.toLowerCase().replace(/\s+/g, '_');
 					break;
 				case 'camel':
-					value = value.toLowerCase().replace(/[^a-zA-Z0-9]+(.)/g, (m, chr) => chr.toUpperCase());
+					value = value.toLowerCase().replace(/[^\p{L}\d]+(.)/gu, (m, chr) => chr.toUpperCase());
+					break;
+				case 'pascal':
+					value = value.toLowerCase().replace(/[^\p{L}\d]+(.)/gu, (m, chr) => chr.toUpperCase());
+					value = value.slice(0, 1).toUpperCase() + value.slice(1);
 					break;
 			}
 			return value;
@@ -2387,6 +2518,7 @@ Zotero.Attachments = new function () {
 
 		const fields = Zotero.ItemFields.getAll()
 			.map(f => f.name)
+			.filter(f => f !== 'accessDate')
 			.reduce((obj, name) => {
 				obj[name] = (args) => {
 					return common(item.getField(name, false, true), args);
@@ -2413,6 +2545,9 @@ Zotero.Attachments = new function () {
 			obj[name] = (args) => {
 				return common(commonCreators(name, args), args);
 			};
+			obj[`${name}Count`] = (args) => {
+				return common(getSlicedCreatorsOfType(name, Infinity).length.toString(), args);
+			};
 			return obj;
 		}, {});
 
@@ -2422,13 +2557,33 @@ Zotero.Attachments = new function () {
 		);
 
 		const attachmentTitleFn = args => common(attachmentTitle ?? '', args);
+		
+		const accessDate = ({ timeZone = null, ...rest }) => {
+			let value = item.getField('accessDate', true, true);
+			if (!timeZone) {
+				return common(value, rest);
+			}
+			try {
+				// Append "Z" to explicitly mark this as a UTC date for Temporal
+				let instant = Temporal.Instant.from(`${value}Z`); // eslint-disable-line no-undef
+				let zdt = instant.toZonedDateTimeISO(timeZone);
 
-		const vars = { ...fields, ...creatorFields, attachmentTitle: attachmentTitleFn, firstCreator, itemType, year };
+				// Remove "T" from the ISO string to match the output of `item.getField('accessDate')`
+				let stringDate = zdt.toPlainDateTime().toString({ fractionalSecondDigits: 0 }).replace('T', ' ');
+				return common(stringDate, rest);
+			}
+			catch (e) {
+				Zotero.warn(`Error converting date "${value}" to timezone "${timeZone}" for ${item.key}: ${e}`);
+				return common(value, rest);
+			}
+		};
+
+		const vars = { ...fields, ...creatorFields, attachmentTitle: attachmentTitleFn, firstCreator, itemType, year, accessDate };
 
 		// Final name is generated twice. In the first pass we collect all affixed values and determine protected literals.
 		// This is done in order to remove repeated suffixes, except if these appear in the value or the format string itself.
 		// See "should suppress suffixes where they would create a repeat character" test for edge cases.
-		let formatted = Zotero.Utilities.Internal.generateHTMLFromTemplate(formatString, vars);
+		let formatted = lazy.generateHTMLFromTemplate(formatString, vars);
 		
 		let replacePairs = new Map();
 		for (let chunk of chunks) {
@@ -2451,7 +2606,7 @@ Zotero.Attachments = new function () {
 			);
 		}
 
-		formatted = Zotero.Utilities.Internal.generateHTMLFromTemplate(formatString, vars);
+		formatted = lazy.generateHTMLFromTemplate(formatString, vars);
 		if (replacePairs.size > 0) {
 			formatted = formatted.replace(
 				new RegExp(`(${Array.from(replacePairs.keys()).map(replace => `(?<!\\\\)${replace}(?!//)`).join('|')})`, 'g'),
@@ -2482,28 +2637,72 @@ Zotero.Attachments = new function () {
 		return ext;
 	};
 	
-	this.shouldAutoRenameFile = function (isLink) {
-		if (!Zotero.Prefs.get('autoRenameFiles')) {
+	this.isAutoRenameFilesEnabledForLibrary = function (libraryID) {
+		// For user library, check preference
+		if (libraryID === Zotero.Libraries.userLibraryID) {
+			return Zotero.Prefs.get('autoRenameFiles');
+		}
+		// For other libraries, check synced setting
+		const syncedSettingValue = Zotero.SyncedSettings.get(libraryID, 'autoRenameFiles');
+		
+		// To preserve automatic file renaming ON by default in 8.0, where it is controlled by a synced setting, return true if the synced setting is unset
+		if (syncedSettingValue === null) {
+			return true;
+		}
+		
+		return syncedSettingValue;
+	};
+	
+	this.shouldAutoRenameFile = function (isLink, libraryID = null) {
+		if (libraryID === null) {
+			Zotero.debug('Calling Zotero.Attachments.shouldAutoRenameFile without a libraryID is deprecated. Assuming user library.');
+			libraryID = Zotero.Libraries.userLibraryID;
+		}
+		
+		if (!this.isAutoRenameFilesEnabledForLibrary(libraryID)) {
 			return false;
 		}
+
 		if (isLink) {
-			return Zotero.Prefs.get('autoRenameFiles.linked');
+			// Linked files may only be renamed in the user library, where it's based on the preference (in group libraries, it's always false)
+			return libraryID === Zotero.Libraries.userLibraryID ? Zotero.Prefs.get('autoRenameFiles.linked') : false;
 		}
 		return true;
 	}
 	
 	
-	this.isRenameAllowedForType = function (contentType) {
+	this.isRenameAllowedForType = function (contentType, libraryID = null) {
 		let typePrefixes;
-		try {
-			typePrefixes = Zotero.Prefs.get('autoRenameFiles.fileTypes')
-				.split(',')
-				.filter(Boolean);
-		}
-		catch (e) {
-			typePrefixes = [];
+		if (libraryID === null) {
+			Zotero.debug('Calling Zotero.Attachments.isRenameAllowedForType without a libraryID is deprecated. Assuming user library.');
+			libraryID = Zotero.Libraries.userLibraryID;
 		}
 
+		
+		if (libraryID === Zotero.Libraries.userLibraryID) {
+			try {
+				typePrefixes = Zotero.Prefs.get('autoRenameFiles.fileTypes')
+					.split(',')
+					.filter(Boolean);
+			}
+			catch (e) { // eslint-disable-line no-unused-vars
+				typePrefixes = [];
+			}
+		}
+		else {
+			try {
+				typePrefixes = Zotero.SyncedSettings.get(libraryID, 'autoRenameFilesFileTypes')
+					.split(',')
+					.filter(Boolean);
+			}
+			catch (e) { // eslint-disable-line no-unused-vars
+				const { DEFAULT_AUTO_RENAME_FILE_TYPES } = ChromeUtils.importESModule("chrome://zotero/content/renameFiles.mjs");
+				typePrefixes = DEFAULT_AUTO_RENAME_FILE_TYPES
+					.split(',')
+					.filter(Boolean);
+			}
+		}
+		
 		return typePrefixes.some(prefix => contentType.startsWith(prefix));
 	};
 	
@@ -2521,17 +2720,22 @@ Zotero.Attachments = new function () {
 	
 	
 	this.shouldAutoRenameAttachment = function (attachment) {
-		return Zotero.Attachments.shouldAutoRenameFile(attachment.attachmentLinkMode == Zotero.Attachments.LINK_MODE_LINKED_FILE)
-			&& Zotero.Attachments.isRenameAllowedForType(attachment.attachmentContentType);
+		return Zotero.Attachments.shouldAutoRenameFile(attachment.isLinkedFileAttachment(), attachment.libraryID)
+			&& Zotero.Attachments.isRenameAllowedForType(attachment.attachmentContentType, attachment.libraryID)
+			&& !attachment.isSnapshotAttachment();
 	};
 	
 	
+	// NOTE: This should only be used during attachment item creation, where the
+	// attachment item does not exist yet, because when generating a new
+	// filename, the current file name is used in place of the
+	// `attachmentTitle`.
 	this.getRenamedFileBaseNameIfAllowedType = async function (parentItem, file) {
 		var contentType = file.endsWith('.pdf')
 			// Don't bother reading file if there's a .pdf extension
 			? 'application/pdf'
 			: await Zotero.MIME.getMIMETypeFromFile(file);
-		if (!this.isRenameAllowedForType(contentType)) {
+		if (!this.isRenameAllowedForType(contentType, parentItem.libraryID)) {
 			return false;
 		}
 		return this.getFileBaseNameFromItem(parentItem, { attachmentTitle: PathUtils.filename(file) });
@@ -2546,7 +2750,7 @@ Zotero.Attachments = new function () {
 	 * @param {Number} itemID - Item id
 	 * @return {Promise<String>} - Path of new directory
 	 */
-	this.createDirectoryForItem = Zotero.Promise.coroutine(function* (item) {
+	this.createDirectoryForItem = async function (item) {
 		if (!(item instanceof Zotero.Item)) {
 			throw new Error("'item' must be a Zotero.Item");
 		}
@@ -2559,11 +2763,11 @@ Zotero.Attachments = new function () {
 			}
 		}
 		else {
-			yield OS.File.removeDir(dir, { ignoreAbsent: true });
+			await OS.File.removeDir(dir, { ignoreAbsent: true });
 		}
-		yield Zotero.File.createDirectoryIfMissingAsync(dir);
+		await Zotero.File.createDirectoryIfMissingAsync(dir);
 		return dir;
-	});
+	};
 	
 	
 	this.getStorageDirectory = function (item) {
@@ -2602,14 +2806,14 @@ Zotero.Attachments = new function () {
 	}
 	
 	
-	this.createTemporaryStorageDirectory = Zotero.Promise.coroutine(function* () {
+	this.createTemporaryStorageDirectory = async function () {
 		var tmpDir = Zotero.getStorageDirectory();
 		tmpDir.append("tmp-" + Zotero.Utilities.randomString(6));
-		yield OS.File.makeDir(tmpDir.path, {
+		await OS.File.makeDir(tmpDir.path, {
 			unixMode: 0o755
 		});
 		return tmpDir;
-	});
+	};
 	
 	
 	/**
@@ -2674,7 +2878,7 @@ Zotero.Attachments = new function () {
 	}
 	
 	
-	this.hasMultipleFiles = Zotero.Promise.coroutine(function* (item) {
+	this.hasMultipleFiles = async function (item) {
 		if (!item.isAttachment()) {
 			throw new Error("Item is not an attachment");
 		}
@@ -2696,7 +2900,7 @@ Zotero.Attachments = new function () {
 			return false;
 		}
 		
-		var path = yield item.getFilePathAsync();
+		var path = await item.getFilePathAsync();
 		if (!path) {
 			throw new Error("File not found");
 		}
@@ -2705,7 +2909,7 @@ Zotero.Attachments = new function () {
 		var parent = PathUtils.parent(path);
 		var iterator = new OS.File.DirectoryIterator(parent);
 		try {
-			yield iterator.forEach((entry) => {
+			await iterator.forEach((entry) => {
 				if (entry.name.startsWith('.')) {
 					return;
 				}
@@ -2719,7 +2923,7 @@ Zotero.Attachments = new function () {
 			iterator.close();
 		}
 		return numFiles > 1;
-	});
+	};
 	
 	
 	/**
@@ -2729,7 +2933,7 @@ Zotero.Attachments = new function () {
 	 *
 	 * @param	{Zotero.Item}	item	Attachment item
 	 */
-	this.getNumFiles = Zotero.Promise.coroutine(function* (item) {
+	this.getNumFiles = async function (item) {
 		if (!item.isAttachment()) {
 			throw new Error("Item is not an attachment");
 		}
@@ -2748,7 +2952,7 @@ Zotero.Attachments = new function () {
 			return 1;
 		}
 		
-		var path = yield item.getFilePathAsync();
+		var path = await item.getFilePathAsync();
 		if (!path) {
 			throw new Error("File not found");
 		}
@@ -2757,7 +2961,7 @@ Zotero.Attachments = new function () {
 		var parent = PathUtils.parent(path);
 		var iterator = new OS.File.DirectoryIterator(parent);
 		try {
-			yield iterator.forEach(function (entry) {
+			await iterator.forEach(function (entry) {
 				if (entry.name.startsWith('.')) {
 					return;
 				}
@@ -2768,7 +2972,7 @@ Zotero.Attachments = new function () {
 			iterator.close();
 		}
 		return numFiles;
-	});
+	};
 	
 	
 	/**
@@ -2776,7 +2980,7 @@ Zotero.Attachments = new function () {
 	 * @param {Boolean} [skipHidden=true] - Don't count hidden files
 	 * @return {Promise<Integer>} - Promise for the total file size in bytes
 	 */
-	this.getTotalFileSize = Zotero.Promise.coroutine(function* (item, skipHidden = true) {
+	this.getTotalFileSize = async function (item, skipHidden = true) {
 		if (!item.isAttachment()) {
 			throw new Error("Item is not an attachment");
 		}
@@ -2792,20 +2996,20 @@ Zotero.Attachments = new function () {
 				throw new Error("Invalid attachment link mode");
 		}
 		
-		var path = yield item.getFilePathAsync();
+		var path = await item.getFilePathAsync();
 		if (!path) {
 			throw new Error("File not found");
 		}
 		
 		if (linkMode == Zotero.Attachments.LINK_MODE_LINKED_FILE) {
-			return (yield OS.File.stat(path)).size;
+			return ((await OS.File.stat(path))).size;
 		}
 		
 		var size = 0;
 		var parent = PathUtils.parent(path);
 		let iterator = new OS.File.DirectoryIterator(parent);
 		try {
-			yield iterator.forEach(function (entry) {
+			await iterator.forEach(function (entry) {
 				if (skipHidden && entry.name.startsWith('.')) {
 					return;
 				}
@@ -2830,7 +3034,7 @@ Zotero.Attachments = new function () {
 			iterator.close();
 		}
 		return size;
-	});
+	};
 	
 	
 	/**
@@ -2902,7 +3106,7 @@ Zotero.Attachments = new function () {
 	 *
 	 * @return {Zotero.Item} - The new attachment
 	 */
-	this.copyAttachmentToLibrary = Zotero.Promise.coroutine(function* (attachment, libraryID, parentItemID) {
+	this.copyAttachmentToLibrary = async function (attachment, libraryID, parentItemID) {
 		if (attachment.libraryID == libraryID) {
 			throw new Error("Attachment is already in library " + libraryID);
 		}
@@ -2917,18 +3121,18 @@ Zotero.Attachments = new function () {
 		if (parentItemID) {
 			newAttachment.parentID = parentItemID;
 		}
-		yield newAttachment.save();
+		await newAttachment.save();
 		
 		// Copy over files if they exist
-		if (newAttachment.isStoredFileAttachment() && (yield attachment.fileExists())) {
+		if (newAttachment.isStoredFileAttachment() && ((await attachment.fileExists()))) {
 			let dir = Zotero.Attachments.getStorageDirectory(attachment);
-			let newDir = yield Zotero.Attachments.createDirectoryForItem(newAttachment);
-			yield Zotero.File.copyDirectory(dir, newDir);
+			let newDir = await Zotero.Attachments.createDirectoryForItem(newAttachment);
+			await Zotero.File.copyDirectory(dir, newDir);
 		}
 		
-		yield newAttachment.addLinkedItem(attachment);
+		await newAttachment.addLinkedItem(attachment);
 		return newAttachment;
-	});
+	};
 	
 	
 	this.convertLinkedFileToStoredFile = async function (item, options = {}) {
@@ -3018,7 +3222,7 @@ Zotero.Attachments = new function () {
 	};
 	
 	
-	this._getFileNameFromURL = function(url, contentType) {
+	this._getFileNameFromURL = function (url, contentType) {
 		url = Zotero.Utilities.Internal.parseURL(url);
 		
 		var fileBaseName = url.fileBaseName;
@@ -3159,7 +3363,7 @@ Zotero.Attachments = new function () {
 	 * Determines if a given document is an instance of PDFJS
 	 * @return {Boolean}
 	 */
-	this.isPDFJSDocument = function(doc) {
+	this.isPDFJSDocument = function (doc) {
 		// pdf.js HACK
 		// This may no longer be necessary (as of Fx 23)
 		if(doc.contentType === "text/html") {

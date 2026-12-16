@@ -1,0 +1,7 @@
+{
+  "directoryEnv": "METIS_DIRECTORY_URL",
+  "shards": [
+    {"id": "west", "region": "europe", "databaseEnv": "METIS_WEST_URL", "blobRoot": "/data/west", "maxConnections": 10},
+    {"id": "east", "region": "asia", "databaseEnv": "METIS_EAST_URL", "blobRoot": "/data/east", "maxConnections": 10}
+  ]
+}

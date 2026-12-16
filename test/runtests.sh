@@ -19,7 +19,13 @@ if [ -z "$Z_EXECUTABLE" ]; then
 	if [ "`uname`" == "Darwin" ]; then
 		Z_EXECUTABLE="$ROOT_DIR/app/staging/Zotero.app/Contents/MacOS/zotero"
 	else
-		Z_EXECUTABLE="$ROOT_DIR/app/staging/Zotero_linux-x86_64/zotero"
+		arch=""
+		if [ "$(uname -m)" = "aarch64" ]; then
+			arch="arm64"
+		else
+			arch="x86_64"
+		fi
+		Z_EXECUTABLE="$ROOT_DIR/app/staging/Zotero_linux-$arch/zotero"
 	fi
 fi
 
@@ -40,6 +46,8 @@ Options
  -f                  stop after first test failure
  -g                  only run tests matching the given pattern (grep)
  -h                  display this help
+ -p SHARD/TOTAL      run only the given shard of the default test set (e.g., 2/4)
+ -r RETRIES          retry failed tests the given number of times (default: 0)
  -s TEST             start at the given test
  -t                  generate test data and quit
  -x EXECUTABLE       path to Zotero executable (default: $Z_EXECUTABLE)
@@ -50,7 +58,8 @@ DONE
 
 DEBUG=false
 DEBUG_LEVEL=5
-while getopts "bcd:e:fg:hs:tx:" opt; do
+RETRIES=0
+while getopts "bcd:e:fg:hp:r:s:tx:" opt; do
 	case $opt in
         b)
         	Z_ARGS="$Z_ARGS -ZoteroSkipBundledFiles"
@@ -76,6 +85,15 @@ while getopts "bcd:e:fg:hs:tx:" opt; do
 			;;
 		h)
 			usage
+			;;
+		p)
+			if [[ ! "$OPTARG" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]; then
+				usage
+			fi
+			Z_ARGS="$Z_ARGS -shard $OPTARG"
+			;;
+		r)
+			RETRIES="$OPTARG"
 			;;
 		s)
 			if [[ -z "$OPTARG" ]] || [[ ${OPTARG:0:1} = "-" ]]; then
@@ -162,15 +180,15 @@ if [[ -z "$CI" ]] && ! ps | grep js-build/build.js | grep -v grep > /dev/null; t
 	echo
 	echo "Running JS build process"
 	cd "$ROOT_DIR"
-	NODE_OPTIONS=--openssl-legacy-provider npm run build || exit $?
+	NODE_OPTIONS=--openssl-legacy-provider node js-build/build.js || exit $?
 	echo
 fi
 
-ZOTERO_TEST=1 "$ROOT_DIR/app/scripts/dir_build" -q
+ZOTERO_TEST=1 "$ROOT_DIR/app/scripts/dir_build"
 
 makePath FX_PROFILE "$PROFILE"
 MOZ_NO_REMOTE=1 NO_EM_RESTART=1 "$Z_EXECUTABLE" -profile "$FX_PROFILE" \
-    -test "$TESTS" -grep "$GREP" -ZoteroTest $Z_ARGS
+    -test "$TESTS" -grep "$GREP" -retries "$RETRIES" -ZoteroTest $Z_ARGS
 
 # Check for success
 test -e "$PROFILE/success"

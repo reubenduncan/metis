@@ -55,10 +55,12 @@ Zotero_Preferences.General = {
 		
 		this.refreshLocale();
 		this._initItemPaneHeaderUI();
-		this.updateAutoRenameFilesUI();
 		this._updateFileHandlerUI();
 		this._initEbookFontFamilyMenu();
 		this._initAutoDisableToolCheckbox();
+	},
+
+	uninit: function () {
 	},
 
 	_getAutomaticLocaleMenuLabel: function () {
@@ -217,36 +219,12 @@ Zotero_Preferences.General = {
 		}
 	}),
 	
-	setAutoRenameFileTypes: function () {
-		let typesBox = document.getElementById('zotero-prefpane-file-renaming-file-types-box');
-		let enabledTypes = new Set(
-			Zotero.Prefs.get('autoRenameFiles.fileTypes')
-				.split(',')
-				.filter(Boolean)
+	openFileRenamingDialog: function () {
+		Services.ww.openWindow(null, 'chrome://zotero/content/fileRenamingDialog.xhtml',
+			'zotero-file-renaming-dialog', 'chrome,dialog=no,titlebar,centerscreen,resizable=yes', null
 		);
-		for (let checkbox of typesBox.querySelectorAll('checkbox')) {
-			if (checkbox.checked) {
-				enabledTypes.add(checkbox.dataset.contentType);
-			}
-			else {
-				enabledTypes.delete(checkbox.dataset.contentType);
-			}
-		}
-		Zotero.Prefs.set('autoRenameFiles.fileTypes', [...enabledTypes].join(','));
 	},
-	
-	updateAutoRenameFilesUI: function () {
-		let disabled = !Zotero.Prefs.get('autoRenameFiles');
-		
-		let typesBox = document.getElementById('zotero-prefpane-file-renaming-file-types-box');
-		let enabledTypes = Zotero.Prefs.get('autoRenameFiles.fileTypes').split(',');
-		for (let checkbox of typesBox.querySelectorAll('checkbox')) {
-			checkbox.checked = enabledTypes.includes(checkbox.dataset.contentType);
-			checkbox.disabled = disabled;
-		}
-		document.getElementById('rename-linked-files').disabled = disabled;
-	},
-	
+
 	//
 	// File handlers
 	//
@@ -273,6 +251,22 @@ Zotero_Preferences.General = {
 	
 	setFileHandler: function (type, handler) {
 		var pref = this._getFileHandlerPref(type);
+		
+		var isZotero = false;
+		if (Zotero.isMac) {
+			isZotero = /Zotero.*\.app/.test(handler);
+		}
+		else if (Zotero.isWindows) {
+			isZotero = handler.endsWith('\\zotero.exe');
+		}
+		else if (Zotero.isLinux) {
+			isZotero = handler.endsWith('/zotero');
+		}
+		// Reset to the internal reader if pointing to Zotero
+		if (isZotero) {
+			handler = '';
+		}
+		
 		Zotero.Prefs.set(pref, handler);
 		this._updateFileHandlerUI();
 	},

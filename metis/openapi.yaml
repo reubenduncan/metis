@@ -1,0 +1,2688 @@
+openapi: 3.1.0
+info:
+  title: Metis Library API
+  version: 0.1.0
+  description: >
+    A hosted library can return 503 during a shard handoff or a database outage.
+    Database outages include a Retry-After header. Retry these requests with
+    the original idempotency key where the operation accepts one.
+servers:
+  - url: /v1/libraries/{library}
+    variables:
+      library:
+        default: 00000000-0000-0000-0000-000000000000
+        description: UUID of the authorized library.
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  parameters:
+    item:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    digest:
+      name: sha256
+      in: path
+      required: true
+      schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+    bibliographyFormat:
+      name: format
+      in: path
+      required: true
+      schema: {type: string, enum: [ris, bibtex]}
+  schemas:
+    NoteSnapshot:
+      type: object
+      required: [revision, snapshot]
+      properties:
+        revision: {type: integer, minimum: 0}
+        snapshot: {type: string, contentEncoding: base64, description: Yjs v1 document update.}
+    NoteSnapshotFrame:
+      allOf:
+        - {$ref: '#/components/schemas/NoteSnapshot'}
+        - type: object
+          required: [type]
+          properties:
+            type: {const: snapshot}
+    NoteDeltaFrame:
+      type: object
+      required: [type, baseRevision, revision, update]
+      properties:
+        type: {const: delta}
+        baseRevision: {type: integer, minimum: 0}
+        revision: {type: integer, minimum: 1}
+        update: {type: string, contentEncoding: base64, description: Yjs v1 document update.}
+    NoteUpdate:
+      type: object
+      required: [update]
+      properties:
+        update:
+          type: string
+          minLength: 4
+          maxLength: 349528
+          contentEncoding: base64
+          description: Yjs v1 incremental update with a decoded size limit of 256 KiB.
+    Session:
+      type: object
+      required: [id, name, role]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        role: {enum: [owner, reader, editor, capture]}
+        zoteroTranslation: {type: boolean, description: The installation has configured a Zotero Translation Server.}
+        pmcPdfs: {type: boolean, description: The installation has configured PubMed Central PDF lookup.}
+        arxivPdfs: {type: boolean, description: The installation has configured arXiv PDF lookup.}
+        mcpEndpoint: {type: string, format: uri, description: The optional Streamable HTTP endpoint for this library.}
+    Member:
+      type: object
+      required: [id, name, role, createdAt, expiresAt, revokedAt]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        role: {enum: [reader, editor, capture]}
+        institutional: {type: boolean, description: The credential uses an institutional account.}
+        createdAt: {type: integer}
+        expiresAt: {type: [integer, 'null']}
+        revokedAt: {type: [integer, 'null']}
+    ReferencePackageReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/Receipt'}
+        - type: object
+          required: [status, addedFiles]
+          properties:
+            status: {enum: [imported, present]}
+            matchedBy:
+              enum: [alias, doi, isbn, url, attachment]
+              description: How a package with a different UUID found the receiving reference. An attachment match also requires the same normalized URL.
+            addedFiles: {type: integer, minimum: 0, maximum: 64}
+            addedAnnotations: {type: integer, minimum: 0, maximum: 1000, description: New PDF annotations from a version 2 package.}
+            existingAnnotations: {type: integer, minimum: 0, maximum: 1000, description: Annotation IDs that already exist in the receiving library.}
+    ZoteroAnnotationReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/Receipt'}
+        - type: object
+          required: [kind, addedAnnotations, existingAnnotations, skippedAnnotations]
+          properties:
+            kind: {const: zotero-annotations}
+            addedAnnotations: {type: integer, minimum: 0}
+            existingAnnotations: {type: integer, minimum: 0, description: Annotation IDs already present, including deleted annotations.}
+            skippedAnnotations: {type: integer, minimum: 0, description: Archived annotations without a compatible position or an accessible PDF.}
+    CapturedPdfReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/Receipt'}
+        - type: object
+          required: [sha256, attached]
+          properties:
+            sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+            attached: {type: boolean}
+            attachmentItem: {type: string, format: uuid, description: Retained reference holding the PDF when a capture follows an archived duplicate or confirms a transferred reference. In that case id remains the original capture reference and revision describes the retained reference.}
+    CaptureMetadata:
+      type: object
+      required: [title, type]
+      if:
+        not: {required: [DOI]}
+      then:
+        required: [URL]
+      properties:
+        title: {type: string, minLength: 1}
+        type:
+          enum: [
+            article, article-journal, article-magazine, article-newspaper, bill, book, broadcast, chapter,
+            classic, collection, dataset, document, entry, entry-dictionary, entry-encyclopedia, event,
+            figure, graphic, hearing, interview, legal_case, legislation, manuscript, map,
+            motion_picture, musical_score, pamphlet, paper-conference, patent, performance, periodical, personal_communication,
+            post, post-weblog, regulation, report, review, review-book, software, song,
+            speech, standard, thesis, treaty, webpage]
+        DOI: {type: string}
+        URL: {type: string, format: uri}
+        ISBN: {type: string}
+        ISSN: {type: string}
+        PMCID: {type: string}
+        PMID: {type: string}
+        authority: {type: string}
+        call-number: {type: string}
+        chapter-number: {type: string}
+        collection-number: {type: string}
+        collection-title: {type: string}
+        container-title: {type: string}
+        container-title-short: {type: string}
+        dimensions: {type: string}
+        edition: {type: string}
+        event-place: {type: string}
+        event-title: {type: string}
+        genre: {type: string}
+        issue: {type: string}
+        jurisdiction: {type: string}
+        language: {type: string}
+        medium: {type: string}
+        number: {type: string}
+        number-of-pages: {type: string}
+        number-of-volumes: {type: string}
+        original-publisher: {type: string}
+        original-publisher-place: {type: string}
+        page: {type: string}
+        part-title: {type: string}
+        publisher: {type: string}
+        publisher-place: {type: string}
+        scale: {type: string}
+        section: {type: string}
+        status: {type: string}
+        title-short: {type: string}
+        version: {type: string}
+        volume: {type: string}
+        author: {$ref: '#/components/schemas/CaptureCreators'}
+        chair: {$ref: '#/components/schemas/CaptureCreators'}
+        collection-editor: {$ref: '#/components/schemas/CaptureCreators'}
+        compiler: {$ref: '#/components/schemas/CaptureCreators'}
+        composer: {$ref: '#/components/schemas/CaptureCreators'}
+        container-author: {$ref: '#/components/schemas/CaptureCreators'}
+        contributor: {$ref: '#/components/schemas/CaptureCreators'}
+        curator: {$ref: '#/components/schemas/CaptureCreators'}
+        director: {$ref: '#/components/schemas/CaptureCreators'}
+        editor: {$ref: '#/components/schemas/CaptureCreators'}
+        editorial-director: {$ref: '#/components/schemas/CaptureCreators'}
+        executive-producer: {$ref: '#/components/schemas/CaptureCreators'}
+        guest: {$ref: '#/components/schemas/CaptureCreators'}
+        host: {$ref: '#/components/schemas/CaptureCreators'}
+        illustrator: {$ref: '#/components/schemas/CaptureCreators'}
+        interviewer: {$ref: '#/components/schemas/CaptureCreators'}
+        narrator: {$ref: '#/components/schemas/CaptureCreators'}
+        organizer: {$ref: '#/components/schemas/CaptureCreators'}
+        original-author: {$ref: '#/components/schemas/CaptureCreators'}
+        performer: {$ref: '#/components/schemas/CaptureCreators'}
+        producer: {$ref: '#/components/schemas/CaptureCreators'}
+        recipient: {$ref: '#/components/schemas/CaptureCreators'}
+        reviewed-author: {$ref: '#/components/schemas/CaptureCreators'}
+        script-writer: {$ref: '#/components/schemas/CaptureCreators'}
+        series-creator: {$ref: '#/components/schemas/CaptureCreators'}
+        translator: {$ref: '#/components/schemas/CaptureCreators'}
+        issued: {type: object}
+        original-date: {type: object}
+        submitted: {type: object}
+        accessed: {type: object}
+    CaptureCreators:
+      type: array
+      maxItems: 100
+      items:
+        type: object
+        properties:
+          literal: {type: string}
+          given: {type: string}
+          family: {type: string}
+    PdfPageRange:
+      type: object
+      required: [from, to]
+      properties:
+        from: {type: integer, minimum: 1, maximum: 1000000}
+        to: {type: integer, minimum: 1, maximum: 1000000}
+    ResearchInput:
+      oneOf:
+        - {$ref: '#/components/schemas/PdfResearchInput'}
+        - {$ref: '#/components/schemas/IndexedAnalysisInput'}
+        - {$ref: '#/components/schemas/SourceDiscoveryInput'}
+    SourceDiscoveryInput:
+      type: object
+      required: [mode, question]
+      properties:
+        mode: {const: discover}
+        question: {type: string, minLength: 1, maxLength: 2000, pattern: '\S'}
+        sources: {type: array, maxItems: 0, items: {}}
+        sourceSearch: false
+        resolveMovedSources: false
+    PdfResearchInput:
+      type: object
+      required: [mode, sources]
+      properties:
+        mode: {enum: [extract, find, parse, summarise, analyse]}
+        question: {type: string, maxLength: 2000}
+        sourceSearch: false
+        resolveMovedSources:
+          type: boolean
+          description: Follow a retained reference or unique active holder of the exact PDF when a pinned source moves. Multiple eligible copies require a new selection.
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [itemId, sha256]
+            properties:
+              itemId: {type: string, format: uuid}
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+              pageRange: {$ref: '#/components/schemas/PdfPageRange'}
+    ResearchSourceSearch:
+      type: object
+      required: [query]
+      additionalProperties: false
+      properties:
+        query: {type: string, minLength: 1, maxLength: 300, description: Up to twelve distinct terms to match in indexed PDFs.}
+        collection: {type: string, format: uuid}
+        tag: {type: string, minLength: 1, maxLength: 150}
+        limit: {type: integer, minimum: 1, maximum: 8, default: 4}
+    IndexedAnalysisInput:
+      type: object
+      required: [mode, question, sourceSearch]
+      additionalProperties: false
+      properties:
+        mode: {const: analyse}
+        question: {type: string, minLength: 1, maxLength: 2000, pattern: '\S'}
+        sourceSearch: {$ref: '#/components/schemas/ResearchSourceSearch'}
+    PinnedPdfResearchInput:
+      type: object
+      required: [mode, sources]
+      properties:
+        mode: {enum: [extract, find, parse, summarise, analyse]}
+        question: {type: string, maxLength: 2000}
+        sourceSearch: {$ref: '#/components/schemas/ResearchSourceSearch'}
+        resolveMovedSources: {type: boolean}
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [itemId, sha256]
+            properties:
+              itemId: {type: string, format: uuid}
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+              pageRange: {$ref: '#/components/schemas/PdfPageRange'}
+              revision: {type: integer, minimum: 1}
+              title: {type: string}
+              matchedPage: {type: integer, minimum: 1, description: Best indexed match when the library selected this PDF.}
+    CatalogueSource:
+      type: object
+      required: [provider, url]
+      properties:
+        provider: {enum: [Crossref, DataCite]}
+        url: {type: string, format: uri}
+    CatalogueEvidence:
+      type: object
+      required: [doi, sources]
+      properties:
+        doi: {type: string, description: The DOI recorded by the catalogue at discovery time.}
+        sources:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items: {$ref: '#/components/schemas/CatalogueSource'}
+    DiscoveryCandidate:
+      type: object
+      required: [data, evidence]
+      properties:
+        data: {$ref: '#/components/schemas/CaptureMetadata'}
+        evidence: {$ref: '#/components/schemas/CatalogueSource'}
+        sources:
+          type: array
+          description: Present when both catalogues returned this DOI, including the primary evidence.
+          minItems: 2
+          maxItems: 2
+          items: {$ref: '#/components/schemas/CatalogueSource'}
+        offer: {type: string, maxLength: 60, description: A save offer for this library, valid for one hour.}
+    ExtractedPdfPage:
+      type: object
+      properties:
+        page: {type: integer, minimum: 1}
+        text: {type: string}
+        method: {enum: [pdf-text, ocr, null]}
+        confidence: {type: number, minimum: 0, maximum: 100}
+        truncated: {type: boolean}
+        ocrSkipped: {type: boolean}
+        ocrFailed: {type: boolean}
+    ExtractedPdfSourceSummary:
+      type: object
+      required: [itemId, sha256, sourceIndex, pages, firstPage, lastPage]
+      properties:
+        itemId: {type: string, format: uuid}
+        sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+        sourceIndex: {type: integer, minimum: 0, maximum: 7}
+        pages: {type: integer, minimum: 0, description: Number of extracted page records.}
+        firstPage: {type: [integer, 'null'], minimum: 1}
+        lastPage: {type: [integer, 'null'], minimum: 1}
+    ResearchJob:
+      type: object
+      required: [id, state, attempts, createdAt, input, error]
+      properties:
+        id: {type: string, format: uuid}
+        state: {enum: [queued, running, succeeded, failed, cancelled]}
+        attempts: {type: integer}
+        createdAt: {type: integer, description: Unix time in milliseconds.}
+        retryAt:
+          type: integer
+          description: Earliest time a deferred job can retry inference, in Unix milliseconds. Present while the job is queued for a provider retry.
+        input:
+          oneOf:
+            - {$ref: '#/components/schemas/PinnedPdfResearchInput'}
+            - {$ref: '#/components/schemas/SourceDiscoveryInput'}
+        error: {type: [string, 'null']}
+        savedEvidence:
+          type: array
+          description: Live page note anchors included in an individual job read when a collaborator has saved evidence. Deleted entries retain their anchor and are marked deleted.
+          items: {$ref: '#/components/schemas/SavedResearchEvidence'}
+        result:
+          type: [object, 'null']
+          properties:
+            model: {type: string}
+            promptVersion: {type: string}
+            provider: {type: string}
+            inputHash: {type: string}
+            retrieval:
+              type: object
+              description: Passage selection used by a completed PDF inference job.
+              required: [method]
+              properties:
+                method: {type: string, enum: [lexical, hybrid]}
+                embeddingModel: {type: string, description: Configured embedding model when semantic reranking was applied.}
+            source: {enum: [crossref, datacite, combined], description: Catalogues configured for the source discovery job.}
+            searches:
+              type: array
+              maxItems: 3
+              items:
+                type: object
+                required: [query, state]
+                properties:
+                  query: {type: string, maxLength: 150}
+                  state: {enum: [succeeded, unavailable]}
+                  returned: {type: integer, minimum: 0, description: Metadata records returned by a successful search.}
+                  unavailable: {type: array, items: {enum: [crossref, datacite]}, description: Providers that failed during a partially successful search.}
+            results:
+              type: array
+              maxItems: 12
+              items:
+                allOf:
+                  - {$ref: '#/components/schemas/DiscoveryCandidate'}
+                  - type: object
+                    required: [queries]
+                    properties:
+                      queries: {type: array, items: {type: string}, description: Search terms that returned this record.}
+            ocrLanguages: {type: array, items: {type: string}}
+            coverage:
+              type: array
+              items:
+                type: object
+                properties:
+                  itemId: {type: string, format: uuid}
+                  sha256: {type: string}
+                  pageRange: {$ref: '#/components/schemas/PdfPageRange'}
+                  totalPages: {type: integer}
+                  examinedPages: {type: integer}
+                  parsedPages: {type: integer}
+                  suppliedPassages: {type: integer}
+                  truncatedPages: {type: array, items: {type: integer}}
+                  ocrPages: {type: array, items: {type: integer}}
+                  ocrSkippedPages: {type: array, items: {type: integer}}
+                  ocrFailedPages: {type: array, items: {type: integer}}
+                  unreadablePages: {type: array, items: {type: integer}}
+            sources:
+              description: Local page text returned by extract jobs.
+              type: array
+              items:
+                type: object
+                properties:
+                  itemId: {type: string, format: uuid}
+                  sha256: {type: string}
+                  pages:
+                    type: array
+                    items: {$ref: '#/components/schemas/ExtractedPdfPage'}
+            extractedSources:
+              description: Replaces sources when includePageText is false. Page text can be fetched by source index.
+              type: array
+              items: {$ref: '#/components/schemas/ExtractedPdfSourceSummary'}
+            findings:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: {type: string}
+                  claim: {type: string}
+                  value:
+                    description: Typed CSL value when supplied by a metadata job.
+                    anyOf:
+                      - {$ref: '#/components/schemas/CslMetadataValue'}
+                      - type: 'null'
+                  evidence:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        itemId: {type: string, format: uuid}
+                        sha256: {type: string}
+                        page: {type: integer, minimum: 1}
+                        start: {type: integer}
+                        end: {type: integer}
+                        quote: {type: string}
+                        method: {enum: [pdf-text, ocr]}
+                        attribution: {const: literal-match, description: The service located the proposed text verbatim in the single reference.}
+                        ocrRects: {$ref: '#/components/schemas/OcrEvidenceRectangles'}
+            metadataProposals:
+              type: array
+              description: >-
+                Typed proposals from a completed parse job. Each proposal uses evidence from one reference.
+                Supported fields include CSL creator roles, authority, jurisdiction, event venue, and medium.
+              items:
+                type: object
+                required: [index, itemId, field, value]
+                properties:
+                  index: {type: integer, minimum: 0, maximum: 63, description: Zero-based index into findings.}
+                  itemId: {type: string, format: uuid}
+                  field: {type: string}
+                  value: {$ref: '#/components/schemas/CslMetadataValue'}
+    CslMetadataValue:
+      anyOf:
+        - type: string
+        - type: array
+          items: {type: object}
+        - type: object
+    Collection:
+      type: object
+      required: [id, name, revision]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, minLength: 1, maxLength: 240}
+        parent: {type: [string, 'null'], format: uuid}
+        revision: {type: integer, minimum: 1}
+    CollectionEdit:
+      type: object
+      required: [baseRevision, name]
+      properties:
+        baseRevision: {type: integer, minimum: 0}
+        name: {type: string, minLength: 1, maxLength: 240}
+        parent: {type: [string, 'null'], format: uuid}
+    Record:
+      type: object
+      required: [title, type]
+      properties:
+        id: {type: string, format: uuid}
+        type: {type: string, minLength: 1}
+        title: {type: string, minLength: 1}
+        catalogueEvidence:
+          allOf:
+            - {$ref: '#/components/schemas/CatalogueEvidence'}
+          readOnly: true
+      additionalProperties: true
+    Annotation:
+      type: object
+      required: [attachment, page, kind]
+      properties:
+        id: {type: string, format: uuid}
+        item: {type: string, format: uuid}
+        revision: {type: integer, minimum: 1}
+        attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+        page: {type: integer, minimum: 1, maximum: 1000000}
+        kind: {enum: [highlight, page-note]}
+        quote: {type: string, maxLength: 10000}
+        comment: {type: string, maxLength: 10000}
+        researchEvidence:
+          readOnly: true
+          $ref: '#/components/schemas/ResearchNoteEvidence'
+        rects:
+          type: array
+          minItems: 1
+          maxItems: 64
+          description: Highlight rectangles in PDF coordinates, each ordered x1, y1, x2, y2.
+          items: {type: array, minItems: 4, maxItems: 4, items: {type: number}}
+    ResearchNoteEvidence:
+      type: object
+      required: [jobId, findingIndex, evidenceIndex, method, start, end, quote]
+      properties:
+        jobId: {type: string, format: uuid}
+        sourceItem: {type: string, format: uuid, description: The original pinned reference when a related reference holds the note after saving or transfer.}
+        findingIndex: {type: integer, minimum: 0, maximum: 63}
+        evidenceIndex: {type: integer, minimum: 0}
+        method: {enum: [pdf-text, ocr]}
+        start: {type: integer, minimum: 0}
+        end: {type: integer, minimum: 1}
+        quote: {type: string, minLength: 1, maxLength: 10000}
+        model: {type: string, maxLength: 500}
+        ocrRects: {$ref: '#/components/schemas/OcrEvidenceRectangles'}
+    OcrEvidenceRectangles:
+      type: array
+      minItems: 1
+      maxItems: 64
+      description: Optional locations for OCR evidence on the pinned page. Each rectangle is ordered x1, y1, x2, y2 in PDF coordinates.
+      items: {type: array, minItems: 4, maxItems: 4, items: {type: number}}
+    SavedResearchEvidence:
+      type: object
+      required: [findingIndex, evidenceIndex, id, item, attachment, page, revision]
+      properties:
+        findingIndex: {type: integer, minimum: 0, maximum: 63}
+        evidenceIndex: {type: integer, minimum: 0}
+        id: {type: string, format: uuid, description: The annotation ID.}
+        item: {type: string, format: uuid, description: The reference that owns the annotation.}
+        attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+        page: {type: integer, minimum: 1, maximum: 1000000}
+        revision: {type: integer, minimum: 1}
+        deleted: {const: true}
+    ResearchNoteReceipt:
+      allOf:
+        - {$ref: '#/components/schemas/Receipt'}
+        - type: object
+          required: [kind, item, attachment, page, created]
+          properties:
+            kind: {const: annotation}
+            item: {type: string, format: uuid}
+            attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+            page: {type: integer, minimum: 1, maximum: 1000000}
+            created: {type: boolean}
+            deleted: {type: boolean}
+    Receipt:
+      type: object
+      required: [id, revision, cursor]
+      properties:
+        id: {type: string, format: uuid}
+        revision: {type: integer}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+        created: {type: boolean, description: Whether the operation created a new record when it could also reuse an existing one.}
+        trashed: {type: boolean}
+        duplicateOf: {type: [string, 'null'], format: uuid, description: Retained reference or null when a duplicate is restored.}
+        retainedRevision: {type: integer, minimum: 1, description: Revision of the retained PDF owner in a change event that archives a capture.}
+        metadataApproval: {$ref: '#/components/schemas/MetadataApproval'}
+    MetadataApproval:
+      type: object
+      required: [jobId, findings]
+      properties:
+        jobId: {type: string, format: uuid}
+        findings:
+          type: array
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+          items: {type: integer, minimum: 0, maximum: 63}
+    BibliographyReference:
+      type: object
+      required: [type, title]
+      properties:
+        id:
+          description: A UUID is kept. Other IDs are scoped to the source file and Metis assigns a UUID from the citation metadata.
+          anyOf:
+            - type: string
+            - type: integer
+        type: {type: string, description: CSL item type.}
+        title: {type: string, minLength: 1}
+      additionalProperties: true
+    BibliographyImportReceipt:
+      type: object
+      required: [kind, items, cursor]
+      properties:
+        kind: {const: bibliography-import}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: One outcome per input reference in the original order.
+          items:
+            type: object
+            required: [id, status]
+            properties:
+              id: {type: string, format: uuid}
+              status: {enum: [imported, present, trashed]}
+    BibliographyConversionReport:
+      type: object
+      required: [processed, converted, skipped, issueCount, issues]
+      properties:
+        processed: {type: integer, minimum: 0}
+        converted: {type: integer, minimum: 0}
+        skipped: {type: integer, minimum: 0}
+        issueCount: {type: integer, minimum: 0}
+        issues:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [record, kind]
+            properties:
+              record: {type: integer, minimum: 1, description: One-based record number in the conversion.}
+              kind: {enum: [missing-end-marker, unresolved-cross-reference, invalid-reference, fields-omitted, fields-changed, citation-key-changed]}
+              fields: {type: array, maxItems: 64, items: {type: string}}
+    ChangeReceipt:
+      anyOf:
+        - {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        - {$ref: '#/components/schemas/ReferencePackageReceipt'}
+        - {$ref: '#/components/schemas/ZoteroAnnotationReceipt'}
+        - {$ref: '#/components/schemas/Receipt'}
+        - {$ref: '#/components/schemas/BibliographyImportReceipt'}
+        - {$ref: '#/components/schemas/ResearchJobReceipt'}
+        - {$ref: '#/components/schemas/ResearchJobControlReceipt'}
+        - {$ref: '#/components/schemas/PdfIndexReceipt'}
+        - {$ref: '#/components/schemas/ResearchPolicyReceipt'}
+        - {$ref: '#/components/schemas/ResearchWebhookReceipt'}
+    ResearchPolicy:
+      type: object
+      required: [inference, externalDiscovery, dailyRequests]
+      properties:
+        inference: {type: string, enum: [configured, local, disabled], description: Use the installation provider, a loopback provider only, or disable inference.}
+        externalDiscovery: {type: boolean, description: Allow configured external discovery including Crossref, DataCite and PubMed Central.}
+        dailyRequests: {type: [integer, 'null'], minimum: 0, maximum: 1000000, description: Library request limit per UTC day. Null uses the installation limit.}
+    ResearchUsage:
+      type: object
+      required: [attempts, limit, remaining, resetsAt]
+      properties:
+        attempts: {type: integer, minimum: 0, description: Number of admitted provider attempts on the current UTC day.}
+        limit: {type: [integer, 'null'], minimum: 0, description: Effective request limit. Null means unlimited.}
+        remaining: {type: [integer, 'null'], minimum: 0}
+        resetsAt: {type: integer, description: Epoch milliseconds of the next UTC midnight.}
+    ResearchPolicyReceipt:
+      type: object
+      required: [kind, policy, cursor]
+      properties:
+        kind: {const: research-policy}
+        policy: {$ref: '#/components/schemas/ResearchPolicy'}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null']}
+    ResearchWebhook:
+      type: object
+      required: [id, available, enabled, cursor, pendingCursor, attempts, paused, retryAt, lastStatus]
+      properties:
+        id: {type: string}
+        available: {type: boolean, description: The installation configures this destination for the library.}
+        enabled: {type: boolean}
+        cursor: {type: string, description: The last examined or acknowledged change cursor.}
+        pendingCursor: {type: [string, 'null']}
+        attempts: {type: integer, minimum: 0}
+        paused: {type: boolean, description: The pending event exhausted its retry attempts.}
+        retryAt: {type: [integer, 'null'], description: Epoch milliseconds for the next attempt or current lease expiry.}
+        lastStatus: {type: [integer, 'null'], description: Last HTTP status, or zero for a network error.}
+    ResearchWebhookReceipt:
+      type: object
+      required: [kind, target, cursor]
+      properties:
+        kind: {type: string, enum: [webhook-configured, webhook-retried]}
+        target: {type: string}
+        enabled: {type: boolean}
+        cursor: {type: string}
+        actor: {type: [string, 'null']}
+    ResearchCompletionEvent:
+      type: object
+      required: [version, type, data]
+      properties:
+        version: {const: 1}
+        type: {const: research.job.completed}
+        data:
+          type: object
+          required: [libraryId, jobId, state, cursor]
+          properties:
+            libraryId: {type: string, format: uuid}
+            jobId: {type: string, format: uuid}
+            state: {type: string, enum: [succeeded, failed, cancelled]}
+            cursor: {type: string}
+    ResearchJobReceipt:
+      type: object
+      required: [kind, id, state, cursor]
+      properties:
+        kind: {const: research-job}
+        id: {type: string, format: uuid}
+        state: {enum: [queued, running, succeeded, failed, cancelled]}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+    ResearchJobControlReceipt:
+      type: object
+      description: A keyed job command recorded without a public job state transition.
+      required: [kind, id, action, state, cursor]
+      properties:
+        kind: {const: research-job-control}
+        id: {type: string, format: uuid}
+        action: {enum: [cancel, retry]}
+        state: {enum: [queued, running, succeeded, failed, cancelled]}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+    PdfIndexReceipt:
+      type: object
+      required: [kind, id, attachments, cursor]
+      properties:
+        kind: {const: pdf-index}
+        id: {type: string, format: uuid}
+        cursor: {type: string, pattern: '^[0-9]+$'}
+        actor: {type: [string, 'null'], description: Credential ID on owner audit results.}
+        attachments:
+          type: array
+          items:
+            type: object
+            required: [sha256, itemId]
+            properties:
+              sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+              itemId: {type: string, format: uuid}
+    Transfer:
+      type: object
+      required: [marker]
+      properties:
+        marker: {type: string}
+    DocumentMarkers:
+      type: object
+      required: [markers]
+      properties:
+        markers:
+          type: array
+          minItems: 1
+          description: Portable markers in document order, with one citation occurrence in each marker.
+          items: {type: string}
+    DocumentCitations:
+      type: object
+      required: [occurrences, bibliography, repaired]
+      properties:
+        occurrences:
+          type: array
+          items:
+            type: object
+            required: [id, text, marker]
+            properties: {id: {type: string}, text: {type: string}, marker: {type: string}}
+        bibliography: {type: array, items: {type: string}}
+        repaired:
+          type: array
+          description: Zero-based indices whose duplicate occurrence IDs were replaced.
+          items: {type: integer, minimum: 0}
+    Cluster:
+      type: object
+      required: [id, references]
+      properties:
+        id: {type: string}
+        noteIndex: {type: integer, minimum: 0}
+        references:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: {type: string}
+              locator: {type: string}
+              label: {type: string}
+              prefix: {type: string}
+              suffix: {type: string}
+              suppress-author: {type: boolean}
+    Document:
+      type: object
+      required: [version, style, styleVersion, locale, localeVersion, clusters]
+      properties:
+        version: {const: 1}
+        style: {type: string}
+        styleVersion: {type: string}
+        locale: {type: string}
+        localeVersion: {type: string}
+        clusters:
+          type: array
+          items: {$ref: '#/components/schemas/Cluster'}
+    Manifest:
+      allOf:
+        - {$ref: '#/components/schemas/Document'}
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: {type: object}
+  responses:
+    ArxivRate:
+      description: arXiv requests are paced or the attachment staging capacity is exhausted. Retry with the same offer and idempotency key when importing.
+      headers:
+        Retry-After:
+          description: Time to wait before retrying, in seconds.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, details]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                required: [retryAfter]
+                properties:
+                  capacity: {enum: [library, gateway]}
+                  retryAfter: {type: integer, minimum: 1}
+    UploadBusy:
+      description: The library or gateway has no attachment staging capacity available. Retry with the same attachment digest and any idempotency key used for the request.
+      headers:
+        Retry-After:
+          description: Time to wait before retrying, in seconds.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, details]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                required: [capacity, retryAfter]
+                properties:
+                  capacity: {enum: [library, gateway]}
+                  retryAfter: {type: integer, minimum: 1}
+    ResearchJob:
+      description: Current job state and any completed result.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ResearchJob'}
+    ResearchLimit:
+      description: The library's daily inference request limit is exhausted.
+      headers:
+        Retry-After:
+          description: Seconds until the next UTC day.
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, details]
+            properties:
+              error: {type: string}
+              details:
+                allOf:
+                  - {$ref: '#/components/schemas/ResearchUsage'}
+                  - type: object
+                    required: [retryAfter]
+                    properties:
+                      retryAfter: {type: integer, minimum: 1}
+    AnnotationConflict:
+      description: Revision or location conflict. A current annotation can appear in details.current. A deleted annotation has its last location and revision in details.deleted.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                properties:
+                  current: {$ref: '#/components/schemas/Annotation'}
+                  deleted:
+                    type: object
+                    required: [id, item, attachment, page, revision]
+                    properties:
+                      id: {type: string, format: uuid}
+                      item: {type: string, format: uuid}
+                      attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+                      page: {type: integer, minimum: 1, maximum: 1000000}
+                      revision: {type: integer, minimum: 1}
+    CollectionConflict:
+      description: Collection revision or hierarchy conflict. For a revision conflict, details.current contains the current collection or null if it is unavailable.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              details:
+                type: object
+                properties:
+                  current:
+                    anyOf:
+                      - {$ref: '#/components/schemas/Collection'}
+                      - {type: 'null'}
+    Error:
+      description: Request rejected.
+      headers:
+        X-Metis-Error-Id:
+          description: Gateway log correlation ID for an HTTP 500 response.
+          schema: {type: string, format: uuid}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties: {error: {type: string}, details: {}}
+  requestBodies:
+    Marker:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Transfer'}
+paths:
+  /search:
+    get:
+      operationId: searchPdfText
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 300}, description: Up to 12 distinct words which must all occur on the same page.}
+        - {name: after, in: query, schema: {type: string}, description: Opaque cursor from the previous page of results.}
+        - {name: collection, in: query, schema: {type: string, format: uuid}, description: Filter by direct collection membership.}
+        - {name: tag, in: query, schema: {type: string, maxLength: 150}}
+      responses:
+        '200':
+          description: Page of up to 50 searchable PDF page matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hits, next]
+                properties:
+                  hits:
+                    type: array
+                    items:
+                      type: object
+                      required: [itemId, title, sha256, page, method, snippet]
+                      properties:
+                        itemId: {type: string, format: uuid}
+                        title: {type: string}
+                        sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+                        page: {type: integer, minimum: 1}
+                        method: {enum: [pdf-text, ocr]}
+                        snippet: {type: string}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /search/index:
+    post:
+      operationId: queueExistingPdfIndex
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}, description: Cursor from the previous batch.}
+      responses:
+        '202':
+          description: Queues PDF attachments from the next 25 references and deduplicates existing background jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs, next]
+                properties:
+                  jobs: {type: array, items: {type: string, format: uuid}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /bibliography:
+    get:
+      operationId: exportBibliographyPage
+      description: >
+        Export bibliographic CSL JSON for active references. Each page scans up to 50 records.
+        Standalone Zotero notes and library-only fields are excluded, so an empty page can still have a next cursor.
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Citation metadata and the cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next]
+                properties:
+                  items: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/BibliographyReference'}}
+                  next: {type: [string, 'null'], format: uuid}
+        default: {$ref: '#/components/responses/Error'}
+  /bibliography/parse/{format}:
+    post:
+      operationId: parseBibliographyText
+      description: >
+        Convert up to 16 MiB of UTF-8 bibliography text to CSL JSON for an editor or owner.
+        Submit converted items to the batch import operation to save them.
+      parameters:
+        - {$ref: '#/components/parameters/bibliographyFormat'}
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema: {type: string}
+      responses:
+        '200':
+          description: Converted references and a report about format limitations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, report]
+                properties:
+                  items: {type: array, maxItems: 50000, items: {$ref: '#/components/schemas/BibliographyReference'}}
+                  report: {$ref: '#/components/schemas/BibliographyConversionReport'}
+        default: {$ref: '#/components/responses/Error'}
+  /bibliography/export/{format}:
+    get:
+      operationId: exportFormattedBibliography
+      description: Export citation metadata for active references. Concatenate the parts in order without a separator.
+      parameters:
+        - {$ref: '#/components/parameters/bibliographyFormat'}
+      responses:
+        '200':
+          description: Bibliography text and a report about format limitations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [parts, report]
+                properties:
+                  parts: {type: array, items: {type: string}}
+                  report: {$ref: '#/components/schemas/BibliographyConversionReport'}
+        default: {$ref: '#/components/responses/Error'}
+  /bibliography/import:
+    post:
+      operationId: importBibliographyBatch
+      description: >
+        Editors and owners can import a batch atomically. Existing records, including references in Trash, retain their
+        current data. Private and unsupported fields are ignored. The request body is limited to 2,200,000 UTF-8 bytes.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: {$ref: '#/components/schemas/BibliographyReference'}
+      responses:
+        '200':
+          description: Import receipt, including a status for every input reference and the library change cursor.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BibliographyImportReceipt'}
+        '409':
+          description: The idempotency key already belongs to a different request.
+        '422':
+          description: An invalid reference stopped the batch before it was written.
+        default: {$ref: '#/components/responses/Error'}
+  /duplicates:
+    get:
+      operationId: listDuplicateGroups
+      description: Find groups of active references that share an indexed identifier.
+      parameters:
+        - {name: kind, in: query, schema: {enum: [doi, isbn, url], default: doi}}
+        - {name: after, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: Up to 25 groups and a cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups, next]
+                properties:
+                  groups:
+                    type: array
+                    items:
+                      type: object
+                      required: [key, title, count]
+                      properties:
+                        key: {type: string}
+                        identifier: {type: [string, 'null']}
+                        title: {type: string}
+                        count: {type: integer, minimum: 2}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /duplicates/{key}:
+    get:
+      operationId: listDuplicateGroupReferences
+      parameters:
+        - {name: key, in: path, required: true, schema: {type: string}}
+        - {name: kind, in: query, schema: {enum: [doi, isbn, url], default: doi}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Up to 25 active references in the selected group.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, revision, title, type]
+                      properties:
+                        id: {type: string, format: uuid}
+                        revision: {type: integer}
+                        title: {type: string}
+                        type: {type: string}
+                        date: {type: string}
+                        creator: {type: string}
+                        doi: {type: [string, 'null']}
+                  next: {type: [string, 'null'], format: uuid}
+        default: {$ref: '#/components/responses/Error'}
+  /items:
+    get:
+      operationId: listItems
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - {name: collection, in: query, schema: {type: string, format: uuid}, description: Filter by direct collection membership.}
+        - {name: tag, in: query, schema: {type: string, maxLength: 150}, description: Filter by a normalized tag label.}
+        - {name: q, in: query, schema: {type: string, maxLength: 500}}
+        - name: mode
+          in: query
+          schema: {type: string, enum: [title, metadata], default: title}
+          description: Search literal title text or indexed reference details.
+        - name: view
+          in: query
+          schema: {type: string, enum: [active, trash], default: active}
+          description: Select active references or the recoverable Trash.
+      responses:
+        '200':
+          description: Page of up to 50 items.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string, format: uuid}
+                        revision: {type: integer}
+                        title: {type: string}
+                        duplicateOf: {type: string, format: uuid, description: Direct link from an archived duplicate.}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: getItem
+      responses:
+        '200':
+          description: Current revision and source metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string}
+                  revision: {type: integer}
+                  data: {$ref: '#/components/schemas/Record'}
+                  trashed: {type: boolean, description: Present and true for a reference in Trash.}
+                  duplicateOf: {type: string, format: uuid, description: Current retained reference for an archived duplicate.}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: putItem
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, data]
+              properties:
+                baseRevision: {type: integer, minimum: 0}
+                data: {$ref: '#/components/schemas/Record'}
+      responses:
+        '200':
+          description: Durable revision receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: patchItemFields
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, fields]
+              if:
+                properties:
+                  fields: {maxProperties: 0}
+              then:
+                required: [removeFields]
+                properties:
+                  removeFields: {minItems: 1}
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+                fields:
+                  type: object
+                  description: Field values to replace. The item ID is immutable.
+                removeFields:
+                  type: array
+                  uniqueItems: true
+                  description: Optional fields to delete. Do not include id, title, type or fields also being set.
+                  items: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Durable revision receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: Revision or idempotency conflict. Concurrent field edits include the current revision and values.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  details:
+                    type: object
+                    properties:
+                      revision: {type: integer}
+                      fields:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            field: {type: string}
+                            remote: {}
+                            proposed: {}
+                            remove: {type: boolean, description: The proposed change removes the field.}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/pdf/{sha256}:
+    parameters: [{$ref: '#/components/parameters/item'}, {$ref: '#/components/parameters/digest'}]
+    put:
+      operationId: attachPdf
+      description: Verify and attach a PDF to the current reference. A file already attached with the same digest is recognized as a PDF using its local name.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Metis-Filename, in: header, schema: {type: string}, description: Optional URI-encoded PDF filename.}
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: {type: string, format: binary, description: Up to 64 MiB. The SHA-256 of the bytes must match the path.}
+      responses:
+        '200':
+          description: The identical bytes were already attached.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '201':
+          description: The PDF was attached to the reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+  /pdf-imports/{id}/{sha256}:
+    parameters: [{$ref: '#/components/parameters/item'}, {$ref: '#/components/parameters/digest'}]
+    put:
+      operationId: importPdf
+      description: Verify the PDF and create a document reference titled from the filename. Commit the reference and attachment together and queue local text indexing. Retry using the same reference UUID, idempotency key, filename and bytes.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: X-Metis-Filename, in: header, schema: {type: string}, description: Optional URI-encoded PDF filename.}
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: {type: string, format: binary, description: Up to 64 MiB. The SHA-256 of the bytes must match the path.}
+      responses:
+        '201':
+          description: The new reference and its verified PDF attachment receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+  /zotero-links:
+    get:
+      operationId: resolveZoteroLink
+      description: Convert a Zotero item, PDF page or annotation link to stable Metis identifiers in the authorized library. A saved PDF or annotation fingerprint can resolve after the file moves to another reference. Resolve the resulting identifiers through GET /items/{id}/link to follow redirects and find the exact PDF.
+      parameters:
+        - {name: url, in: query, required: true, schema: {type: string, maxLength: 512}, description: A copied zotero://select or zotero://open-pdf link.}
+      responses:
+        '200':
+          description: Library, reference and optional PDF page and annotation identifiers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [library, reference]
+                properties:
+                  library: {type: string, format: uuid}
+                  reference: {type: string, format: uuid}
+                  attachment: {type: string, pattern: '^[a-f0-9]{64}$'}
+                  page: {type: integer, minimum: 1, maximum: 1000000}
+                  annotation: {type: string, format: uuid}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/link:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: resolveReferenceLink
+      description: Resolve a reference, PDF, or annotation inside the authorized library. PDF links look for the exact attachment on the matched reference and its related archived duplicates before searching other active references. Without a matching reference ID, a DOI, book ISBN, or URL fingerprint first searches active references. A matching identifier from a reviewed duplicate or reference package can resolve to a single active reference. An annotation link keeps the owner and page of the exact saved annotation. If the matched reference and its duplicates lack the PDF, an active reference with the exact digest can supply it.
+      parameters:
+        - {name: attachment, in: query, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+        - name: annotation
+          in: query
+          description: Stable annotation ID. Also supply the attachment digest from the link.
+          schema: {type: string, format: uuid}
+        - name: doi
+          in: query
+          description: DOI from the link. A conflicting DOI prevents an ISBN match.
+          schema: {type: string, maxLength: 500}
+        - name: isbn
+          in: query
+          description: Up to eight comma-separated canonical ISBN-13 values from a book link.
+          schema: {type: string, maxLength: 111, pattern: '^\d{13}(?:,\d{13}){0,7}$'}
+        - name: urlDigest
+          in: query
+          description: SHA-256 fingerprint of the normalized HTTP(S) URL in a link. Supply type with this option.
+          schema: {type: string, pattern: '^[a-f0-9]{64}$'}
+        - name: type
+          in: query
+          description: Reference type from a link carrying a URL fingerprint. Only references of that type participate in the URL match.
+          schema: {type: string, pattern: '^[a-z][a-z0-9_-]{0,47}$'}
+      responses:
+        '200':
+          description: The reference to open, PDF availability, and the saved page for an annotation link.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, matchedBy]
+                properties:
+                  id: {type: string, format: uuid, description: The resolved reference or the owner of the requested annotation.}
+                  matchedBy: {enum: [id, duplicate, alias, doi, isbn, url, attachment, annotation]}
+                  attachmentAvailable: {type: boolean}
+                  attachmentItem: {type: string, format: uuid, description: Reference holding the exact PDF when it differs from the annotation owner.}
+                  annotation:
+                    type: object
+                    required: [id, page]
+                    properties:
+                      id: {type: string, format: uuid}
+                      page: {type: integer, minimum: 1, maximum: 1000000}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/package:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: exportReferencePackage
+      description: Export an active reference, its transfer aliases and their earlier identifiers, and its managed files as a Metis reference package ZIP of up to 128 MiB.
+      parameters:
+        - name: annotations
+          in: query
+          schema: {type: boolean, default: false}
+          description: Include up to 1,000 active Metis PDF annotations. If an annotated PDF moved to another active reference, include the exact version by digest. Selects package version 2.
+        - name: archivedPdfs
+          in: query
+          schema: {type: boolean, default: false}
+          description: Include managed PDF versions attached to archived duplicates of this reference. Combine with annotations to include their PDF annotations.
+      responses:
+        '200':
+          description: ZIP containing the reference manifest and SHA-256-addressed files.
+          headers:
+            X-Metis-Reference-Package-Version:
+              schema: {type: integer, enum: [1, 2]}
+              description: Manifest version in the returned ZIP.
+            X-Metis-Reference-Package-Archived-Pdfs:
+              schema: {type: string, enum: ['true']}
+              description: Confirms that the server applied the archivedPdfs export option.
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+  /reference-packages:
+    post:
+      operationId: importReferencePackage
+      description: Import a version 1 or 2 reference package by UUID, recorded alias, or unique bibliographic match. When a DOI exists on only one side, a shared normalized URL and verified PDF digest can also match compatible citation types and ISBNs. Add files and new PDF annotations to the receiving reference. An attachment with the same digest as a verified PDF can acquire its PDF type under its local name. An existing annotation ID on a different PDF digest or page returns 409 with its saved ID, digest and page in details. Preserve incoming reference IDs and their earlier identifiers for link and citation recovery. Requires editor or owner access.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/zip:
+            schema: {type: string, format: binary, description: A Metis reference package ZIP of up to 128 MiB.}
+      responses:
+        '200':
+          description: Existing reference with counts of any newly attached files and annotations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReferencePackageReceipt'}
+        '201':
+          description: Imported reference with counts of files and any PDF annotations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReferencePackageReceipt'}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/pmc-pdfs:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: findPmcPdfs
+      description: Find reusable PubMed Central PDFs for the reference's stored DOI. The library must allow external discovery.
+      responses:
+        '200':
+          description: The normalized DOI and eligible PDF versions, in preferred order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [doi, results]
+                properties:
+                  doi: {type: string}
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [versionedId, checksum, license, manuscript, retracted, articleUrl]
+                      properties:
+                        versionedId: {type: string, example: PMC10009416.1}
+                        checksum: {type: string, description: The provider's MD5 checksum of this PDF.}
+                        license: {type: string, enum: [CC0, CC BY, CC BY-SA, CC BY-ND]}
+                        manuscript: {type: boolean}
+                        retracted: {type: boolean}
+                        articleUrl: {type: string, format: uri}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: importPmcPdf
+      description: Import the selected PDF into an existing reference. The command verifies the provider version, DOI, reuse license and checksum before recording the immutable attachment. Requires editor or owner access.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [doi, versionedId, checksum]
+              properties:
+                doi: {type: string, description: The DOI returned by the lookup.}
+                versionedId: {type: string, pattern: '^PMC[1-9][0-9]{0,11}\.[1-9][0-9]{0,5}$'}
+                checksum: {type: string, pattern: '^[a-f0-9]{32}$'}
+      responses:
+        '200':
+          description: These PDF bytes are already attached.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '201':
+          description: Attachment receipt with a SHA-256 for PDF search, reading and research jobs.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/arxiv-pdf:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: findArxivPdf
+      description: Resolve an exact edition of the arXiv reference and check its published license. The library must allow external discovery.
+      parameters:
+        - name: version
+          in: query
+          description: Edition number. Defaults to the version in the stored identifier or the latest version.
+          schema: {type: integer, minimum: 1, maximum: 999999}
+      responses:
+        '200':
+          description: The verified edition, with an import offer when a redistribution license was verified.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versionedId, articleUrl]
+                properties:
+                  versionedId: {type: string, example: 2201.04182v1}
+                  articleUrl: {type: string, format: uri}
+                  license: {type: string, example: CC BY 4.0}
+                  licenseUrl: {type: string, format: uri}
+                  offer: {type: string, description: Opaque import offer valid for this reference for ten minutes.}
+        '429': {$ref: '#/components/responses/ArxivRate'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: importArxivPdf
+      description: Attach the exact PDF edition from an import offer. Requires editor or owner access.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [offer]
+              properties:
+                offer: {type: string, minLength: 1, maxLength: 1600, description: The opaque offer returned by the lookup.}
+      responses:
+        '200':
+          description: The PDF bytes are already attached. The edition is recorded on the existing attachment.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '201':
+          description: Attachment receipt with a SHA-256 for PDF search, reading and research jobs.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/ArxivRate'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/duplicate:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    put:
+      operationId: archiveDuplicate
+      description: Move an item to recoverable Trash and make citation relinking follow its retained reference.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, target, targetRevision]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+                target: {type: string, format: uuid}
+                targetRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Archive receipt with the retained reference ID.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: A reference changed or was moved to Trash since review.
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/metadata-approval:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    post:
+      operationId: approveResearchMetadata
+      description: Apply explicitly selected proposals from a completed parse job for this reference. Field-level revision checks apply.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/MetadataApproval'}
+                - type: object
+                  required: [baseRevision]
+                  properties:
+                    baseRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Reference revision and the job and findings that were approved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: One or more selected fields changed or the reference is in Trash.
+        '422':
+          description: A selected finding cannot be applied to this reference.
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/trash:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    put:
+      operationId: setReferenceTrash
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision, trashed]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+                trashed: {type: boolean, description: True moves the reference to Trash and false restores it.}
+      responses:
+        '200':
+          description: Revision receipt with the new Trash state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409':
+          description: The reference revision or idempotency key conflicts with this request.
+        default: {$ref: '#/components/responses/Error'}
+  /changes:
+    get:
+      operationId: listChanges
+      description: Read consecutive receipts after a cursor. Supply through to drain a fixed window up to a saved library checkpoint, or wait to follow changes as they arrive. A starting cursor or checkpoint ahead of the library, or an incomplete page, returns 409.
+      parameters:
+        - {name: after, in: query, schema: {type: string, pattern: '^[0-9]{1,19}$', default: '0'}}
+        - name: through
+          in: query
+          description: Include receipts through this checkpoint from GET /changes/head. Keep the same checkpoint when requesting the next page.
+          schema: {type: string, pattern: '^[0-9]{1,19}$'}
+        - name: wait
+          in: query
+          description: Seconds to wait for new receipts after reaching the head. Pending receipts return immediately. An idle wait returns an empty changes array. Omit through when using wait.
+          schema: {type: integer, minimum: 1, maximum: 25}
+      responses:
+        '200':
+          description: Up to 100 receipts in cursor order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changes]
+                properties:
+                  changes:
+                    type: array
+                    items: {$ref: '#/components/schemas/ChangeReceipt'}
+                  through: {type: string, pattern: '^[0-9]{1,19}$', description: Checkpoint returned when through was requested.}
+                  next: {type: string, nullable: true, pattern: '^[0-9]{1,19}$', description: Cursor for the next page of a fixed window. Null means the checkpoint was reached.}
+        '409': {$ref: '#/components/responses/Error'}
+        '429':
+          description: The gateway or library has no slots available to hold this change request. Retry with the same after cursor.
+          headers:
+            Retry-After:
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, details]
+                properties:
+                  error: {type: string}
+                  details:
+                    type: object
+                    required: [capacity, retryAfter]
+                    properties:
+                      capacity: {enum: [gateway, pending, library]}
+                      retryAfter: {type: integer, minimum: 1}
+        default: {$ref: '#/components/responses/Error'}
+  /changes/head:
+    get:
+      operationId: getChangeHead
+      description: Read the latest durable library change cursor when starting to follow new changes.
+      responses:
+        '200':
+          description: Current change cursor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cursor]
+                properties:
+                  cursor: {type: string, pattern: '^[0-9]{1,19}$'}
+        default: {$ref: '#/components/responses/Error'}
+  /receipts/{idempotencyKey}:
+    get:
+      operationId: getWriteReceipt
+      description: Recover a committed library change using its original idempotency key. Editors and owners can read receipts in their library. Capture credentials can read their own receipts. A 404 means no committed receipt with this key is visible to the caller. A PDF receipt identifies the reference changed by the upload. When a verified upload archives the capture, duplicateOf and retainedRevision identify the reference holding its PDF.
+      parameters:
+        - {name: idempotencyKey, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: The committed library change receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChangeReceipt'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /blobs/{sha256}:
+    parameters: [{$ref: '#/components/parameters/digest'}]
+    put:
+      operationId: uploadBlob
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary, description: Up to 512 MiB. A gateway can configure a smaller staging budget.}
+      responses:
+        '200':
+          description: Verified digest and size.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {digest: {type: string}, size: {type: integer}}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: downloadBlob
+      parameters:
+        - {name: Range, in: header, schema: {type: string}, description: Optional single byte range.}
+        - {name: If-Range, in: header, schema: {type: string}, description: Strong ETag of the expected attachment.}
+      responses:
+        '200':
+          description: Attachment bytes.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '206':
+          description: Requested byte range of the attachment.
+          headers:
+            Content-Range: {schema: {type: string}}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '416':
+          description: The requested byte range is unavailable.
+          headers:
+            Content-Range: {schema: {type: string}}
+        default: {$ref: '#/components/responses/Error'}
+    head:
+      operationId: inspectBlob
+      responses:
+        '200':
+          description: Attachment length, digest ETag and supported range unit.
+          headers:
+            Content-Length: {schema: {type: integer}}
+            ETag: {schema: {type: string}}
+            Accept-Ranges: {schema: {type: string}}
+        default: {description: Attachment unavailable.}
+  /blobs/{sha256}/reuse:
+    parameters: [{$ref: '#/components/parameters/digest'}]
+    post:
+      operationId: reuseBlob
+      description: Verify the length and checksum of a stored attachment in the current library. Hosted storage requires a verified write quorum. A successful reuse registers any remaining replica repairs and records the attachment for a live library move. Requires editor or owner access.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [size]
+              properties:
+                size: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Reuse verification result. Upload the bytes when reused is false.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [digest, size, reused]
+                properties:
+                  digest: {type: string, pattern: '^[a-f0-9]{64}$'}
+                  size: {type: integer, minimum: 0}
+                  reused: {type: boolean}
+        '409': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/styles:
+    get:
+      operationId: listStyles
+      responses:
+        '200':
+          description: Pinned style and locale bundles.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  styles: {type: array, items: {type: string}}
+                  locales: {type: array, items: {type: string}}
+                  styleVersion: {type: string}
+                  localeVersion: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/export:
+    post:
+      operationId: exportCitations
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Document'}
+      responses:
+        '200':
+          description: Self-contained transfer marker.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Transfer'}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/decode:
+    post:
+      operationId: decodeCitations
+      requestBody: {$ref: '#/components/requestBodies/Marker'}
+      responses:
+        '200':
+          description: Source snapshots and document settings.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Manifest'}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/render:
+    post:
+      operationId: renderCitations
+      requestBody: {$ref: '#/components/requestBodies/Marker'}
+      responses:
+        '200':
+          description: Rendered citation occurrences and bibliography entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  citations:
+                    type: array
+                    items:
+                      type: object
+                      properties: {id: {type: string}, text: {type: string}}
+                  bibliography: {type: array, items: {type: string}}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/refresh:
+    post:
+      operationId: refreshDocument
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DocumentMarkers'}
+      responses:
+        '200':
+          description: Updated citation text and portable markers in host document order.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DocumentCitations'}
+        default: {$ref: '#/components/responses/Error'}
+  /citations/relink:
+    post:
+      operationId: relinkDocument
+      description: Relink portable citations and refresh their text using the authorized destination library.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DocumentMarkers'}
+      responses:
+        '200':
+          description: Relinked document and the result for each original source. Ambiguous or unavailable sources retain their embedded snapshots.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/DocumentCitations'}
+                  - type: object
+                    required: [sources]
+                    properties:
+                      sources:
+                        type: array
+                        items:
+                          type: object
+                          required: [sourceId, status]
+                          properties:
+                            sourceId: {type: string}
+                            status: {type: string, enum: [linked, embedded, ambiguous]}
+                            itemId: {type: string, format: uuid, description: Destination reference ID for a linked source.}
+                            matchedBy: {type: string, enum: [id, duplicate, alias, doi, isbn, url]}
+        default: {$ref: '#/components/responses/Error'}
+
+  /research/capabilities:
+    get:
+      operationId: researchCapabilities
+      responses:
+        '200':
+          description: Configured research capabilities for this library.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: {type: boolean, description: Whether a chat model is configured.}
+                  model: {type: [string, 'null']}
+                  externalDiscovery: {type: boolean}
+                  pmcPdfs: {type: boolean, description: Whether the library can look up and import PubMed Central PDFs.}
+                  arxivPdfs: {type: boolean, description: Whether the library can look up and import arXiv PDFs.}
+                  usage: {$ref: '#/components/schemas/ResearchUsage'}
+                  modes: {type: array, items: {type: string}}
+                  ocr:
+                    type: object
+                    properties:
+                      languages: {type: array, items: {type: string}}
+                      maxBytes: {type: integer}
+                      maxPages: {type: integer}
+                      maxOcrPages: {type: integer}
+                      maxPageCharacters: {type: integer}
+                      maxCharacters: {type: integer}
+        default: {$ref: '#/components/responses/Error'}
+  /research/policy:
+    get:
+      operationId: getResearchPolicy
+      responses:
+        '200':
+          description: Library policy and its current usage under installation limits.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy, usage]
+                properties:
+                  policy: {$ref: '#/components/schemas/ResearchPolicy'}
+                  usage: {$ref: '#/components/schemas/ResearchUsage'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: setResearchPolicy
+      description: Replace the policy as installation owner. The stricter of the installation and library limits applies.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResearchPolicy'}
+      responses:
+        '200':
+          description: Saved policy and library change cursor.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResearchPolicyReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks:
+    get:
+      operationId: listResearchWebhooks
+      description: List available research webhooks and the current delivery progress for the library owner.
+      responses:
+        '200':
+          description: Configured and previously enabled destinations for this library.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [webhooks]
+                properties:
+                  webhooks: {type: array, items: {$ref: '#/components/schemas/ResearchWebhook'}}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks/{target}:
+    put:
+      operationId: setResearchWebhook
+      description: Enable or disable an operator-configured destination as library owner.
+      parameters:
+        - {name: target, in: path, required: true, schema: {type: string}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties: {enabled: {type: boolean}}
+      responses:
+        '200':
+          description: Library change receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResearchWebhookReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks/{target}/retry:
+    post:
+      operationId: retryResearchWebhook
+      description: Resume a pending delivery as library owner using the same event ID.
+      parameters:
+        - {name: target, in: path, required: true, schema: {type: string}}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Library change receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResearchWebhookReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs:
+    get:
+      operationId: listResearchJobs
+      description: List user-submitted jobs in the library, newest first. Fetch an individual job for its result.
+      parameters:
+        - {name: after, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: A page of job summaries and the next cursor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs, next]
+                properties:
+                  jobs: {type: array, maxItems: 25, items: {$ref: '#/components/schemas/ResearchJob'}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: submitResearch
+      description: Use discover to search configured catalogues, analyse with sourceSearch to select and pin indexed library PDFs, or specify attached PDFs explicitly.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResearchInput'}
+      responses:
+        '202': {$ref: '#/components/responses/ResearchJob'}
+        '404': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/ResearchLimit'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: getResearchJob
+      description: Read a shared research job, including its saved evidence notes and their current annotation anchors.
+      parameters:
+        - name: includePageText
+          in: query
+          description: Set false to replace extraction sources and their page text with source summaries. Other research results are returned in full.
+          schema: {type: boolean, default: true}
+      responses:
+        '200': {$ref: '#/components/responses/ResearchJob'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: cancelResearchJob
+      description: Cancel a queued or running job. Repeating an accepted command with the same idempotency key returns the current job without applying the cancellation again.
+      parameters:
+        - {name: Idempotency-Key, in: header, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/ResearchJob'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs/{id}/pages:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: listExtractedResearchPages
+      description: Read the immutable page records from one source of a completed extract job. Use the returned next value as after until next is null.
+      parameters:
+        - {name: sourceIndex, in: query, schema: {type: integer, minimum: 0, maximum: 7, default: 0}}
+        - {name: after, in: query, description: Return pages with a larger PDF page number., schema: {type: integer, minimum: 0, maximum: 1000000, default: 0}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 4, default: 1}}
+      responses:
+        '200':
+          description: Page records in PDF page order, including records without readable text.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, sourceIndex, itemId, sha256, pages, next]
+                properties:
+                  id: {type: string, format: uuid}
+                  sourceIndex: {type: integer, minimum: 0, maximum: 7}
+                  itemId: {type: string, format: uuid}
+                  sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+                  pages: {type: array, maxItems: 4, items: {$ref: '#/components/schemas/ExtractedPdfPage'}}
+                  next: {type: [integer, 'null'], minimum: 1}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs/{id}/retry:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    post:
+      operationId: retryResearchJob
+      description: Requeue a failed or cancelled job with its original pinned inputs. Repeating an accepted command with the same idempotency key returns the current job without queuing another attempt.
+      parameters:
+        - {name: Idempotency-Key, in: header, schema: {type: string, format: uuid}}
+      responses:
+        '200': {$ref: '#/components/responses/ResearchJob'}
+        '429': {$ref: '#/components/responses/ResearchLimit'}
+        default: {$ref: '#/components/responses/Error'}
+  /jobs/{id}/annotations:
+    parameters:
+      - {$ref: '#/components/parameters/item'}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: saveResearchEvidenceNote
+      description: Save a finding and selected evidence from a completed job as a shared note on its pinned PDF page. The original reference or its retained duplicate takes precedence. A unique active reference holding the exact PDF can also receive the note and its original source ID. Repeat saves preserve the existing note and its edits or deletion. Requires editor or owner access.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [findingIndex, evidenceIndex]
+              properties:
+                findingIndex: {type: integer, minimum: 0, maximum: 63}
+                evidenceIndex: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: The saved page note and its PDF anchor.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResearchNoteReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+
+  /session:
+    get:
+      operationId: currentSession
+      responses:
+        '200':
+          description: Identity and library role of the credential.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        default: {$ref: '#/components/responses/Error'}
+  /notes/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: readSharedNote
+      description: Read the durable shared note snapshot. A note with no edits has revision zero.
+      responses:
+        '200':
+          description: Current revision and Yjs snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NoteSnapshot'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: mergeSharedNote
+      description: Merge one idempotent Yjs update as an editor. Resend the same bytes after an interrupted response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NoteUpdate'}
+      responses:
+        '200':
+          description: Revision after the durable merge.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision]
+                properties:
+                  revision: {type: integer, minimum: 0}
+        default: {$ref: '#/components/responses/Error'}
+  /notes/{id}/changes:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: followSharedNote
+      description: >
+        Read a shared note snapshot or a Yjs update relative to the supplied state vector.
+        Pass after to wait for a different revision. A missing after returns the current snapshot.
+        A revision reset returns a full snapshot.
+      parameters:
+        - name: after
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 9007199254740991}
+        - name: wait
+          in: query
+          description: Hold an unchanged note request for up to this many seconds.
+          schema: {type: integer, minimum: 1, maximum: 25}
+        - name: vector
+          in: query
+          description: Unpadded base64url Yjs state vector derived from the acknowledged note at after.
+          schema: {type: string, minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$'}
+      responses:
+        '200':
+          description: A note snapshot or a delta with its base revision.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/NoteSnapshotFrame'}
+                  - {$ref: '#/components/schemas/NoteDeltaFrame'}
+        '204':
+          description: The note revision stayed unchanged.
+        default: {$ref: '#/components/responses/Error'}
+  /notes/{id}/append:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    post:
+      operationId: appendSharedNoteText
+      description: Append plain text to the current Yjs note for an active reference. Repeating the same request with its original key returns the same receipt.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: {type: string, minLength: 1, description: Exact text to add, up to 65,536 UTF-8 bytes.}
+      responses:
+        '200':
+          description: Durable note revision and library change cursor.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    properties:
+                      kind: {const: note-append}
+        '409':
+          description: The key already belongs to a different request or the reference is in Trash.
+        default: {$ref: '#/components/responses/Error'}
+  /members:
+    get:
+      operationId: listMembers
+      responses:
+        '200':
+          description: Member records visible to the installation owner.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  members: {type: array, items: {$ref: '#/components/schemas/Member'}}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: issueMember
+      description: Create a bearer credential or grant library access to a configured OpenID Connect account. Reissuing a revoked or expired account keeps its member ID and ends previous browser sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, role]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 120}
+                role: {enum: [reader, editor, capture]}
+                expiresAt: {type: [integer, 'null'], description: Expiry as Unix epoch milliseconds.}
+                subject:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: Exact subject from the configured issuer. Requires a reader or editor role.
+      responses:
+        '201':
+          description: The member record. A bearer credential includes a token shown once to the owner.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Member'}
+                  - type: object
+                    properties:
+                      token: {type: string, pattern: '^[0-9a-f]{64}$'}
+        default: {$ref: '#/components/responses/Error'}
+  /members/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    delete:
+      operationId: revokeMember
+      responses:
+        '200':
+          description: The revoked member.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Member'}
+        default: {$ref: '#/components/responses/Error'}
+  /audit:
+    get:
+      operationId: listItemWriteReceipts
+      parameters:
+        - {name: after, in: query, schema: {type: string, pattern: '^[0-9]{1,19}$', default: '0'}}
+      responses:
+        '200':
+          description: Item write receipts and actor IDs visible to the installation owner.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changes:
+                    type: array
+                    items: {$ref: '#/components/schemas/ChangeReceipt'}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+
+  /capture:
+    post:
+      operationId: captureReference
+      description: Match an existing reference by DOI or URL. If the matches are archived duplicates, a single active retained reference can receive the capture. When a newly supplied DOI has no match, a unique DOI-free reference with the same normalized URL, compatible type and compatible book ISBNs can receive the capture.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CaptureMetadata'}
+      responses:
+        '200':
+          description: A single existing reference matched the DOI or URL.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    properties:
+                      created: {const: false}
+        '201':
+          description: A reference was created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    properties:
+                      created: {const: true}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /capture/translate:
+    post:
+      operationId: translateWebReference
+      description: Preview one reference from a public HTTPS page using the installation's configured Zotero Translation Server. Use POST /capture to save it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: {type: string, format: uri, description: Metis forwards only the public location and required article identifiers.}
+      responses:
+        '200':
+          description: Reference preview or a null result when the page yields zero or multiple references.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result]
+                properties:
+                  result:
+                    oneOf:
+                      - type: 'null'
+                      - type: object
+                        required: [reference]
+                        properties:
+                          reference: {$ref: '#/components/schemas/CaptureMetadata'}
+                          pdf: {type: string, format: uri, description: A same-origin PDF hint for browser download.}
+        default: {$ref: '#/components/responses/Error'}
+  /capture/{receiptId}/pdf/{sha256}:
+    put:
+      operationId: attachCapturedPdf
+      description: Attach a verified PDF to a reference from a metadata capture submitted by the same credential. The upload follows duplicate redirects within the library. If an imported earlier identifier and exact PDF bytes confirm the same retained reference, an untouched capture can be archived and the upload returns the existing attachment.
+      parameters:
+        - {name: receiptId, in: path, required: true, schema: {type: string, format: uuid}, description: The idempotency key sent with POST /capture.}
+        - {$ref: '#/components/parameters/digest'}
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}, description: A separate key for the attachment operation.}
+        - {name: X-Metis-Filename, in: header, schema: {type: string}, description: Optional URI-encoded PDF filename.}
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: {type: string, format: binary, description: Up to 32 MiB. The SHA-256 of the bytes must match the path.}
+      responses:
+        '200':
+          description: The identical PDF was already attached.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '201':
+          description: The PDF was attached to the captured reference.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CapturedPdfReceipt'}
+        '429': {$ref: '#/components/responses/UploadBusy'}
+        default: {$ref: '#/components/responses/Error'}
+  /discovery:
+    get:
+      operationId: discoverReferences
+      description: Submit exactly one of q and doi. At least one external catalogue must be enabled for the deployment and allowed by library policy.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 300}}
+        - {name: doi, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: CSL metadata candidates and links to provider evidence.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source: {enum: [crossref, datacite, combined]}
+                  unavailable: {type: array, items: {enum: [crossref, datacite]}, description: Providers that failed during a partially successful search.}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/DiscoveryCandidate'}
+        default: {$ref: '#/components/responses/Error'}
+  /discovery/save:
+    post:
+      operationId: saveDiscoveryResult
+      description: Save the selected candidate and its catalogue evidence. A unique DOI match keeps its existing bibliographic fields. When saving through an archived duplicate, the retained reference must have the candidate's DOI or no DOI.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/DiscoveryCandidate'}
+                - type: object
+                  required: [offer]
+                  properties:
+                    offer: {type: string, maxLength: 60}
+      responses:
+        '200':
+          description: A single existing reference matched the candidate.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    required: [created]
+                    properties:
+                      created: {const: false}
+        '201':
+          description: A reference was created with the catalogue evidence.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Receipt'}
+                  - type: object
+                    required: [created]
+                    properties:
+                      created: {const: true}
+        '409': {$ref: '#/components/responses/Error'}
+        '410':
+          description: The offer has expired. Look up the candidate or fetch the completed job again.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+        default: {$ref: '#/components/responses/Error'}
+
+  /collections:
+    get:
+      operationId: listCollections
+      parameters:
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: A page of visible collections and a cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  collections: {type: array, items: {$ref: '#/components/schemas/Collection'}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+  /collections/{id}:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    put:
+      operationId: writeCollection
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CollectionEdit'}
+      responses:
+        '200':
+          description: Collection revision and its command receipt.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Collection'}
+                  - {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/CollectionConflict'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteEmptyCollection
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The empty collection was deleted. Its ID remains reserved.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/CollectionConflict'}
+        default: {$ref: '#/components/responses/Error'}
+  /collections/{id}/items/{item}:
+    parameters:
+      - {$ref: '#/components/parameters/item'}
+      - {name: item, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: addCollectionReference
+      responses:
+        '200':
+          description: Collection membership is present.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: removeCollectionReference
+      responses:
+        '200':
+          description: Collection membership is absent.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/collections:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: listReferenceCollections
+      responses:
+        '200':
+          description: IDs of the collections directly containing this reference.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  collections: {type: array, items: {type: string, format: uuid}}
+        default: {$ref: '#/components/responses/Error'}
+  /tags:
+    get:
+      operationId: listLibraryTags
+      parameters:
+        - {name: after, in: query, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+      responses:
+        '200':
+          description: A page of tag labels and a cursor for the next page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tags: {type: array, items: {type: string}}
+                  next: {type: [string, 'null']}
+        default: {$ref: '#/components/responses/Error'}
+
+  /items/{id}/annotations:
+    parameters: [{$ref: '#/components/parameters/item'}]
+    get:
+      operationId: listAnnotations
+      parameters:
+        - {name: attachment, in: query, required: true, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1}}
+        - {name: after, in: query, schema: {type: string, format: uuid}}
+        - name: focus
+          in: query
+          description: Also return this annotation for the same reference, attachment and optional page, regardless of pagination.
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: A page of annotations for this reference and attachment version.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  annotations: {type: array, items: {$ref: '#/components/schemas/Annotation'}}
+                  next: {type: [string, 'null']}
+                  focusedAnnotation:
+                    description: The requested annotation or null if it is unavailable in this scope.
+                    anyOf:
+                      - {$ref: '#/components/schemas/Annotation'}
+                      - {type: 'null'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/annotations/{annotation}:
+    parameters:
+      - {$ref: '#/components/parameters/item'}
+      - {name: annotation, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: writeAnnotation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Annotation'}
+                - type: object
+                  required: [baseRevision]
+                  properties:
+                    baseRevision: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: The annotation revision and command receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/AnnotationConflict'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteAnnotation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [baseRevision]
+              properties:
+                baseRevision: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The deleted annotation revision and command receipt.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Receipt'}
+        '409': {$ref: '#/components/responses/AnnotationConflict'}
+        default: {$ref: '#/components/responses/Error'}
+  /items/{id}/annotations/zotero:
+    parameters:
+      - {$ref: '#/components/parameters/item'}
+      - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: importZoteroAnnotations
+      description: Materialize shared highlights and page notes from the reference's archived Zotero annotations. Requires editor or owner access. Existing annotation IDs are preserved. Use a new key after repairing a missing PDF.
+      responses:
+        '200':
+          description: Counts of added, existing and skipped annotations.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ZoteroAnnotationReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+webhooks:
+  researchJobCompleted:
+    post:
+      description: A terminal research-job event sent to an enabled destination using Standard Webhooks HMAC headers.
+      security: []
+      parameters:
+        - {name: webhook-id, in: header, required: true, schema: {type: string}}
+        - {name: webhook-timestamp, in: header, required: true, schema: {type: integer}}
+        - {name: webhook-signature, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResearchCompletionEvent'}
+      responses:
+        '2XX': {description: The destination acknowledged the delivery.}
+        default: {description: The delivery remains pending and may be retried.}

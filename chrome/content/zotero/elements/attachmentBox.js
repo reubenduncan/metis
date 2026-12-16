@@ -28,6 +28,11 @@
 
 
 {
+	const { ItemPaneSectionElementBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneSectionElementBase.mjs",
+		{ global: "current" }
+	);
+	let { canRenameFileFromParent, renameFileFromParent } = ChromeUtils.importESModule("chrome://zotero/content/renameFiles.mjs");
 	class AttachmentBox extends ItemPaneSectionElementBase {
 		content = MozXULElement.parseXULToFragment(`
 			<collapsible-section data-l10n-id="section-attachment-info" data-pane="attachment-info">
@@ -43,7 +48,10 @@
 						</html:div>
 						<html:div id="fileNameRow" class="meta-row">
 							<html:div class="meta-label"><html:label id="fileName-label" class="key" data-l10n-id="attachment-info-filename"/></html:div>
-							<html:div class="meta-data"><editable-text id="fileName" aria-labelledby="fileName-label" tight="true"/></html:div>
+							<html:div class="meta-data">
+								<editable-text id="fileName" aria-labelledby="fileName-label" tight="true"/>
+								<toolbarbutton id="rename-from-parent" data-l10n-id="attachment-rename-from-parent" tabindex="0" oncommand=""/>
+							</html:div>
 						</html:div>
 						<html:div id="accessedRow" class="meta-row">
 							<html:div class="meta-label"><html:label id="accessed-label" class="key" data-l10n-id="attachment-info-accessed"/></html:div>
@@ -60,7 +68,7 @@
 						<html:div id="indexStatusRow" class="meta-row">
 							<html:div class="meta-label"><html:label id="index-status-label" class="key" data-l10n-id="attachment-info-index"/></html:div>
 							<html:div class="meta-data">
-								<html:label id="index-status"/>
+								<html:span id="index-status"/>
 								<toolbarbutton id="reindex" tabindex="0" oncommand="this.hidden = true; setTimeout(function () { ZoteroPane_Local.reindexItem(); }, 50)"/>
 							</html:div>
 						</html:div>
@@ -82,8 +90,6 @@
 		_body = null;
 
 		_preview = null;
-
-		_lastPreviewRenderId = "";
 
 		_discardPreviewTimeout = 60000;
 
@@ -221,6 +227,12 @@
 			if (!(val instanceof Zotero.Item)) {
 				throw new Error("'item' must be a Zotero.Item");
 			}
+			// Blur editable-text of old attachment. Otherwise, _handleTitleBlur() would fire after
+			// the new item is set but before updateInfo() sets the title field to have the new
+			// item's value, causing the old item's title to be set on the new item.
+			if (this._item && val.id != this._item.id && document.activeElement.closest("editable-text")) {
+				document.activeElement.blur();
+			}
 			if (val.isAttachment()) {
 				this._item = val;
 				this.hidden = false;
@@ -243,34 +255,23 @@
 
 			this._body = this.querySelector('.body');
 
-			this._id('url').addEventListener('contextmenu', (event) => {
-				this._id('url-menu').openPopupAtScreen(event.screenX, event.screenY, true);
-			});
+			this._id('url').addEventListener('contextmenu', this._handleURLContextMenu);
 
-			this._id("title").addEventListener('blur', () => {
-				this.item.setField('title', this._id('title').value);
-				this.item.saveTx();
-			});
+			this._id("title").addEventListener('blur', this._handleTitleBlur);
 
 			let fileName = this._id("fileName");
-			fileName.addEventListener('focus', () => {
-				this._isEditingFilename = true;
-			});
-			fileName.addEventListener('blur', () => {
-				this.editFileName(fileName.value);
-				this._isEditingFilename = false;
-			});
+			fileName.addEventListener('focus', this._handleFileNameFocus);
+			fileName.addEventListener('blur', this._handleFileNameBlur);
+
+			let renameFromParent = this._id("rename-from-parent");
+			renameFromParent.addEventListener("command", this._handleRenameFromParent);
 
 			let noteButton = this._id('note-button');
-			noteButton.addEventListener("command", () => {
-				this.convertAttachmentNote();
-			});
+			noteButton.addEventListener("command", this._handleNoteButtonCommand);
 
 			let copyMenuitem = this._id('url-menuitem-copy');
 			copyMenuitem.label = Zotero.getString('general.copy');
-			copyMenuitem.addEventListener('command', () => {
-				Zotero.Utilities.Internal.copyTextToClipboard(this.item.getField('url'));
-			});
+			copyMenuitem.addEventListener('command', this._handleCopyURL);
 
 			this._notifierID = Zotero.Notifier.registerObserver(this, ['item'], 'attachmentbox');
 
@@ -278,58 +279,79 @@
 			// Make <image> focusable. On focus of the image, bounce the focus to the toolbarbutton.
 			// Temporarily remove tabindex from the <image> so that the focus can move past the
 			// reindex button
-			let reindexButton = this._id("indexStatusRow").querySelector(".meta-data toolbarbutton");
-			if (reindexButton) {
-				reindexButton.addEventListener("focusin", function (e) {
-					if (e.target.tagName == "image") {
-						reindexButton.focus();
-						reindexButton.querySelector("image").removeAttribute("tabindex");
-					}
-				});
-				reindexButton.addEventListener("blur", function (_) {
-					setTimeout(() => {
-						if (document.activeElement !== reindexButton) {
-							reindexButton.querySelector("image").setAttribute("tabindex", "0");
-						}
-					});
-				});
+			this._reindexButton = this._id("indexStatusRow").querySelector(".meta-data toolbarbutton");
+			if (this._reindexButton) {
+				this._reindexButton.addEventListener("focusin", this._handleReindexButtonFocus);
+				this._reindexButton.addEventListener("blur", this._handleReindexButtonBlur);
+				// Prevents the button from getting stuck in active state
+				this._reindexButton.addEventListener("keydown", this._handleReindexButtonKeydown);
 			}
-			// Prevents the button from getting stuck in active state
-			reindexButton.addEventListener("keydown", (e) => {
-				if (e.key == " ") {
-					e.preventDefault();
-					reindexButton.click();
-				}
-			});
 
 			for (let label of this.querySelectorAll(".meta-label")) {
 				// Prevent default focus/blur behavior - we implement our own below
-				label.addEventListener("mousedown", event => event.preventDefault());
+				label.addEventListener("mousedown", this._handleMetaLabelMousedown);
 				label.addEventListener("click", this._handleMetaLabelClick);
 			}
 		}
 
 		destroy() {
+			if (this._preview) {
+				this._preview._clearPendingTasks();
+				this._preview.discard?.();
+			}
+			this._preview?.remove();
+			delete this._preview;
+
 			Zotero.Notifier.unregisterObserver(this._notifierID);
+
+			this._id('url')?.removeEventListener('contextmenu', this._handleURLContextMenu);
+			this._id("title")?.removeEventListener('blur', this._handleTitleBlur);
+			this._id("fileName")?.removeEventListener('focus', this._handleFileNameFocus);
+			this._id("fileName")?.removeEventListener('blur', this._handleFileNameBlur);
+			this._id('note-button')?.removeEventListener("command", this._handleNoteButtonCommand);
+			this._id('url-menuitem-copy')?.removeEventListener('command', this._handleCopyURL);
+
+			if (this._reindexButton) {
+				this._reindexButton.removeEventListener("focusin", this._handleReindexButtonFocus);
+				this._reindexButton.removeEventListener("blur", this._handleReindexButtonBlur);
+				this._reindexButton.removeEventListener("keydown", this._handleReindexButtonKeydown);
+			}
+
+			for (let label of this.querySelectorAll(".meta-label")) {
+				label.removeEventListener("mousedown", this._handleMetaLabelMousedown);
+				label.removeEventListener("click", this._handleMetaLabelClick);
+			}
 		}
 
 		notify(event, _type, ids, _extraData) {
+			if (event == 'modify' && ids.includes(this.item?.parentItem?.id)) {
+				// Ensure the "Rename from Parent" button is visible after the parent item changes (#5542, #5816)
+				if (this.hidden) {
+					this._resetRenderedFlags();
+				}
+				else {
+					this.updateInfo();
+				}
+			}
 			if (event != 'modify' || !this.item?.id || !ids.includes(this.item.id)) return;
-			
-			// Wait for the render finish and then refresh
-			this._waitForRender(this._forceRenderAll.bind(this));
+
+			Promise.all([
+				this.updateInfo(),
+				this.updatePreview()
+			]);
 		}
 
 		async asyncRender() {
 			if (!this.item) return;
-			if (this._asyncRendering) return;
 			if (!this._section.open) return;
 			if (this._isAlreadyRendered("async")) {
 				if (this._previewDiscarded) {
 					this._previewDiscarded = false;
 					this.previewElem.render();
 				}
-				this._lastPreviewRenderId = `${Date.now()}-${Math.random()}`;
+				else {
+					this.previewElem.keepAlive();
+				}
 				return;
 			}
 
@@ -343,19 +365,16 @@
 			]);
 
 			this._asyncRendering = false;
-
-			this._lastPreviewRenderId = `${Date.now()}-${Math.random()}`;
 		}
 
 		discard() {
 			if (!this._preview) return;
-			let lastPreviewRenderId = this._lastPreviewRenderId;
-			setTimeout(() => {
-				if (!this._asyncRendering && this._lastPreviewRenderId === lastPreviewRenderId) {
-					this._preview?.discard();
+			
+			this._preview.deferredDiscard(this._discardPreviewTimeout).then((success) => {
+				if (success) {
 					this._previewDiscarded = true;
 				}
-			}, this._discardPreviewTimeout);
+			});
 		}
 
 		onViewClick(event) {
@@ -367,6 +386,7 @@
 		}
 
 		async updateInfo() {
+			if (!this.initialized) return;
 			// Cancel editing filename when refreshing
 			this._isEditingFilename = false;
 			
@@ -435,7 +455,8 @@
 			else {
 				fileNameRow.hidden = true;
 			}
-			this._id("fileName").toggleAttribute("readonly", (!this.editable || !fileExists));
+			this._id("title").toggleAttribute("readonly", !this.editable);
+			this._id("fileName").toggleAttribute("readonly", !this.editable || !fileExists);
 
 			// Page count
 			if (this.displayPages && this._item.isPDFAttachment()) {
@@ -512,13 +533,25 @@
 			else {
 				selectButton.hidden = true;
 			}
+
+
+			const isRenamePossible = this._item.isAttachment() && !this._item.isTopLevelItem();
+
+			// Hide the rename button for cases where it's not possible to rename from parent, not editable, the file does not exist, or the file name would not be changed
+			this._id("rename-from-parent").hidden = !isRenamePossible || !this.editable || !fileExists || !(await canRenameFileFromParent(this._item));
 		}
 
 		async updatePreview() {
-			if (this.usePreview) {
-				this.previewElem.item = this.item;
-				await this.previewElem.render();
+			if (!this.initialized) return;
+			if (!this.usePreview
+				// Skip only when the section is manually collapsed (when there's attachment),
+				// This is necessary to ensure the rendering of the first added attachment
+				// because the section is force-collapsed if no attachment.
+				|| !this._section?.open || !this.item) {
+				return;
 			}
+			this.previewElem.item = this.item;
+			await this.previewElem.render();
 		}
 
 		updateItemIndexedState() {
@@ -628,7 +661,7 @@
 				}
 				
 				// Force overwrite, but make sure we check that this doesn't fail
-				renamed = await item.renameAttachmentFile(newFilename, true);
+				renamed = await item.renameAttachmentFile(newFilename, { overwrite: true });
 			}
 			
 			if (renamed == -2) {
@@ -691,8 +724,14 @@
 			newNote.libraryID = this.item.libraryID;
 			newNote.parentID = this.item.parentID;
 			newNote.setNote(this.item.note);
+			// Place new note into the same collections as the attachment
+			let collectionIDs = this.item.getCollections();
+			newNote.setCollections(collectionIDs);
+			// Relate new note and the item
+			newNote.addRelatedItem(this.item);
 			await newNote.saveTx();
 			this.item.setNote("");
+			this.item.addRelatedItem(newNote);
 			await this.item.saveTx();
 		}
 
@@ -701,7 +740,7 @@
 			
 			let labelWrapper = event.target.closest(".meta-label");
 			if (labelWrapper.nextSibling.contains(document.activeElement)) {
-				document.activeElement.blur();
+				ZoteroPane.itemsView.focus();
 			}
 			else if (!labelWrapper.nextSibling.firstChild.readOnly) {
 				labelWrapper.nextSibling.firstChild.focus();
@@ -712,27 +751,6 @@
 			return this.querySelector(`#${id}`);
 		}
 
-		async _waitForRender(callback) {
-			let resolve, reject;
-			Promise.race([new Promise(((res, rej) => {
-				resolve = res;
-				reject = rej;
-			})), Zotero.Promise.delay(3000)]).then(() => callback());
-			let i = 0;
-			let finished = false;
-			// Wait for render to finish
-			while (i < 100) {
-				if (!this._asyncRendering) {
-					finished = true;
-					break;
-				}
-				await Zotero.Promise.delay(10);
-				i++;
-			}
-			if (finished) resolve();
-			else reject(new Error("AttachmentBox#_waitForRender timeout"));
-		}
-
 		_initPreview() {
 			this._preview = document.createXULElement('attachment-preview');
 			this._preview.setAttribute('tabindex', '0');
@@ -740,6 +758,68 @@
 			this._body.prepend(this._preview);
 			this._preview.disableResize = !!this.hidden;
 		}
+
+		_handleURLContextMenu = (event) => {
+			this._id('url-menu').openPopupAtScreen(event.screenX, event.screenY, true);
+		};
+
+		_handleTitleBlur = () => {
+			this.item.setField('title', this._id('title').value);
+			this.item.saveTx({
+				undoAction: 'undo-action-edit-field',
+				undoActionArgs: {
+					field: Zotero.ItemFields.getLocalizedString('title'),
+					count: 1
+				}
+			});
+		};
+
+		_handleFileNameFocus = () => {
+			this._isEditingFilename = true;
+		};
+
+		_handleFileNameBlur = () => {
+			this.editFileName(this._id("fileName").value);
+			this._isEditingFilename = false;
+		};
+
+		_handleNoteButtonCommand = () => {
+			this.convertAttachmentNote();
+		};
+
+		_handleCopyURL = () => {
+			Zotero.Utilities.Internal.copyTextToClipboard(this.item.getField('url'));
+		};
+
+		_handleReindexButtonFocus = (event) => {
+			if (event.target.tagName == "image") {
+				this._reindexButton?.focus();
+				this._reindexButton?.querySelector("image").removeAttribute("tabindex");
+			}
+		};
+
+		_handleReindexButtonBlur = () => {
+			setTimeout(() => {
+				if (document.activeElement !== this._reindexButton) {
+					this._reindexButton.querySelector("image").setAttribute("tabindex", "0");
+				}
+			});
+		};
+
+		_handleReindexButtonKeydown = (event) => {
+			if (event.key == " ") {
+				event.preventDefault();
+				this._reindexButton?.click();
+			}
+		};
+
+		_handleRenameFromParent = async () => {
+			await renameFileFromParent(this.item);
+		};
+
+		_handleMetaLabelMousedown = (event) => {
+			event.preventDefault();
+		};
 	}
 
 	customElements.define("attachment-box", AttachmentBox);

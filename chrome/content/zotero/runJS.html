@@ -1,4 +1,4 @@
-<html id="run-js">
+<html id="run-js" windowtype="zotero:run-js">
 	<head>
 		<title data-l10n-id="runJS-title"></title>
 		<link href="chrome://zotero-platform/content/zotero.css" rel="stylesheet"/>
@@ -28,8 +28,9 @@
 			</div>
 			
 			<div class="textbox-container">
-				<div class="textbox-header">
-					<label id="result-label" class="textbox-label" for="result" data-l10n-id="runJS-result"/>
+				<div class="textbox-header result-header">
+					<label id="result-label" class="textbox-label" for="result" data-l10n-id="runJS-result"></label>
+					<div id="loading-spinner" class="zotero-spinner-16"></div>
 				</div>
 				<textarea id="result" readonly aria-disabled="true"></textarea>
 			</div>

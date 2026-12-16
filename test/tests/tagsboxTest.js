@@ -6,6 +6,8 @@ describe("Item Tags Box", function () {
 	before(function* () {
 		win = yield loadZoteroPane();
 		doc = win.document;
+		win.Zotero_Tabs.select("zotero-pane")
+		win.Zotero_Tabs.closeAll();
 		
 		// Wait for things to settle
 		yield Zotero.Promise.delay(100);
@@ -17,17 +19,7 @@ describe("Item Tags Box", function () {
 	
 	describe("Tag Editing", function () {
 		before(async () => {
-			if (!doc.hasFocus()) {
-				// editable-text behavior relies on focus, so we first need to bring the window to the front.
-				// Not required on all platforms. In some cases (e.g. Linux), the window is at the front from the start.
-				let win = Zotero.getMainWindow();
-				let activatePromise = new Promise(
-					resolve => win.addEventListener('activate', resolve, { once: true })
-				);
-				Zotero.Utilities.Internal.activate();
-				Zotero.Utilities.Internal.activate(win);
-				await activatePromise;
-			}
+			await activateZoteroPane();
 		});
 		it("should update tag when pressing Enter in textbox", async function () {
 			var tag = Zotero.Utilities.randomString();
@@ -124,7 +116,7 @@ describe("Item Tags Box", function () {
 	
 	
 	describe("#notify()", function () {
-		it("should update an existing tag on rename", function* () {
+		it("should update an existing tag on rename", async function () {
 			var tag = Zotero.Utilities.randomString();
 			var newTag = Zotero.Utilities.randomString();
 			
@@ -134,25 +126,25 @@ describe("Item Tags Box", function () {
 					tag: tag
 				}
 			]);
-			yield item.saveTx();
+			await item.saveTx();
 			var tagsbox = doc.querySelector('#zotero-editpane-tags');
 			var rows = tagsbox.querySelectorAll('.row');
 			assert.equal(rows.length, 1);
 			assert.equal(rows[0].querySelector("editable-text").value, tag);
 			
-			yield Zotero.Tags.rename(Zotero.Libraries.userLibraryID, tag, newTag);
+			await Zotero.Tags.rename(Zotero.Libraries.userLibraryID, tag, newTag);
 			
 			rows = tagsbox.querySelectorAll('.row');
 			assert.equal(rows.length, 1);
 			assert.equal(rows[0].querySelector("editable-text").value, newTag);
 		})
 		
-		it("should update when a tag's color is removed", function* () {
+		it("should update when a tag's color is removed", async function () {
 			var libraryID = Zotero.Libraries.userLibraryID;
 			
 			var tag = Zotero.Utilities.randomString();
 			
-			yield Zotero.Tags.setColor(libraryID, tag, "#990000");
+			await Zotero.Tags.setColor(libraryID, tag, "#990000");
 			var item = createUnsavedDataObject('item');
 			item.setTags([
 				{
@@ -162,7 +154,7 @@ describe("Item Tags Box", function () {
 					tag: "_A"
 				}
 			]);
-			yield item.saveTx();
+			await item.saveTx();
 			
 			var tagsbox = doc.querySelector('#zotero-editpane-tags');
 			var rows = tagsbox.querySelectorAll('.row');
@@ -174,7 +166,7 @@ describe("Item Tags Box", function () {
 			assert.notOk(getComputedStyle(rows[1]).getPropertyValue('--tag-color'));
 			assert.equal(rows[1].querySelector("editable-text").value, "_A");
 			
-			yield Zotero.Tags.setColor(libraryID, tag, false);
+			await Zotero.Tags.setColor(libraryID, tag, false);
 			
 			// No color remains on the tag
 			rows = tagsbox.querySelectorAll('.row');
@@ -182,7 +174,7 @@ describe("Item Tags Box", function () {
 			assert.notOk(getComputedStyle(rows[1]).getPropertyValue('--tag-color'));
 		})
 		
-		it("should update when a tag is removed from the library", function* () {
+		it("should update when a tag is removed from the library", async function () {
 			var tag = Zotero.Utilities.randomString();
 			
 			var item = createUnsavedDataObject('item');
@@ -191,22 +183,22 @@ describe("Item Tags Box", function () {
 					tag: tag
 				}
 			]);
-			yield item.saveTx();
+			await item.saveTx();
 			
 			var tagsbox = doc.querySelector('#zotero-editpane-tags');
 			var rows = tagsbox.querySelectorAll('.row');
 			assert.equal(rows.length, 1);
 			assert.equal(rows[0].querySelector("editable-text").value, tag);
 			
-			yield Zotero.Tags.removeFromLibrary(Zotero.Libraries.userLibraryID, Zotero.Tags.getID(tag));
+			await Zotero.Tags.removeFromLibrary(Zotero.Libraries.userLibraryID, Zotero.Tags.getID(tag));
 			
 			rows = tagsbox.querySelectorAll('.row');
 			assert.equal(rows.length, 0);
 		})
 	})
 
-	describe("#render", function() {
-		it("should render colored tags followed by emoji tags followed by ordinary tags", async function() {
+	describe("#render", function () {
+		it("should render colored tags followed by emoji tags followed by ordinary tags", async function () {
 			let item = await createDataObject('item', {
 				tags: [
 					{ tag: 'A_usual_tag' },
@@ -276,6 +268,121 @@ describe("Item Tags Box", function () {
 			tagsbox.add("a_colored_tag");
 			tagRows = [...tagsbox.querySelectorAll(".row")];
 			assert.equal(tagRows[2].querySelector("editable-text").value, "a_colored_tag");
+		});
+	});
+
+	describe("Paste Handling", function () {
+		before(async () => {
+			await activateZoteroPane();
+		});
+
+		function createPasteEvent(text) {
+			let event = new Event('paste', { cancelable: true });
+			event.clipboardData = {
+				getData: () => text
+			};
+			return event;
+		}
+
+		it("should trigger tag splitter when pasting tags with comma delimiter", async function () {
+			let testCases = [
+				// English
+				{ str: 'History, Science', delimiter: ',' },
+				// Greek
+				{ str: 'Ιστορία, Επιστήμη', delimiter: ',' },
+				// Korean
+				{ str: '역사, 과학', delimiter: ',' },
+			];
+
+			for (let { str, delimiter } of testCases) {
+				let item = await createDataObject('item');
+				let tagsbox = doc.querySelector('#zotero-editpane-tags');
+				let stub = sinon.stub(tagsbox, 'openTagSplitterWindow');
+
+				let row = tagsbox.newTag();
+				let editable = row.querySelector('editable-text');
+				let event = createPasteEvent(str);
+				editable.dispatchEvent(event);
+
+				assert.isTrue(event.defaultPrevented, `paste should be intercepted for "${str}"`);
+				assert.isTrue(stub.calledOnce, `tag splitter should open for "${str}"`);
+				assert.equal(stub.args[0][0], str, `tag string should be passed for "${str}"`);
+				assert.equal(stub.args[0][1], delimiter, `delimiter should be "${delimiter}" for "${str}"`);
+
+				stub.restore();
+				await item.eraseTx();
+			}
+		});
+
+		it("should insert pasted text at cursor position within existing value", async function () {
+			let item = await createDataObject('item');
+			let tagsbox = doc.querySelector('#zotero-editpane-tags');
+			let stub = sinon.stub(tagsbox, 'openTagSplitterWindow');
+
+			let row = tagsbox.newTag();
+			let editable = row.querySelector('editable-text');
+
+			// Simulate user having typed "foobar" with cursor before "b" (position 3)
+			editable.value = 'foobar';
+			editable.ref.value = 'foobar';
+			editable.ref.selectionStart = 3;
+			editable.ref.selectionEnd = 3;
+
+			let event = createPasteEvent('s,a');
+			editable.dispatchEvent(event);
+
+			assert.isTrue(event.defaultPrevented, 'paste should be intercepted');
+			assert.isTrue(stub.calledOnce, 'tag splitter should open');
+			// "foobar" with "s,a" inserted at position 3 -> "foos,abar"
+			assert.equal(stub.args[0][0], 'foos,abar', 'should pass combined string with paste inserted at cursor');
+			assert.equal(stub.args[0][1], ',', 'delimiter should be comma');
+
+			stub.restore();
+			await item.eraseTx();
+		});
+	});
+
+
+	describe("Tag Autocomplete", function () {
+		function getTagSuggestions(searchString, params) {
+			let search = Components.classes["@mozilla.org/autocomplete/search;1?name=zotero"]
+				.getService(Components.interfaces.nsIAutoCompleteSearch);
+			return new Promise((resolve) => {
+				let listener = {
+					onSearchResult(_, result) {
+						let status = result.searchResult;
+						let done = status == Components.interfaces.nsIAutoCompleteResult.RESULT_SUCCESS
+							|| status == Components.interfaces.nsIAutoCompleteResult.RESULT_NOMATCH
+							|| status == Components.interfaces.nsIAutoCompleteResult.RESULT_FAILURE;
+						if (!done) {
+							return;
+						}
+						let values = [];
+						for (let i = 0; i < result.matchCount; i++) {
+							values.push(result.getValueAt(i));
+						}
+						resolve(values);
+					}
+				};
+				search.startSearch(searchString, JSON.stringify(params), null, listener);
+			});
+		}
+
+		it("should not suggest tags only on trashed items", async function () {
+			var prefix = Zotero.Utilities.randomString().toLowerCase();
+			var liveTag = prefix + 'live';
+			var trashedTag = prefix + 'trashed';
+
+			await createDataObject('item', { tags: [{ tag: liveTag }] });
+			var trashed = await createDataObject('item', { tags: [{ tag: trashedTag }] });
+			trashed.deleted = true;
+			await trashed.saveTx();
+
+			var suggestions = await getTagSuggestions(
+				prefix, { fieldName: 'tag', libraryID: Zotero.Libraries.userLibraryID }
+			);
+			assert.include(suggestions, liveTag);
+			assert.notInclude(suggestions, trashedTag);
 		});
 	});
 })

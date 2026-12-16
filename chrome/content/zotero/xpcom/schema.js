@@ -23,7 +23,7 @@
     ***** END LICENSE BLOCK *****
 */
 
-Zotero.Schema = new function(){
+Zotero.Schema = new function () {
 	this.dbInitialized = false;
 	this.goToChangeLog = false;
 	
@@ -39,14 +39,10 @@ Zotero.Schema = new function(){
 	const REPOSITORY_CHECK_INTERVAL = 86400;
 	const REPOSITORY_RETRY_INTERVAL = 3600;
 	
-	// If updating from this userdata version or later, don't show "Upgrading database…" and don't make
-	// DB backup first. This should be set to false when breaking compatibility or making major changes.
-	const minorUpdateFrom = 112;
-	
 	var _dbVersions = [];
 	var _schemaVersions = [];
 	// Update when adding _updateCompatibility() line to schema update step
-	var _maxCompatibility = 7;
+	var _maxCompatibility = 9;
 	
 	var _repositoryTimerID;
 	var _repositoryNotificationTimerID;
@@ -62,7 +58,7 @@ Zotero.Schema = new function(){
 	 */
 	this.getDBVersion = function (schema) {
 		if (_dbVersions[schema]){
-			return Zotero.Promise.resolve(_dbVersions[schema]);
+			return Promise.resolve(_dbVersions[schema]);
 		}
 		
 		var sql = "SELECT version FROM version WHERE schema='" + schema + "'";
@@ -97,19 +93,20 @@ Zotero.Schema = new function(){
 		//
 		// 'compatibility' is incremented manually by upgrade steps in order to break DB
 		// compatibility with older versions.
-		var versions = await Zotero.Promise.all([
+		var versions = await Promise.all([
 			this.getDBVersion('userdata'), this.getDBVersion('compatibility')
 		]);
 		var [userdata, compatibility] = versions;
 		if (!userdata) {
 			Zotero.debug('Database does not exist -- creating\n');
 			return _initializeSchema()
-			.then(function() {
+			.then(function () {
 				// Don't load bundled files until after UI is ready, unless this is a test run,
 				// in which case tests can run without a window open
 				(!Zotero.test ? Zotero.uiReadyPromise : Zotero.initializationPromise)
-				.delay(1000)
 				.then(async function () {
+					await Zotero.Promise.delay(1000);
+					
 					await this.updateBundledFiles();
 					if (Zotero.Prefs.get('automaticScraperUpdates')) {
 						try {
@@ -152,15 +149,32 @@ Zotero.Schema = new function(){
 		
 		// Check whether bundled userdata schema has been updated
 		var userdataVersion = await _getSchemaSQLVersion('userdata');
-		options.minor = minorUpdateFrom && userdata >= minorUpdateFrom;
 		
-		// If non-minor userdata upgrade, make backup of database first
-		if (userdata < userdataVersion && !options.minor) {
-			await Zotero.DB.backUpDatabase({ force: true, suffix: userdata });
+		// Notify the caller before the backup, which can also be slow for a large database
+		if (userdata < userdataVersion && options.onBeforeUpdate) {
+			await options.onBeforeUpdate();
 		}
-		// Automatic backup
-		else if (integrityCheckRequired || bundledGlobalSchemaVersionCompare === 1) {
-			await Zotero.DB.backUpDatabase({ force: true });
+		
+		// Force a backup before a userdata upgrade, an integrity check, or a global schema
+		// update, unless one was already made for the same target versions on a previous startup
+		// (i.e., a previous attempt failed partway through), so that repeated attempts can't
+		// rotate out the pre-update backup
+		if (userdata < userdataVersion
+				|| integrityCheckRequired
+				|| bundledGlobalSchemaVersionCompare === 1) {
+			let backupState = userdataVersion + '/' + bundledGlobalSchema.version;
+			let lastBackupState = await Zotero.DB.valueQueryAsync(
+				"SELECT value FROM settings WHERE setting='backup' AND key='lastSchemaUpdateState'"
+			);
+			if (backupState !== lastBackupState
+					|| !(await IOUtils.exists(Zotero.DB.path + '.bak'))) {
+				if (await Zotero.DB.backUpDatabase({ force: true })) {
+					await Zotero.DB.queryAsync(
+						"REPLACE INTO settings VALUES ('backup', 'lastSchemaUpdateState', ?)",
+						backupState
+					);
+				}
+			}
 		}
 		
 		var logLines = [];
@@ -200,7 +214,7 @@ Zotero.Schema = new function(){
 					await _updateCustomTables();
 				}
 				
-				updated = await _migrateUserDataSchema(userdata, options);
+				updated = await _migrateUserDataSchema(userdata);
 				await _updateSchema('triggers');
 				
 				// Populate combined tables for custom types and fields -- this is likely temporary
@@ -262,9 +276,14 @@ Zotero.Schema = new function(){
 			}
 		}
 		
+		// The update succeeded, so any new pending state should make a fresh forced backup
+		await Zotero.DB.queryAsync(
+			"DELETE FROM settings WHERE setting='backup' AND key='lastSchemaUpdateState'"
+		);
+		
 		if (updated) {
-			// Upgrade seems to have been a success -- delete any previous backups
-			var maxPrevious = userdata - 1;
+			// Upgrade seems to have been a success -- delete any versioned backups
+			// (zotero.sqlite.<userdata version>.bak) from upgrades in previous versions
 			var file = Zotero.File.pathToFile(Zotero.DataDirectory.dir);
 			var toDelete = [];
 			try {
@@ -275,11 +294,12 @@ Zotero.Schema = new function(){
 					if (file.isDirectory()) {
 						continue;
 					}
-					var matches = file.leafName.match(/zotero\.sqlite\.([0-9]{2,})\.bak/);
+					var matches = file.leafName.match(/^zotero\.sqlite\.([0-9]{2,})\.bak$/);
 					if (!matches) {
 						continue;
 					}
-					if (matches[1]>=28 && matches[1]<=maxPrevious) {
+					// Rotation backups (zotero.sqlite.<n>.bak) only go up to 24
+					if (matches[1] >= 28) {
 						toDelete.push(file);
 					}
 				}
@@ -408,7 +428,7 @@ Zotero.Schema = new function(){
 			throw new Error("version not specified");
 		}
 		
-		var dbVersion = await Zotero.Schema.getDBVersion('globalSchema') || null;
+		var dbVersion = (await Zotero.Schema.getDBVersion('globalSchema')) || null;
 		if (dbVersion > version) {
 			Zotero.debug(`Database has newer global schema (${dbVersion} > ${version}) `
 				+ `-- skipping update and using schema from DB`);
@@ -600,9 +620,15 @@ Zotero.Schema = new function(){
 	
 	
 	this._updateGlobalSchemaForTest = async function (schema) {
-		await Zotero.DB.executeTransaction(async function () {
-			await _updateGlobalSchema(schema);
-		}.bind(this), { disableForeignKeys: true });
+		await Zotero.DB.queryAsync("PRAGMA foreign_keys=OFF");
+		try {
+			await Zotero.DB.executeTransaction(async function () {
+				await _updateGlobalSchema(schema);
+			});
+		}
+		finally {
+			await Zotero.DB.queryAsync("PRAGMA foreign_keys=ON");
+		}
 	};
 	
 	
@@ -664,7 +690,7 @@ Zotero.Schema = new function(){
 	 * This needs the data object architecture to be initialized, so it's called from zotero.js
 	 * rather than in _updateGlobalSchema().
 	 */
-	this.migrateExtraFields = async function () {
+	this.migrateExtraFields = async function ({ onProgress } = {}) {
 		// Check for a flag set by _updateGlobalSchema()
 		var needsUpdate = await Zotero.DB.valueQueryAsync(
 			"SELECT COUNT(*) FROM settings WHERE setting='globalSchema' AND key='migrateExtra'"
@@ -673,11 +699,16 @@ Zotero.Schema = new function(){
 			return;
 		}
 		
+		Zotero.debug("Migrating fields from Extra");
+		
+		var t = new Date();
+		
 		var fieldID = Zotero.ItemFields.getID('extra');
 		var sql = "SELECT itemID, value FROM itemData "
 			+ "JOIN itemDataValues USING (valueID) "
 			+ "WHERE fieldID=?";
 		var rows = await Zotero.DB.queryAsync(sql, fieldID);
+		
 		var itemIDs = [];
 		for (let row of rows) {
 			let { itemType, fields, creators } = Zotero.Utilities.Internal.extractExtraFields(
@@ -689,27 +720,205 @@ Zotero.Schema = new function(){
 		}
 		
 		var items = await Zotero.Items.getAsync(itemIDs);
-		await Zotero.Items.loadDataTypes(items);
-		for (let item of items) {
-			let changed = item.migrateExtraFields();
-			if (!changed) continue;
-			await item.saveTx({
-				skipDateModifiedUpdate: true,
-				skipSelect: true
+		
+		if (items.length) {
+			await Zotero.Items.loadDataTypes(items);
+			
+			// Skip items that the migration won't actually change (e.g., items whose extracted
+			// fields aren't valid for the item type or already have values) -- keep the
+			// extractExtraFields() call in sync with Zotero.Item::migrateExtraFields()
+			items = items.filter((item) => {
+				if (!item.isEditable()) {
+					return false;
+				}
+				let originalExtra = item.getField('extra');
+				let { itemType, fields, creators, extra }
+					= Zotero.Utilities.Internal.extractExtraFields(
+						originalExtra, item, ['place', 'date']
+					);
+				return itemType || fields.size || creators.length || extra != originalExtra;
 			});
+		}
+		
+		Zotero.debug(`${items.length} items to migrate`);
+		
+		if (items.length) {
+			let progress = 0;
+			let progressMax = items.length;
+			if (onProgress) {
+				onProgress({ progress, progressMax });
+			}
+			
+			let notifierQueue = new Zotero.Notifier.Queue;
+			try {
+				await Zotero.Utilities.Internal.forEachChunkAsync(
+					items,
+					100,
+					async function (chunk) {
+						await Zotero.DB.executeTransaction(async function () {
+							for (let item of chunk) {
+								let changed = item.migrateExtraFields();
+								if (changed) {
+									await item.save({
+										skipDateModifiedUpdate: true,
+										skipSelect: true,
+										notifierQueue
+									});
+								}
+								if (onProgress) {
+									onProgress({ progress: ++progress, progressMax });
+								}
+							}
+						});
+					}
+				);
+			}
+			finally {
+				await Zotero.Notifier.commit(notifierQueue);
+			}
 		}
 		
 		await Zotero.DB.queryAsync(
 			"DELETE FROM settings WHERE setting='globalSchema' AND key='migrateExtra'"
 		);
+		
+		Zotero.debug(`Migrated fields from Extra for ${items.length} items in ${new Date() - t} ms`);
 	};
-	
-	
+
+
+	/**
+	 * Populate the normalized search columns added by the userdata 126 migration
+	 *
+	 * Resumable across restarts: a cursor is persisted to the 'normalizeBackfill' setting
+	 * after each chunk, and the setting is only cleared once every table is done. New rows are
+	 * populated at insert time by the data layer, so only pre-existing rows are handled here.
+	 *
+	 * @param {Function} [onProgress] - Called with { progress, progressMax } as rows are processed
+	 */
+	this.populateNormalizedSearchColumns = async function ({ onProgress } = {}) {
+		var flag = await Zotero.DB.valueQueryAsync(
+			"SELECT value FROM settings WHERE setting='search' AND key='normalizeBackfill'"
+		);
+		if (flag === false) {
+			return;
+		}
+
+		Zotero.debug("Populating normalized search columns");
+		var startTime = new Date();
+		var normalize = Zotero.Utilities.Internal.normalizeForSearchStorage;
+
+		// Each table's primary key and the [source, target] column pairs to normalize
+		var tables = [
+			{
+				table: 'itemDataValues',
+				idColumn: 'valueID',
+				columns: [['value', 'valueNormalized']]
+			},
+			{
+				table: 'tags',
+				idColumn: 'tagID',
+				columns: [['name', 'nameNormalized']]
+			},
+			{
+				table: 'creators',
+				idColumn: 'creatorID',
+				columns: [['firstName', 'firstNameNormalized'], ['lastName', 'lastNameNormalized']]
+			},
+			{
+				table: 'itemAnnotations',
+				idColumn: 'itemID',
+				columns: [['text', 'textNormalized'], ['comment', 'commentNormalized']]
+			}
+		];
+
+		// Resume from a persisted cursor, if any
+		var startTableIndex = 0;
+		var startCursor = 0;
+		try {
+			let parsed = JSON.parse(flag);
+			if (parsed && Number.isInteger(parsed.ti)) {
+				startTableIndex = parsed.ti;
+				startCursor = parsed.id || 0;
+			}
+		}
+		catch (e) {}
+
+		const CHUNK_SIZE = 1000;
+		var progress = 0;
+		var progressMax = 0;
+		for (let { table } of tables) {
+			progressMax += await Zotero.DB.valueQueryAsync(`SELECT COUNT(*) FROM ${table}`);
+		}
+		if (onProgress) {
+			onProgress({ progress, progressMax });
+		}
+
+		for (let ti = startTableIndex; ti < tables.length; ti++) {
+			let { table, idColumn, columns } = tables[ti];
+			let sourceColumns = columns.map(c => c[0]);
+			let cursor = ti == startTableIndex ? startCursor : 0;
+
+			while (true) {
+				let rows = await Zotero.DB.queryAsync(
+					`SELECT ${idColumn}, ${sourceColumns.join(', ')} FROM ${table} `
+						+ `WHERE ${idColumn} > ? ORDER BY ${idColumn} LIMIT ?`,
+					[cursor, CHUNK_SIZE]
+				);
+				if (!rows.length) {
+					break;
+				}
+
+				await Zotero.DB.executeTransaction(async function () {
+					for (let row of rows) {
+						let sets = [];
+						let params = [];
+						for (let [source, target] of columns) {
+							let value = normalize(row[source]);
+							// Skip columns that don't need a normalized form
+							if (value !== null) {
+								sets.push(`${target}=?`);
+								params.push(value);
+							}
+						}
+						// Most rows are plain ASCII and need no update at all
+						if (sets.length) {
+							params.push(row[idColumn]);
+							// Skip logging the params, which include the full normalized value
+							await Zotero.DB.queryAsync(
+								`UPDATE ${table} SET ${sets.join(', ')} WHERE ${idColumn}=?`,
+								params,
+								{ debugParams: false }
+							);
+						}
+						cursor = row[idColumn];
+					}
+
+					// Persist the cursor in the same transaction as the updates
+					await Zotero.DB.queryAsync(
+						"REPLACE INTO settings VALUES ('search', 'normalizeBackfill', ?)",
+						JSON.stringify({ ti, id: cursor })
+					);
+				});
+
+				progress += rows.length;
+				if (onProgress) {
+					onProgress({ progress, progressMax });
+				}
+			}
+		}
+
+		await Zotero.DB.queryAsync(
+			"DELETE FROM settings WHERE setting='search' AND key='normalizeBackfill'"
+		);
+		Zotero.debug(`Populated normalized search columns in ${new Date() - startTime} ms`);
+	};
+
+
 	// https://www.zotero.org/support/nsf
 	//
 	// This is mostly temporary
 	// TEMP - NSF
-	this.importSchema = Zotero.Promise.coroutine(function* (str, uri) {
+	this.importSchema = async function (str, uri) {
 		var ps = Services.prompt;
 		
 		if (!uri.match(/https?:\/\/([^\.]+\.)?zotero.org\//)) {
@@ -733,65 +942,71 @@ Zotero.Schema = new function(){
 			
 			var itemTypeID = Zotero.ID.get('customItemTypes');
 			
-			yield Zotero.DB.executeTransaction(async function () {
-				await Zotero.DB.queryAsync("INSERT INTO customItemTypes VALUES (?, 'nsfReviewer', 'NSF Reviewer', 1, 'chrome://zotero/skin/report_user.png')", itemTypeID);
-				
-				var fields = [
-					['name', 'Name'],
-					['institution', 'Institution'],
-					['address', 'Address'],
-					['telephone', 'Telephone'],
-					['email', 'Email'],
-					['homepage', 'Webpage'],
-					['discipline', 'Discipline'],
-					['nsfID', 'NSF ID'],
-					['dateSent', 'Date Sent'],
-					['dateDue', 'Date Due'],
-					['accepted', 'Accepted'],
-					['programDirector', 'Program Director']
-				];
-				for (var i=0; i<fields.length; i++) {
-					var fieldID = Zotero.ItemFields.getID(fields[i][0]);
-					if (!fieldID) {
-						var fieldID = Zotero.ID.get('customFields');
-						await Zotero.DB.queryAsync("INSERT INTO customFields VALUES (?, ?, ?)", [fieldID, fields[i][0], fields[i][1]]);
-						await Zotero.DB.queryAsync("INSERT INTO customItemTypeFields VALUES (?, NULL, ?, 1, ?)", [itemTypeID, fieldID, i+1]);
-					}
-					else {
-						await Zotero.DB.queryAsync("INSERT INTO customItemTypeFields VALUES (?, ?, NULL, 1, ?)", [itemTypeID, fieldID, i+1]);
+			await Zotero.DB.queryAsync("PRAGMA foreign_keys=OFF");
+			try {
+				await Zotero.DB.executeTransaction(async function () {
+					await Zotero.DB.queryAsync("INSERT INTO customItemTypes VALUES (?, 'nsfReviewer', 'NSF Reviewer', 1, 'chrome://zotero/skin/report_user.png')", itemTypeID);
+					
+					var fields = [
+						['name', 'Name'],
+						['institution', 'Institution'],
+						['address', 'Address'],
+						['telephone', 'Telephone'],
+						['email', 'Email'],
+						['homepage', 'Webpage'],
+						['discipline', 'Discipline'],
+						['nsfID', 'NSF ID'],
+						['dateSent', 'Date Sent'],
+						['dateDue', 'Date Due'],
+						['accepted', 'Accepted'],
+						['programDirector', 'Program Director']
+					];
+					for (var i=0; i<fields.length; i++) {
+						var fieldID = Zotero.ItemFields.getID(fields[i][0]);
+						if (!fieldID) {
+							var fieldID = Zotero.ID.get('customFields');
+							await Zotero.DB.queryAsync("INSERT INTO customFields VALUES (?, ?, ?)", [fieldID, fields[i][0], fields[i][1]]);
+							await Zotero.DB.queryAsync("INSERT INTO customItemTypeFields VALUES (?, NULL, ?, 1, ?)", [itemTypeID, fieldID, i+1]);
+						}
+						else {
+							await Zotero.DB.queryAsync("INSERT INTO customItemTypeFields VALUES (?, ?, NULL, 1, ?)", [itemTypeID, fieldID, i+1]);
+						}
+						
+						switch (fields[i][0]) {
+							case 'name':
+								var baseFieldID = Zotero.ItemFields.getID('title');
+								break;
+							
+							case 'dateSent':
+								var baseFieldID = Zotero.ItemFields.getID('date');
+								break;
+							
+							case 'homepage':
+								var baseFieldID = Zotero.ItemFields.getID('url');
+								break;
+							
+							default:
+								var baseFieldID = null;
+						}
+						
+						if (baseFieldID) {
+							await Zotero.DB.queryAsync("INSERT INTO customBaseFieldMappings VALUES (?, ?, ?)", [itemTypeID, baseFieldID, fieldID]);
+						}
 					}
 					
-					switch (fields[i][0]) {
-						case 'name':
-							var baseFieldID = Zotero.ItemFields.getID('title');
-							break;
-						
-						case 'dateSent':
-							var baseFieldID = Zotero.ItemFields.getID('date');
-							break;
-						
-						case 'homepage':
-							var baseFieldID = Zotero.ItemFields.getID('url');
-							break;
-						
-						default:
-							var baseFieldID = null;
-					}
-					
-					if (baseFieldID) {
-						await Zotero.DB.queryAsync("INSERT INTO customBaseFieldMappings VALUES (?, ?, ?)", [itemTypeID, baseFieldID, fieldID]);
-					}
-				}
-				
-				await _reloadSchema();
-			}, { disableForeignKeys: true });
+					await _reloadSchema();
+				});
+			}
+			finally {
+				await Zotero.DB.queryAsync("PRAGMA foreign_keys=ON");
+			}
 			
 			var s = new Zotero.Search;
 			s.name = "Overdue NSF Reviewers";
 			s.addCondition('itemType', 'is', 'nsfReviewer');
 			s.addCondition('dateDue', 'isBefore', 'today');
 			s.addCondition('tag', 'isNot', 'Completed');
-			yield s.saveTx();
+			await s.saveTx();
 			
 			ps.alert(null, "Zotero Item Type Added", "The 'NSF Reviewer' item type and 'Overdue NSF Reviewers' saved search have been installed.");
 		}
@@ -808,36 +1023,42 @@ Zotero.Schema = new function(){
 			var s2 = new Zotero.Search;
 			s2.addCondition('itemType', 'is', 'nsfReviewer');
 			s2.addCondition('deleted', 'true');
-			if ((yield s.search()).length || (yield s2.search()).length) {
+			if (((await s.search())).length || ((await s2.search())).length) {
 				ps.alert(null, "Error", "All 'NSF Reviewer' items must be deleted before the item type can be removed from Zotero.");
 				return;
 			}
 			
 			Zotero.debug("Uninstalling nsfReviewer item type");
-			yield Zotero.DB.executeTransaction(async function () {
-				await Zotero.DB.queryAsync("DELETE FROM customItemTypeFields WHERE customItemTypeID=?", itemTypeID - Zotero.ItemTypes.customIDOffset);
-				await Zotero.DB.queryAsync("DELETE FROM customBaseFieldMappings WHERE customItemTypeID=?", itemTypeID - Zotero.ItemTypes.customIDOffset);
-				var fields = Zotero.ItemFields.getItemTypeFields(itemTypeID);
-				for (let fieldID of fields) {
-					if (Zotero.ItemFields.isCustom(fieldID)) {
-						await Zotero.DB.queryAsync("DELETE FROM customFields WHERE customFieldID=?", fieldID - Zotero.ItemTypes.customIDOffset);
+			await Zotero.DB.queryAsync("PRAGMA foreign_keys=OFF");
+			try {
+				await Zotero.DB.executeTransaction(async function () {
+					await Zotero.DB.queryAsync("DELETE FROM customItemTypeFields WHERE customItemTypeID=?", itemTypeID - Zotero.ItemTypes.customIDOffset);
+					await Zotero.DB.queryAsync("DELETE FROM customBaseFieldMappings WHERE customItemTypeID=?", itemTypeID - Zotero.ItemTypes.customIDOffset);
+					var fields = Zotero.ItemFields.getItemTypeFields(itemTypeID);
+					for (let fieldID of fields) {
+						if (Zotero.ItemFields.isCustom(fieldID)) {
+							await Zotero.DB.queryAsync("DELETE FROM customFields WHERE customFieldID=?", fieldID - Zotero.ItemTypes.customIDOffset);
+						}
 					}
-				}
-				await Zotero.DB.queryAsync("DELETE FROM customItemTypes WHERE customItemTypeID=?", itemTypeID - Zotero.ItemTypes.customIDOffset);
-				
-				var searches = Zotero.Searches.getByLibrary(Zotero.Libraries.userLibraryID);
-				for (let search of searches) {
-					if (search.name == 'Overdue NSF Reviewers') {
-						await search.erase();
+					await Zotero.DB.queryAsync("DELETE FROM customItemTypes WHERE customItemTypeID=?", itemTypeID - Zotero.ItemTypes.customIDOffset);
+					
+					var searches = Zotero.Searches.getByLibrary(Zotero.Libraries.userLibraryID);
+					for (let search of searches) {
+						if (search.name == 'Overdue NSF Reviewers') {
+							await search.erase();
+						}
 					}
-				}
-				
-				await _reloadSchema();
-			}.bind(this), { disableForeignKeys: true });
+					
+					await _reloadSchema();
+				});
+			}
+			finally {
+				await Zotero.DB.queryAsync("PRAGMA foreign_keys=ON");
+			}
 			
 			ps.alert(null, "Zotero Item Type Removed", "The 'NSF Reviewer' item type has been uninstalled.");
 		}
-	});
+	};
 	
 	async function _reloadSchema(options) {
 		await _updateCustomTables(options);
@@ -921,7 +1142,8 @@ Zotero.Schema = new function(){
 		_localUpdateInProgress = true;
 		
 		try {
-			await Zotero.proxyAuthComplete.delay(1000);
+			await Zotero.proxyAuthComplete;
+			await Zotero.Promise.delay(1000);
 			
 			Zotero.debug("Updating bundled " + (mode || "files"));
 			
@@ -970,7 +1192,7 @@ Zotero.Schema = new function(){
 	 * @param {Boolean} [skipVersionUpdates=false]
 	 */
 	var _updateBundledFilesAtLocation = async function (installLocation, mode, skipVersionUpdates) {
-		Components.utils.import("resource://gre/modules/FileUtils.jsm");
+		const { FileUtils } = ChromeUtils.importESModule("resource://gre/modules/FileUtils.sys.mjs");
 		
 		var isUnpacked = (await OS.File.stat(installLocation)).isDir;
 		if(!isUnpacked) {
@@ -1652,7 +1874,7 @@ Zotero.Schema = new function(){
 		Zotero.getTranslatorsDirectory();
 		Zotero.getStylesDirectory();
 		
-		await Zotero.Promise.all(Zotero.Translators.reinit(), Zotero.Styles.reinit());
+		await Promise.all(Zotero.Translators.reinit(), Zotero.Styles.reinit());
 		var updated = await this.updateBundledFiles();
 		if (updated && Zotero.Prefs.get('automaticScraperUpdates')) {
 			await Zotero.Schema.updateFromRepository(this.REPO_UPDATE_MANUAL);
@@ -1708,9 +1930,9 @@ Zotero.Schema = new function(){
 	
 	
 	this.integrityCheckRequired = async function () {
-		return !!await Zotero.DB.valueQueryAsync(
+		return !!(await Zotero.DB.valueQueryAsync(
 			"SELECT value FROM settings WHERE setting='db' AND key='integrityCheck'"
-		);
+		));
 	};
 	
 	
@@ -1878,6 +2100,11 @@ Zotero.Schema = new function(){
 				`SELECT COUNT(*) > 0 FROM items WHERE itemTypeID=${attachmentID} AND itemID NOT IN (SELECT itemID FROM itemAttachments)`,
 				`INSERT INTO itemAttachments (itemID, linkMode) SELECT itemID, 0 FROM items WHERE itemTypeID=${attachmentID} AND itemID NOT IN (SELECT itemID FROM itemAttachments)`,
 			],
+			// Missing itemAnnotations rows
+			[
+				`SELECT COUNT(*) > 0 FROM items WHERE itemTypeID=${annotationID} AND itemID NOT IN (SELECT itemID FROM itemAnnotations)`,
+				`DELETE FROM items WHERE itemTypeID=${annotationID} AND itemID NOT IN (SELECT itemID FROM itemAnnotations)`,
+			],
 			// Attachments with note parents, unless they're embedded-image attachments
 			[
 				`SELECT COUNT(*) > 0 FROM itemAttachments `
@@ -1907,12 +2134,7 @@ Zotero.Schema = new function(){
 				"SELECT COUNT(*) > 0 FROM creators WHERE firstName='' AND lastName=''",
 				"DELETE FROM creators WHERE firstName='' AND lastName=''"
 			],
-			
-			// Non-attachment items in the full-text index
-			[
-				`SELECT COUNT(*) > 0 FROM fulltextItemWords WHERE itemID NOT IN (SELECT itemID FROM items WHERE itemTypeID=${attachmentID})`,
-				`DELETE FROM fulltextItemWords WHERE itemID NOT IN (SELECT itemID FROM items WHERE itemTypeID=${attachmentID})`
-			],
+
 			// Full-text items must be attachments
 			[
 				`SELECT COUNT(*) > 0 FROM fulltextItems WHERE itemID NOT IN (SELECT itemID FROM items WHERE itemTypeID=${attachmentID})`,
@@ -2148,11 +2370,9 @@ Zotero.Schema = new function(){
 			try {
 				var userLibraryID = 1;
 				
-				// Enable auto-vacuuming
 				await Zotero.DB.queryAsync("PRAGMA page_size = 4096");
 				await Zotero.DB.queryAsync("PRAGMA encoding = 'UTF-8'");
-				await Zotero.DB.queryAsync("PRAGMA auto_vacuum = 1");
-				
+
 				var sql = await _getSchemaSQL('system');
 				await Zotero.DB.executeSQLFile(sql);
 				
@@ -2213,7 +2433,7 @@ Zotero.Schema = new function(){
 	 * Requires a transaction
 	 */
 	var _updateSchema = async function (schema) {
-		var [dbVersion, schemaVersion] = await Zotero.Promise.all(
+		var [dbVersion, schemaVersion] = await Promise.all(
 			[Zotero.Schema.getDBVersion(schema), _getSchemaSQLVersion(schema)]
 		);
 		if (dbVersion == schemaVersion) {
@@ -2675,21 +2895,14 @@ Zotero.Schema = new function(){
 	//
 	// If libraryID set, make sure no relations still use a local user key, and then remove on-error code in sync.js
 	
-	var _migrateUserDataSchema = async function (fromVersion, options = {}) {
+	var _migrateUserDataSchema = async function (fromVersion) {
 		var toVersion = await _getSchemaSQLVersion('userdata');
 		
 		if (fromVersion >= toVersion) {
 			return false;
 		}
 		
-		Zotero.debug('Updating user data tables from version ' + fromVersion + ' to ' + toVersion);
-		
-		if (options.onBeforeUpdate) {
-			let maybePromise = options.onBeforeUpdate({ minor: options.minor });
-			if (maybePromise && maybePromise.then) {
-				await maybePromise;
-			}
-		}
+		Zotero.debug('Migrating user data tables from version ' + fromVersion + ' to ' + toVersion);
 		
 		Zotero.DB.requireTransaction();
 		
@@ -3281,7 +3494,7 @@ Zotero.Schema = new function(){
 			}
 			
 			else if (i == 101) {
-				Components.utils.import("chrome://zotero/content/import/mendeley/mendeleyImport.js");
+				let { Zotero_Import_Mendeley } = ChromeUtils.importESModule("chrome://zotero/content/import/mendeley/mendeleyImport.mjs");
 				let importer = new Zotero_Import_Mendeley();
 				if (await importer.hasImportedFiles()) {
 					await importer.queueFileCleanup();
@@ -3430,7 +3643,7 @@ Zotero.Schema = new function(){
 			
 			else if (i == 120) {
 				// Repeat 119 if it didn't go through
-				if (!await Zotero.DB.columnExists('itemAnnotations', 'authorName')) {
+				if (!(await Zotero.DB.columnExists('itemAnnotations', 'authorName'))) {
 					await Zotero.DB.queryAsync("CREATE TABLE itemAnnotationsTemp (\n    itemID INTEGER PRIMARY KEY,\n    parentItemID INT NOT NULL,\n    type INTEGER NOT NULL,\n    authorName TEXT,\n    text TEXT,\n    comment TEXT,\n    color TEXT,\n    pageLabel TEXT,\n    sortIndex TEXT NOT NULL,\n    position TEXT NOT NULL,\n    isExternal INT NOT NULL,\n    FOREIGN KEY (itemID) REFERENCES items(itemID) ON DELETE CASCADE,\n    FOREIGN KEY (parentItemID) REFERENCES itemAttachments(itemID)\n)");
 					await Zotero.DB.queryAsync("INSERT INTO itemAnnotationsTemp SELECT itemID, parentItemID, type, '', text, comment, color, pageLabel, sortIndex, position, isExternal FROM itemAnnotations");
 					await Zotero.DB.queryAsync("DROP TABLE itemAnnotations");
@@ -3458,8 +3671,64 @@ Zotero.Schema = new function(){
 			else if (i == 123) {
 				await Zotero.DB.queryAsync("CREATE INDEX itemData_valueID ON itemData(valueID)");
 			}
-			
-			// If breaking compatibility or doing anything dangerous, clear minorUpdateFrom
+
+			else if (i == 124) {
+				await Zotero.DB.queryAsync("ALTER TABLE itemAttachments ADD COLUMN lastRead INT");
+				await Zotero.DB.queryAsync("CREATE INDEX itemAttachments_lastRead ON itemAttachments(lastRead)");
+			}
+
+			else if (i == 125) {
+				await Zotero.DB.queryAsync("ALTER TABLE libraries ADD COLUMN isAdmin INT NOT NULL DEFAULT 0");
+				// Force all groups to resync so isAdmin is populated from the API
+				await Zotero.DB.queryAsync("UPDATE groups SET version = 0");
+			}
+
+			else if (i == 126) {
+				await _updateCompatibility(8);
+
+				await Zotero.DB.queryAsync("ALTER TABLE itemDataValues ADD COLUMN valueNormalized TEXT");
+				await Zotero.DB.queryAsync("ALTER TABLE tags ADD COLUMN nameNormalized TEXT");
+				await Zotero.DB.queryAsync("ALTER TABLE creators ADD COLUMN firstNameNormalized TEXT");
+				await Zotero.DB.queryAsync("ALTER TABLE creators ADD COLUMN lastNameNormalized TEXT");
+				await Zotero.DB.queryAsync("ALTER TABLE itemAnnotations ADD COLUMN textNormalized TEXT");
+				await Zotero.DB.queryAsync("ALTER TABLE itemAnnotations ADD COLUMN commentNormalized TEXT");
+				await Zotero.DB.queryAsync("REPLACE INTO settings VALUES ('search', 'normalizeBackfill', 1)");
+			}
+
+			else if (i == 127) {
+				await _updateCompatibility(9);
+
+				await Zotero.DB.queryAsync("DROP TABLE IF EXISTS fulltextItemWords");
+				await Zotero.DB.queryAsync("DROP TABLE IF EXISTS fulltextWords");
+				Zotero.Prefs.clear('vacuum.lastTime');
+
+				await Zotero.DB.queryAsync("ALTER TABLE savedSearchConditions RENAME TO savedSearchConditionsOld");
+				await Zotero.DB.queryAsync("CREATE TABLE savedSearchConditions (\n    savedSearchID INT NOT NULL,\n    searchConditionID INT NOT NULL,\n    condition TEXT NOT NULL,\n    operator TEXT,\n    value TEXT,\n    PRIMARY KEY (savedSearchID, searchConditionID),\n    FOREIGN KEY (savedSearchID) REFERENCES savedSearches(savedSearchID) ON DELETE CASCADE\n)");
+				await Zotero.DB.queryAsync("INSERT INTO savedSearchConditions SELECT savedSearchID, searchConditionID, condition, operator, value FROM savedSearchConditionsOld");
+				await Zotero.DB.queryAsync("DROP TABLE savedSearchConditionsOld");
+			}
+
+			else if (i == 128) {
+				let rows = await Zotero.DB.queryAsync("SELECT itemID, path FROM itemAttachments WHERE linkMode IN (0, 1) AND (path LIKE ? OR path LIKE ?)", ['storage:%/%', 'storage:%\\%']);
+				for (let row of rows) {
+					let rel = row.path.substr(8);
+					if (!(rel.includes('/') || /^[a-zA-Z]:[\\/]/.test(rel) || rel.startsWith('\\\\'))) {
+						continue;
+					}
+					let filename = rel.split(/[/\\]/).pop();
+					if (!filename) {
+						continue;
+					}
+					await Zotero.DB.queryAsync("UPDATE itemAttachments SET path=? WHERE itemID=?", ['storage:' + filename, row.itemID]);
+				}
+			}
+
+			else if (i == 129) {
+				let clientVersionTables = ['items', 'collections', 'savedSearches', 'libraries'];
+				for (let table of clientVersionTables) {
+					await Zotero.DB.queryAsync(`ALTER TABLE ${table} ADD COLUMN clientVersion INT NOT NULL DEFAULT 0`);
+				}
+			}
 		}
 		
 		await _updateDBVersion('userdata', toVersion);

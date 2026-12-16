@@ -27,6 +27,11 @@
 	flex-direction: column;
 	position: relative;
 
+	// Used in virtualized-table.jsx when setting column widths
+	// to reserve extra space for the first column. See onResize()
+	--extra-width: 0px;
+	--first-column-extra-width: 0px;
+
 	&:focus {
 		outline: none;
 	}
@@ -40,7 +45,10 @@
 	}
 	
 	.cell {
-		padding: 0 8px;
+		// NOTE: To avoid the complexities of dealing with padding in the
+		// flexbox model, `.cell` padding must be identical in the header and
+		// body. See #5198, #5162.
+		padding: 0 8px; 
 		min-width: 30px;
 		cursor: default;
 		white-space: nowrap;
@@ -52,7 +60,13 @@
 			padding-inline-end: 4px;
 		}
 
-		&.first-column,
+		&:first-child {
+			--extra-width: var(--first-column-extra-width, 0px);
+			// No padding on the first cell since it's done via twisty and indent
+			padding-inline-start: 0;
+		}
+
+		&:first-child,
 		&.primary {
 			display: flex;
 			align-items: center;
@@ -65,12 +79,6 @@
 				flex-grow: 1;
 				text-overflow: ellipsis;
 				overflow: hidden;
-
-				&:not(:first-child) {
-					@include state(".cell.first-column:not(.hasAttachment)") {
-						margin-inline-start: 4px;
-					}
-				}
 			}
 
 			.twisty + .cell-text, .spacer-twisty + .cell-text {
@@ -107,7 +115,7 @@
 		box-sizing: border-box;
 		border-radius: 5px;
 
-		&.drop {
+		&.drop:not(.flashing) {
 			color: var(--material-background) !important;
 			background: var(--fill-secondary) !important;
 
@@ -132,7 +140,7 @@
 			bottom: -1px;
 		}
 
-		&.selected:not(.highlighted) {
+		&.selected {
 			background-color: var(--color-accent);
 			color: var(--color-accent-text);
 
@@ -142,15 +150,15 @@
 			}
 		}
 
-		&.highlighted {
-			background: var(--accent-highlight);
+		&.highlighted:not(.selected) {
+			background: var(--highlight-color, var(--accent-highlight)) !important;
 		}
 
 		&.unread {
 			font-weight: 600;
 		}
 
-		&.context-row {
+		&.context-row:not(.selected) {
 			color: var(--fill-secondary);
 		}
 
@@ -211,6 +219,21 @@
 		min-width: 0px;
 	}
 }
+	
+.virtualized-table.multi-select:focus {
+	.row.focused {
+		border: 1px dotted highlight;
+		z-index: 10000;
+
+		> *:first-child {
+			margin-inline-start: -1px;
+		}
+
+		> *:last-child {
+			margin-inline-end: -1px;
+		}
+	}
+}
 
 .virtualized-table-header {
 	display: flex;
@@ -232,6 +255,14 @@
 
 	&.static-columns {
 		pointer-events: none;
+		.cell {
+			&:hover {
+				background: inherit;
+			}
+		}
+		[title] {
+			pointer-events: auto;
+		}
 	}
 
 	&::after {
@@ -253,6 +284,12 @@
 
 	.column-picker {
 		text-align: center;
+	}
+
+	.cell:first-child > :first-child {
+		// offset header's column label/icon to align with the text in the first column, without introducing padding to the cell itself to avoid flexbox issues.
+		// The extra 8px (COLUMN_PADDING / 2) makes up for the inline-start padding that the first cell omits.
+		padding-inline-start: calc(var(--first-column-extra-width, 0px) + 8px);
 	}
 
 	.cell {
@@ -293,13 +330,15 @@
 		&.cell-icon {
 			> .label {
 				margin-inline-start: 0;
+				display: flex;
+				justify-content: center;
 			}
 
 			.icon-css {
 				fill: var(--fill-secondary);
 			}
 
-			justify-content: center;
+			padding: 0;
 		}
 
 		.sort-indicator {
@@ -320,32 +359,69 @@
 	}
 }
 
+// Pinned copy of the current section's header row. It's the first child of the scrolling
+// body and pins itself with position: sticky, so its width comes from the body's content box
+// for free and it lines up with the real rows without any JS geometry. It has zero height --
+// so it takes no space in the flow, doesn't shift the rows down, and pins flush with the top
+// of the rows -- and its content overflows downward over the rows. (The body's scrollbar is
+// kept clear of it by the reserved scrollbar gutter, not by paint order; see below.)
+.virtualized-table-sticky-section-header {
+	position: sticky;
+	top: 0;
+	height: 0;
+	// Above the rows scrolling under it, including a focused row (z-index: 10000), so they
+	// pass underneath the pinned header rather than over it
+	z-index: 10001;
+	// The zero-height outer box never overlaps anything, so it takes no pointer events;
+	// the opaque content below sets pointer-events: auto so it absorbs them
+	pointer-events: none;
+
+	.virtualized-table-sticky-section-header-content {
+		box-sizing: border-box;
+		// Opaque so the pinned header occludes the rows (and the real header row) beneath it,
+		// and opaque to pointer events too, so clicks, drags, and drops land on the pinned
+		// header rather than passing through to the occluded row underneath
+		background-color: var(--material-background);
+		pointer-events: auto;
+
+		.row {
+			position: static;
+		}
+	}
+}
+
 .virtualized-table-body, .drag-image-container {
 	flex: 1 0;
 	max-width: 100%;
 	overflow: auto;
 	padding: 4px 8px 8px;
 
+	// With sticky section headers, reserve the scrollbar's track so it doesn't float over the
+	// content. The pinned header is opaque and must paint above the rows to occlude them, which
+	// in Gecko also paints it above the scrollbar; keeping the scrollbar out of the content box
+	// is what stops it from covering the scrollbar's edge (see the sticky header rules above).
+	// The body must also have no top padding so rows can't scroll up into it and show above the
+	// pinned header; that's handled per-consumer (e.g. #zotero-items-tree) where the padding is
+	// set with higher specificity.
+	&.has-sticky-section-headers {
+		scrollbar-gutter: stable;
+	}
+
 	.cell {
+		// NOTE: Do not add padding here. See #5198
 		text-overflow: ellipsis;
 		overflow: hidden;
 		max-height: 100%;
-		// TEMP: Disables tooltip display for truncated cells, but without this rule
-		// you cannot drag items before selecting them first because the ondrag event is
-		// not called if any children under the drag element are removed for which 
-		// pointer-events are enabled, and we need to rerender the rows for selection
-		// before dragging.
-		pointer-events: none;
-
-		&.first-column {
-			padding-inline-start: 0;
-		}
 	}
 }
 
 .virtualized-table.multi-select:focus {
 	.row.focused:not(.selected) {
 		outline: var(--default-focusring-width) dotted var(--color-accent);
+		// Inset the ring so it draws inside the row box rather than outside it, where the
+		// scroll container's overflow clip would cut off the top edge on the first row (the
+		// body has no top padding with sticky section headers)
+		outline-offset: calc(-1 * var(--default-focusring-width));
 		z-index: 10000;
 	}
 }
@@ -368,7 +444,7 @@
 	}
 }
 
-.virtualized-table {
+.virtualized-table.focus-states-target {
 	.row .twisty.icon-css {
 		@include focus-states using ($color) {
 			@if $color =="white" {
@@ -391,3 +467,58 @@
 		}
 	}
 }
+
+// Styling for clickable button-cells
+.virtualized-table {
+	// the cell with the clickable button
+	.cell.clickable {
+		// make sure the button is centered
+		display: flex;
+		justify-content: center;
+		padding: 0;
+
+		// the actual clickable button
+		.icon-action {
+			display: flex;
+			justify-content: center;
+			width: 20px;
+			height: 20px;
+			align-items: center;
+			border-radius: 6px;
+			.icon {
+				width: 16px;
+				height: 16px;
+			}
+			&:hover:not([disabled]) {
+				background-color: var(--fill-quinary);
+			}
+			&:active:not([disabled]) {
+				background-color: var(--fill-quarternary);
+			}
+			&[disabled] {
+				color: var(--color-gray-50);
+			}
+			// show focus ring around the actual icon so that the outline won't overlap with other rows
+			&:focus-visible {
+				outline: none;
+				.icon {
+					border-radius: 5px;
+					outline: var(--default-focusring-width) solid var(--color-accent);
+				}
+			}
+		}
+	}
+
+	// lighter hover and active effects on clickable buttons in selected rows
+	.row.selected {
+		.icon-action {
+			&:hover:not([disabled]) {
+				background-color: #ffffff1a;
+			}
+			&:active:not([disabled]) {
+				background-color: #ffffff33;
+			}
+		}
+	}
+}
+

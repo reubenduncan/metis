@@ -49,7 +49,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 	 * @param {Zotero.Sync.Storage.Request} request
 	 * @return {Promise<Zotero.Sync.Storage.Result>}
 	 */
-	downloadFile: Zotero.Promise.coroutine(function* (request) {
+	downloadFile: async function (request) {
 		var item = Zotero.Sync.Storage.Utilities.getItemFromRequest(request);
 		if (!item) {
 			throw new Error("Item '" + request.name + "' not found");
@@ -63,200 +63,163 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		
 		var destPath = OS.Path.join(Zotero.getTempDirectory().path, item.key + '.tmp');
 		
-		// saveURI() below appears not to create empty files for Content-Length: 0,
-		// so we create one here just in case, which also lets us check file access
+		// Create an empty file to check file access
 		try {
-			yield IOUtils.write(destPath, new Uint8Array());
+			await IOUtils.write(destPath, new Uint8Array());
 		}
 		catch (e) {
 			Zotero.File.checkFileAccessError(e, destPath, 'create');
 		}
 		
-		var deferred = Zotero.Promise.defer();
 		var requestData = {item};
-		
-		var listener = new Zotero.Sync.Storage.StreamListener(
-			{
-				onStart: function (req) {
-					if (request.isFinished()) {
-						Zotero.debug("Download request " + request.name
-							+ " stopped before download started -- closing channel");
-						req.cancel(Components.results.NS_BINDING_ABORTED);
-						deferred.resolve(new Zotero.Sync.Storage.Result);
-					}
-				},
-				onChannelRedirect: Zotero.Promise.coroutine(function* (oldChannel, newChannel, flags) {
-					// These will be used in processDownload() if the download succeeds
-					oldChannel.QueryInterface(Components.interfaces.nsIHttpChannel);
-					
-					Zotero.debug("CHANNEL HERE FOR " + item.libraryKey + " WITH " + oldChannel.status);
-					Zotero.debug(oldChannel.URI.spec);
-					Zotero.debug(newChannel.URI.spec);
-					
-					var header;
-					try {
-						header = "Zotero-File-Modification-Time";
-						requestData.mtime = parseInt(oldChannel.getResponseHeader(header));
-						header = "Zotero-File-MD5";
-						requestData.md5 = oldChannel.getResponseHeader(header);
-						header = "Zotero-File-Compressed";
-						requestData.compressed = oldChannel.getResponseHeader(header) == 'Yes';
-					}
-					catch (e) {
-						deferred.reject(new Error(`${header} header not set in file request for ${item.libraryKey}`));
-						return false;
-					}
-					
-					if (!(yield OS.File.exists(path))) {
-						return true;
-					}
-					
-					var updateHash = false;
-					var fileModTime = yield item.attachmentModificationTime;
-					if (requestData.mtime == fileModTime) {
-						Zotero.debug("File mod time matches remote file -- skipping download of "
-							+ item.libraryKey);
-					}
-					// If not compressed, check hash, in case only timestamp changed
-					else if (!requestData.compressed && (yield item.attachmentHash) == requestData.md5) {
-						Zotero.debug("File hash matches remote file -- skipping download of "
-							+ item.libraryKey);
-						updateHash = true;
-					}
-					else {
-						return true;
-					}
-					
-					// Update local metadata and stop request, skipping file download
-					yield OS.File.setDates(path, null, new Date(requestData.mtime));
-					item.attachmentSyncedModificationTime = requestData.mtime;
-					if (updateHash) {
-						item.attachmentSyncedHash = requestData.md5;
-					}
-					item.attachmentSyncState = "in_sync";
-					yield item.saveTx({ skipAll: true });
-					
-					deferred.resolve(new Zotero.Sync.Storage.Result({
-						localChanges: true
-					}));
-					
-					return false;
-				}),
-				onProgress: function (req, progress, progressMax) {
-					request.onProgress(progress, progressMax);
-				},
-				onStop: function (req, status, res) {
-					request.setChannel(false);
-					
-					if (status != 200) {
-						if (status == 404) {
-							Zotero.debug("Remote file not found for item " + item.libraryKey);
-							// Don't refresh item pane rows when nothing happened
-							request.skipProgressBarUpdate = true;
-							deferred.resolve(new Zotero.Sync.Storage.Result);
-							return;
-						}
-						
-						// Check for SSL certificate error
-						if (status == 0) {
-							try {
-								Zotero.HTTP.checkSecurity(req);
-							}
-							catch (e) {
-								deferred.reject(e);
-								return;
-							}
-						}
-						
-						// If S3 connection is interrupted, delay and retry, or bail if too many
-						// consecutive failures
-						if (status == 0 || status == 500 || status == 503) {
-							if (++this._s3ConsecutiveFailures < this._maxS3ConsecutiveFailures) {
-								let libraryKey = item.libraryKey;
-								let msg = "S3 returned 0 for " + libraryKey + " -- retrying download"
-								Components.utils.reportError(msg);
-								Zotero.debug(msg, 1);
-								if (this._s3Backoff < this._maxS3Backoff) {
-									this._s3Backoff *= 2;
-								}
-								Zotero.debug("Delaying " + libraryKey + " download for "
-									+ this._s3Backoff + " seconds", 2);
-								Zotero.Promise.delay(this._s3Backoff * 1000)
-								.then(function () {
-									deferred.resolve(this.downloadFile(request));
-								}.bind(this));
-								return;
-							}
-							
-							Zotero.debug(this._s3ConsecutiveFailures
-								+ " consecutive S3 failures -- aborting", 1);
-							this._s3ConsecutiveFailures = 0;
-						}
-						
-						var msg = "Unexpected status code " + status + " for GET " + uri;
-						Zotero.debug(msg, 1);
-						Components.utils.reportError(msg);
-						// Output saved content, in case an error was captured
-						try {
-							let sample = Zotero.File.getContents(destPath, null, 4096);
-							if (sample) {
-								Zotero.debug(sample, 1);
-							}
-						}
-						catch (e) {
-							Zotero.debug(e, 1);
-						}
-						deferred.reject(new Error(Zotero.Sync.Storage.defaultError));
-						return;
-					}
-					
-					// Don't try to process if the request has been cancelled
-					if (request.isFinished()) {
-						Zotero.debug("Download request " + request.name
-							+ " is no longer running after file download", 2);
-						deferred.resolve(new Zotero.Sync.Storage.Result);
-						return;
-					}
-					
-					Zotero.debug("Finished download of " + destPath);
-					
-					try {
-						deferred.resolve(
-							Zotero.Sync.Storage.Local.processDownload(requestData)
-						);
-					}
-					catch (e) {
-						deferred.reject(e);
-					}
-				}.bind(this),
-				onCancel: function (req, status) {
-					Zotero.debug("Request cancelled");
-					if (deferred.promise.isPending()) {
-						deferred.resolve(new Zotero.Sync.Storage.Result);
-					}
-				}
-			}
-		);
 		
 		var params = this._getRequestParams(item.libraryID, `items/${item.key}/file`);
 		var uri = this.apiClient.buildRequestURI(params);
-		var headers = this.apiClient.getHeaders();
 		
-		Zotero.debug('Saving ' + uri);
-		const nsIWBP = Components.interfaces.nsIWebBrowserPersist;
-		var wbp = Components.classes["@mozilla.org/embedding/browser/nsWebBrowserPersist;1"]
-			.createInstance(nsIWBP);
-		wbp.persistFlags = nsIWBP.PERSIST_FLAGS_BYPASS_CACHE;
-		wbp.progressListener = listener;
-		Zotero.Utilities.Internal.saveURI(wbp, uri, destPath, headers);
-		
-		return deferred.promise;
-	}),
+		return new Promise(async (resolve, reject) => {
+			var resultOptions = {};
+			try {
+				// Step 1: Request file metadata from the API
+				//
+				// The API responds with 302 + custom headers + Location pointing to S3,
+				// or 404 if the file doesn't exist remotely.
+				let apiReq = await Zotero.HTTP.request(
+					'GET',
+					uri,
+					{
+						successCodes: [200, 302, 404],
+						headers: this.apiClient.getHeaders(),
+						noCache: true,
+						followRedirects: false,
+					}
+				);
+
+				if (apiReq.status == 404) {
+					Zotero.debug("Remote file not found for item " + item.libraryKey);
+					item.attachmentSyncState = "in_sync";
+					await item.saveTx({ skipAll: true });
+					request.skipProgressBarUpdate = true;
+					resolve(new Zotero.Sync.Storage.Result);
+					return;
+				}
+
+				// Read file metadata from the 302 response headers
+				var header;
+				try {
+					header = "Zotero-File-Modification-Time";
+					requestData.mtime = parseInt(apiReq.getResponseHeader(header));
+					header = "Zotero-File-MD5";
+					requestData.md5 = apiReq.getResponseHeader(header);
+					header = "Zotero-File-Compressed";
+					requestData.compressed = apiReq.getResponseHeader(header) == 'Yes';
+				}
+				catch (_e) {
+					reject(new Error(
+						`${header} header not set in file request for ${item.libraryKey}`
+					));
+					return;
+				}
+
+				let fileURL = apiReq.getResponseHeader('Location');
+
+				// Check if we can skip the download
+				if (await IOUtils.exists(path)) {
+					let skipDownload = false;
+					let updateHash = false;
+					let fileModTime = await item.attachmentModificationTime;
+					if (requestData.mtime == fileModTime) {
+						Zotero.debug("File mod time matches remote file"
+							+ " -- skipping download of " + item.libraryKey);
+						skipDownload = true;
+					}
+					// If not compressed, check hash, in case only timestamp changed
+					else if (!requestData.compressed
+							&& (await item.attachmentHash) == requestData.md5) {
+						Zotero.debug("File hash matches remote file"
+							+ " -- skipping download of " + item.libraryKey);
+						skipDownload = true;
+						updateHash = true;
+					}
+					
+					// Update local metadata and stop request, skipping file download
+					if (skipDownload) {
+						await OS.File.setDates(path, null, new Date(requestData.mtime));
+						item.attachmentSyncedModificationTime = requestData.mtime;
+						if (updateHash) {
+							item.attachmentSyncedHash = requestData.md5;
+						}
+						item.attachmentSyncState = "in_sync";
+						await item.saveTx({ skipAll: true });
+						resultOptions.localChanges = true;
+						resolve(new Zotero.Sync.Storage.Result(resultOptions));
+						return;
+					}
+				}
+
+				// Step 2: Download the file from storage
+				let displayURL = fileURL.replace(/(\w:\/\/[^/]+\/).*/, '$1[...]');
+				await Zotero.HTTP.download(
+					fileURL,
+					destPath,
+					{
+						displayURL,
+						noCache: true,
+						onProgress(progress, progressMax) {
+							request.onProgress(progress, progressMax);
+						},
+					}
+				);
+
+				// Don't try to process if the request has been cancelled
+				if (request.isFinished()) {
+					Zotero.debug(`Download request ${request.name}`
+						+ " is no longer running after file download", 2);
+					resolve(new Zotero.Sync.Storage.Result);
+					return;
+				}
+
+				Zotero.debug("Finished download of " + destPath);
+
+				resolve(await Zotero.Sync.Storage.Local.processDownload(requestData));
+			}
+			catch (e) {
+				if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
+					// If S3 connection is interrupted, delay and retry
+					if (e.xmlhttp?.status == 0 || e.status == 0) {
+						if (++this._s3ConsecutiveFailures
+								< this._maxS3ConsecutiveFailures) {
+							let libraryKey = item.libraryKey;
+							let msg = "S3 returned 0 for " + libraryKey
+								+ " -- retrying download";
+							Zotero.logError(msg);
+							if (this._s3Backoff < this._maxS3Backoff) {
+								this._s3Backoff *= 2;
+							}
+							Zotero.debug("Delaying " + libraryKey
+								+ " download for "
+								+ this._s3Backoff + " seconds", 2);
+							Zotero.Promise.delay(this._s3Backoff * 1000)
+							.then(function () {
+								resolve(this.downloadFile(request));
+							}.bind(this));
+							return;
+						}
+
+						Zotero.debug(this._s3ConsecutiveFailures
+							+ " consecutive S3 failures -- aborting", 1);
+						this._s3ConsecutiveFailures = 0;
+					}
+				}
+				Zotero.logError(e);
+				reject(new Error(Zotero.Sync.Storage.defaultError));
+			}
+		});
+	},
 	
 	
-	uploadFile: Zotero.Promise.coroutine(function* (request) {
+	uploadFile: async function (request) {
 		var item = Zotero.Sync.Storage.Utilities.getItemFromRequest(request);
-		var isZipUpload = yield this._isZipUpload(item);
+		var isZipUpload = await this._isZipUpload(item);
 		
 		// If we got a quota error for this library, skip upload for all zipped attachments
 		// and for single-file attachments that are bigger than the remaining space. This is cleared
@@ -272,7 +235,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 				let size;
 				try {
 					// API rounds megabytes to 1 decimal place
-					size = ((yield OS.File.stat(item.getFilePath())).size / 1024 / 1024).toFixed(1);
+					size = (((await OS.File.stat(item.getFilePath()))).size / 1024 / 1024).toFixed(1);
 				}
 				catch (e) {
 					Zotero.logError(e);
@@ -288,19 +251,19 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 					Zotero.debug(`${remaining} MB remaining in storage -- skipping further uploads`);
 					request.engine.stop('upload');
 				}
-				throw yield this._getQuotaError(item);
+				throw await this._getQuotaError(item);
 			}
 		}
 		
 		if (isZipUpload) {
-			let created = yield Zotero.Sync.Storage.Utilities.createUploadFile(request);
+			let created = await Zotero.Sync.Storage.Utilities.createUploadFile(request);
 			if (!created) {
 				return new Zotero.Sync.Storage.Result;
 			}
 		}
 		
 		try {
-			return yield this._processUploadFile(request);
+			return await this._processUploadFile(request);
 		}
 		catch (e) {
 			// Stop trying to upload files if we hit a quota error and there's very little space
@@ -314,17 +277,17 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			}
 			throw e;
 		}
-	}),
+	},
 	
 	
 	/**
 	 * Remove all synced files from the server
 	 */
-	purgeDeletedStorageFiles: Zotero.Promise.coroutine(function* (libraryID) {
+	purgeDeletedStorageFiles: async function (libraryID) {
 		if (libraryID != Zotero.Libraries.userLibraryID) return;
 		
 		var sql = "SELECT value FROM settings WHERE setting=? AND key=?";
-		var values = yield Zotero.DB.columnQueryAsync(sql, ['storage', 'zfsPurge']);
+		var values = await Zotero.DB.columnQueryAsync(sql, ['storage', 'zfsPurge']);
 		if (!values.length) {
 			return false;
 		}
@@ -334,11 +297,11 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		var params = this._getRequestParams(libraryID, "removestoragefiles");
 		var uri = this.apiClient.buildRequestURI(params);
 		
-		yield Zotero.HTTP.request("POST", uri, "");
+		await Zotero.HTTP.request("POST", uri, "");
 		
 		var sql = "DELETE FROM settings WHERE setting=? AND key=?";
-		yield Zotero.DB.queryAsync(sql, ['storage', 'zfsPurge']);
-	}),
+		await Zotero.DB.queryAsync(sql, ['storage', 'zfsPurge']);
+	},
 	
 	
 	//
@@ -360,12 +323,12 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 	 * @param {Zotero.Item} item
 	 * @return {Object|String} - Object with upload params or 'exists'
 	 */
-	_getFileUploadParameters: Zotero.Promise.coroutine(function* (item) {
+	_getFileUploadParameters: async function (item) {
 		var funcName = "Zotero.Sync.Storage.ZFS._getFileUploadParameters()";
 		
 		var path = item.getFilePath();
 		var filename = PathUtils.filename(path);
-		var zip = yield this._isZipUpload(item);
+		var zip = await this._isZipUpload(item);
 		if (zip) {
 			var uploadPath = OS.Path.join(Zotero.getTempDirectory().path, item.key + '.zip');
 		}
@@ -420,13 +383,13 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		
 		// Build POST body
 		var params = {
-			mtime: yield item.attachmentModificationTime,
-			md5: yield item.attachmentHash,
+			mtime: await item.attachmentModificationTime,
+			md5: await item.attachmentHash,
 			filename,
-			filesize: (yield OS.File.stat(uploadPath)).size
+			filesize: ((await OS.File.stat(uploadPath))).size
 		};
 		if (zip) {
-			params.zipMD5 = yield Zotero.Utilities.Internal.md5Async(uploadPath);
+			params.zipMD5 = await Zotero.Utilities.Internal.md5Async(uploadPath);
 			params.zipFilename = PathUtils.filename(uploadPath);
 		}
 		var body = [];
@@ -438,7 +401,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		var req;
 		while (true) {
 			try {
-				req = yield this.apiClient.makeRequest(
+				req = await this.apiClient.makeRequest(
 					"POST",
 					uri,
 					{
@@ -461,7 +424,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 				throw e;
 			}
 			
-			let result = yield this._handleUploadAuthorizationFailure(req, item);
+			let result = await this._handleUploadAuthorizationFailure(req, item);
 			if (result instanceof Zotero.Sync.Storage.Result) {
 				return result;
 			}
@@ -514,7 +477,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		}
 		
 		return json;
-	}),
+	},
 	
 	
 	/**
@@ -522,7 +485,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 	 *
 	 * These must be included in successCodes in _getFileUploadParameters()
 	 */
-	_handleUploadAuthorizationFailure: Zotero.Promise.coroutine(function* (req, item) {
+	_handleUploadAuthorizationFailure: async function (req, item) {
 		//
 		// These must be included in successCodes above.
 		// TODO: 429?
@@ -541,7 +504,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		else if (req.status == 404) {
 			Zotero.logError(`Item ${item.libraryID}/${item.key} not found in upload authorization `
 				+ 'request -- marking for upload');
-			yield Zotero.Sync.Data.Local.markObjectAsUnsynced(item);
+			await Zotero.Sync.Data.Local.markObjectAsUnsynced(item);
 			return new Zotero.Sync.Storage.Result({
 				syncRequired: true
 			});
@@ -554,7 +517,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			if (version > item.version) {
 				// Mark object for redownloading, in case the library version is up to date and
 				// it's just the attachment item that somehow didn't get updated
-				yield Zotero.Sync.Data.Local.addObjectsToSyncQueue(
+				await Zotero.Sync.Data.Local.addObjectsToSyncQueue(
 					'item', item.libraryID, [item.key], true
 				);
 				return new Zotero.Sync.Storage.Result({
@@ -564,7 +527,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			
 			// Get updated item metadata
 			let library = Zotero.Libraries.get(item.libraryID);
-			let { json, error } = yield this.apiClient.downloadObjects(
+			let { json, error } = await this.apiClient.downloadObjects(
 				library.libraryType,
 				library.libraryTypeID,
 				'item',
@@ -578,13 +541,13 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 				throw new Error("More than one result for item lookup");
 			}
 			
-			yield Zotero.Sync.Data.Local.saveCacheObjects('item', item.libraryID, json);
+			await Zotero.Sync.Data.Local.saveCacheObjects('item', item.libraryID, json);
 			json = json[0];
 			
 			if (json.data.version > item.version) {
 				// Mark object for redownloading, in case the library version is up to date and
 				// it's just the attachment item that somehow didn't get updated
-				yield Zotero.Sync.Data.Local.addObjectsToSyncQueue(
+				await Zotero.Sync.Data.Local.addObjectsToSyncQueue(
 					'item', item.libraryID, [item.key], true
 				);
 				return new Zotero.Sync.Storage.Result({
@@ -592,8 +555,8 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 				});
 			}
 			
-			let fileHash = yield item.attachmentHash;
-			let fileModTime = yield item.attachmentModificationTime;
+			let fileHash = await item.attachmentHash;
+			let fileModTime = await item.attachmentModificationTime;
 			
 			Zotero.debug("MD5");
 			Zotero.debug(json.data.md5);
@@ -603,13 +566,13 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 				item.attachmentSyncedModificationTime = fileModTime;
 				item.attachmentSyncedHash = fileHash;
 				item.attachmentSyncState = "in_sync";
-				yield item.saveTx({ skipAll: true });
+				await item.saveTx({ skipAll: true });
 				
 				return new Zotero.Sync.Storage.Result;
 			}
 			
 			item.attachmentSyncState = "in_conflict";
-			yield item.saveTx({ skipAll: true });
+			await item.saveTx({ skipAll: true });
 			
 			return new Zotero.Sync.Storage.Result({
 				fileSyncRequired: true
@@ -631,33 +594,33 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			let quota = req.getResponseHeader('Zotero-Storage-Quota');
 			Zotero.Sync.Storage.Local.storageRemainingForLibrary.set(item.libraryID, quota - usage);
 			
-			throw yield this._getQuotaError(item);
+			throw await this._getQuotaError(item);
 		}
-	}),
+	},
 	
 	/**
 	 * Given parameters from authorization, upload file to S3
 	 */
-	_uploadFile: Zotero.Promise.coroutine(function* (request, item, params) {
+	_uploadFile: async function (request, item, params) {
 		if (request.isFinished()) {
 			Zotero.debug("Upload request " + request.name + " is no longer running after getting "
 				+ "upload parameters");
 			return new Zotero.Sync.Storage.Result;
 		}
 		
-		var file = yield this._getUploadFile(item);
+		var file = await this._getUploadFile(item);
 		
 		Components.utils.importGlobalProperties(["File"]);
 		file = File.createFromFileName ? File.createFromFileName(file.path) : new File(file);
 		// File.createFromFileName() returns a Promise in Fx54+
 		if (file.then) {
-			file = yield file;
+			file = await file;
 		}
 		
 		var blob = new Blob([params.prefix, file, params.suffix]);
 		
 		try {
-			var req = yield Zotero.HTTP.request(
+			var req = await Zotero.HTTP.request(
 				"POST",
 				params.url,
 				{
@@ -709,7 +672,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 					this._s3ConsecutiveFailures++;
 					Zotero.debug("Delaying " + item.libraryKey + " upload for "
 						+ this._s3Backoff + " seconds", 2);
-					yield Zotero.Promise.delay(this._s3Backoff * 1000);
+					await Zotero.Promise.delay(this._s3Backoff * 1000);
 					return this._uploadFile(request, item, params);
 				}
 			}
@@ -731,13 +694,13 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		
 		request.setChannel(false);
 		return this._onUploadComplete(req, request, item, params);
-	}),
+	},
 	
 	
 	/**
 	 * Post-upload file registration with API
 	 */
-	_onUploadComplete: Zotero.Promise.coroutine(function* (req, request, item, params) {
+	_onUploadComplete: async function (req, request, item, params) {
 		var uploadKey = params.uploadKey;
 		
 		Zotero.debug("Upload of attachment " + item.key + " finished with status code " + req.status);
@@ -765,7 +728,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		
 		// Register upload on server
 		try {
-			req = yield this.apiClient.makeRequest(
+			req = await this.apiClient.makeRequest(
 				"POST",
 				uri,
 				{
@@ -796,13 +759,13 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		}
 		params.version = version;
 		
-		yield this._updateItemFileInfo(item, params);
+		await this._updateItemFileInfo(item, params);
 		
 		return new Zotero.Sync.Storage.Result({
 			localChanges: true,
 			remoteChanges: true
 		});
-	}),
+	},
 	
 	
 	/**
@@ -810,9 +773,9 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 	 * library version returned by the upload request, and save a modified version of the item
 	 * to the sync cache
 	 */
-	_updateItemFileInfo: Zotero.Promise.coroutine(function* (item, params) {
+	_updateItemFileInfo: async function (item, params) {
 		// Mark as in-sync
-		yield Zotero.DB.executeTransaction(async function () {
+		await Zotero.DB.executeTransaction(async function () {
 				// Store file mod time and hash
 			item.attachmentSyncedModificationTime = params.mtime;
 			item.attachmentSyncedHash = params.md5;
@@ -837,26 +800,26 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		});
 		
 		try {
-			if (yield this._isZipUpload(item)) {
+			if (await this._isZipUpload(item)) {
 				var file = Zotero.getTempDirectory();
 				file.append(item.key + '.zip');
-				yield OS.File.remove(file.path);
+				await OS.File.remove(file.path);
 			}
 		}
 		catch (e) {
 			Components.utils.reportError(e);
 		}
-	}),
+	},
 	
 	
-	_onUploadCancel: Zotero.Promise.coroutine(function* (httpRequest, status, data) {
+	_onUploadCancel: async function (httpRequest, status, data) {
 		var request = data.request;
 		var item = data.item;
 		
 		Zotero.debug("Upload of attachment " + item.key + " cancelled with status code " + status);
 		
 		try {
-			if (yield this._isZipUpload(item)) {
+			if (await this._isZipUpload(item)) {
 				var file = Zotero.getTempDirectory();
 				file.append(item.key + '.zip');
 				file.remove(false);
@@ -865,11 +828,11 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		catch (e) {
 			Components.utils.reportError(e);
 		}
-	}),
+	},
 	
 	
-	_getUploadFile: Zotero.Promise.coroutine(function* (item) {
-		if (yield this._isZipUpload(item)) {
+	_getUploadFile: async function (item) {
+		if (await this._isZipUpload(item)) {
 			var file = Zotero.getTempDirectory();
 			var filename = item.key + '.zip';
 			file.append(filename);
@@ -878,7 +841,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			var file = item.getFile();
 		}
 		return file;
-	}),
+	},
 	
 	
 	/**
@@ -889,14 +852,14 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 	 * @return {Promise<Object>|false} - Promise for object with 'hash', 'filename', 'mtime',
 	 *                                   'compressed', or false if item not found
 	 */
-	_getStorageFileInfo: Zotero.Promise.coroutine(function* (item, request) {
+	_getStorageFileInfo: async function (item, request) {
 		var funcName = "Zotero.Sync.Storage.ZFS._getStorageFileInfo()";
 		
 		var params = this._getRequestParams(item.libraryID, `items/${item.key}/file`);
 		var uri = this.apiClient.buildRequestURI(params);
 		
 		try {
-			let req = yield this.apiClient.makeRequest(
+			let req = await this.apiClient.makeRequest(
 				"GET",
 				uri,
 				{
@@ -952,7 +915,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			
 			throw e;
 		}
-	}),
+	},
 	
 	
 	/**
@@ -961,7 +924,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 	 * @param {Zotero.Sync.Storage.Request} request
 	 * @return {Promise}
 	 */
-	_processUploadFile: Zotero.Promise.coroutine(function* (request) {
+	_processUploadFile: async function (request) {
 		/*
 		updateSizeMultiplier(
 			(100 - Zotero.Sync.Storage.compressionTracker.ratio) / 100
@@ -1030,9 +993,9 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			}
 		}*/
 		
-		var result = yield this._getFileUploadParameters(item);
+		var result = await this._getFileUploadParameters(item);
 		if (result.exists) {
-			yield this._updateItemFileInfo(item, result);
+			await this._updateItemFileInfo(item, result);
 			return new Zotero.Sync.Storage.Result({
 				localChanges: true,
 				remoteChanges: true
@@ -1042,7 +1005,7 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 			return result;
 		}
 		return this._uploadFile(request, item, result);
-	}),
+	},
 	
 	
 	_isZipUpload: async function (item) {
@@ -1076,7 +1039,8 @@ Zotero.Sync.Storage.Mode.ZFS.prototype = {
 		var filename = item.attachmentFilename;
 		var fileSize = (await OS.File.stat(item.getFilePath())).size;
 		
-		text += "\n\n" + filename + " (" + Math.round(fileSize / 1024) + " KB)";
+		text += "\n\n" + filename
+			+ " (" + Zotero.Utilities.numberFormat(fileSize / (1024 * 1024), 1) + " MB)";
 		
 		var e = new Zotero.Error(
 			text,

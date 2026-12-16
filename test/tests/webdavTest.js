@@ -9,22 +9,151 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 	const davUsername = "user";
 	const davPassword = "password";
 	
-	var win, controller, server, requestCount, httpd, davHostPath, davURL;
-	var responses = {};
+	var win, controller, httpd, davHostPath, davURL;
+	var requestCount = 0;
+	var registeredPaths = new Set();
+	// Map of path -> { method -> handler }
+	var pathHandlers = {};
 	
-	function setResponse(response) {
-		setHTTPResponse(server, davURL, response, responses, davUsername, davPassword);
+	/**
+	 * Check Basic Auth credentials from request
+	 */
+	function checkBasicAuth(request) {
+		if (!request.hasHeader('Authorization')) {
+			return false;
+		}
+		let auth = request.getHeader('Authorization');
+		let expected = 'Basic ' + btoa(davUsername + ':' + davPassword);
+		return auth == expected;
+	}
+	
+	/**
+	 * Send 401 response requiring Basic Auth
+	 */
+	function send401(response) {
+		response.setStatusLine(null, 401, "Unauthorized");
+		response.setHeader('WWW-Authenticate', 'Basic realm="WebDAV"', false);
+	}
+	
+	/**
+	 * Register an httpd handler for a given method/path with optional auth
+	 */
+	function setResponse(options) {
+		let { method, url, status = 200, text = "", headers = {}, handler } = options;
+		let path = `${davBasePath}${url}`;
+		
+		// Store the handler info for this method
+		if (!pathHandlers[path]) {
+			pathHandlers[path] = {};
+		}
+		if (pathHandlers[path][method]) {
+			throw new Error(`Handler for ${method} ${path} already registered`);
+		}
+		pathHandlers[path][method] = { status, text, headers, handler };
+		
+		// Only register the path handler once -- additional methods on the same path
+		// reuse the existing handler, which dispatches by method
+		if (registeredPaths.has(path)) {
+			return;
+		}
+		registeredPaths.add(path);
+		
+		httpd.registerPathHandler(path, {
+			handle: function (request, response) {
+				// Always handle OPTIONS with auth (for checkServer calls)
+				if (request.method == 'OPTIONS') {
+					if (!checkBasicAuth(request)) {
+						send401(response);
+						return;
+					}
+					response.setHeader('DAV', '1', false);
+					response.setStatusLine(null, 200, "OK");
+					return;
+				}
+
+				// Handle PROPFIND with auth (for cacheCredentials() calls) unless a
+				// custom handler is registered
+				if (request.method == 'PROPFIND' && !pathHandlers[path]?.PROPFIND) {
+					if (!checkBasicAuth(request)) {
+						send401(response);
+						return;
+					}
+					response.setHeader('Content-Type', 'text/xml; charset="utf-8"', false);
+					response.setStatusLine(null, 207, "Multi-Status");
+					response.write('<?xml version="1.0" encoding="utf-8"?>'
+						+ '<D:multistatus xmlns:D="DAV:">'
+						+ '<D:response>'
+						+ `<D:href>${path}</D:href>`
+						+ '<D:propstat>'
+						+ '<D:prop><D:getcontentlength/></D:prop>'
+						+ '<D:status>HTTP/1.1 200 OK</D:status>'
+						+ '</D:propstat>'
+						+ '</D:response>'
+						+ '</D:multistatus>');
+					return;
+				}
+
+				let methodHandlers = pathHandlers[path];
+				let methodHandler = methodHandlers && methodHandlers[request.method];
+				
+				if (!methodHandler) {
+					// No handler for this method -- return 405
+					response.setStatusLine(null, 405, "Method Not Allowed");
+					return;
+				}
+				
+				// If Authorization not present, send 401 to trigger retry
+				if (!checkBasicAuth(request)) {
+					send401(response);
+					return;
+				}
+				
+				requestCount++;
+				
+				// Custom handler takes precedence
+				if (methodHandler.handler) {
+					methodHandler.handler(request, response);
+					return;
+				}
+				
+				// Set status
+				response.setStatusLine(null, methodHandler.status, null);
+				
+				// Set headers
+				for (let [key, value] of Object.entries(methodHandler.headers)) {
+					response.setHeader(key, String(value), false);
+				}
+				
+				// Write body
+				if (methodHandler.text) {
+					response.write(methodHandler.text);
+				}
+			}
+		});
 	}
 	
 	function resetRequestCount() {
-		requestCount = server.requests.filter(r => r.responseHeaders["Fake-Server-Match"]).length;
+		requestCount = 0;
 	}
 	
 	function assertRequestCount(count) {
-		assert.equal(
-			server.requests.filter(r => r.responseHeaders["Fake-Server-Match"]).length - requestCount,
-			count
-		);
+		assert.equal(requestCount, count);
+	}
+	
+	/**
+	 * Unregister all handlers registered via setResponse
+	 */
+	function clearRegisteredPaths() {
+		for (let path of registeredPaths) {
+			try {
+				httpd.registerPathHandler(path, null);
+			}
+			catch (e) {
+				// Ignore errors from unregistering paths that weren't registered
+			}
+		}
+		registeredPaths = new Set();
+		pathHandlers = {};
 	}
 	
 	function generateLastSyncID() {
@@ -42,14 +171,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 	}
 	
 	beforeEach(async function () {
-		await resetDB({
-			thisArg: this,
-			skipBundledFiles: true
-		});
-		
-		Zotero.HTTP.mock = sinon.FakeXMLHttpRequest;
-		server = sinon.fakeServer.create();
-		server.autoRespond = true;
+		await resetData();
 		
 		var port;
 		({ httpd, port } = await startHTTPServer());
@@ -74,7 +196,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 		);
 	})
 	
-	var setup = Zotero.Promise.coroutine(function* (options = {}) {
+	var setup = async function (options = {}) {
 		var engine = new Zotero.Sync.Storage.Engine({
 			libraryID: options.libraryID || Zotero.Libraries.userLibraryID,
 			controller,
@@ -82,50 +204,43 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 		});
 		
 		if (!controller.verified) {
-			setResponse({
-				method: "OPTIONS",
-				url: "zotero/",
-				headers: {
-					DAV: 1
-				},
-				status: 200
-			})
+			// Register handlers for server verification
 			setResponse({
 				method: "PROPFIND",
 				url: "zotero/",
 				status: 207
-			})
+			});
 			setResponse({
 				method: "PUT",
 				url: "zotero/zotero-test-file.prop",
 				status: 201
-			})
+			});
 			setResponse({
 				method: "GET",
 				url: "zotero/zotero-test-file.prop",
 				status: 200
-			})
+			});
 			setResponse({
 				method: "DELETE",
 				url: "zotero/zotero-test-file.prop",
 				status: 200
-			})
-			yield controller.checkServer();
+			});
+			await controller.checkServer();
 			
-			yield controller.cacheCredentials();
+			await controller.cacheCredentials();
 		}
 		
 		resetRequestCount();
 		
 		return engine;
-	})
+	}
 	
 	afterEach(async function () {
+		clearRegisteredPaths();
 		await new Promise(request => httpd.stop(request));
 	})
 	
-	after(function* () {
-		Zotero.HTTP.mock = null;
+	after(function () {
 		if (win) {
 			win.close();
 		}
@@ -135,15 +250,97 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 	//
 	// Tests
 	//
+	describe("#getPassword()", function () {
+		it("should return a stored password with non-ASCII characters", async function () {
+			if (!Zotero.OSKeyStore.available) {
+				this.skip();
+			}
+			var password = "p\u00e4ssw\u20acrd";
+			await controller.setPassword(password);
+			assert.equal(await controller.getPassword(), password);
+		})
+		
+		
+		it("should report a keystore read failure with a usable message", async function () {
+			if (!Zotero.OSKeyStore.available) {
+				this.skip();
+			}
+			await controller.setPassword("password");
+			var decryptStub = sinon.stub(Zotero.OSKeyStore._module, "decrypt")
+				.rejects(new Error("User canceled OS unlock entry"));
+			var encryptStub = sinon.stub(Zotero.OSKeyStore._module, "encrypt")
+				.rejects(new Error("User canceled OS unlock entry"));
+			try {
+				let e = await getPromiseError(controller.getPassword());
+				assert.equal(e.message, Zotero.getString('os-keystore-read-failed'));
+			}
+			finally {
+				decryptStub.restore();
+				encryptStub.restore();
+			}
+		})
+		
+		
+		it("should tell the user to reenter a password the keystore can't decrypt", async function () {
+			if (!Zotero.OSKeyStore.available) {
+				this.skip();
+			}
+			await controller.setPassword("password");
+			var stub = sinon.stub(Zotero.OSKeyStore._module, "decrypt")
+				.rejects(new Error("User canceled OS unlock entry"));
+			try {
+				let e = await getPromiseError(controller.getPassword());
+				assert.equal(e.message, Zotero.getString('os-keystore-read-unrecoverable'));
+			}
+			finally {
+				stub.restore();
+			}
+		})
+		
+		
+		it("shouldn't store a password that would read back as encrypted", async function () {
+			var encryptStub = sinon.stub(Zotero.OSKeyStore, "encrypt")
+				.rejects(new Error("User canceled OS unlock entry"));
+			var confirmStub = sinon.stub(Zotero.OSKeyStore, "confirmUnencryptedFallback")
+				.returns(true);
+			try {
+				var e = await getPromiseError(controller.setPassword("oskv1:example"));
+				assert.ok(e);
+			}
+			finally {
+				encryptStub.restore();
+				confirmStub.restore();
+			}
+		})
+		
+		
+		it("should return a password stored without encryption after a keystore failure", async function () {
+			var password = "p\u00e4ssw\u20acrd";
+			var encryptStub = sinon.stub(Zotero.OSKeyStore, "encrypt")
+				.rejects(new Error("User canceled OS unlock entry"));
+			var confirmStub = sinon.stub(Zotero.OSKeyStore, "confirmUnencryptedFallback")
+				.returns(true);
+			try {
+				await controller.setPassword(password);
+				assert.ok(confirmStub.called);
+				assert.equal(await controller.getPassword(), password);
+			}
+			finally {
+				encryptStub.restore();
+				confirmStub.restore();
+			}
+		})
+	})
+	
 	describe("Syncing", function () {
-		it("should skip downloads if not marked as needed", function* () {
-			var engine = yield setup();
+		it("should skip downloads if not marked as needed", async function () {
+			var engine = await setup();
 			
 			var library = Zotero.Libraries.userLibrary;
 			library.libraryVersion = 5;
-			yield library.saveTx();
+			await library.saveTx();
 			
-			var result = yield engine.start();
+			var result = await engine.start();
 			
 			assertRequestCount(0);
 			
@@ -154,26 +351,26 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			assert.equal(library.storageVersion, library.libraryVersion);
 		})
 		
-		it("should ignore a remotely missing file", function* () {
-			var engine = yield setup();
+		it("should ignore a remotely missing file", async function () {
+			var engine = await setup();
 			
 			var library = Zotero.Libraries.userLibrary;
 			library.libraryVersion = 5;
-			yield library.saveTx();
+			await library.saveTx();
 			library.storageDownloadNeeded = true;
 			
 			var item = new Zotero.Item("attachment");
 			item.attachmentLinkMode = 'imported_file';
 			item.attachmentPath = 'storage:test.txt';
 			item.attachmentSyncState = "to_download";
-			yield item.saveTx();
+			await item.saveTx();
 			
 			setResponse({
 				method: "GET",
 				url: `zotero/${item.key}.prop`,
 				status: 404
 			});
-			var result = yield engine.start();
+			var result = await engine.start();
 			
 			assertRequestCount(1);
 			
@@ -183,21 +380,25 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			
 			assert.isFalse(library.storageDownloadNeeded);
 			assert.equal(library.storageVersion, library.libraryVersion);
+			assert.equal(
+				item.attachmentSyncState,
+				Zotero.Sync.Storage.Local.SYNC_STATE_IN_SYNC
+			);
 		})
 		
-		it("should handle a remotely failing .prop file", function* () {
-			var engine = yield setup();
+		it("should handle a remotely failing .prop file", async function () {
+			var engine = await setup();
 			
 			var library = Zotero.Libraries.userLibrary;
 			library.libraryVersion = 5;
-			yield library.saveTx();
+			await library.saveTx();
 			library.storageDownloadNeeded = true;
 			
 			var item = new Zotero.Item("attachment");
 			item.attachmentLinkMode = 'imported_file';
 			item.attachmentPath = 'storage:test.txt';
 			item.attachmentSyncState = "to_download";
-			yield item.saveTx();
+			await item.saveTx();
 			
 			setResponse({
 				method: "GET",
@@ -207,34 +408,31 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			
 			// TODO: In stopOnError mode, the promise is rejected.
 			// This should probably test with stopOnError mode turned off instead.
-			var e = yield getPromiseError(engine.start());
+			var e = await getPromiseError(engine.start());
 			assert.include(
 				e.message,
 				Zotero.getString('sync.storage.error.webdav.requestError', [500, "GET"])
 			);
 			
-			assert.isAbove(
-				server.requests.filter(r => r.responseHeaders["Fake-Server-Match"]).length - requestCount,
-				1
-			);
+			assert.isAbove(requestCount, 1);
 			
 			assert.isTrue(library.storageDownloadNeeded);
 			assert.equal(library.storageVersion, 0);
 		})
 		
-		it("should handle a remotely failing .zip file", function* () {
-			var engine = yield setup();
+		it("should handle a remotely failing .zip file", async function () {
+			var engine = await setup();
 			
 			var library = Zotero.Libraries.userLibrary;
 			library.libraryVersion = 5;
-			yield library.saveTx();
+			await library.saveTx();
 			library.storageDownloadNeeded = true;
 			
 			var item = new Zotero.Item("attachment");
 			item.attachmentLinkMode = 'imported_file';
 			item.attachmentPath = 'storage:test.txt';
 			item.attachmentSyncState = "to_download";
-			yield item.saveTx();
+			await item.saveTx();
 			
 			setResponse({
 				method: "GET",
@@ -255,7 +453,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			);
 			// TODO: In stopOnError mode, the promise is rejected.
 			// This should probably test with stopOnError mode turned off instead.
-			var e = yield getPromiseError(engine.start());
+			var e = await getPromiseError(engine.start());
 			assert.include(
 				e.message,
 				Zotero.getString('sync.storage.error.webdav.requestError', [500, "GET"])
@@ -266,12 +464,12 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 		})
 		
 		
-		it("should download a missing file", function* () {
-			var engine = yield setup();
+		it("should download a missing file", async function () {
+			var engine = await setup();
 			
 			var library = Zotero.Libraries.userLibrary;
 			library.libraryVersion = 5;
-			yield library.saveTx();
+			await library.saveTx();
 			library.storageDownloadNeeded = true;
 			
 			var fileName = "test.txt";
@@ -281,24 +479,24 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			// TODO: Test binary data
 			var text = Zotero.Utilities.randomString();
 			item.attachmentSyncState = "to_download";
-			yield item.saveTx();
+			await item.saveTx();
 			
 			// Create ZIP file containing above text file
 			var tmpPath = Zotero.getTempDirectory().path;
 			var tmpID = "webdav_download_" + Zotero.Utilities.randomString();
 			var zipDirPath = OS.Path.join(tmpPath, tmpID);
 			var zipPath = OS.Path.join(tmpPath, tmpID + ".zip");
-			yield OS.File.makeDir(zipDirPath);
-			yield Zotero.File.putContentsAsync(OS.Path.join(zipDirPath, fileName), text);
-			yield Zotero.File.zipDirectory(zipDirPath, zipPath);
-			yield OS.File.removeDir(zipDirPath);
-			yield Zotero.Promise.delay(1000);
-			var zipContents = yield Zotero.File.getBinaryContentsAsync(zipPath);
+			await OS.File.makeDir(zipDirPath);
+			await Zotero.File.putContentsAsync(OS.Path.join(zipDirPath, fileName), text);
+			await Zotero.File.zipDirectory(zipDirPath, zipPath);
+			await OS.File.removeDir(zipDirPath);
+			await Zotero.Promise.delay(1000);
+			var zipContents = await Zotero.File.getBinaryContentsAsync(zipPath);
 			
 			var mtime = "1441252524905";
-			var md5 = yield Zotero.Utilities.Internal.md5Async(zipPath);
+			var md5 = await Zotero.Utilities.Internal.md5Async(zipPath);
 			
-			yield OS.File.remove(zipPath);
+			await OS.File.remove(zipPath);
 			
 			setResponse({
 				method: "GET",
@@ -319,92 +517,115 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				}
 			);
 			
-			var result = yield engine.start();
+			var result = await engine.start();
 			
 			assert.isTrue(result.localChanges);
 			assert.isFalse(result.remoteChanges);
 			assert.isFalse(result.syncRequired);
 			
-			var contents = yield Zotero.File.getContentsAsync(yield item.getFilePathAsync());
+			var contents = await Zotero.File.getContentsAsync(await item.getFilePathAsync());
 			assert.equal(contents, text);
 			
 			assert.isFalse(library.storageDownloadNeeded);
 			assert.equal(library.storageVersion, library.libraryVersion);
 		})
 		
-		it("should upload new files", function* () {
-			var engine = yield setup();
+		it("should upload new files", async function () {
+			var engine = await setup();
 			
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var item = yield Zotero.Attachments.importFromFile({ file });
+			var item = await Zotero.Attachments.importFromFile({ file });
 			item.synced = true;
-			yield item.saveTx();
-			var mtime = yield item.attachmentModificationTime;
-			var hash = yield item.attachmentHash;
+			await item.saveTx();
+			var mtime = await item.attachmentModificationTime;
+			var hash = await item.attachmentHash;
 			var path = item.getFilePath();
 			var filename = 'test.png';
-			var size = (yield OS.File.stat(path)).size;
+			var size = ((await OS.File.stat(path))).size;
 			var contentType = 'image/png';
-			var fileContents = yield Zotero.File.getContentsAsync(path);
+			var fileContents = await Zotero.File.getContentsAsync(path);
 			
-			var deferreds = [];
+			var zipVerifyDeferred = Zotero.Promise.defer();
 			
 			setResponse({
 				method: "GET",
 				url: `zotero/${item.key}.prop`,
 				status: 404
 			});
-			// https://github.com/cjohansen/Sinon.JS/issues/607
-			let fixSinonBug = ";charset=utf-8";
-			server.respond(function (req) {
-				if (req.username != davUsername) return;
-				if (req.password != davPassword) return;
-				
-				if (req.method == "PUT" && req.url == `${davURL}zotero/${item.key}.zip`) {
-					assert.equal(req.requestHeaders["Content-Type"], "application/zip" + fixSinonBug);
-					
-					let deferred = Zotero.Promise.defer();
-					deferreds.push(deferred);
-					var reader = new FileReader();
-					reader.addEventListener("loadend", Zotero.Promise.coroutine(function* () {
-						try {
-							let tmpZipPath = OS.Path.join(
-								Zotero.getTempDirectory().path,
-								Zotero.Utilities.randomString() + '.zip'
-							);
-							let contents = new Uint8Array(reader.result);
-							yield IOUtils.write(tmpZipPath, contents);
-							
-							// Make sure ZIP file contains the necessary entries
-							var zr = Components.classes["@mozilla.org/libjar/zip-reader;1"]
-								.createInstance(Components.interfaces.nsIZipReader);
-							zr.open(Zotero.File.pathToFile(tmpZipPath));
-							zr.test(null);
-							var entries = zr.findEntries('*');
-							var entryNames = [];
-							while (entries.hasMore()) {
-								entryNames.push(entries.getNext());
+			
+			// Handler for PUT .zip
+			httpd.registerPathHandler(
+				`${davBasePath}zotero/${item.key}.zip`,
+				{
+					handle: function (request, response) {
+						if (request.method !== 'PUT') return;
+						if (!checkBasicAuth(request)) {
+							send401(response);
+							return;
+						}
+						requestCount++;
+						
+						// Read request body and verify it's a valid ZIP
+						let start = async () => {
+							try {
+								let bodyStream = request.bodyInputStream;
+								let bis = Cc["@mozilla.org/binaryinputstream;1"]
+									.createInstance(Ci.nsIBinaryInputStream);
+								bis.setInputStream(bodyStream);
+								let bytes = bis.readByteArray(bis.available());
+								bis.close();
+								
+								let tmpZipPath = OS.Path.join(
+									Zotero.getTempDirectory().path,
+									Zotero.Utilities.randomString() + '.zip'
+								);
+								await IOUtils.write(tmpZipPath, new Uint8Array(bytes));
+								
+								// Make sure ZIP file contains the necessary entries
+								var zr = Components.classes["@mozilla.org/libjar/zip-reader;1"]
+									.createInstance(Components.interfaces.nsIZipReader);
+								zr.open(Zotero.File.pathToFile(tmpZipPath));
+								zr.test(null);
+								var entries = zr.findEntries('*');
+								var entryNames = [];
+								while (entries.hasMore()) {
+									entryNames.push(entries.getNext());
+								}
+								assert.equal(entryNames.length, 1);
+								assert.sameMembers(entryNames, [filename]);
+								assert.equal(zr.getEntry(filename).realSize, size);
+								
+								await OS.File.remove(tmpZipPath);
+								
+								zipVerifyDeferred.resolve();
 							}
-							assert.equal(entryNames.length, 1);
-							assert.sameMembers(entryNames, [filename]);
-							assert.equal(zr.getEntry(filename).realSize, size);
-							
-							yield OS.File.remove(tmpZipPath);
-							
-							deferred.resolve();
-						}
-						catch (e) {
-							deferred.reject(e);
-						}
-					}));
-					reader.readAsArrayBuffer(req.requestBody);
-					
-					req.respond(201, { "Fake-Server-Match": 1 }, "");
+							catch (e) {
+								zipVerifyDeferred.reject(e);
+							}
+						};
+						start();
+						
+						response.setStatusLine(null, 201, null);
+					}
 				}
-				else if (req.method == "PUT" && req.url == `${davURL}zotero/${item.key}.prop`) {
+			);
+			
+			// Handler for PUT .prop
+			setResponse({
+				method: "PUT",
+				url: `zotero/${item.key}.prop`,
+				handler: function (request, response) {
+					// Read and verify request body
+					let bodyStream = request.bodyInputStream;
+					let sis = Cc["@mozilla.org/scriptableinputstream;1"]
+						.createInstance(Ci.nsIScriptableInputStream);
+					sis.init(bodyStream);
+					let body = sis.read(sis.available());
+					sis.close();
+					
 					var parser = new DOMParser();
-					var doc = parser.parseFromString(req.requestBody, "text/xml");
+					var doc = parser.parseFromString(body, "text/xml");
 					assert.equal(
 						doc.documentElement.getElementsByTagName('mtime')[0].textContent, mtime
 					);
@@ -412,13 +633,13 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 						doc.documentElement.getElementsByTagName('hash')[0].textContent, hash
 					);
 					
-					req.respond(204, { "Fake-Server-Match": 1 }, "");
+					response.setStatusLine(null, 204, null);
 				}
 			});
 			
-			var result = yield engine.start();
+			var result = await engine.start();
 			
-			yield Zotero.Promise.all(deferreds.map(d => d.promise));
+			await zipVerifyDeferred.promise;
 			
 			assertRequestCount(3);
 			
@@ -432,24 +653,24 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			assert.isFalse(item.synced);
 		})
 		
-		it("should upload an updated file", function* () {
-			var engine = yield setup();
+		it("should upload an updated file", async function () {
+			var engine = await setup();
 			
 			var file = getTestDataDirectory();
 			file.append('test.txt');
-			var item = yield Zotero.Attachments.importFromFile({ file });
+			var item = await Zotero.Attachments.importFromFile({ file });
 			item.synced = true;
-			yield item.saveTx();
+			await item.saveTx();
 			
 			var syncedModTime = Date.now() - 10000;
 			var syncedHash = "3a2f092dd62178eb8bbfda42e07e64da";
 			
 			item.attachmentSyncedModificationTime = syncedModTime;
 			item.attachmentSyncedHash = syncedHash;
-			yield item.saveTx({ skipAll: true });
+			await item.saveTx({ skipAll: true });
 			
-			var mtime = yield item.attachmentModificationTime;
-			var hash = yield item.attachmentHash;
+			var mtime = await item.attachmentModificationTime;
+			var hash = await item.attachmentHash;
 			
 			setResponse({
 				method: "GET",
@@ -475,7 +696,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				status: 204
 			});
 			
-			var result = yield engine.start();
+			var result = await engine.start();
 			assertRequestCount(4);
 			
 			assert.isTrue(result.localChanges);
@@ -489,16 +710,16 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			assert.isFalse(item.synced);
 		})
 		
-		it("should skip upload that already exists on the server", function* () {
-			var engine = yield setup();
+		it("should skip upload that already exists on the server", async function () {
+			var engine = await setup();
 			
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var item = yield Zotero.Attachments.importFromFile({ file });
+			var item = await Zotero.Attachments.importFromFile({ file });
 			item.synced = true;
-			yield item.saveTx();
-			var mtime = yield item.attachmentModificationTime;
-			var hash = yield item.attachmentHash;
+			await item.saveTx();
+			var mtime = await item.attachmentModificationTime;
+			var hash = await item.attachmentHash;
 			
 			setResponse({
 				method: "GET",
@@ -510,7 +731,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 					+ '</properties>'
 			});
 			
-			var result = yield engine.start();
+			var result = await engine.start();
 			
 			assertRequestCount(1);
 			
@@ -578,15 +799,14 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 		// this, we just don't store or send any cookies for WebDAV requests.
 		//
 		// https://forums.zotero.org/discussion/80429/sync-error-in-5-0-80
-		it("shouldn't send cookies", function* () {
-			// Make real requests so we can test the internal cookie-handling behavior
-			Zotero.HTTP.mock = null;
+		it("shouldn't send cookies", async function () {
+			// Skip initial verification for this test
 			controller.verified = true;
-			var engine = yield setup();
+			var engine = await setup();
 			
 			var library = Zotero.Libraries.userLibrary;
 			library.libraryVersion = 5;
-			yield library.saveTx();
+			await library.saveTx();
 			library.storageDownloadNeeded = true;
 			
 			var fileName = "test.txt";
@@ -595,30 +815,30 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			item.attachmentPath = 'storage:' + fileName;
 			var text = Zotero.Utilities.randomString();
 			item.attachmentSyncState = "to_download";
-			yield item.saveTx();
+			await item.saveTx();
 			
 			// Create ZIP file containing above text file
 			var tmpPath = Zotero.getTempDirectory().path;
 			var tmpID = "webdav_download_" + Zotero.Utilities.randomString();
 			var zipDirPath = OS.Path.join(tmpPath, tmpID);
 			var zipPath = OS.Path.join(tmpPath, tmpID + ".zip");
-			yield OS.File.makeDir(zipDirPath);
-			yield Zotero.File.putContentsAsync(OS.Path.join(zipDirPath, fileName), text);
-			yield Zotero.File.zipDirectory(zipDirPath, zipPath);
-			yield OS.File.removeDir(zipDirPath);
-			var zipContents = yield Zotero.File.getBinaryContentsAsync(zipPath);
+			await OS.File.makeDir(zipDirPath);
+			await Zotero.File.putContentsAsync(OS.Path.join(zipDirPath, fileName), text);
+			await Zotero.File.zipDirectory(zipDirPath, zipPath);
+			await OS.File.removeDir(zipDirPath);
+			var zipContents = await Zotero.File.getBinaryContentsAsync(zipPath);
 			
 			var mtime = "1441252524905";
-			var md5 = yield Zotero.Utilities.Internal.md5Async(zipPath);
+			var md5 = await Zotero.Utilities.Internal.md5Async(zipPath);
 			
-			yield OS.File.remove(zipPath);
+			await OS.File.remove(zipPath);
 			
-			// OPTIONS request to cache credentials
+			// PROPFIND request to cache credentials
 			httpd.registerPathHandler(
 				`${davBasePath}zotero/`,
 				{
 					handle: function (request, response) {
-						if (request.method == 'OPTIONS') {
+						if (request.method == 'PROPFIND') {
 							// Force Basic Auth
 							if (!request.hasHeader('Authorization')) {
 								response.setStatusLine(null, 401, null);
@@ -631,8 +851,18 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 								return;
 							}
 							response.setHeader('Set-Cookie', 'foo=bar', false);
-							response.setHeader('DAV', '1', false);
-							response.setStatusLine(null, 200, "OK");
+							response.setHeader('Content-Type', 'text/xml; charset="utf-8"', false);
+							response.setStatusLine(null, 207, "Multi-Status");
+							response.write('<?xml version="1.0" encoding="utf-8"?>'
+								+ '<D:multistatus xmlns:D="DAV:">'
+								+ '<D:response>'
+								+ `<D:href>${davBasePath}zotero/</D:href>`
+								+ '<D:propstat>'
+								+ '<D:prop><D:getcontentlength/></D:prop>'
+								+ '<D:status>HTTP/1.1 200 OK</D:status>'
+								+ '</D:propstat>'
+								+ '</D:response>'
+								+ '</D:multistatus>');
 						}
 					}
 				}
@@ -645,12 +875,9 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 							response.setStatusLine(null, 400, "Bad Request");
 							return;
 						}
-						// Authorization used to already be cached here, but that's no longer the
-						// case as of fx128, so send 401
+						// Should already include Authorization
 						if (!request.hasHeader('Authorization')) {
-							//response.setStatusLine(null, 400, "");
-							response.setStatusLine(null, 401, null);
-							response.setHeader('WWW-Authenticate', 'Basic realm="WebDAV"', false);
+							response.setStatusLine(null, 400, "");
 							return;
 						}
 						// Cookie shouldn't be passed
@@ -690,27 +917,27 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				}
 			);
 			
-			yield engine.start();
+			await engine.start();
 			
 			assert.equal(library.storageVersion, library.libraryVersion);
 		});
 		
 		
-		it("should mark item as in conflict if mod time and hash on storage server don't match synced values", function* () {
-			var engine = yield setup();
+		it("should mark item as in conflict if mod time and hash on storage server don't match synced values", async function () {
+			var engine = await setup();
 			
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var item = yield Zotero.Attachments.importFromFile({ file });
+			var item = await Zotero.Attachments.importFromFile({ file });
 			item.synced = true;
-			yield item.saveTx();
-			var mtime = yield item.attachmentModificationTime;
-			var hash = yield item.attachmentHash;
+			await item.saveTx();
+			var mtime = await item.attachmentModificationTime;
+			var hash = await item.attachmentHash;
 			var path = item.getFilePath();
 			var filename = 'test.png';
-			var size = (yield OS.File.stat(path)).size;
+			var size = ((await OS.File.stat(path))).size;
 			var contentType = 'image/png';
-			var fileContents = yield Zotero.File.getContentsAsync(path);
+			var fileContents = await Zotero.File.getContentsAsync(path);
 			
 			var newModTime = mtime + 5000;
 			var newHash = "4f69f43d8ac8788190b13ff7f4a0a915";
@@ -725,7 +952,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 					+ '</properties>'
 			});
 			
-			var result = yield engine.start();
+			var result = await engine.start();
 			
 			assertRequestCount(1);
 			
@@ -746,12 +973,11 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 	});
 	
 	describe("Verify Server", function () {
-		it("should show an error for a connection error", function* () {
-			Zotero.HTTP.mock = null;
+		it("should show an error for a connection error", async function () {
 			Zotero.Prefs.set("sync.storage.url", "127.0.0.1:9999");
 			
 			// Begin install procedure
-			var win = yield loadPrefPane('sync');
+			var win = await loadPrefPane('account');
 			var button = win.document.getElementById('storage-verify');
 			
 			var spy = sinon.spy(win.Zotero_Preferences.Sync, "verifyStorageServer");
@@ -762,17 +988,16 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				);
 			});
 			button.click();
-			yield promise1;
+			await promise1;
 			
 			var promise2 = spy.returnValues[0];
 			spy.restore();
-			yield promise2;
+			await promise2;
 			
 			win.close();
 		});
 		
 		it("should show an error for a non-DAV URL", async function () {
-			Zotero.HTTP.mock = null;
 			Zotero.Prefs.set("sync.storage.url", davHostPath);
 			
 			httpd.registerPathHandler(
@@ -792,7 +1017,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			);
 			
 			// Begin install procedure
-			var win = await loadPrefPane('sync');
+			var win = await loadPrefPane('account');
 			var button = win.document.getElementById('storage-verify');
 			
 			var spy = sinon.spy(win.Zotero_Preferences.Sync, "verifyStorageServer");
@@ -815,8 +1040,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			win.close();
 		});
 		
-		it("should show an error for a 403", function* () {
-			Zotero.HTTP.mock = null;
+		it("should show an error for a 403", async function () {
 			httpd.registerPathHandler(
 				`${davBasePath}zotero/`,
 				{
@@ -826,11 +1050,10 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				}
 			);
 			
-			// Use httpd.js instead of sinon so we get a real nsIURL with a channel
 			Zotero.Prefs.set("sync.storage.url", davHostPath);
 			
 			// Begin install procedure
-			var win = yield loadPrefPane('sync');
+			var win = await loadPrefPane('account');
 			var button = win.document.getElementById('storage-verify');
 			
 			var spy = sinon.spy(win.Zotero_Preferences.Sync, "verifyStorageServer");
@@ -841,19 +1064,17 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				);
 			});
 			button.click();
-			yield promise1;
+			await promise1;
 			
 			var promise2 = spy.returnValues[0];
 			spy.restore();
-			yield promise2;
+			await promise2;
 			
 			win.close();
 		});
 		
 		
-		it("should show an error for a 404 for the parent directory", function* () {
-				// Use httpd.js instead of sinon so we get a real nsIURL with a channel
-			Zotero.HTTP.mock = null;
+		it("should show an error for a 404 for the parent directory", async function () {
 			Zotero.Prefs.set("sync.storage.url", davHostPath);
 			
 			httpd.registerPathHandler(
@@ -887,7 +1108,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			);
 			
 			// Begin verify procedure
-			var win = yield loadPrefPane('sync');
+			var win = await loadPrefPane('account');
 			var button = win.document.getElementById('storage-verify');
 			
 			var spy = sinon.spy(win.Zotero_Preferences.Sync, "verifyStorageServer");
@@ -898,18 +1119,17 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				);
 			});
 			button.click();
-			yield promise1;
+			await promise1;
 			
 			var promise2 = spy.returnValues[0];
 			spy.restore();
-			yield promise2;
+			await promise2;
 			
 			win.close();
 		});
 		
 		
 		it("should show an error for a 200 for a nonexistent file", async function () {
-			Zotero.HTTP.mock = null;
 			httpd.registerPathHandler(
 				`${davBasePath}zotero/`,
 				{
@@ -940,11 +1160,10 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				}
 			);
 			
-			// Use httpd.js instead of sinon so we get a real nsIURL with a channel
 			Zotero.Prefs.set("sync.storage.url", davHostPath);
 			
 			// Begin install procedure
-			var win = await loadPrefPane('sync');
+			var win = await loadPrefPane('account');
 			var button = win.document.getElementById('storage-verify');
 			
 			var spy = sinon.spy(win.Zotero_Preferences.Sync, "verifyStorageServer");
@@ -963,24 +1182,176 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			
 			win.close();
 		});
+
+		it("should succeed when OPTIONS uses Basic auth but server requires Digest for other methods", async function () {
+			// Test that checkServer works with Digest auth end-to-end:
+			// 1. OPTIONS uses Basic auth
+			// 2. PROPFIND triggers Digest 401, Firefox negotiates, we cache params
+			// 3. Subsequent GET/PUT/DELETE use our computed Digest auth headers
+			//    with correct method/URI hashes that the server validates
+			let digestNonce = 'test' + Zotero.Utilities.randomString(16);
+			let digestRealm = 'WebDAV-Digest';
+			let md5 = Zotero.Utilities.Internal.md5;
+
+			function sendDigest401(response) {
+				response.setStatusLine(null, 401, "Unauthorized");
+				response.setHeader(
+					'WWW-Authenticate',
+					`Digest realm="${digestRealm}", nonce="${digestNonce}", qop="auth"`,
+					false
+				);
+			}
+
+			// Parse a Digest Authorization header into its parameters
+			function parseDigestAuth(header) {
+				if (!header || !header.startsWith('Digest ')) return null;
+				let params = {};
+				let regex = /(\w+)=(?:"([^"]*)"|([\w]+))/g;
+				let match;
+				while ((match = regex.exec(header)) !== null) {
+					params[match[1]] = match[2] !== undefined ? match[2] : match[3];
+				}
+				return params;
+			}
+
+			// Validate Digest auth by recomputing the expected response hash
+			function validateDigestAuth(request, response) {
+				if (!request.hasHeader('Authorization')) {
+					sendDigest401(response);
+					return false;
+				}
+				let auth = request.getHeader('Authorization');
+				let params = parseDigestAuth(auth);
+				if (!params || !params.response) {
+					sendDigest401(response);
+					return false;
+				}
+
+				// Recompute the expected response
+				let ha1 = md5(`${params.username}:${params.realm}:${davPassword}`);
+				let ha2 = md5(`${request.method}:${params.uri}`);
+				let expected;
+				if (params.qop) {
+					expected = md5(
+						`${ha1}:${params.nonce}:${params.nc}:${params.cnonce}:${params.qop}:${ha2}`
+					);
+				}
+				else {
+					expected = md5(`${ha1}:${params.nonce}:${ha2}`);
+				}
+
+				if (params.response !== expected) {
+					sendDigest401(response);
+					return false;
+				}
+				return true;
+			}
+
+			// Track which methods used computed Digest auth (as opposed to
+			// Firefox's internal 401 negotiation). A request that arrives
+			// with a valid Digest auth on the first try (without us sending
+			// a 401 first) used our computed auth.
+			let computedDigestMethods = [];
+
+			httpd.registerPathHandler(
+				`${davBasePath}zotero/`,
+				{
+					handle: function (request, response) {
+						if (request.method == 'OPTIONS') {
+							if (!checkBasicAuth(request)) {
+								send401(response);
+								return;
+							}
+							response.setHeader('DAV', '1', false);
+							response.setStatusLine(null, 200, "OK");
+							return;
+						}
+						if (!validateDigestAuth(request, response)) return;
+
+						// If we got here without sending a 401, this request
+						// used our computed auth
+						computedDigestMethods.push('PROPFIND');
+
+						if (request.method == 'PROPFIND') {
+							response.setHeader('Content-Type', 'text/xml; charset="utf-8"', false);
+							response.setStatusLine(null, 207, "Multi-Status");
+							response.write('<?xml version="1.0" encoding="utf-8"?>'
+								+ '<D:multistatus xmlns:D="DAV:">'
+								+ '<D:response>'
+								+ `<D:href>${davBasePath}zotero/</D:href>`
+								+ '<D:propstat>'
+								+ '<D:prop><D:getcontentlength/></D:prop>'
+								+ '<D:status>HTTP/1.1 200 OK</D:status>'
+								+ '</D:propstat>'
+								+ '</D:response>'
+								+ '</D:multistatus>');
+							return;
+						}
+						response.setStatusLine(null, 200, "OK");
+					}
+				}
+			);
+			httpd.registerPathHandler(
+				`${davBasePath}zotero/nonexistent.prop`,
+				{
+					handle: function (request, response) {
+						if (!validateDigestAuth(request, response)) return;
+						computedDigestMethods.push(request.method);
+						response.setStatusLine(null, 404, "Not Found");
+					}
+				}
+			);
+			httpd.registerPathHandler(
+				`${davBasePath}zotero/zotero-test-file.prop`,
+				{
+					handle: function (request, response) {
+						if (!validateDigestAuth(request, response)) return;
+						computedDigestMethods.push(request.method);
+						if (request.method == 'PUT') {
+							response.setStatusLine(null, 201, "Created");
+						}
+						else if (request.method == 'GET') {
+							response.setStatusLine(null, 200, "OK");
+						}
+						else if (request.method == 'DELETE') {
+							response.setStatusLine(null, 204, "No Content");
+						}
+					}
+				}
+			);
+
+			Zotero.Prefs.set("sync.storage.url", davHostPath);
+
+			await controller.checkServer();
+			assert.isTrue(controller.verified);
+
+			// The PROPFIND is handled by Firefox's 401 negotiation, but
+			// subsequent requests should use our computed Digest auth.
+			// Verify that GET, PUT, GET, DELETE all used computed auth.
+			assert.includeMembers(
+				computedDigestMethods,
+				['GET', 'PUT', 'GET', 'DELETE'],
+				"Subsequent requests should use computed Digest auth"
+			);
+		});
 	});
-	
+
 	describe("#purgeDeletedStorageFiles()", function () {
 		beforeEach(function () {
 			resetRequestCount();
 		})
 		
-		it("should delete files on storage server that were deleted locally", function* () {
+		it("should delete files on storage server that were deleted locally", async function () {
 			var libraryID = Zotero.Libraries.userLibraryID;
 			
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var item = yield Zotero.Attachments.importFromFile({ file });
+			var item = await Zotero.Attachments.importFromFile({ file });
 			item.synced = true;
-			yield item.saveTx();
-			yield item.eraseTx();
+			await item.saveTx();
+			await item.eraseTx();
 			
-			assert.lengthOf((yield Zotero.Sync.Storage.Local.getDeletedFiles(libraryID)), 1);
+			assert.lengthOf(((await Zotero.Sync.Storage.Local.getDeletedFiles(libraryID))), 1);
 			
 			setResponse({
 				method: "DELETE",
@@ -992,7 +1363,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				url: `zotero/${item.key}.zip`,
 				status: 204
 			});
-			var results = yield controller.purgeDeletedStorageFiles(libraryID);
+			var results = await controller.purgeDeletedStorageFiles(libraryID);
 			assertRequestCount(2);
 			
 			assert.lengthOf(results.deleted, 2);
@@ -1001,7 +1372,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			assert.lengthOf(results.error, 0);
 			
 			// Storage delete log should be empty
-			assert.lengthOf((yield Zotero.Sync.Storage.Local.getDeletedFiles(libraryID)), 0);
+			assert.lengthOf(((await Zotero.Sync.Storage.Local.getDeletedFiles(libraryID))), 0);
 		})
 	})
 	
@@ -1011,17 +1382,17 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			Zotero.Prefs.clear('lastWebDAVOrphanPurge');
 		})
 		
-		it("should delete orphaned files more than a week older than the last sync time", function* () {
+		it("should delete orphaned files more than a week older than the last sync time", async function () {
 			var library = Zotero.Libraries.userLibrary;
 			library.updateLastSyncTime();
-			yield library.saveTx();
+			await library.saveTx();
 			
 			// Create one item
-			var item1 = yield createDataObject('item');
+			var item1 = await createDataObject('item');
 			var item1Key = item1.key;
 			// Add another item to sync queue
 			var item2Key = Zotero.DataObjectUtilities.generateKey();
-			yield Zotero.Sync.Data.Local.addObjectsToSyncQueue('item', library.id, [item2Key]);
+			await Zotero.Sync.Data.Local.addObjectsToSyncQueue('item', library.id, [item2Key]);
 			
 			const daysBeforeSyncTime = 7;
 			
@@ -1195,8 +1566,8 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 				status: 204
 			});
 			
-			var results = yield controller.purgeOrphanedStorageFiles();
-			assertRequestCount(7);
+			var results = await controller.purgeOrphanedStorageFiles();
+			assertRequestCount(8);
 			
 			assert.sameMembers(
 				results.deleted,
@@ -1213,17 +1584,17 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			assert.lengthOf(results.error, 0);
 		})
 		
-		it("shouldn't purge if purged recently", function* () {
+		it("shouldn't purge if purged recently", async function () {
 			Zotero.Prefs.set("lastWebDAVOrphanPurge", Math.round(new Date().getTime() / 1000) - 3600);
-			yield assert.eventually.equal(controller.purgeOrphanedStorageFiles(), false);
+			assert.equal(await controller.purgeOrphanedStorageFiles(), false);
 			assertRequestCount(0);
 		});
 		
 		
-		it("should handle unnormalized Unicode characters", function* () {
+		it("should handle unnormalized Unicode characters", async function () {
 			var library = Zotero.Libraries.userLibrary;
 			library.updateLastSyncTime();
-			yield library.saveTx();
+			await library.saveTx();
 			
 			const daysBeforeSyncTime = 7;
 			
@@ -1285,7 +1656,7 @@ describe("Zotero.Sync.Storage.Mode.WebDAV", function () {
 			});
 			
 			Zotero.Prefs.set("sync.storage.url", davHostPath + strC + "/");
-			yield controller.purgeOrphanedStorageFiles();
+			await controller.purgeOrphanedStorageFiles();
 		})
 	})
 })

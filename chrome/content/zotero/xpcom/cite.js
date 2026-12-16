@@ -136,7 +136,7 @@ Zotero.Cite = {
 	 * @param {bib} citeproc-js bibliography object
 	 * @param {Set} itemsToRemove Set of items to remove
 	 */
-	"removeFromBibliography":function(bib, itemsToRemove) {
+	"removeFromBibliography":function (bib, itemsToRemove) {
 		var removeItems = [];
 		for(let i in bib[0].entry_ids) {
 			for(let j in bib[0].entry_ids[i]) {
@@ -182,14 +182,15 @@ Zotero.Cite = {
 	},
 
 	/**
-	 * Makes a formatted bibliography, if the style defines one; otherwise makes a 
-	 * formatted list of items
+	 * Makes a formatted bibliography, if the style defines one; otherwise makes a
+	 * formatted list of citations for the items.
 	 * @param {Zotero.Style} style The style to use
 	 * @param {Zotero.Item[]} items An array of items
 	 * @param {String} format The format of the output (html, text, or rtf)
-	 * @return {String} Bibliography or item list in specified format
+	 * @param {boolean} [asCitationList]
+	 * @return {String} Bibliography or citation list in specified format
 	 */
-	"makeFormattedBibliographyOrCitationList":function(cslEngine, items, format, asCitationList) {
+	"makeFormattedBibliographyOrCitationList":function (cslEngine, items, format, asCitationList) {
 		cslEngine.setOutputFormat(format);
 		cslEngine.updateItems(items.map(item => item.id));
 		 		
@@ -200,13 +201,13 @@ Zotero.Cite = {
 		
 		var styleClass = cslEngine.opt.class;
 		var citations=[];
-		for (var i=0, ilen=items.length; i<ilen; i++) {
-			var item = items[i];
-			var outList = cslEngine.appendCitationCluster({"citationItems":[{"id":item.id}], "properties":{}}, true);
-			for (var j=0, jlen=outList.length; j<jlen; j++) {
-				var citationPos = outList[j][0];
-				citations[citationPos] = outList[j][1];
-			}
+		for (let item of items) {
+			citations.push(cslEngine.previewCitationCluster(
+				{ citationItems: [{ id: item.id }], properties: {} },
+				[],
+				[],
+				format,
+			));
 		}
 		
 		if(styleClass == "note") {
@@ -442,7 +443,7 @@ Zotero.Cite = {
 /**
  * Get a CSL abbreviation in the format expected by citeproc-js
  */
-Zotero.Cite.getAbbreviation = new function() {
+Zotero.Cite.getAbbreviation = new function () {
 	var abbreviations,
 		abbreviationCategories;
 
@@ -618,7 +619,7 @@ Zotero.Cite.System = function ({ automaticJournalAbbreviations, uppercaseSubtitl
 		this.getAbbreviation = Zotero.Cite.getAbbreviation;
 	}
 	if (uppercaseSubtitles) {
-		this.uppercase_subtitles = true; // eslint-disable-line camelcase
+		this.uppercase_subtitles = true;  
 	}
 };
 
@@ -684,7 +685,26 @@ Zotero.Cite.System.prototype = {
 	 * @return {String|Boolean} The locale as a string if it exists, or false if it doesn't
 	 */
 	"retrieveLocale":function retrieveLocale(lang) {
-		return Zotero.Cite.Locale.get(lang);
+		switch (lang) {
+			// citeproc-js limitation -- see https://github.com/zotero/zotero/issues/5741
+			case 'sr-CYRL':
+				lang = 'sr-Cyrl-RS';
+				break;
+			
+			case 'sr-LATN':
+				lang = 'sr-Latn-RS';
+				break;
+		}
+		var xml = Zotero.Cite.Locale.get(lang);
+		if (!xml) {
+			// Use the closest available locale (e.g., 'sr-Cyrl-RS' for 'sr-RS',
+			// which doesn't have its own CSL locale)
+			let fallback = Zotero.Styles.resolveLocale(lang);
+			if (fallback && fallback != lang) {
+				xml = Zotero.Cite.Locale.get(fallback);
+			}
+		}
+		return xml;
 	}
 };
 

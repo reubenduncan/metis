@@ -26,17 +26,22 @@
 "use strict";
 
 // Mimics Zotero.Libraries
-Zotero.Feeds = new function() {
+Zotero.Feeds = new function () {
 	var _initPromise;
+	var _nextFeedCheck;
 	var _updating;
+	var _updatePromise;
+	var _pauseTokens = new Set();
+	var _paused = false;
 	
 	this.init = function () {
 		// Delay initialization for tests
-		_initPromise = Zotero.Schema.schemaUpdatePromise.delay(5000)
-		.then(() => {
+		_initPromise = Zotero.Schema.schemaUpdatePromise
+		.then(async () => {
 			// Don't run feed checks randomly during tests
 			if (Zotero.test) return;
 			
+			await Zotero.Promise.delay(5000);
 			return this.scheduleNextFeedCheck();
 		})
 		.then(() => _initPromise = null);
@@ -66,16 +71,69 @@ Zotero.Feeds = new function() {
 		);
 	};
 	
-	this.uninit = function () {
-		// Cancel initialization if in progress
-		if (_initPromise) {
-			_initPromise.cancel();
+	this.pause = async function () {
+		// Wait for any current updates to stop
+		if (_updatePromise) {
+			await _updatePromise;
 		}
+		
+		let token = Symbol();
+		_pauseTokens.add(token);
+		_applyPausedState();
+		
+		let resumed = false;
+		return {
+			resume() {
+				if (resumed) {
+					return;
+				}
+				resumed = true;
+				_pauseTokens.delete(token);
+				_applyPausedState();
+			}
+		}
+	};
+	
+	function _applyPausedState() {
+		let shouldPause = _pauseTokens.size > 0;
+		if (shouldPause == _paused) {
+			return;
+		}
+		_paused = shouldPause;
+		
+		if (_paused) {
+			_pauseInternal();
+		}
+		else {
+			_resumeInternal();
+		}
+	}
+	
+	function _isPaused() {
+		return _pauseTokens.size > 0;
+	}
+	
+	function _pauseInternal() {
+		Zotero.debug("Pausing feed updating");
+		if (_nextFeedCheck) {
+			clearTimeout(_nextFeedCheck);
+			_nextFeedCheck = null;
+		}
+	}
+	
+	function _resumeInternal() {
+		Zotero.debug("Resuming feed updating");
+		Zotero.Feeds.scheduleNextFeedCheck();
+	};
+	
+	this.uninit = function () {
+		// TODO: fx140: We used to explicitly cancel the Bluebird _initPromise here
+		// Is it OK to let it complete?
 	};
 	
 	this._cache = null;
 	
-	this._makeCache = function() {
+	this._makeCache = function () {
 		return {
 			libraryIDByURL: {},
 			urlByLibraryID: {}
@@ -117,7 +175,7 @@ Zotero.Feeds = new function() {
 		delete this._cache.libraryIDByURL[url];
 	}
 
-	this.importFromOPML = Zotero.Promise.coroutine(function* (opmlString) {
+	this.importFromOPML = async function (opmlString) {
 		var parser = new DOMParser();
 		var doc = parser.parseFromString(opmlString, "application/xml");
 		// Per some random spec (https://developer.mozilla.org/en-US/docs/Web/API/DOMParser), 
@@ -145,7 +203,7 @@ Zotero.Feeds = new function() {
 			newFeeds.push(feed);
 		}
 		// This could potentially be a massive list, so we save in a transaction.
-		yield Zotero.DB.executeTransaction(async function () {
+		await Zotero.DB.executeTransaction(async function () {
 			for (let feed of newFeeds) {
 				await feed.save({
 					skipSelect: true
@@ -153,11 +211,11 @@ Zotero.Feeds = new function() {
 			}
 		});
 		// Finally, update
-		yield Zotero.Feeds.updateFeeds();
+		await Zotero.Feeds.updateFeeds();
 		return true;
-	});
+	};
 	
-	this.restoreFromJSON = Zotero.Promise.coroutine(function* (json, merge=false) {
+	this.restoreFromJSON = async function (json, merge=false) {
 		Zotero.debug("Restoring feeds from remote JSON");
 		Zotero.debug(json);
 		if (merge) {
@@ -170,7 +228,7 @@ Zotero.Feeds = new function() {
 			json = syncedFeeds;
 		}
 		json = this._compactifyFeedJSON(json);
-		yield Zotero.SyncedSettings.set(Zotero.Libraries.userLibraryID, 'feeds', json);
+		await Zotero.SyncedSettings.set(Zotero.Libraries.userLibraryID, 'feeds', json);
 		let feeds = Zotero.Feeds.getAll();
 		for (let feed of feeds) {
 			if (json[feed.url]) {
@@ -185,7 +243,7 @@ Zotero.Feeds = new function() {
 				delete json[feed.url];
 			} else {
 				Zotero.debug("Feed " + feed.url + " does not exist in remote JSON. Deleting");
-				yield feed.erase();
+				await feed.erase();
 			}
 		}
 		// Because existing json[feed.url] got deleted, `json` now only contains new feeds
@@ -202,13 +260,13 @@ Zotero.Feeds = new function() {
 				obj.cleanupUnreadAfter = json[url][2];
 			}
 			let feed = new Zotero.Feed(obj);
-			yield feed.saveTx({
+			await feed.saveTx({
 				skipSelect: true
 			});
 		}
-	});
+	};
 	
-	this.getByURL = function(urls) {
+	this.getByURL = function (urls) {
 		if (!this._cache) throw new Error("Zotero.Feeds cache is not initialized");
 		
 		let asArray = true;
@@ -230,25 +288,25 @@ Zotero.Feeds = new function() {
 		return asArray ? feeds : feeds[0];
 	}
 	
-	this.existsByURL = function(url) {
+	this.existsByURL = function (url) {
 		if (!this._cache) throw new Error("Zotero.Feeds cache is not initialized");
 		
 		return this._cache.libraryIDByURL[url] !== undefined;
 	}
 	
-	this.getAll = function() {
+	this.getAll = function () {
 		if (!this._cache) throw new Error("Zotero.Feeds cache is not initialized");
 		
 		return Object.keys(this._cache.urlByLibraryID)
 			.map(id => Zotero.Libraries.get(id));
 	}
 	
-	this.get = function(libraryID) {
+	this.get = function (libraryID) {
 		let library = Zotero.Libraries.get(libraryID);
 		return library.isFeed ? library : undefined;
 	}
 	
-	this.haveFeeds = function() {
+	this.haveFeeds = function () {
 		if (!this._cache) throw new Error("Zotero.Feeds cache is not initialized");
 		
 		return !!Object.keys(this._cache.urlByLibraryID).length
@@ -258,10 +316,14 @@ Zotero.Feeds = new function() {
 		return this.getAll().reduce((prev, feed) => prev + feed.unreadCount, 0);
 	};
 
-	let globalFeedCheckDelay = Zotero.Promise.resolve();
-	this.scheduleNextFeedCheck = Zotero.Promise.coroutine(function* () {
-		// Don't schedule if already updating, since another check is scheduled at the end
-		if (_updating) {
+	let globalFeedCheckDelay = Promise.resolve();
+	
+	this._nextFeedCheckDelay = null; // For tests
+	
+	this.scheduleNextFeedCheck = async function () {
+		// Don't schedule if already updating, since another check is scheduled at the end, or if
+		// paused
+		if (_updating || _paused) {
 			return;
 		}
 		
@@ -272,68 +334,76 @@ Zotero.Feeds = new function() {
 			+ "END ) AS nextCheck "
 			+ "FROM feeds WHERE refreshInterval IS NOT NULL "
 			+ "ORDER BY nextCheck ASC LIMIT 1";
-		var nextCheck = yield Zotero.DB.valueQueryAsync(sql);
+		var nextCheck = await Zotero.DB.valueQueryAsync(sql);
 
-		if (this._nextFeedCheck) {
-			this._nextFeedCheck.cancel();
-			this._nextFeedCheck = null;
+		if (_nextFeedCheck) {
+			clearTimeout(_nextFeedCheck);
+			_nextFeedCheck = null;
 		}
 
 		if (nextCheck !== false) {
 			nextCheck = nextCheck > 0 ? nextCheck * 1000 : 0;
+			this._nextFeedCheckDelay = nextCheck;
 			Zotero.debug("Next feed check in " + (nextCheck / 1000) + " seconds");
-			this._nextFeedCheck = Zotero.Promise.delay(nextCheck);
-			Zotero.Promise.all([this._nextFeedCheck, globalFeedCheckDelay])
-			.then(() => {
-				this._nextFeedCheck = null;
+			_nextFeedCheck = setTimeout(async () => {
+				await globalFeedCheckDelay;
+
+				_nextFeedCheck = null;
 				globalFeedCheckDelay = Zotero.Promise.delay(60000); // Don't perform auto-updates more than once per minute
-				return this.updateFeeds()
-			})
-			.catch(e => {
-				if (e instanceof Zotero.Promise.CancellationError) {
-					Zotero.debug('Next update check cancelled');
-					return;
-				}
-				throw e;
-			});
-		} else {
+				await this.updateFeeds();
+			}, nextCheck);
+		}
+		else {
 			Zotero.debug("No feeds with auto-update");
 		}
-	});
+	};
 	
-	this.updateFeeds = Zotero.Promise.coroutine(function* () {
+	this.updateFeeds = async function () {
 		if (_updating) {
 			Zotero.debug("Feed update already in progress");
 			return;
 		}
-		if (this._nextFeedCheck) {
-			this._nextFeedCheck.cancel();
-			this._nextFeedCheck = null;
+		if (_paused) {
+			Zotero.debug("Feed updating is paused");
+			return;
+		}
+		if (_nextFeedCheck) {
+			clearTimeout(_nextFeedCheck);
+			_nextFeedCheck = null;
 		}
 		_updating = true;
-		try {
-			let sql = "SELECT libraryID AS id FROM feeds "
-				+ "WHERE refreshInterval IS NOT NULL "
-				+ "AND ( lastCheck IS NULL "
-					+ "OR (julianday(lastCheck, 'utc') + (refreshInterval/1440.0) - julianday('now', 'utc')) <= 0 )";
-			let needUpdate = (yield Zotero.DB.queryAsync(sql)).map(row => row.id);
-			Zotero.debug("Running update for feeds: " + needUpdate.join(', '));
-			for (let i=0; i<needUpdate.length; i++) {
-				let feed = Zotero.Feeds.get(needUpdate[i]);
-				yield feed.waitForDataLoad('item');
-				yield feed._updateFeed();
+		_updatePromise = await new Promise(async (resolve) => {
+			try {
+				let sql = "SELECT libraryID AS id FROM feeds "
+					+ "WHERE refreshInterval IS NOT NULL "
+					+ "AND ( lastCheck IS NULL "
+						+ "OR (julianday(lastCheck, 'utc') + (refreshInterval/1440.0) - julianday('now', 'utc')) <= 0 )";
+				let needUpdate = ((await Zotero.DB.queryAsync(sql))).map(row => row.id);
+				Zotero.debug("Running update for feeds: " + needUpdate.join(', '));
+				for (let i=0; i<needUpdate.length; i++) {
+					if (_paused) {
+						Zotero.debug("Stopping feed updates due to pause");
+						break;
+					}
+					let feed = Zotero.Feeds.get(needUpdate[i]);
+					await feed.waitForDataLoad('item');
+					await feed._updateFeed();
+				}
 			}
-		}
-		finally {
-			_updating = false;
-		}
-		Zotero.debug("All feed updates done");
-		this.scheduleNextFeedCheck();
-	});
+			finally {
+				_updating = false;
+				resolve();
+				_updatePromise = null;
+			}
+			
+			Zotero.debug("All feed updates done");
+			this.scheduleNextFeedCheck();
+		});
+	};
 	
 	// Conversion from expansive to compact format sync json
 	// TODO: Remove after beta
-	this._compactifyFeedJSON = function(json) {
+	this._compactifyFeedJSON = function (json) {
 		for (let url in json) {
 			if(Array.isArray(json[url])) {
 				continue;

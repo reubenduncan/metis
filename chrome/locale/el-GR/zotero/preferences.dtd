@@ -9,7 +9,7 @@
 
 <!ENTITY zotero.preferences.prefpane.general "Γενικές">
 
-<!ENTITY zotero.preferences.interface "Interface">
+<!ENTITY zotero.preferences.interface "Διεπαφή">
 <!ENTITY zotero.preferences.fileHandling "Χειρισμός Αρχείου">
 <!ENTITY zotero.preferences.automaticSnapshots "Αυτόματη λήψη φωτογραφικού στιγμιότυπου όταν δημιουργούνται στοιχεία από ιστοσελίδες">
 <!ENTITY zotero.preferences.downloadAssociatedFiles "Αυτόματη προσάρτηση των συνοδευτικών PDF και άλλων αρχείων όταν αποθηκεύονται στοιχεία">
@@ -26,16 +26,16 @@
 <!ENTITY zotero.preferences.trashAutoEmptyDaysPre "Αυτόματη διαγραφή από τον κάδο ανακύκλωσης στοιχείων που έχουν διαγραφεί για περισσότερο από">
 <!ENTITY zotero.preferences.trashAutoEmptyDaysPost "ημέρες πριν">
 
-<!ENTITY zotero.preferences.reader.tabsTitle.label "Show tabs as">
-<!ENTITY zotero.preferences.reader.tabsTitle.creatorYearTitle "Creator - Year - Title">
-<!ENTITY zotero.preferences.reader.tabsTitle.titleCreatorYear "Title - Creator - Year">
+<!ENTITY zotero.preferences.reader.tabsTitle.label "Εμφάνιση καρτελών ως">
+<!ENTITY zotero.preferences.reader.tabsTitle.creatorYearTitle "Δημιουργός - Έτος - Τίτλος">
+<!ENTITY zotero.preferences.reader.tabsTitle.titleCreatorYear "Τίτλος - Δημιουργός - Έτος">
 <!ENTITY zotero.preferences.reader.tabsTitle.filename "Όνομα αρχείου">
 
 <!ENTITY zotero.preferences.groups "Ομάδες">
 <!ENTITY zotero.preferences.groups.whenCopyingInclude "Όταν αντιγράφονται στοιχεία μεταξύ βιβλιοθηκών, να συμπεριλαμβάνονται:">
 <!ENTITY zotero.preferences.groups.childNotes "θυγατρικές σημειώσεις">
 <!ENTITY zotero.preferences.groups.childFiles "θυγατρικά φωτογραφικά στιγμιότυπα και εισαγόμενα αρχεία">
-<!ENTITY zotero.preferences.groups.annotations "annotations">
+<!ENTITY zotero.preferences.groups.annotations "σχολιασμοί">
 <!ENTITY zotero.preferences.groups.childLinks "θυγατρικοί σύνδεσμοι">
 <!ENTITY zotero.preferences.groups.tags "ετικέτες">
 
@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Συγχρονισμός">
 <!ENTITY zotero.preferences.sync.username "Όνομα χρήστη:">
 <!ENTITY zotero.preferences.sync.password "Κωδικός:">
-<!ENTITY zotero.preferences.sync.syncServer "Συγχρονισμός Δεδομένων">
-<!ENTITY zotero.preferences.sync.setUpSync "Ρύθμιση Συγχρονισμού">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Αποσύνδεση Λογαριασμού...">
 <!ENTITY zotero.preferences.sync.createAccount "Δημιουργία λογαριασμού">
 <!ENTITY zotero.preferences.sync.lostPassword "Χάσατε τον κωδικό;">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Αυτόματος συγχρονισμός">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Συγχρονισμός αρχείου">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Συγχρονισμός προσαρτημένων αρχείων στην Βιβλιοθήκη μου, χρησιμοποιώντας">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Συγχρονισμός προσαρτημένων αρχείων των ομαδικών βιβλιοθηκών χρησιμοποιώντας την αποθήκευση Zotero">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Λήψη αρχείων">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "την ώρα συγχρονισμού">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "εφόσον χρειάζεται">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Επαλήθευση Διακομιστή">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Χρησιμοποιώντας την αποθήκευση Zotero συμφωνείτε ότι δεσμεύεστε από τους">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "όρους και τις προϋποθέσεις της">
 <!ENTITY zotero.preferences.sync.librariesToSync "Βιβλιοθήκες προς Συγχρονισμό">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Επιλογή Βιβλιοθηκών...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Συγχρονισμός">
@@ -83,7 +78,7 @@
 <!ENTITY zotero.preferences.sync.reset.resetFileSyncHistory "Μηδενισμός του ιστορικού συγχρονισμού αρχείων">
 <!ENTITY zotero.preferences.sync.reset.resetFileSyncHistory.desc "Σύγκριση όλων των συνημμένων αρχείων με την υπηρεσία αποθήκευσης">
 <!ENTITY zotero.preferences.sync.reset "Επαναφορά">
-<!ENTITY zotero.preferences.sync.reset.showResetOptions "Show Reset Options…">
+<!ENTITY zotero.preferences.sync.reset.showResetOptions "Εμφάνιση επιλογών Επαναφοράς">
 <!ENTITY zotero.preferences.sync.reset.button "Επαναφορά...">
 
 
@@ -106,8 +101,8 @@
 <!ENTITY zotero.preferences.export.citePaperJournalArticleURL.description "Όταν απενεργοποιείται αυτή η λειτουργία το Zotero συμπεριλαμβάνει τις διευθύνσεις URL κατά την παράθεση άρθρων περιοδικών και εφημερίδων, μόνο αν στα άρθρα δεν ορίζεται το εύρος των σελίδων.">
 
 <!ENTITY zotero.preferences.quickCopy.caption "Γρήγορη αντιγραφή">
-<!ENTITY zotero.preferences.quickCopy.itemFormat "Item Format:">
-<!ENTITY zotero.preferences.quickCopy.noteFormat "Note Format:">
+<!ENTITY zotero.preferences.quickCopy.itemFormat "Μορφή Στοιχείου:">
+<!ENTITY zotero.preferences.quickCopy.noteFormat "Μορφή Σημειώσεων:">
 <!ENTITY zotero.preferences.quickCopy.copyAsHTML "Αντιγραφή ως HTML">
 <!ENTITY zotero.preferences.quickCopy.siteEditor.setings "Ρυθμίσεις εκάστου ιστοτόπου:">
 <!ENTITY zotero.preferences.quickCopy.siteEditor.domainPath "Περιοχή/Διαδρομή">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Παράθεση/Παραπομπή">
 <!ENTITY zotero.preferences.cite.wordProcessors "Επεξεργαστές κειμένου">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Χρήση του κλασικού διαλόγου Προσθήκης παραπομπής">
 <!ENTITY zotero.preferences.styleEditor "Επεξεργασία στυλ">
 <!ENTITY zotero.preferences.stylePreview "Προεπισκόπιση στυλ">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Τίτλος">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Ενημερώθηκε">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Αποκτήστε επιπλέον στυλ ...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Αποθήκευση στο Zotero (εικονίδιο γραμμής διεύθυνσης)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Εστίαση στο πλαίσιο Βιβλιοθηκών">
@@ -150,7 +143,7 @@
 <!ENTITY zotero.preferences.proxies.showRedirectNotification "Εμφάνιση ειδοποίησης κατά την ανακατεύθυνση μέσω διακομιστή μεσολάβησης">
 <!ENTITY zotero.preferences.proxies.disableByDomain "Να απενεργοποιείται η ανακατεύθυνση διαμεσολαβητή όταν η περιοχή μου περιέχει">
 <!ENTITY zotero.preferences.proxies.configured "Προσαρμοσμένους διαμεσολαβητές">
-<!ENTITY zotero.preferences.proxies.hostname "Κεντρικό όνομα διακομιστή">
+<!ENTITY zotero.preferences.proxies.hostname "Όνομα Διακομιστή">
 <!ENTITY zotero.preferences.proxies.scheme "Σχήμα">
 
 <!ENTITY zotero.preferences.proxies.multiSite "Multi-Site">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Έλεγχος της ακεραιότητας της βάσης δεδομένων">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Επαναφορά Μεταφράσεων και Στυλ ...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Επαναφορά Μεταφράσεων ...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Επαναφορά Στυλ ...">
 
 <!ENTITY zotero.preferences.configEditor "Διαμόρφωση Συντάκτη">

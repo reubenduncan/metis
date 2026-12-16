@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "Mais">
 <!ENTITY zotero.toolbar.lookup.label "Adicionar item(ns) segundo identificador">
 <!ENTITY zotero.toolbar.removeItem.label "Remover item...">
-<!ENTITY zotero.toolbar.newLibrary.label "Nova biblioteca">
 <!ENTITY zotero.toolbar.newGroup "Novo grupo...">
 <!ENTITY zotero.toolbar.newSubcollection.label "Nova subcoleção...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "Nova pesquisa salva...">
 <!ENTITY zotero.toolbar.emptyTrash.label "Esvaziar a lixeira">
 <!ENTITY zotero.toolbar.tagSelector.label "Exibir/ocultar o seletor de etiquetas">
 <!ENTITY zotero.toolbar.actions.label "Ações">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "Importar da área de transferência">
 <!ENTITY zotero.toolbar.export.label "Exportar a biblioteca...">
 <!ENTITY zotero.toolbar.rtfScan.label "Vasculhar RTF ">
-<!ENTITY zotero.toolbar.timeline.label "Criar uma linha do tempo">
 <!ENTITY zotero.toolbar.preferences.label "Preferências...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "Suporte e documentação">
 <!ENTITY zotero.toolbar.about.label "Sobre o Zotero">
-<!ENTITY zotero.toolbar.advancedSearch "Pesquisa avançada">
 <!ENTITY zotero.toolbar.openURL.label "Localizar">
 <!ENTITY zotero.toolbar.openURL.tooltip "Pesquisar na sua biblioteca local">
 
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "Preferências do documento">
 <!ENTITY zotero.integration.addEditCitation.title "Adicionar/Editar citação">
 <!ENTITY zotero.integration.editBibliography.title "Editar bibliografia">
-<!ENTITY zotero.integration.quickFormatDialog.title "Formatação rápida de citações">
 
 <!ENTITY zotero.progress.title "Progresso">
 

@@ -28,6 +28,11 @@
 import { getCSSItemTypeIcon } from 'components/icons';
 
 {
+	const { ItemPaneSectionElementBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneSectionElementBase.mjs",
+		{ global: "current" }
+	);
+
 	class RelatedBox extends ItemPaneSectionElementBase {
 		content = MozXULElement.parseXULToFragment(`
 			<collapsible-section data-l10n-id="section-related" data-pane="related" extra-buttons="add">
@@ -36,7 +41,6 @@ import { getCSSItemTypeIcon } from 'components/icons';
 		`);
 		
 		init() {
-			this._item = null;
 			this._notifierID = Zotero.Notifier.registerObserver(this, ['item'], 'relatedbox');
 			this.initCollapsibleSection();
 			this._section.addEventListener('add', this.add);
@@ -86,17 +90,7 @@ import { getCSSItemTypeIcon } from 'components/icons';
 			body.replaceChildren();
 
 			if (this._item) {
-				let relatedKeys = this._item.relatedItems;
-				
-				let relatedItems = relatedKeys.map((key) => {
-					let item = Zotero.Items.getByLibraryAndKey(this._item.libraryID, key);
-					if (!item) {
-						Zotero.debug(`Related item ${this._item.libraryID}/${key} not found `
-							+ `for item ${this._item.libraryKey}`, 2);
-					}
-					return item;
-				}).filter(Boolean);
-				
+				let relatedItems = this._getRelatedItems();
 				// Sort by display title
 				var collation = Zotero.getLocaleCollation();
 				var titles = new Map();
@@ -120,7 +114,8 @@ import { getCSSItemTypeIcon } from 'components/icons';
 					let row = document.createElement('div');
 					row.className = 'row';
 
-					let icon = getCSSItemTypeIcon(relatedItem.getItemTypeIconName());
+					let iconKey = relatedItem.isAnnotation() ? `annotation-${relatedItem.annotationType}-${relatedItem.annotationColor}` : undefined;
+					let icon = getCSSItemTypeIcon(relatedItem.getItemTypeIconName(), iconKey);
 
 					let label = document.createElement("span");
 					label.className = 'label';
@@ -144,6 +139,10 @@ import { getCSSItemTypeIcon } from 'components/icons';
 						remove.setAttribute("tabindex", "0");
 						row.append(remove);
 					}
+
+					row.addEventListener('dragstart', (event) => {
+						Zotero.Utilities.Internal.onDragItems(event, [id]);
+					});
 
 					body.append(row);
 				}
@@ -179,6 +178,7 @@ import { getCSSItemTypeIcon } from 'components/icons';
 				return;
 			}
 			await Zotero.DB.executeTransaction(async () => {
+				Zotero.UndoHistory.stageAction('undo-action-add-related');
 				for (let relItem of relItems) {
 					if (this._item.addRelatedItem(relItem)) {
 						await this._item.save({
@@ -198,6 +198,7 @@ import { getCSSItemTypeIcon } from 'components/icons';
 			let item = await Zotero.Items.getAsync(id);
 			if (item) {
 				await Zotero.DB.executeTransaction(async () => {
+					Zotero.UndoHistory.stageAction('undo-action-remove-related');
 					if (this._item.removeRelatedItem(item)) {
 						await this._item.save({
 							skipDateModifiedUpdate: true
@@ -222,12 +223,31 @@ import { getCSSItemTypeIcon } from 'components/icons';
 		}
 
 		_updateCount() {
-			let count = this._item.relatedItems.length;
+			let count = this._getRelatedItems().length;
 			this._section.setCount(count);
 		}
 
 		_id(id) {
 			return this.querySelector(`[id=${id}]`);
+		}
+
+		_getRelatedItems() {
+			let relatedKeys = this._item.relatedItems;
+			
+			let relatedItems = relatedKeys.map((key) => {
+				let item = Zotero.Items.getByLibraryAndKey(this._item.libraryID, key);
+				if (!item) {
+					Zotero.debug(`Related item ${this._item.libraryID}/${key} not found `
+						+ `for item ${this._item.libraryKey}`, 2);
+				}
+				return item;
+			}).filter(Boolean);
+
+			// Unless the item itself is trashed, filter out trashed related items
+			if (!this._item.deleted) {
+				relatedItems = relatedItems.filter(item => !item.deleted);
+			}
+			return relatedItems;
 		}
 
 		receiveKeyboardFocus(_direction) {

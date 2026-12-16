@@ -9,8 +9,8 @@ attachment-row {
 
 	& > .head {
 		display: flex;
-		align-items: baseline;
 		gap: 4px;
+		align-items: flex-start;
 		
 		.clicky-item {
 			@include clicky-item;
@@ -42,7 +42,8 @@ attachment-row {
 				color: var(--fill-secondary);
 			}
 		}
-
-		
 	}
+	
+	@include contains-toolbarbutton-aligned-to-row;
+	@include contains-toolbarbutton-show-on-hover;
 }

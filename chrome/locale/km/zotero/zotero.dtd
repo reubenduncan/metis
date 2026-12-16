@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "ជម្រើសប្រភេទឯកសារ">
 <!ENTITY zotero.toolbar.lookup.label "បញ្ចូលឯកសារដោយដាក់អត្តសញ្ញាណកម្ម">
 <!ENTITY zotero.toolbar.removeItem.label "លុបឯកសារ...">
-<!ENTITY zotero.toolbar.newLibrary.label "New Library">
 <!ENTITY zotero.toolbar.newGroup "ក្រុមថ្មី...">
 <!ENTITY zotero.toolbar.newSubcollection.label "បង្កើតអនុកម្រងឯកសារថ្មី...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "ការស្រាវជ្រាវរក្សាទុកថ្មី...">
 <!ENTITY zotero.toolbar.emptyTrash.label "សម្អាតធុងសំរាម">
 <!ENTITY zotero.toolbar.tagSelector.label "បង្ហាញ/លាក់ជម្រើសស្លាក">
 <!ENTITY zotero.toolbar.actions.label "បញ្ជីសកម្មភាព">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "នាំចូលពីកន្លែងរក្សាទុកឯកសារបណ្តោះអាសន្ន">
 <!ENTITY zotero.toolbar.export.label "នាំចេញពីបណ្ណាល័យ...">
 <!ENTITY zotero.toolbar.rtfScan.label "វិភាគអ៊ែរធីអែហ្វ">
-<!ENTITY zotero.toolbar.timeline.label "បង្កើតលំដាប់ពេល">
 <!ENTITY zotero.toolbar.preferences.label "ជម្រើសអាទិភាពផ្សេងៗ...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "គាំទ្រ និង ឯកសារ">
 <!ENTITY zotero.toolbar.about.label "អំពីហ្ស៊ូតេរ៉ូ">
-<!ENTITY zotero.toolbar.advancedSearch "ស្វែងរកលឿន">
 <!ENTITY zotero.toolbar.openURL.label "ទីតាំងឯកសារ">
 <!ENTITY zotero.toolbar.openURL.tooltip "រកនៅតាមបណ្ណាល័យរបស់អ្នក">
 
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "ជម្រើសរចនាបថសម្រាប់យោងឯកសារ">
 <!ENTITY zotero.integration.addEditCitation.title "បន្ថែម ឬ កែតម្រូវអាគតដ្ឋាន">
 <!ENTITY zotero.integration.editBibliography.title "កែតម្រូវគន្ថនិទេ្ទស">
-<!ENTITY zotero.integration.quickFormatDialog.title "Quick Format Citation">
 
 <!ENTITY zotero.progress.title "កំពុងដំណើរ">
 

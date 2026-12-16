@@ -33,18 +33,24 @@
  */
 
 Zotero.DataObject = function () {
-	let objectType = this._objectType;
-	this._ObjectType = objectType[0].toUpperCase() + objectType.substr(1);
-	this._objectTypePlural = Zotero.DataObjectUtilities.getObjectTypePlural(objectType);
-	this._ObjectTypePlural = this._objectTypePlural[0].toUpperCase() + this._objectTypePlural.substr(1);
-	this._ObjectsClass = Zotero.DataObjectUtilities.getObjectsClassForObjectType(objectType);
-	
+	// Set type-derived properties on the prototype (once per subclass) rather than
+	// on each instance, to avoid duplicating identical strings across all instances
+	let proto = Object.getPrototypeOf(this);
+	if (!proto.hasOwnProperty('_ObjectType')) {
+		let objectType = this._objectType;
+		proto._ObjectType = objectType[0].toUpperCase() + objectType.substr(1);
+		proto._objectTypePlural = Zotero.DataObjectUtilities.getObjectTypePlural(objectType);
+		proto._ObjectTypePlural = proto._objectTypePlural[0].toUpperCase() + proto._objectTypePlural.substr(1);
+		proto._ObjectsClass = Zotero.DataObjectUtilities.getObjectsClassForObjectType(objectType);
+	}
+
 	this._id = null;
 	this._libraryID = null;
 	this._key = null;
 	this._dateAdded = null;
 	this._dateModified = null;
 	this._version = null;
+	this._clientVersion = null;
 	this._synced = null;
 	this._identified = false;
 	this._parentID = null;
@@ -67,13 +73,13 @@ Zotero.DataObject.prototype._objectType = 'dataObject';
 Zotero.DataObject.prototype._dataTypes = ['primaryData'];
 
 Zotero.defineProperty(Zotero.DataObject.prototype, 'objectType', {
-	get: function() { return this._objectType; }
+	get: function () { return this._objectType; }
 });
 Zotero.defineProperty(Zotero.DataObject.prototype, 'id', {
-	get: function() { return this._id; }
+	get: function () { return this._id; }
 });
 Zotero.defineProperty(Zotero.DataObject.prototype, 'libraryID', {
-	get: function() { return this._libraryID; }
+	get: function () { return this._libraryID; }
 });
 Zotero.defineProperty(Zotero.DataObject.prototype, 'library', {
 	get: function () {
@@ -81,18 +87,18 @@ Zotero.defineProperty(Zotero.DataObject.prototype, 'library', {
 	}
 });
 Zotero.defineProperty(Zotero.DataObject.prototype, 'key', {
-	get: function() { return this._key; }
+	get: function () { return this._key; }
 });
 Zotero.defineProperty(Zotero.DataObject.prototype, 'libraryKey', {
-	get: function() { return this._libraryID + "/" + this._key; }
+	get: function () { return this._libraryID + "/" + this._key; }
 });
 Zotero.defineProperty(Zotero.DataObject.prototype, 'parentKey', {
 	get: function () { return this._getParentKey(); },
-	set: function(v) { return this._setParentKey(v); }
+	set: function (v) { return this._setParentKey(v); }
 });
 Zotero.defineProperty(Zotero.DataObject.prototype, 'parentID', {
-	get: function() { return this._getParentID(); },
-	set: function(v) { return this._setParentID(v); }
+	get: function () { return this._getParentID(); },
+	set: function (v) { return this._setParentID(v); }
 });
 
 Zotero.defineProperty(Zotero.DataObject.prototype, '_canHaveParent', {
@@ -103,7 +109,7 @@ Zotero.defineProperty(Zotero.DataObject.prototype, '_canHaveParent', {
 for (let name of ['deleted']) {
 	let prop = '_' + name;
 	Zotero.defineProperty(Zotero.DataObject.prototype, name, {
-			get: function() {
+			get: function () {
 				if (!this.id) {
 					return false;
 				}
@@ -113,7 +119,7 @@ for (let name of ['deleted']) {
 				}
 				this._requireData('primaryData');
 			},
-			set: function(val) {
+			set: function (val) {
 				val = !!val;
 				var oldVal = this._getLatestField(name);
 				if (oldVal == val) {
@@ -127,7 +133,7 @@ for (let name of ['deleted']) {
 }
 
 Zotero.defineProperty(Zotero.DataObject.prototype, 'ObjectsClass', {
-	get: function() { return this._ObjectsClass; }
+	get: function () { return this._ObjectsClass; }
 });
 
 
@@ -290,7 +296,7 @@ Zotero.DataObject.prototype._getParentKey = function () {
  * @param {String|false} [key=false]
  * @return {Boolean} True if changed, false if stayed the same
  */
-Zotero.DataObject.prototype._setParentKey = function(key) {
+Zotero.DataObject.prototype._setParentKey = function (key) {
 	if (!this._canHaveParent) {
 		throw new Error("Cannot set parent key for " + this._objectType);
 	}
@@ -492,7 +498,7 @@ Zotero.DataObject.prototype.setRelations = function (newRelations) {
  * @param {Integer} [libraryID]
  * @return {Promise<Zotero.DataObject|false>} Linked object, or false if not found
  */
-Zotero.DataObject.prototype._getLinkedObject = Zotero.Promise.coroutine(function* (libraryID, bidirectional) {
+Zotero.DataObject.prototype._getLinkedObject = async function (libraryID, bidirectional) {
 	if (!libraryID) {
 		throw new Error("libraryID not provided");
 	}
@@ -510,7 +516,7 @@ Zotero.DataObject.prototype._getLinkedObject = Zotero.Promise.coroutine(function
 	for (let i = 0; i < uris.length; i++) {
 		let uri = uris[i];
 		if (uri.startsWith(libraryObjectPrefix)) {
-			let obj = yield Zotero.URI['getURI' + this._ObjectType](uri);
+			let obj = await Zotero.URI['getURI' + this._ObjectType](uri);
 			if (!obj) {
 				Zotero.debug("Referenced linked " + this._objectType + " '" + uri + "' not found "
 					+ "in Zotero." + this._ObjectType + "::getLinked" + this._ObjectType + "()", 2);
@@ -527,7 +533,7 @@ Zotero.DataObject.prototype._getLinkedObject = Zotero.Promise.coroutine(function
 	// Then try relations with this as an object
 	if (bidirectional) {
 		var thisURI = Zotero.URI['get' + this._ObjectType + 'URI'](this);
-		let objects = yield Zotero.Relations.getByPredicateAndObject(
+		let objects = await Zotero.Relations.getByPredicateAndObject(
 			this._objectType, predicate, thisURI
 		);
 		for (let i = 0; i < objects.length; i++) {
@@ -548,7 +554,7 @@ Zotero.DataObject.prototype._getLinkedObject = Zotero.Promise.coroutine(function
 	}
 	
 	return false;
-});
+};
 
 
 /**
@@ -559,7 +565,7 @@ Zotero.DataObject.prototype._getLinkedObject = Zotero.Promise.coroutine(function
  * @param {Zotero.DataObject} object
  * @param {Promise<Boolean>}
  */
-Zotero.DataObject.prototype._addLinkedObject = Zotero.Promise.coroutine(function* (object) {
+Zotero.DataObject.prototype._addLinkedObject = async function (object) {
 	if (object.libraryID == this._libraryID) {
 		throw new Error("Can't add linked " + this._objectType + " in same library");
 	}
@@ -581,21 +587,21 @@ Zotero.DataObject.prototype._addLinkedObject = Zotero.Promise.coroutine(function
 	var userLibraryID = Zotero.Libraries.userLibraryID;
 	if (this.libraryID == userLibraryID || object.libraryID != userLibraryID) {
 		this.addRelation(predicate, objectURI);
-		yield this.save({
+		await this.save({
 			skipDateModifiedUpdate: true,
 			skipSelect: true
 		});
 	}
 	else {
 		object.addRelation(predicate, thisURI);
-		yield object.save({
+		await object.save({
 			skipDateModifiedUpdate: true,
 			skipSelect: true
 		});
 	}
 	
 	return true;
-});
+};
 
 
 //
@@ -603,7 +609,7 @@ Zotero.DataObject.prototype._addLinkedObject = Zotero.Promise.coroutine(function
 //
 // These are called by Zotero.DataObjects.prototype.loadDataType().
 //
-Zotero.DataObject.prototype.loadPrimaryData = Zotero.Promise.coroutine(function* (reload, failOnMissing) {
+Zotero.DataObject.prototype.loadPrimaryData = async function (reload, failOnMissing) {
 	if (this._loaded.primaryData && !reload) return;
 	
 	var id = this._id;
@@ -640,7 +646,7 @@ Zotero.DataObject.prototype.loadPrimaryData = Zotero.Promise.coroutine(function*
 		var params = [key, libraryID];
 	}
 	sql += (where.length ? ' AND ' + where.join(' AND ') : '');
-	var row = yield Zotero.DB.rowQueryAsync(sql, params);
+	var row = await Zotero.DB.rowQueryAsync(sql, params);
 	
 	if (!row) {
 		if (failOnMissing) {
@@ -655,7 +661,7 @@ Zotero.DataObject.prototype.loadPrimaryData = Zotero.Promise.coroutine(function*
 	}
 	
 	this.loadFromRow(row, reload);
-});
+};
 
 
 /**
@@ -666,7 +672,7 @@ Zotero.DataObject.prototype.loadPrimaryData = Zotero.Promise.coroutine(function*
  *                                            This should be set to true for data that was
  *                                            changed externally (e.g., globally renamed tags).
  */
-Zotero.DataObject.prototype.reload = Zotero.Promise.coroutine(function* (dataTypes, reloadUnchanged) {
+Zotero.DataObject.prototype.reload = async function (dataTypes, reloadUnchanged) {
 	if (!this._id) {
 		return;
 	}
@@ -682,11 +688,11 @@ Zotero.DataObject.prototype.reload = Zotero.Promise.coroutine(function* (dataTyp
 					|| (!reloadUnchanged && !this._changed[dataType] && !this._dataTypesToReload.has(dataType))) {
 				continue;
 			}
-			yield this.loadDataType(dataType, true);
+			await this.loadDataType(dataType, true);
 			this._dataTypesToReload.delete(dataType);
 		}
 	}
-});
+};
 
 /**
  * Checks whether a given data type has been loaded
@@ -727,14 +733,14 @@ Zotero.DataObject.prototype.loadDataType = function (dataType, reload) {
 	return this._ObjectsClass._loadDataTypeInLibrary(dataType, this.libraryID, [this.id]);
 }
 
-Zotero.DataObject.prototype.loadAllData = Zotero.Promise.coroutine(function* (reload) {
+Zotero.DataObject.prototype.loadAllData = async function (reload) {
 	for (let i=0; i<this._dataTypes.length; i++) {
 		let type = this._dataTypes[i];
 		if (!this._skipDataTypeLoad[type]) {
-			yield this.loadDataType(type, reload);
+			await this.loadDataType(type, reload);
 		}
 	}
-});
+};
 
 Zotero.DataObject.prototype._markAllDataTypeLoadStates = function (loaded) {
 	for (let i = 0; i < this._dataTypes.length; i++) {
@@ -798,7 +804,7 @@ Zotero.DataObject.prototype._markFieldChange = function (field, value) {
 }
 
 
-Zotero.DataObject.prototype.hasChanged = function() {
+Zotero.DataObject.prototype.hasChanged = function () {
 	var changed = Object.keys(this._changed).filter(dataType => this._changed[dataType])
 		.concat(Object.keys(this._changedData));
 	if (changed.length == 1
@@ -819,7 +825,36 @@ Zotero.DataObject.prototype.hasChanged = function() {
 Zotero.DataObject.prototype._clearChanged = function (dataType) {
 	if (dataType) {
 		delete this._changed[dataType];
-		delete this._previousData[dataType];
+		
+		// Unlike _changed, which has primary/item data under .primaryData/.itemData properties,
+		// _previousData has individual top-level fields regardless of category, so when clearing
+		// 'primaryData'/'itemData', check whether each stored field is a primary data or item field
+		// and clear if so
+		switch (dataType) {
+			case 'primaryData':
+			case 'itemData':
+				let toDelete = [];
+				for (let field of Object.keys(this._previousData)) {
+					if (dataType == 'primaryData') {
+						if (this.ObjectsClass.isPrimaryField(field)) {
+							toDelete.push(field);
+						}
+					}
+					else if (dataType == 'itemData') {
+						if (Zotero.ItemFields.getID(field)) {
+							toDelete.push(field);
+						}
+					}
+				}
+				for (let field of toDelete) {
+					delete this._previousData[field];
+				}
+				break;
+			
+			default:
+				delete this._previousData[dataType];
+		}
+		
 		delete this._changedData[dataType];
 	}
 	else {
@@ -850,6 +885,96 @@ Zotero.DataObject.prototype._markForReload = function (dataType) {
 }
 
 
+Zotero.DataObject.UNDO_SKIP_FIELDS = new Set(['version', 'synced', 'clientDateModified', 'dateModified']);
+
+/**
+ * Build a change record for UndoHistory from the current pending changes.
+ * Called during save() before _saveData() clears change tracking.
+ *
+ * @return {Object|null} - ChangeRecord or null if nothing undoable
+ */
+Zotero.DataObject.prototype._getUndoData = function () {
+	let skipFields = Zotero.DataObject.UNDO_SKIP_FIELDS;
+	let fields = {};
+
+	// Fields tracked via _previousData (old-style: old value stored)
+	for (let field of Object.keys(this._previousData)) {
+		if (skipFields.has(field)) continue;
+		// Skip non-scalar fields like relations
+		if (typeof this._previousData[field] === 'object' && this._previousData[field] !== null) {
+			continue;
+		}
+		fields[field] = {
+			old: this._previousData[field],
+			new: this['_' + field]
+		};
+	}
+
+	// Fields tracked via _changedData (new-style: new value stored)
+	for (let field of Object.keys(this._changedData)) {
+		if (skipFields.has(field)) continue;
+		if (field === 'deleted') {
+			fields[field] = {
+				old: this._deleted,
+				new: this._changedData[field]
+			};
+		}
+	}
+
+	if (!Object.keys(fields).length) return null;
+
+	return {
+		objectType: this._objectType,
+		id: this._id,
+		libraryID: this._libraryID,
+		key: this._key,
+		fields
+	};
+};
+
+
+/**
+ * Whether the object still holds the values captured in an undo snapshot for
+ * the given side -- the read-and-compare counterpart of _getUndoData(). Used by
+ * Zotero.UndoHistory to avoid replaying a snapshot over an external change.
+ *
+ * @param {Object} fields -- a change record's `fields` map (field -> { old, new })
+ * @param {String} side -- 'new' (undo) or 'old' (redo)
+ * @return {Boolean} -- true if every field still matches the recorded value
+ */
+Zotero.DataObject.prototype.matchesUndoSnapshot = function (fields, side) {
+	for (let field of Object.keys(fields)) {
+		if (!this._undoFieldMatches(field, fields[field][side])) {
+			return false;
+		}
+	}
+	return true;
+};
+
+
+/**
+ * Whether a single field still holds a recorded undo value. Overridden by
+ * Zotero.Item for item-specific fields; the base handles the primary scalar
+ * fields shared by all data objects.
+ *
+ * @param {String} field
+ * @param {*} recorded -- the recorded value for the side being checked
+ * @return {Boolean}
+ */
+Zotero.DataObject.prototype._undoFieldMatches = function (field, recorded) {
+	if (field === 'deleted') {
+		return this._deleted === recorded;
+	}
+	if (field === 'name') {
+		return this._name === recorded;
+	}
+	if (field === 'parentKey') {
+		return this._parentKey === recorded;
+	}
+	return this['_' + field] === recorded;
+};
+
+
 /**
  * @param {String} [op='edit'] - Operation to check; if not provided, check edit privileges for
  *     library
@@ -873,10 +998,15 @@ Zotero.DataObject.prototype.isEditable = function (_op = 'edit') {
  * @param {Boolean} [options.skipNotifier] - Don't trigger Zotero.Notifier events
  * @param {Boolean} [options.skipSelect] - Don't select object automatically in trees
  * @param {Boolean} [options.skipSyncedUpdate] - Don't automatically set 'synced' to false
+ * @param {String} [options.undoAction] - Fluent message ID for the undo entry's action label
+ *                                        (e.g. 'undo-action-edit-creator'); without this the save
+ *                                        is captured but discarded at commit
+ * @param {Object} [options.undoActionArgs] - Fluent message arguments for the action label
+ *                                            (e.g. { count: 3 })
  * @return {Promise<Integer|Boolean>}  Promise for itemID of new item,
  *                                     TRUE on item update, or FALSE if item was unchanged
  */
-Zotero.DataObject.prototype.save = Zotero.Promise.coroutine(function* (options = {}) {
+Zotero.DataObject.prototype.save = async function (options = {}) {
 	var env = {
 		options: Object.assign({}, options),
 		transactionOptions: {}
@@ -900,17 +1030,17 @@ Zotero.DataObject.prototype.save = Zotero.Promise.coroutine(function* (options =
 		].forEach(x => env.options[x] = true);
 	}
 	
-	var proceed = yield this._initSave(env);
-	if (!proceed) return false;
-	
-	if (env.isNew) {
-		Zotero.debug('Saving data for new ' + this._objectType + ' to database', 4);
-	}
-	else {
-		Zotero.debug('Updating database with new ' + this._objectType + ' data', 4);
-	}
-	
 	try {
+		var proceed = await this._initSave(env);
+		if (!proceed) return false;
+		
+		if (env.isNew) {
+			Zotero.debug('Saving data for new ' + this._objectType + ' to database', 4);
+		}
+		else {
+			Zotero.debug('Updating database with new ' + this._objectType + ' data', 4);
+		}
+		
 		if (Zotero.DataObject.prototype._finalizeSave == this._finalizeSave) {
 			throw new Error("_finalizeSave not implemented for Zotero." + this._ObjectType);
 		}
@@ -930,16 +1060,35 @@ Zotero.DataObject.prototype.save = Zotero.Promise.coroutine(function* (options =
 			}
 		}
 		if (!env.isNew) {
-			env.changed = this._previousData;
+			env.notifierData.changed = Object.assign({}, this._previousData);
+			for (let field in this._changedData) {
+				env.notifierData.changed[field] = this['_' + field];
+			}
 		}
-		
+
+		// Capture undo data before _saveData clears change tracking.
+		// Capture is unconditional for non-isNew saves; whether it lands on the
+		// undo stack depends on a stageAction() call within the same transaction.
+		if (Zotero.UndoHistory && !env.isNew) {
+			env.undoData = this._getUndoData();
+			if (env.undoData) {
+				env.undoData.skipDateModified = !!env.options.skipDateModifiedUpdate;
+			}
+		}
+
 		// Create transaction
 		let result
 		if (env.options.tx) {
-			result = yield Zotero.DB.executeTransaction(async function () {
+			result = await Zotero.DB.executeTransaction(async function () {
 				Zotero.DataObject.prototype._saveData.call(this, env);
 				await this._saveData(env);
 				await Zotero.DataObject.prototype._finalizeSave.call(this, env);
+				if (env.undoData) {
+					Zotero.UndoHistory.stageChange(env.undoData);
+					if (env.options.undoAction) {
+						Zotero.UndoHistory.stageAction(env.options.undoAction, env.options.undoActionArgs);
+					}
+				}
 				return this._finalizeSave(env);
 			}.bind(this), env.transactionOptions);
 		}
@@ -947,19 +1096,25 @@ Zotero.DataObject.prototype.save = Zotero.Promise.coroutine(function* (options =
 		else {
 			Zotero.DB.requireTransaction();
 			Zotero.DataObject.prototype._saveData.call(this, env);
-			yield this._saveData(env);
-			yield Zotero.DataObject.prototype._finalizeSave.call(this, env);
+			await this._saveData(env);
+			await Zotero.DataObject.prototype._finalizeSave.call(this, env);
 			result = this._finalizeSave(env);
+			if (env.undoData) {
+				Zotero.UndoHistory.stageChange(env.undoData);
+				if (env.options.undoAction) {
+					Zotero.UndoHistory.stageAction(env.options.undoAction, env.options.undoActionArgs);
+				}
+			}
 		}
 		this._postSave(env);
 		return result;
 	}
 	catch(e) {
 		return this._recoverFromSaveError(env, e)
-		.catch(function(e2) {
+		.catch(function (e2) {
 			Zotero.debug(e2, 1);
 		})
-		.then(function() {
+		.then(function () {
 			if (env.options.errorHandler) {
 				env.options.errorHandler(e);
 			}
@@ -969,7 +1124,7 @@ Zotero.DataObject.prototype.save = Zotero.Promise.coroutine(function* (options =
 			throw e;
 		})
 	}
-});
+};
 
 
 Zotero.DataObject.prototype.saveTx = function (options = {}) {
@@ -979,7 +1134,7 @@ Zotero.DataObject.prototype.saveTx = function (options = {}) {
 }
 
 
-Zotero.DataObject.prototype._initSave = Zotero.Promise.coroutine(function* (env) {
+Zotero.DataObject.prototype._initSave = async function (env) {
 	// Default to user library if not specified
 	if (this.libraryID === null) {
 		this._libraryID = Zotero.Libraries.userLibraryID;
@@ -1021,7 +1176,7 @@ Zotero.DataObject.prototype._initSave = Zotero.Promise.coroutine(function* (env)
 	env.relationsToUnregister = [];
 	
 	return true;
-});
+};
 
 Zotero.DataObject.prototype._saveData = function (env) {
 	var libraryID = env.libraryID = this.libraryID || Zotero.Libraries.userLibraryID;
@@ -1069,7 +1224,7 @@ Zotero.DataObject.prototype._saveData = function (env) {
 	}
 };
 
-Zotero.DataObject.prototype._finalizeSave = Zotero.Promise.coroutine(function* (env) {
+Zotero.DataObject.prototype._finalizeSave = async function (env) {
 	// Relations
 	if (this._changed.relations) {
 		let toAdd, toRemove;
@@ -1088,15 +1243,17 @@ Zotero.DataObject.prototype._finalizeSave = Zotero.Promise.coroutine(function* (
 		}
 		
 		if (toAdd.length) {
+			// Convert predicates to ids
+			let toAddConverted = [];
+			for (let rel of toAdd) {
+				let predicateID = await Zotero.RelationPredicates.add(rel[0]);
+				let object = rel[1];
+				toAddConverted.push([predicateID, object]);
+			}
 			let sql = "INSERT INTO " + this._objectType + "Relations "
 				+ "(" + this._ObjectsClass.idColumn + ", predicateID, object) VALUES ";
-			// Convert predicates to ids
-			for (let i = 0; i < toAdd.length; i++) {
-				toAdd[i][0] = yield Zotero.RelationPredicates.add(toAdd[i][0]);
-				env.relationsToRegister.push([toAdd[i][0], toAdd[i][1]]);
-			}
-			yield Zotero.Utilities.Internal.forEachChunkAsync(
-				toAdd,
+			await Zotero.Utilities.Internal.forEachChunkAsync(
+				toAddConverted,
 				Math.floor(Zotero.DB.MAX_BOUND_PARAMETERS / 3),
 				async function (chunk) {
 					await Zotero.DB.queryAsync(
@@ -1106,17 +1263,18 @@ Zotero.DataObject.prototype._finalizeSave = Zotero.Promise.coroutine(function* (
 					);
 				}.bind(this)
 			);
+			env.relationsToRegister = toAdd;
 		}
 		
 		if (toRemove.length) {
 			for (let i = 0; i < toRemove.length; i++) {
 				let sql = "DELETE FROM " + this._objectType + "Relations "
 					+ "WHERE " + this._ObjectsClass.idColumn + "=? AND predicateID=? AND object=?";
-				yield Zotero.DB.queryAsync(
+				await Zotero.DB.queryAsync(
 					sql,
 					[
 						this.id,
-						(yield Zotero.RelationPredicates.add(toRemove[i][0])),
+						((await Zotero.RelationPredicates.add(toRemove[i][0]))),
 						toRemove[i][1]
 					]
 				);
@@ -1139,7 +1297,14 @@ Zotero.DataObject.prototype._finalizeSave = Zotero.Promise.coroutine(function* (
 	else if (env.skipCache) {
 		Zotero.logError("skipCache is only for new objects");
 	}
-});
+
+	let libraryClientVersion = await this.library.incrementClientVersion();
+	await Zotero.DB.queryAsync(
+		`UPDATE ${this.ObjectsClass.table} SET clientVersion = ? WHERE ${this.ObjectsClass.idColumn}=?`,
+		[libraryClientVersion, this.id]
+	);
+	this._clientVersion = libraryClientVersion;
+};
 
 
 /**
@@ -1158,10 +1323,10 @@ Zotero.DataObject.prototype._postSave = function (env) {
 };
 
 
-Zotero.DataObject.prototype._recoverFromSaveError = Zotero.Promise.coroutine(function* (env) {
-	yield this.reload(null, true);
+Zotero.DataObject.prototype._recoverFromSaveError = async function (env) {
+	await this.reload(null, true);
 	this._clearChanged();
-});
+};
 
 
 /**
@@ -1172,7 +1337,7 @@ Zotero.DataObject.prototype._recoverFromSaveError = Zotero.Promise.coroutine(fun
  * @param {Integer} version
  * @param {Boolean} [skipDB=false]
  */
-Zotero.DataObject.prototype.updateVersion = Zotero.Promise.coroutine(function* (version, skipDB) {
+Zotero.DataObject.prototype.updateVersion = async function (version, skipDB) {
 	if (!this.id) {
 		throw new Error("Cannot update version of unsaved " + this._objectType);
 	}
@@ -1185,7 +1350,7 @@ Zotero.DataObject.prototype.updateVersion = Zotero.Promise.coroutine(function* (
 	if (!skipDB) {
 		var cl = this.ObjectsClass;
 		var sql = "UPDATE " + cl.table + " SET version=? WHERE " + cl.idColumn + "=?";
-		yield Zotero.DB.queryAsync(sql, [parseInt(version), this.id]);
+		await Zotero.DB.queryAsync(sql, [parseInt(version), this.id]);
 	}
 	
 	if (this._changed.primaryData && this._changed.primaryData.version) {
@@ -1196,7 +1361,7 @@ Zotero.DataObject.prototype.updateVersion = Zotero.Promise.coroutine(function* (
 			delete this._changed.primaryData.version;
 		}
 	}
-});
+};
 
 /**
  * Update object sync status, efficiently
@@ -1206,7 +1371,7 @@ Zotero.DataObject.prototype.updateVersion = Zotero.Promise.coroutine(function* (
  * @param {Boolean} synced
  * @param {Boolean} [skipDB=false]
  */
-Zotero.DataObject.prototype.updateSynced = Zotero.Promise.coroutine(function* (synced, skipDB) {
+Zotero.DataObject.prototype.updateSynced = async function (synced, skipDB) {
 	if (!this.id) {
 		throw new Error("Cannot update sync status of unsaved " + this._objectType);
 	}
@@ -1219,7 +1384,7 @@ Zotero.DataObject.prototype.updateSynced = Zotero.Promise.coroutine(function* (s
 	if (!skipDB) {
 		var cl = this.ObjectsClass;
 		var sql = "UPDATE " + cl.table + " SET synced=? WHERE " + cl.idColumn + "=?";
-		yield Zotero.DB.queryAsync(sql, [synced ? 1 : 0, this.id]);
+		await Zotero.DB.queryAsync(sql, [synced ? 1 : 0, this.id]);
 	}
 	
 	if (this._changed.primaryData && this._changed.primaryData.synced) {
@@ -1230,7 +1395,7 @@ Zotero.DataObject.prototype.updateSynced = Zotero.Promise.coroutine(function* (s
 			delete this._changed.primaryData.synced;
 		}
 	}
-});
+};
 
 /**
  * Delete object from database
@@ -1239,7 +1404,7 @@ Zotero.DataObject.prototype.updateSynced = Zotero.Promise.coroutine(function* (s
  * @param {Boolean} [options.deleteItems] - Move descendant items to trash (Collection only)
  * @param {Boolean} [options.skipDeleteLog] - Don't add to sync delete log
  */
-Zotero.DataObject.prototype.erase = Zotero.Promise.coroutine(function* (options = {}) {
+Zotero.DataObject.prototype.erase = async function (options = {}) {
 	if (!options || typeof options != 'object') {
 		throw new Error("'options' must be an object (" + typeof options + ")");
 	}
@@ -1255,7 +1420,7 @@ Zotero.DataObject.prototype.erase = Zotero.Promise.coroutine(function* (options 
 		env.options.tx = true;
 	}
 	
-	let proceed = yield this._initErase(env);
+	let proceed = await this._initErase(env);
 	if (!proceed) return false;
 	
 	Zotero.debug('Deleting ' + this.objectType + ' ' + this.id);
@@ -1268,10 +1433,10 @@ Zotero.DataObject.prototype.erase = Zotero.Promise.coroutine(function* (options 
 	}
 	else {
 		Zotero.DB.requireTransaction();
-		yield this._eraseData(env);
-		yield this._finalizeErase(env);
+		await this._eraseData(env);
+		await this._finalizeErase(env);
 	}
-});
+};
 
 Zotero.DataObject.prototype.eraseTx = function (options) {
 	options = options || {};
@@ -1279,7 +1444,7 @@ Zotero.DataObject.prototype.eraseTx = function (options) {
 	return this.erase(options);
 };
 
-Zotero.DataObject.prototype._initErase = Zotero.Promise.method(function (env) {
+Zotero.DataObject.prototype._initErase = function (env) {
 	env.notifierData = {};
 	env.notifierData[this.id] = {
 		libraryID: this.libraryID,
@@ -1294,12 +1459,14 @@ Zotero.DataObject.prototype._initErase = Zotero.Promise.method(function (env) {
 	}
 	
 	return true;
-});
+};
 
-Zotero.DataObject.prototype._finalizeErase = Zotero.Promise.coroutine(function* (env) {
+Zotero.DataObject.prototype._finalizeErase = async function (env) {
+	await this.library.incrementClientVersion();
+	
 	// Delete versions from sync cache
 	if (this._objectType != 'feedItem') {
-		yield Zotero.Sync.Data.Local.deleteCacheObjectVersions(
+		await Zotero.Sync.Data.Local.deleteCacheObjectVersions(
 			this.objectType, this._libraryID, this._key
 		);
 	}
@@ -1321,14 +1488,19 @@ Zotero.DataObject.prototype._finalizeErase = Zotero.Promise.coroutine(function* 
 			env.options.notifierQueue
 		);
 	}
-});
+};
 
 
 Zotero.DataObject.prototype.toResponseJSON = function (options = {}) {
+	// Default to showing synced properties, since that's what the API does, and this function
+	// is generally used to emulate the API
+	options.syncedStorageProperties ??= true;
+	options.syncedVersionProperty ??= true;
+
 	let uri = Zotero.URI.getObjectURI(this);
 	var json = {
 		key: this.key,
-		version: this.version,
+		version: options.syncedVersionProperty ? this.version : this.clientVersion,
 		library: this.library.toResponseJSON({ ...options, includeGroupDetails: false }),
 		links: {
 			self: {
@@ -1343,6 +1515,9 @@ Zotero.DataObject.prototype.toResponseJSON = function (options = {}) {
 		meta: {},
 		data: this.toJSON(options)
 	};
+	// Keep the data block's version consistent with the top-level version (toJSON() reports
+	// the synced version, which differs from clientVersion when syncedVersionProperty is false)
+	json.data.version = json.version;
 	if (options.version) {
 		json.version = json.data.version = options.version;
 	}

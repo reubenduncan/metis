@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Sinkronizatu">
 <!ENTITY zotero.preferences.sync.username "Erabiltzailea:">
 <!ENTITY zotero.preferences.sync.password "Pasahitza:">
-<!ENTITY zotero.preferences.sync.syncServer "Datuen sinkronizazioa">
-<!ENTITY zotero.preferences.sync.setUpSync "Ezarri sinkronizazioa">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Kontua desestekatu...">
 <!ENTITY zotero.preferences.sync.createAccount "Kontua sortu">
 <!ENTITY zotero.preferences.sync.lostPassword "Pasahitza ahaztu zaizu?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Sinkronizatu automatikoki">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Fitxategiak sinkronizatzea">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URLa:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Talde liburutegietan erantsitako fitxategiak sinkronizatu honakoa erabiliz:">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Talde liburutegietan erantsitako fitxategiak Zotero biltegia erabiliz sinkronizatu">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Fitxategiak deskargatu">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "sinkronizazioaren unean">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "behar ahala">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Zerbitzaria egiaztatu">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Zotero biltegia erabiltzean, adosten duzu onartzea haren">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "termino eta baldintzak">
 <!ENTITY zotero.preferences.sync.librariesToSync "Sinkronizatu beharreko liburutegiak">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Hautatu liburutegiak...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Sinkronizatu">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Aipatu">
 <!ENTITY zotero.preferences.cite.wordProcessors "Testu prozesatzaileak">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Erabili Aipua gehitu elkarrizketa klasikoa">
 <!ENTITY zotero.preferences.styleEditor "Estilo editorea">
 <!ENTITY zotero.preferences.stylePreview "Estiloen aurrebista">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Izenburua">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Eguneratua">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Estilo gehiago lortu...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Gorde Zoteron (helbide barrako ikonoa)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Enfokatu liburutegien panela">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Datu basearen integritatea egiaztatu">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Itzultzaile eta estiloak berrezarri...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Itzultzaileak berrezarri...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Estiloak berrezarri...">
 
 <!ENTITY zotero.preferences.configEditor "Konfigurazio editorea">

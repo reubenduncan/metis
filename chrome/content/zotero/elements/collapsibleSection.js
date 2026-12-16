@@ -43,7 +43,8 @@
 		set open(newOpen) {
 			newOpen = !!newOpen;
 			let oldOpen = this.open;
-			if (oldOpen === newOpen || this.empty || !this.collapsible) return;
+			if (oldOpen === newOpen || this.empty) return;
+			if (!newOpen && !this.collapsible) return;
 			this.render();
 			
 			// Force open before getting scrollHeight, so we get the right value
@@ -118,9 +119,22 @@
 				this.setAttribute('no-collapse', val);
 			}
 		}
-		
+
+		get showContextMenu() {
+			return !this.getAttribute("no-context-menu");
+		}
+
+		set showContextMenu(val) {
+			if (val) {
+				this.removeAttribute('no-context-menu');
+			}
+			else {
+				this.setAttribute('no-context-menu', val);
+			}
+		}
+
 		static get observedAttributes() {
-			return ['open', 'empty', 'label', 'summary', 'extra-buttons'];
+			return ['open', 'empty', 'label', 'summary', 'extra-buttons', 'no-collapse'];
 		}
 		
 		attributeChangedCallback(name) {
@@ -141,7 +155,10 @@
 			this._head = document.createElement('div');
 			this._head.role = 'button';
 			this._head.className = 'head';
-			this._head.setAttribute("tabindex", "0");
+			// remove header from focus order in non-collapsible sections
+			if (!this._disableCollapsing || !this.collapsible) {
+				this._head.setAttribute("tabindex", "0");
+			}
 			this._head.addEventListener('mousedown', this._handleMouseDown);
 			this._head.addEventListener('click', this._handleClick);
 			this._head.addEventListener('keydown', this._handleKeyDown);
@@ -196,9 +213,32 @@
 		}
 		
 		_buildContextMenu() {
-			let containerRoot = this.closest('.zotero-view-item-container, context-notes-list');
+			let containerRoot = this.closest('.item-pane-container-root, .zotero-view-item-container, context-notes-list');
 			
 			let contextMenu = document.createXULElement('menupopup');
+
+			let pinSection, unpinSection;
+			pinSection = document.createXULElement('menuitem');
+			pinSection.classList.add('menuitem-iconic', 'zotero-menuitem-pin');
+			pinSection.setAttribute('data-l10n-id', 'pin-section');
+			pinSection.addEventListener('command', () => {
+				let sidenav = this._getSidenav();
+				sidenav.container.scrollToPane(this.dataset.pane, 'smooth');
+				sidenav.pinnedPane = this.dataset.pane;
+			});
+			contextMenu.append(pinSection);
+
+			unpinSection = document.createXULElement('menuitem');
+			unpinSection.classList.add('menuitem-iconic', 'zotero-menuitem-unpin');
+			unpinSection.setAttribute('data-l10n-id', 'unpin-section');
+			unpinSection.addEventListener('command', () => {
+				this._getSidenav().pinnedPane = null;
+			});
+			contextMenu.append(unpinSection);
+
+			let pinSeparator = document.createXULElement('menuseparator');
+			contextMenu.append(pinSeparator);
+
 			let collapseOtherSections = document.createXULElement('menuitem');
 			collapseOtherSections.classList.add('menuitem-iconic', 'zotero-menuitem-collapse-others');
 			collapseOtherSections.setAttribute('data-l10n-id', 'collapse-other-sections');
@@ -223,27 +263,35 @@
 			});
 			contextMenu.append(expandAllSections);
 			
-			let pinSection, unpinSection;
-			let pinUnpinSeparator = document.createXULElement('menuseparator');
-			contextMenu.append(pinUnpinSeparator);
+			let reorderSeparator = document.createXULElement('menuseparator');
+			contextMenu.append(reorderSeparator);
 
-			pinSection = document.createXULElement('menuitem');
-			pinSection.classList.add('menuitem-iconic', 'zotero-menuitem-pin');
-			pinSection.setAttribute('data-l10n-id', 'pin-section');
-			pinSection.addEventListener('command', () => {
+			let moveSectionUp = document.createXULElement('menuitem');
+			moveSectionUp.classList.add('menuitem-iconic', 'zotero-menuitem-reorder-up');
+			moveSectionUp.setAttribute('data-l10n-id', 'sidenav-reorder-up');
+			moveSectionUp.addEventListener('command', () => {
 				let sidenav = this._getSidenav();
-				sidenav.container.scrollToPane(this.dataset.pane, 'smooth');
-				sidenav.pinnedPane = this.dataset.pane;
+				sidenav.handlePaneMove(this.dataset.pane, 'up');
 			});
-			contextMenu.append(pinSection);
+			contextMenu.append(moveSectionUp);
 
-			unpinSection = document.createXULElement('menuitem');
-			unpinSection.classList.add('menuitem-iconic', 'zotero-menuitem-unpin');
-			unpinSection.setAttribute('data-l10n-id', 'unpin-section');
-			unpinSection.addEventListener('command', () => {
-				this._getSidenav().pinnedPane = null;
+			let moveSectionDown = document.createXULElement('menuitem');
+			moveSectionDown.classList.add('menuitem-iconic', 'zotero-menuitem-reorder-down');
+			moveSectionDown.setAttribute('data-l10n-id', 'sidenav-reorder-down');
+			moveSectionDown.addEventListener('command', () => {
+				let sidenav = this._getSidenav();
+				sidenav.handlePaneMove(this.dataset.pane, 'down');
 			});
-			contextMenu.append(unpinSection);
+			contextMenu.append(moveSectionDown);
+
+			let resetSectionOrder = document.createXULElement('menuitem');
+			resetSectionOrder.classList.add('menuitem-iconic', 'zotero-menuitem-reorder-reset');
+			resetSectionOrder.setAttribute('data-l10n-id', 'sidenav-reorder-reset');
+			resetSectionOrder.addEventListener('command', () => {
+				let sidenav = this._getSidenav();
+				sidenav.resetPaneOrder();
+			});
+			contextMenu.append(resetSectionOrder);
 
 			contextMenu.addEventListener('popupshowing', () => {
 				let sections = Array.from(containerRoot.querySelectorAll('collapsible-section'));
@@ -252,15 +300,25 @@
 
 				let sidenav = this._getSidenav();
 				if (sidenav?.isPanePinnable(this.dataset.pane)) {
-					pinUnpinSeparator.hidden = false;
 					pinSection.hidden = sidenav.pinnedPane == this.dataset.pane;
 					unpinSection.hidden = sidenav.pinnedPane != this.dataset.pane;
+					pinSeparator.hidden = false;
 				}
 				else {
-					pinUnpinSeparator.hidden = true;
 					pinSection.hidden = true;
 					unpinSection.hidden = true;
+					pinSeparator.hidden = true;
 				}
+
+				let canMoveUp = sidenav?.isPaneMovable(this.dataset.pane, 'up');
+				let canMoveDown = sidenav?.isPaneMovable(this.dataset.pane, 'down');
+				let canReset = !!sidenav?.container?.supportsReorder && sidenav?.isOrderChanged();
+
+				moveSectionUp.hidden = !canMoveUp;
+				moveSectionDown.hidden = !canMoveDown;
+				resetSectionOrder.hidden = !canReset;
+
+				reorderSeparator.hidden = !canMoveUp && !canMoveDown && !canReset;
 			});
 			
 			return contextMenu;
@@ -297,12 +355,14 @@
 			this._head.removeEventListener('mousedown', this._handleMouseDown);
 			this._head.removeEventListener('keydown', this._handleKeyDown);
 			this._head.removeEventListener('contextmenu', this._handleContextMenu);
+
+			this._contextMenu?.remove();
 			
 			Zotero.Prefs.unregisterObserver(this._prefsObserverID);
 		}
 		
 		_saveOpenState() {
-			if (this._disableSavingOpenState) return;
+			if (this._disableSavingOpenState || this._skipSaveOpenState) return;
 			Zotero.Prefs.set(`panes.${this.dataset.pane}.open`, this.open);
 		}
 		
@@ -329,15 +389,19 @@
 		}
 		
 		get _disableCollapsing() {
-			return !!this.closest('panel, menupopup, merge-pane');
+			return !!this.closest('panel, menupopup, merge-pane, scaffold-item-preview, annotation-items-pane');
 		}
 
 		get _disableSavingOpenState() {
-			return !!this.closest('merge-pane');
+			return !!this.closest('merge-pane, scaffold-item-preview, annotation-items-pane');
+		}
+
+		get _disableContextMenu() {
+			return !this._getSidenav() || !this.showContextMenu || !!this.closest('annotation-items-pane');
 		}
 
 		_handleClick = (event) => {
-			if (this._disableCollapsing) return;
+			if (this._disableCollapsing || !this.collapsible) return;
 			if (event.target.closest('.section-custom-button, menupopup')) return;
 			this.open = !this.open;
 		};
@@ -367,7 +431,7 @@
 			}
 			// Space/Enter toggle section open/closed.
 			// ArrowLeft/ArrowRight on actual header will close/open (depending on locale direction)
-			if (["ArrowLeft", "ArrowRight", " ", "Enter"].includes(event.key)) {
+			if (["ArrowLeft", "ArrowRight", " ", "Enter"].includes(event.key) && !this._disableCollapsing && this.collapsible) {
 				stopEvent();
 				this.open = ([" ", "Enter"].includes(event.key)) ? !this.open : (event.key == Zotero.arrowNextKey);
 				event.target.focus();
@@ -396,7 +460,7 @@
 		};
 		
 		_handleContextMenu = (event) => {
-			if (!this._getSidenav() || event.target.closest('.section-custom-button')) return;
+			if (this._disableContextMenu || event.target.closest('.section-custom-button')) return;
 			event.preventDefault();
 			this._contextMenu?.openPopupAtScreen(event.screenX, event.screenY, true);
 		};
@@ -430,7 +494,7 @@
 			this._title.textContent = this.label;
 			this._summary.textContent = this.summary;
 			let twisty = this._head.querySelector('.twisty');
-			twisty.hidden = this._disableCollapsing;
+			twisty.hidden = this._disableCollapsing || !this.collapsible;
 			document.l10n.setAttributes(twisty, `section-button-${this.open ? "collapse" : "expand"}`, { section: this._paneName || "" });
 		}
 	}

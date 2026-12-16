@@ -1,17 +1,34 @@
+general-sentence-separator = { " " }
 general-key-control = Control
-general-key-shift = Shift
+general-key-shift = Maj
 general-key-alt = Alt
-general-key-option = Option
-general-key-command = Command
+general-key-option = Opció
+general-key-command = Ordre
 option-or-alt =
     { PLATFORM() ->
         [macos] { general-key-option }
        *[other] { general-key-alt }
     }
+command-or-control =
+    { PLATFORM() ->
+        [macos] { general-key-command }
+       *[other] { general-key-control }
+    }
 return-or-enter =
     { PLATFORM() ->
         [macos] Return
        *[other] Enter
+    }
+delete-or-backspace =
+    { PLATFORM() ->
+        [macos] Delete
+       *[other] Backspace
+    }
+-os-name =
+    { PLATFORM() ->
+        [macos] macOS
+        [windows] Windows
+       *[other] Linux
     }
 general-print = Imprimeix
 general-remove = Elimina
@@ -20,15 +37,67 @@ general-remind-me-later = Recorda-m'ho més tard
 general-dont-ask-again = No m'ho tornis a demanar
 general-choose-file = Trieu un fitxer...
 general-open-settings = Obre els paràmetres
+general-settings = Settings…
 general-help = Ajuda
 general-tag = Etiqueta
+general-got-it = Got It
 general-done = Fet
-general-view-troubleshooting-instructions = View Troubleshooting Instructions
-general-go-back = Go Back
+general-view-troubleshooting-instructions = Mostra les instruccions de resolució de problemes
+general-go-back = Vés enrere
+general-accept = Accepta
+general-cancel = Cancel·la
+cancel-button =
+    .label = { general-cancel }
+general-show-in-library = Mostra a la biblioteca
+general-restartApp = Restart { -app-name }
+general-restartInTroubleshootingMode = Restart in Troubleshooting Mode
+general-save = Desa
+general-clear = Neteja
+clear-button =
+    .label = { general-clear }
+general-update = Actualitza
+general-reset-to-default = Reset to Default
+general-back = Enrere
+general-edit = Edita
+general-cut = Retalla
+general-copy = Copia
+general-paste = Enganxa
+general-find = Cerca
+general-delete = Suprimeix
+general-insert = Insereix
+general-and = i
+general-et-al = et al.
+general-previous = Anterior
+general-next = Següent
+general-learn-more = Més informació
+general-more-information = Més informació
+general-warning = Avís
+general-type-to-continue = Type “{ $text }” to continue.
+general-continue = Continua
+general-allow = Allow
+general-always-allow = Always Allow
+general-deny = Deny
+general-red = Vermell
+general-orange = Taronja
+general-yellow = Groc
+general-green = Verd
+general-teal = Verd blavós
+general-blue = Blau
+general-purple = Lila
+general-magenta = Magenta
+general-violet = Violeta
+general-maroon = Vermelló
+general-gray = Gris
+general-black = Negre
+general-loading = S'està carregant…
+db-checking-integrity = Checking database integrity…
+db-repairing = Repairing database…
 citation-style-label = Estil de la cita:
 language-label = Llengua:
+menu-custom-group-submenu =
+    .label = Més opcions…
 menu-file-show-in-finder =
-    .label = Show in Finder
+    .label = Mostra-ho en el Finder
 menu-file-show-file =
     .label = Mostra el fitxer
 menu-file-show-files =
@@ -37,7 +106,7 @@ menu-print =
     .label = { general-print }
 menu-density =
     .label = Densitat
-add-attachment = Afegeix un adjunt
+add-attachment = Afegeix una adjunció
 new-note = Nota nova
 menu-add-by-identifier =
     .label = Afegeix per identificador…
@@ -52,7 +121,7 @@ menu-add-child-file-attachment =
 menu-add-child-linked-file-attachment =
     .label = Adjunta un enllaç al fitxer...
 menu-add-child-linked-url-attachment =
-    .label = Attach Web Link…
+    .label = Adjunta un enllaç web…
 menu-new-note =
     .label = { new-note }
 menu-new-standalone-note =
@@ -66,34 +135,156 @@ menu-deletePermanently =
 menu-tools-plugins =
     .label = Connectors
 menu-view-columns-move-left =
-    .label = Move Column Left
+    .label = Mou la columna a l'esquerra
 menu-view-columns-move-right =
-    .label = Move Column Right
+    .label = Mou la columna a la dreta
+menu-view-hide-context-annotation-rows =
+    .label = Hide Non-Matching Annotations
+menu-view-note-font-size =
+    .label = Mida de lletra de les notes
+menu-view-note-tab-font-size =
+    .label = Note Tab Font Size
+menu-show-tabs-menu =
+    .label = Mostra el menú de pestanyes
+menu-edit-copy-annotation =
+    .label =
+        { $count ->
+            [one] Copy Annotation
+           *[other] Copy { $count } Annotations
+        }
 main-window-command =
-    .label = Library
+    .label = Biblioteca
 main-window-key =
-    .key = L
+    .key = g
 zotero-toolbar-tabs-menu =
-    .tooltiptext = List all tabs
+    .tooltiptext = Llista totes les pestanyes
 filter-collections = Filtra les col·leccions
 zotero-collections-search =
     .placeholder = { filter-collections }
 zotero-collections-search-btn =
     .tooltiptext = { filter-collections }
 zotero-tabs-menu-filter =
-    .placeholder = Search Tabs
+    .placeholder = Cerca a les pestanyes
 zotero-tabs-menu-close-button =
     .title = Tanca la pestanya
+zotero-toolbar-tabs-scroll-forwards =
+    .title = Desplaça cap endavant
+zotero-toolbar-tabs-scroll-backwards =
+    .title = Desplaça cap enrere
 toolbar-add-attachment =
     .tooltiptext = { add-attachment }
-collections-menu-rename-collection =
-    .label = Reanomena la col·lecció
-collections-menu-edit-saved-search =
-    .label = Edita la cerca desada
+recently-read = Recently Read
+collections-menu-show-recently-read =
+    .label = Show { recently-read }
+item-menu-remove-from-recently-read =
+    .label = Remove from { recently-read }…
+collections-menu-clear-all-last-read =
+    .label = Clear All Last Read Dates…
+recently-read-clear-all-confirm = All Last Read dates in this library will be erased.
+items-section-collections-selected =
+    { $count ->
+        [one] { $count } collection selected
+       *[other] { $count } collections selected
+    }
+items-section-searches-selected =
+    { $count ->
+        [one] { $count } saved search selected
+       *[other] { $count } saved searches selected
+    }
+items-section-sources-selected =
+    { $count ->
+        [one] { $count } source selected
+       *[other] { $count } sources selected
+    }
+items-section-library-collections =
+    { $count ->
+        [one] { $library } ({ $count } collection selected)
+       *[other] { $library } ({ $count } collections selected)
+    }
+items-section-library-searches =
+    { $count ->
+        [one] { $library } ({ $count } saved search selected)
+       *[other] { $library } ({ $count } saved searches selected)
+    }
+items-section-library-sources =
+    { $count ->
+        [one] { $library } ({ $count } source selected)
+       *[other] { $library } ({ $count } sources selected)
+    }
+items-section-library-recently-read = { $library } ({ recently-read })
+items-section-library = { $library }
+collections-menu-rename =
+    .label = Rename
+edit-saved-search = Edita la cerca desada
+collections-menu-edit-search =
+    .label = Edit Search
+collections-menu-duplicate-search =
+    .label = Duplicate Search
 collections-menu-move-collection =
-    .label = Move To
+    .label = Mou a
 collections-menu-copy-collection =
-    .label = Copy To
+    .label = Copia a
+collections-menu-export =
+    .label = Exporta...
+collections-menu-generate-report =
+    .label = Generate Report…
+collections-menu-create-bibliography =
+    .label = Create Bibliography…
+collections-menu-unsubscribe =
+    .label = Unsubscribe…
+collections-menu-delete =
+    .label =
+        { $count ->
+            [one] Delete Collection…
+           *[other] Delete Collections…
+        }
+collections-menu-delete-with-items =
+    .label =
+        { $count ->
+            [one] Delete Collection and Items…
+           *[other] Delete Collections and Items…
+        }
+collections-menu-delete-search =
+    .label =
+        { $count ->
+            [one] Delete Search…
+           *[other] Delete Searches…
+        }
+collections-delete-title =
+    { $count ->
+        [one] Delete Collection
+       *[other] Delete Collections
+    }
+collections-delete-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection?
+       *[other] Are you sure you want to delete { $count } collections?
+    }
+collections-delete-keep-items =
+    { $count ->
+        [one] Items within this collection will not be deleted.
+       *[other] Items within these collections will not be deleted.
+    }
+collections-delete-with-items-title =
+    { $count ->
+        [one] Delete Collection and Items
+       *[other] Delete Collections and Items
+    }
+collections-delete-with-items-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection and move all items within it to the Trash?
+       *[other] Are you sure you want to delete { $count } collections and move all items within them to the Trash?
+    }
+collections-delete-search-title =
+    { $count ->
+        [one] Delete Search
+       *[other] Delete Searches
+    }
+collections-delete-search-message =
+    { $count ->
+        [one] Are you sure you want to delete this search?
+       *[other] Are you sure you want to delete { $count } searches?
+    }
 item-creator-moveDown =
     .label = Mou avall
 item-creator-moveToTop =
@@ -108,6 +299,7 @@ item-menu-viewAttachment =
                     [pdf] PDF
                     [epub] EPUB
                     [snapshot] Snapshot
+                    [note] Note
                    *[other] Attachment
                 }
            *[other]
@@ -115,6 +307,7 @@ item-menu-viewAttachment =
                     [pdf] PDFs
                     [epub] EPUBs
                     [snapshot] Snapshots
+                    [note] Notes
                    *[other] Attachments
                 }
         } { $openIn ->
@@ -125,11 +318,13 @@ item-menu-viewAttachment =
 item-menu-add-file =
     .label = Fitxer
 item-menu-add-linked-file =
-    .label = Linked File
+    .label = Fitxer enllaçat
 item-menu-add-url =
-    .label = Web Link
+    .label = Enllaç web
 item-menu-change-parent-item =
-    .label = Change Parent Item…
+    .label = Canvia l'element pare…
+item-menu-relate-items =
+    .label = Elements relacionats
 view-online = Mira en línia
 item-menu-option-view-online =
     .label = { view-online }
@@ -144,7 +339,7 @@ create-parent-intro = Afegiu un DOI, ISBN, PMID, arXiv ID o ADS Bibcode per iden
 reader-use-dark-mode-for-content =
     .label = Fes servir el mode fosc per al contingut
 update-updates-found-intro-minor = An update for { -app-name } is available:
-update-updates-found-desc = It is recommended that you apply this update as soon as possible.
+update-updates-found-desc = Es recomana que apliqueu l'actualització tan aviat com pugueu.
 import-window =
     .title = Importa
 import-where-from = D'on voldríeu importar?
@@ -160,15 +355,15 @@ import-importing = S'està important…
 import-create-collection =
     .label = Col·loca les col·leccions importades i elements en una col·lecció nova
 import-recreate-structure =
-    .label = Recreate folder structure as collections
-import-fileTypes-header = File Types to Import:
+    .label = Recrea l'estructura de carpetes com a col·leccions
+import-fileTypes-header = Tipus de fitxer per importar:
 import-fileTypes-pdf =
     .label = PDFs
 import-fileTypes-other =
     .placeholder = Other files by pattern, comma-separated (e.g., *.jpg,*.png)
 import-file-handling = Gestió de fitxers
 import-file-handling-store =
-    .label = Copy files to the { -app-name } storage folder
+    .label = Copia els fitxers a la carpeta d'emmagatzematge del { -app-name }
 import-file-handling-link =
     .label = Enllaça als fitxers en la ubicació original
 import-fileHandling-description = Linked files cannot be synced by { -app-name }.
@@ -200,29 +395,33 @@ import-online-wrong-credentials = Login to { $targetApp } failed. Please re-ente
 import-online-blocked-by-plugin = The import cannot continue with { $plugin } installed. Please disable this plugin and try again.
 import-online-relink-only =
     .label = Relink Mendeley Desktop citations
-import-online-relink-kb = Més informació
+import-online-relink-kb = { general-more-information }
 import-online-connection-error = { -app-name } could not connect to { $targetApp }. Please check your internet connection and try again.
+tab-title-multiple-collections = Multiple
 items-table-cell-notes =
     .aria-label =
         { $count ->
             [one] { $count } Note
            *[other] { $count } Notes
         }
+items-column-added-by = Added By
+items-column-modified-by = Modified By
+items-column-last-read = Last Read
 report-error =
     .label = Notifica un error...
 rtfScan-wizard =
     .title = Escaneig de l'RTF
 rtfScan-introPage-description = { -app-name } can automatically extract and reformat citations and insert a bibliography into RTF files. It currently supports citations in variations of the following formats:
 rtfScan-introPage-description2 = Per començar, seleccioneu un fitxer d'entrada RTF i un fitxer de sortida:
-rtfScan-input-file = Input File:
-rtfScan-output-file = Output File:
+rtfScan-input-file = Fitxer d'entrada:
+rtfScan-output-file = Fitxer de sortida:
 rtfScan-no-file-selected = No heu seleccionat cap fitxer
 rtfScan-choose-input-file =
     .label = { general-choose-file }
-    .aria-label = Choose Input File
+    .aria-label = Trieu el fitxer d'entrada
 rtfScan-choose-output-file =
     .label = { general-choose-file }
-    .aria-label = Choose Output File
+    .aria-label = Trieu el fitxer de sortida
 rtfScan-intro-page = Introducció
 rtfScan-scan-page = Escaneig en cerca de cites
 rtfScan-scanPage-description = { -app-name } is scanning your document for citations. Please be patient.
@@ -234,13 +433,14 @@ rtfScan-format-page-description = { -app-name } is processing and formatting you
 rtfScan-complete-page = Escaneig de l'RFT completat
 rtfScan-complete-page-description = El document ja s'ha analitzat i processat. Comproveu que s'ha formatat correctament.
 rtfScan-action-find-match =
-    .title = Select matching item
+    .title = Selecciona l'element coincident
 rtfScan-action-accept-match =
-    .title = Accept this match
+    .title = Accepta la coincidència
 runJS-title = Executa el JavaScript
 runJS-editor-label = Codi:
 runJS-run = Executa
 runJS-help = { general-help }
+runJS-completed = completed successfully
 runJS-result =
     { $type ->
         [async] Return value:
@@ -251,7 +451,7 @@ bibliography-window =
     .title = { -app-name } - Create Citation/Bibliography
 bibliography-style-label = { citation-style-label }
 bibliography-locale-label = { language-label }
-bibliography-displayAs-label = Display citations as:
+bibliography-displayAs-label = Mostra les cites com a:
 bibliography-advancedOptions-label = Opcions avançades
 bibliography-outputMode-label = Mode de sortida:
 bibliography-outputMode-citations =
@@ -273,61 +473,16 @@ bibliography-outputMethod-copyToClipboard =
 bibliography-outputMethod-print =
     .label = Imprimeix
 bibliography-manageStyles-label = Gestiona els estils…
-integration-docPrefs-window =
-    .title = { -app-name } - Document Preferences
-integration-addEditCitation-window =
-    .title = { -app-name } - Add/Edit Citation
-integration-editBibliography-window =
-    .title = { -app-name } - Edit Bibliography
-integration-editBibliography-add-button =
-    .aria-label = { general-add }
-integration-editBibliography-remove-button =
-    .aria-label = { general-remove }
-integration-editBibliography-editor =
-    .aria-label = Edit reference
--integration-editBibliography-include-uncited = To include an uncited item in your bibliography, select it from the items list and press { general-add }.
--integration-editBibliography-exclude-cited = You can also exclude a cited item by selecting it from the list of references and pressing { general-remove }.
--integration-editBibliography-edit-reference = To change how a reference is formatted, use the text editor.
-integration-editBibliography-wrapper =
-    .aria-label = Edit Bibliography dialog
-    .aria-description =
-        { -integration-editBibliography-include-uncited }
-        { -integration-editBibliography-exclude-cited }
-        { -integration-editBibliography-edit-reference }
-integration-quickFormatDialog-window =
-    .title = { -app-name } - Quick Format Citation
 styleEditor-locatorType =
-    .aria-label = Locator type
-styleEditor-locatorInput = Locator input
+    .aria-label = Tipus d'ubicador
+styleEditor-locatorInput = Entrada de l'ubicador
 styleEditor-citationStyle = { citation-style-label }
 styleEditor-locale = { language-label }
 styleEditor-editor =
-    .aria-label = Style editor
+    .aria-label = Editor d'estil
 styleEditor-preview =
     .aria-label = Previsualització
-integration-prefs-displayAs-label = Mostra les cites com a:
-integration-prefs-footnotes =
-    .label = Notes al peu
-integration-prefs-endnotes =
-    .label = Notes al final
-integration-prefs-bookmarks =
-    .label = Store citation as bookmarks
-integration-prefs-bookmarks-description = Les adreces d'interès poden compartir-se entre Word i LibreOffice, però poden causar errors si es modifiquen accidentalment i no poden inserir-se en les notes de peu de pàgina.
-integration-prefs-bookmarks-formatNotice =
-    { $show ->
-        [true] The document must be saved as .doc or .docx.
-       *[other] { "" }
-    }
-integration-prefs-automaticCitationUpdates =
-    .label = Actualitza automàticament les cites
-    .tooltip = Les cites amb actualitzacions pendents es ressaltaran en el document
-integration-prefs-automaticCitationUpdates-description = Inhabilitar les actualitzacions pot accelerar la inserció de cites en els documents més grans. Feu clic a Refresca per a actualitzar les cites manualment.
-integration-prefs-automaticJournalAbbeviations =
-    .label = Utilitza les abreviacions de revista de MEDLINE
-integration-prefs-automaticJournalAbbeviations-description = S'ignorarà el camp «Journal Abbr».
-integration-prefs-exportDocument =
-    .label = Canvia a un processador de textos diferent…
-integration-error-unable-to-find-winword = { -app-name } could not find a running Word instance.
+stylePreview-generating = Generating previews…
 publications-intro-page = Les meves publicacions
 publications-intro = Els elements que afegiu a «Les meves publicacions» es mostraran en la pàgina de perfil de zotero.org. Si trieu incloure els fitxers adjunts, es posaran disponibles sota la llicència que hi especifiqueu. Només afegiu-hi treballs que hàgiu creat, i només incloeu-hi fitxers que tingueu els drets de distribució i vulgueu compartir.
 publications-include-checkbox-files =
@@ -380,10 +535,11 @@ licenses-cc-by-nc-nd = Creative Commons Reconeixement-NoComercial-SenseObraDeriv
 licenses-cc-by-nc-sa = Creative Commons Reconeixement-NoComercial-CompartirIgual 4.0 Llicència Internacional
 licenses-cc-more-info = Be sure you have read the Creative Commons <a data-l10n-name="license-considerations">Considerations for licensors</a> before placing your work under a CC license. Note that the license you apply cannot be revoked, even if you later choose different terms or cease publishing the work.
 licenses-cc0-more-info = Be sure you have read the Creative Commons <a data-l10n-name="license-considerations">CC0 FAQ</a> before applying CC0 to your work. Please note that dedicating your work to the public domain is irreversible, even if you later choose different terms or cease publishing the work.
+debug-output-logging-restart-in-troubleshooting-mode-checkbox = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-menuitem =
     .label = Restart in Troubleshooting Mode…
     .accesskey = p
-restart-in-troubleshooting-mode-dialog-title = Restart in Troubleshooting Mode
+restart-in-troubleshooting-mode-dialog-title = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-dialog-description = { -app-name } will restart with all plugins disabled. Some features may not function correctly while Troubleshooting Mode is enabled.
 menu-ui-density =
     .label = Densitat
@@ -391,15 +547,16 @@ menu-ui-density-comfortable =
     .label = Confortable
 menu-ui-density-compact =
     .label = Compacte
-pane-item-details = Item Details
+pane-item-details = Detalls de l'element
 pane-info = Informació
 pane-abstract = Resum
 pane-attachments = Adjuncions
 pane-notes = Notes
+pane-note-info = Informació de la nota
 pane-libraries-collections = Biblioteques i col·leccions
 pane-tags = Etiquetes
 pane-related = Elements relacionats
-pane-attachment-info = Attachment Info
+pane-attachment-info = Informació de l'adjunció
 pane-attachment-preview = Previsualització
 pane-attachment-annotations = Anotacions
 pane-header-attachment-associated =
@@ -424,6 +581,7 @@ section-attachments-annotations =
             [one] { $count } Annotation
            *[other] { $count } Annotations
         }
+section-attachments-move-to-trash-message = Esteu segur que voleu moure «{ $title }» a la paperera?
 section-notes =
     .label =
         { $count ->
@@ -447,11 +605,11 @@ section-button-remove =
 section-button-add =
     .tooltiptext = { general-add }
 section-button-expand =
-    .dynamic-tooltiptext = Expand section
-    .label = Expand { $section } section
+    .dynamic-tooltiptext = Amplia la secció
+    .label = Amplia la secció { $section }
 section-button-collapse =
-    .dynamic-tooltiptext = Collapse section
-    .label = Collapse { $section } section
+    .dynamic-tooltiptext = Replega la secció
+    .label = Replega la secció { $section }
 annotations-count =
     { $count ->
         [one] { $count } Annotation
@@ -470,6 +628,8 @@ sidenav-attachments =
     .tooltiptext = { pane-attachments }
 sidenav-notes =
     .tooltiptext = { pane-notes }
+sidenav-note-info =
+    .tooltiptext = { pane-note-info }
 sidenav-attachment-info =
     .tooltiptext = { pane-attachment-info }
 sidenav-attachment-preview =
@@ -484,14 +644,24 @@ sidenav-related =
     .tooltiptext = { pane-related }
 sidenav-main-btn-grouping =
     .aria-label = { pane-item-details }
+sidenav-reorder-up =
+    .label = Move Section Up
+sidenav-reorder-down =
+    .label = Move Section Down
+sidenav-reorder-reset =
+    .label = Reset Section Order
+toggle-item-pane =
+    .tooltiptext = Toggle Item Pane
+toggle-context-pane =
+    .tooltiptext = Commuta la subfinestra contextual
 pin-section =
-    .label = Pin Section
+    .label = Fixa la secció
 unpin-section =
-    .label = Unpin Section
+    .label = Desfixa la secció
 collapse-other-sections =
-    .label = Collapse Other Sections
+    .label = Replega les altres seccions
 expand-all-sections =
-    .label = Expand All Sections
+    .label = Amplia totes les seccions
 abstract-field =
     .placeholder = Afegeix un resum...
 tag-field =
@@ -512,6 +682,8 @@ new-collection-dialog =
     .buttonlabelaccept = Crea una col·lecció
 new-collection-name = Nom:
 new-collection-create-in = Crea a:
+show-publications-menuitem =
+    .label = Mostra les meves publicacions
 attachment-info-title = Títol
 attachment-info-filename = Nom de fitxer
 attachment-info-accessed = Últim accés
@@ -526,7 +698,32 @@ attachment-info-convert-note =
            *[unknown] New
         } Note
     .tooltiptext = Adding notes to attachments is no longer supported, but you can edit this note by migrating it to a separate note.
-attachment-preview-placeholder = No attachment to preview
+section-note-info =
+    .label = { pane-note-info }
+note-info-title = Títol
+note-info-parent-item = Parent Item
+note-info-parent-item-button =
+    { $hasParentItem ->
+        [true] { $parentItemTitle }
+       *[false] None
+    }
+    .title =
+        { $hasParentItem ->
+            [true] View parent item in library
+           *[false] View note item in library
+        }
+note-info-date-created = Creat
+note-info-date-modified = Modificat
+note-info-size = Mida
+note-info-word-count = Recompte de paraules
+note-info-character-count = Recompte de caràcters
+item-title-empty-note = Nota sense títol
+attachment-preview-placeholder = Cap adjunció per previsualitzar
+attachment-rename-from-parent =
+    .tooltiptext = Rename File to Match Parent Item
+account-log-in = Log In
+account-not-logged-in-text = Log in to your Zotero account to sync your data.
+account-error-login-session-expired = Your login session has expired. Please try again.
 toggle-preview =
     .label =
         { $type ->
@@ -534,31 +731,27 @@ toggle-preview =
             [collapsed] Show
            *[unknown] Toggle
         } Attachment Preview
-quickformat-general-instructions =
-    Use Left/Right Arrow to navigate the items of this citation. { $dialogMenu ->
-        [active] Press Shift-Tab to focus the dialog's menu.
-       *[other] { "" }
-    } Press { return-or-enter } to save edits to this citation. Press Escape to discard the changes and close the dialog.
-quickformat-aria-bubble = This item is included in the citation. Press space bar to customize the item. { quickformat-general-instructions }
-quickformat-aria-input = Type to search for an item to include in this citation. Press Tab to navigate the list of search results. { quickformat-general-instructions }
-quickformat-aria-item = Press { return-or-enter } to add this item to the citation. Press Tab to go back to the search field.
-quickformat-accept =
-    .tooltiptext = Save edits to this citation
-quickformat-locator-type =
-    .aria-label = Locator type
-quickformat-locator-value = Locator
-quickformat-citation-options =
-    .tooltiptext = Vegeu les opcions de citació
-insert-note-aria-input = Type to search for a note. Press Tab to navigate the list of results. Press Escape to close the dialog.
-insert-note-aria-item = Press { return-or-enter } to select this note. Press Tab to go back to the search field. Press Escape to close the dialog.
+annotation-image-not-available = [Image not available]
 quicksearch-mode =
-    .aria-label = Quick Search mode
+    .aria-label = Mode de cerca ràpid
 quicksearch-input =
     .aria-label = Cerca ràpida
     .placeholder = { $placeholder }
     .aria-description = { $placeholder }
+advanced-search = Cerca avançada
+menuitem-advanced-search =
+    .label = { advanced-search }
+quicksearch-advanced-search-button =
+    .tooltiptext = { advanced-search }
+    .aria-label = { advanced-search }
+advanced-search-close =
+    .tooltiptext = Close Advanced Search
+advanced-search-expand =
+    .tooltiptext = Expand Advanced Search
+advanced-search-collapse =
+    .tooltiptext = Collapse Advanced Search
 item-pane-header-view-as =
-    .label = View As
+    .label = Mostra com a
 item-pane-header-none =
     .label = Cap
 item-pane-header-title =
@@ -566,9 +759,9 @@ item-pane-header-title =
 item-pane-header-titleCreatorYear =
     .label = Títol, autor, any
 item-pane-header-bibEntry =
-    .label = Bibliography Entry
+    .label = Entrada de bibliografia
 item-pane-header-more-options =
-    .label = More Options
+    .label = Més opcions
 item-pane-message-items-selected =
     { $count ->
         [0] No items selected
@@ -605,27 +798,77 @@ item-pane-message-objects-unselected =
 item-pane-duplicates-merge-items =
     .label =
         { $count ->
-            [one] Merge { $count } item
-           *[other] Merge { $count } items
+            [one] Fusiona { $count } element
+           *[other] Fusiona { $count } elements
         }
 locate-library-lookup-no-resolver = You must choose a resolver from the { $pane } pane of the { -app-name } settings.
 architecture-win32-warning-message = Switch to 64-bit { -app-name } for the best performance. Your data won’t be affected.
 architecture-warning-action = Download 64-bit { -app-name }
 architecture-x64-on-arm64-message = { -app-name } is running in emulated mode. A native version of { -app-name } will run more efficiently.
 architecture-x64-on-arm64-action = Download { -app-name } for ARM64
-first-run-guidance-quickFormat =
-    Type a title, author, and/or year to search for a reference.
-    
-    After you’ve made your selection, click the bubble or select it via the keyboard and press ↓/Space to show citation options such as page number, prefix, and suffix.
-    
-    You can also add a page number directly by including it with your search terms or typing it after the bubble and pressing { return-or-enter }.
 first-run-guidance-authorMenu = { -app-name } lets you specify editors and translators too. You can turn an author into an editor or translator by selecting from this menu.
+first-run-guidance-readAloud = { -app-name } can now read your documents to you using natural-sounding voices.
 advanced-search-remove-btn =
-    .tooltiptext = { general-remove }
+    .tooltiptext = Remove Condition
 advanced-search-add-btn =
-    .tooltiptext = { general-add }
+    .tooltiptext = Add Condition
+advanced-search-group-btn =
+    .tooltiptext = Add Condition Group
+advanced-search-remove-group-btn =
+    .tooltiptext = Remove Group
+advanced-search-ungroup-btn =
+    .tooltiptext = Ungroup Conditions
+advanced-search-result-level-menu =
+    .aria-label = Result type
+advanced-search-result-level-prefix-root =
+    .value = Cerca
+advanced-search-join-prefix-root =
+    .value = matching
+advanced-search-result-level-any =
+    .label = any items
+advanced-search-result-level-item =
+    .label = top-level items
+advanced-search-result-level-attachment =
+    .label = attachments
+advanced-search-result-level-note =
+    .label = notes
+advanced-search-result-level-annotation =
+    .label = anotacions
+advanced-search-binding-menu =
+    .aria-label = Match against the same item
+advanced-search-binding-separate =
+    .label = separately
+advanced-search-binding-same-attachment =
+    .label = in the same attachment
+advanced-search-binding-same-note =
+    .label = in the same note
+advanced-search-binding-same-annotation =
+    .label = in the same annotation
+advanced-search-of-the-following =
+    .value = of the following
+advanced-search-binding-hint-attachment =
+    .value = These conditions can match separate attachments.
+advanced-search-binding-hint-note =
+    .value = These conditions can match separate notes.
+advanced-search-binding-hint-annotation =
+    .value = These conditions can match separate annotations.
+advanced-search-level-warning-mixed = These conditions cannot all match the same item, so this search will never return results. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-level-warning-unreachable = This search has a condition that cannot apply to the chosen result type. Set the result type to “{ $topLevelItems }” or remove the incompatible condition.
+advanced-search-group-warning-unreachable =
+    A condition here cannot be in the same { $entity ->
+        [attachment] attachment
+        [note] note
+       *[annotation] annotation
+    }. Match these separately or remove the incompatible condition.
+advanced-search-group-warning-mixed = These conditions cannot all match the same item, so this group will never match. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-bind-same-attachment =
+    .label = Match the same attachment
+advanced-search-bind-same-note =
+    .label = Match the same note
+advanced-search-bind-same-annotation =
+    .label = Match the same annotation
 advanced-search-conditions-menu =
-    .aria-label = Search condition
+    .aria-label = Condició de cerca
     .label = { $label }
 advanced-search-operators-menu =
     .aria-label = Operador
@@ -633,11 +876,62 @@ advanced-search-operators-menu =
 advanced-search-condition-input =
     .aria-label = Valor
     .label = { $label }
+search-operator-isEmpty = is empty
+search-operator-isNotEmpty = is not empty
+search-conditions-tooltip-fields = Camps:
+search-conditions-collection = Col·lecció
+search-conditions-savedSearch = Cerca desada
+search-conditions-itemTypeID = Tipus d'element
+search-conditions-tag = Etiqueta
+search-conditions-numTags = # of Tags
+search-conditions-numNotes = # of Notes
+search-conditions-numAttachments = # of Attachments
+search-conditions-numAnnotations = # of Annotations
+search-conditions-note = Nota
+search-conditions-childNote = Nota filla
+search-conditions-creator = Creador
+search-conditions-thesisType = Tipus de tesi
+search-conditions-reportType = Tipus d'informe
+search-conditions-videoRecordingFormat = Format de gravació de vídeo
+search-conditions-audioFileType = Tipus de fitxer d'àudio
+search-conditions-audioRecordingFormat = Format de gravació d'àudio
+search-conditions-letterType = Tipus de carta
+search-conditions-interviewMedium = Mitjà de l'entrevista
+search-conditions-manuscriptType = Tipus de manuscrit
+search-conditions-presentationType = Tipus de presentació
+search-conditions-mapType = Tipus de mapa
+search-conditions-artworkMedium = Mitjà artístic
+search-conditions-dateModified = Data de modificació
+search-conditions-fulltextContent = Contingut de l'adjunció
+search-conditions-programmingLanguage = Llengua de programació
+search-conditions-fileTypeID = Tipus de fitxer de l'adjunció
+search-conditions-attachmentStorageType = Attachment Storage Type
+search-conditions-lastRead = Attachment Last Read
+search-conditions-annotationText = Text d'anotació
+search-conditions-annotationComment = Comentari d'anotació
+search-conditions-annotationType = Annotation Type
+search-conditions-annotationColor = Annotation Color
+search-conditions-annotationAuthor = Annotation Author
+search-conditions-anyField = Qualsevol camp
+search-conditions-titleCreatorYear = Títol, autor, any
+search-conditions-submenu-attachment = Adjunció
+search-conditions-submenu-annotation = Anotació
+search-conditions-short-fulltextContent = Content
+search-conditions-short-fileTypeID = Tipus de fitxer
+search-conditions-short-attachmentStorageType = Storage Type
+search-conditions-short-lastRead = Last Read
+search-conditions-short-annotationText = Text
+search-conditions-short-annotationComment = Comment
+search-conditions-short-annotationType = Tipus
+search-conditions-short-annotationColor = Color
+search-conditions-short-annotationAuthor = Autor
 find-pdf-files-added =
     { $count ->
         [one] { $count } file added
        *[other] { $count } files added
     }
+select-items-window =
+    .title = Selecciona elements
 select-items-dialog =
     .buttonlabelaccept = Selecciona
 select-items-convertToStandalone =
@@ -662,18 +956,198 @@ file-type-video = Vídeo
 file-type-presentation = Presentació
 file-type-document = Document
 file-type-ebook = Llibre electrònic
-post-upgrade-message = Learn about the <a data-l10n-name="new-features-link">new features in { -app-name } { $version }</a>
-post-upgrade-density = Choose your preferred layout density:
+attachment-storage-type-storedFile = Stored File
+attachment-storage-type-linkedFile = Fitxer enllaçat
+attachment-storage-type-webLink = Enllaç web
+post-upgrade-message = You’ve been upgraded to <span data-l10n-name="post-upgrade-appver">{ -app-name } { $version }</span>! Learn about <a data-l10n-name="new-features-link">what’s new</a>.
 post-upgrade-remind-me-later =
     .label = { general-remind-me-later }
 post-upgrade-done =
     .label = { general-done }
 text-action-paste-and-search =
     .label = Enganxa i cerca
-mac-word-plugin-install-message = Zotero needs access to Word data to install the Word plugin.
+mac-word-plugin-install-message = El Zotero necessita accés a les dades del Word per a instal·lar el connector de Word.
+mac-word-plugin-install-folder-message = { -app-name } needs access to Word’s startup folder to install the Word plugin.
 mac-word-plugin-install-action-button =
-    .label = Install Word plugin
+    .label = Instal·la el connector del Word
 mac-word-plugin-install-remind-later-button =
     .label = { general-remind-me-later }
 mac-word-plugin-install-dont-ask-again-button =
     .label = { general-dont-ask-again }
+mac-word-plugin-install-folder-dialog-title = Install the plugin in the Word startup folder
+mac-word-plugin-install-folder-dialog-button = Instal·la
+mac-word-plugin-install-wrong-folder-selected = The suggested folder must be selected. Please try again without choosing a different folder.
+file-renaming-banner-message = { -app-name } now automatically keeps attachment filenames in sync as you make changes to items.
+file-renaming-banner-documentation-link = { general-learn-more }
+file-renaming-banner-settings-link = { general-settings }
+connector-version-warning = The { -app-name } Connector must be updated to work with this version of { -app-name }.
+userjs-pref-warning = Some { -app-name } settings have been overridden using an unsupported method. { -app-name } will revert them and restart.
+migrate-extra-fields-progress-headline = Updating Items…
+migrate-extra-fields-progress-message = Migrating new fields from Extra field
+fulltext-indexing-progress-title = Indexing
+fulltext-indexing-progress-message = Full-text search results may be incomplete until indexing finishes.
+long-tag-fixer-window-title =
+    .title = Split Tags
+long-tag-fixer-button-dont-split =
+    .label = Don’t Split
+menu-normalize-attachment-titles =
+    .label = Normalize Attachment Titles…
+normalize-attachment-titles-title = Normalize Attachment Titles
+normalize-attachment-titles-text =
+    { -app-name } automatically renames files on disk using parent item metadata, but it uses separate, simpler titles such as “Full Text PDF”, “Preprint PDF”, or “PDF” for primary attachments to keep the items list cleaner and avoid duplicating information.
+    
+    In older versions of { -app-name }, as well as when using certain plugins, attachment titles could be changed unnecessarily to match the filenames.
+    
+    Would you like to update the selected attachments to use simpler titles? Only primary attachments with titles that match the filename will be changed.
+banner-close-button =
+    .aria-label = Dismiss notification
+plugins-blocked-plugin =
+    .message = This plugin has been disabled by { -app-name }.
+data-dir-unsupported-storage = This can happen if the { -app-name } data directory is in a cloud storage folder (OneDrive, Dropbox, etc.) or on a network share.
+login-manager-reset = { -app-name } was unable to read your saved login information, so it has been reset. Please log in again in the { preferences-pane-account } pane of the { -app-name } settings.
+os-keystore-save-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to securely save your credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t securely save your credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to securely save your credentials. Make sure a keyring service is running and try again.
+    }
+os-keystore-read-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to read your saved credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t use { -os-name } Credential Manager to read your saved credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to read your saved credentials. Make sure a keyring service such as GNOME Keyring or KWallet is running and try again.
+    }
+os-keystore-save-unencrypted = { -app-name } can save your credentials unencrypted instead. Anyone with access to your { -app-name } profile folder would then be able to read them.
+os-keystore-save-unencrypted-button = Save Anyway
+os-keystore-migrate-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure your Keychain is accessible and restart { -app-name }.
+        [windows] { -app-name } couldn’t encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Restart { -app-name } and try again.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure a keyring service is running and restart { -app-name }.
+    }
+search-button =
+    .label = Cerca
+save-search-new-button =
+    .label = Save Search…
+save-search-edit-button =
+    .label = Desa
+save-search-name-title = Desa la cerca
+save-search-name-message = Enter a name for the saved search:
+saved-search-close-confirmation-title = Editing Saved Search
+saved-search-close-confirmation-body = Do you want to save changes you made to this saved search?
+item-pane-batch-editing-prompt =
+    .aria-label = Batch editing
+item-pane-batch-editing-enable =
+    .label = Edit Multiple Items…
+item-pane-batch-editing-multiple-values-placeholder = Multiple
+item-pane-batch-editing-clear-values = Clear all values
+item-pane-batch-editing-header =
+    { $count ->
+        [one] Editing { $count } item
+       *[other] Editing { $count } items
+    }
+item-pane-batch-editing-done =
+    .label = { general-done }
+undo-action-edit-metadata =
+    { $count ->
+        [one] Edit Metadata
+       *[other] Edit Metadata for { $count } Items
+    }
+undo-action-edit-field =
+    { $count ->
+        [one] Edit of “{ $field }”
+       *[other] Edit of “{ $field }” for { $count } Items
+    }
+undo-action-normalize-attachment-titles = Normalize Attachment Title
+undo-action-trash =
+    { $count ->
+        [one] Trash Item
+       *[other] Trash { $count } Items
+    }
+undo-action-restore-items =
+    { $count ->
+        [one] Restore Item
+       *[other] Restore { $count } Items
+    }
+undo-action-trash-collection =
+    { $count ->
+        [one] Trash Collection
+       *[other] Trash { $count } Collections
+    }
+undo-action-trash-search =
+    { $count ->
+        [one] Trash Saved Search
+       *[other] Trash { $count } Saved Searches
+    }
+undo-action-restore-collection =
+    { $count ->
+        [one] Restore Collection
+       *[other] Restore { $count } Collections
+    }
+undo-action-restore-objects =
+    { $count ->
+        [one] Restore Object
+       *[other] Restore { $count } Objects
+    }
+undo-action-add-to-collection =
+    { $count ->
+        [one] Add to Collection
+       *[other] Add { $count } Items to Collection
+    }
+undo-action-remove-from-collection =
+    { $count ->
+        [one] Remove from Collection
+       *[other] Remove { $count } Items from Collection
+    }
+undo-action-move-to-collection =
+    { $count ->
+        [one] Move to Collection
+       *[other] Move { $count } Items to Collection
+    }
+undo-action-rename-collection = Reanomena la col·lecció
+undo-action-move-collection = Move Collection
+undo-action-add-tag =
+    { $count ->
+        [one] Add Tag
+       *[other] Add Tag to { $count } Items
+    }
+undo-action-change-tag = Change Tag
+undo-action-split-tag = Split Tag
+undo-action-remove-tag =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove Tag from { $count } Items
+    }
+undo-action-remove-tags-from-item =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove { $count } Tags
+    }
+undo-action-remove-all-tags = Remove All Tags
+undo-action-edit-note = Edita la nota
+undo-action-add-creator = Add Creator
+undo-action-remove-creator = Remove Creator
+undo-action-edit-creator = Edit Creator
+undo-action-reorder-creator = Reorder Creator
+undo-action-change-type = Canvia el tipus d'element
+undo-action-change-parent-item =
+    { $count ->
+        [one] Change Parent Item
+       *[other] Change Parent for { $count } Items
+    }
+undo-action-convert-to-standalone =
+    { $count ->
+        [one] Convert to Standalone
+       *[other] Convert { $count } Items to Standalone
+    }
+undo-action-add-related = Add Related
+undo-action-remove-related = Remove Related
+undo-action-merge-items =
+    { $count ->
+        [one] Merge Item
+       *[other] Merge { $count } Items
+    }
+menu-edit-undo-action = Undo { $action }
+menu-edit-redo-action = Redo { $action }
+local-api-authorize-title = Local API Authorization
+local-api-authorize-text = “{ $appName }”, an application running on your computer, wants to modify your { -app-name } library.

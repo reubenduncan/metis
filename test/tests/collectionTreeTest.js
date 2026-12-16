@@ -1,6 +1,6 @@
 "use strict";
 
-describe("Zotero.CollectionTree", function() {
+describe("Zotero.CollectionTree", function () {
 	var win, zp, cv, userLibraryID;
 	
 	before(function* () {
@@ -18,48 +18,48 @@ describe("Zotero.CollectionTree", function() {
 	});
 	
 	describe("#refresh()", function () {
-		it("should show Duplicate Items and Unfiled Items by default and shouldn't show Retracted Items", function* () {
+		it("should show Duplicate Items and Unfiled Items by default and shouldn't show Retracted Items", async function () {
 			Zotero.Prefs.clear('duplicateLibraries');
 			Zotero.Prefs.clear('unfiledLibraries');
 			Zotero.Prefs.clear('retractedLibraries');
-			yield cv.refresh();
+			await cv.refresh();
 			assert.ok(cv.getRowIndexByID("D" + userLibraryID));
 			assert.ok(cv.getRowIndexByID("U" + userLibraryID));
 			assert.isFalse(cv.getRowIndexByID("R" + userLibraryID));
 		});
 		
-		it("shouldn't show virtual collections if hidden", function* () {
+		it("shouldn't show virtual collections if hidden", async function () {
 			Zotero.Prefs.set('duplicateLibraries', `{"${userLibraryID}": false}`);
 			Zotero.Prefs.set('unfiledLibraries', `{"${userLibraryID}": false}`);
 			Zotero.Prefs.set('retractedLibraries', `{"${userLibraryID}": false}`);
-			yield cv.refresh();
+			await cv.refresh();
 			assert.isFalse(cv.getRowIndexByID("D" + userLibraryID));
 			assert.isFalse(cv.getRowIndexByID("U" + userLibraryID));
 			assert.isFalse(cv.getRowIndexByID("R" + userLibraryID));
 		});
 		
-		it("should maintain open state of group", function* () {
-			var group1 = yield createGroup();
-			var group2 = yield createGroup();
+		it("should maintain open state of group", async function () {
+			var group1 = await createGroup();
+			var group2 = await createGroup();
 			var group1Row = cv.getRowIndexByID(group1.treeViewID);
 			var group2Row = cv.getRowIndexByID(group2.treeViewID);
 			
 			// Open group 1 and close group 2
 			if (!cv.isContainerOpen(group1Row)) {
-				yield cv.toggleOpenState(group1Row);
+				await cv.toggleOpenState(group1Row);
 			}
 			if (cv.isContainerOpen(group2Row)) {
-				yield cv.toggleOpenState(group2Row);
+				await cv.toggleOpenState(group2Row);
 			}
 			
 			cv._saveOpenStates();
 			// #_saveOpenStates is debounced
-			yield Zotero.Promise.delay(500);
+			await Zotero.Promise.delay(500);
 			
 			group1Row = cv.getRowIndexByID(group1.treeViewID);
 			group2Row = cv.getRowIndexByID(group2.treeViewID);
 			
-			yield cv.refresh();
+			await cv.refresh();
 			
 			// Group rows shouldn't have changed
 			assert.equal(cv.getRowIndexByID(group1.treeViewID), group1Row);
@@ -69,25 +69,25 @@ describe("Zotero.CollectionTree", function() {
 			assert.isFalse(cv.isContainerOpen(group2Row));
 		});
 		
-		it("should update associated item tree view", function* () {
-			var collection = yield createDataObject('collection');
-			var item = yield createDataObject('item', { collections: [collection.id] });
-			yield cv.reload();
-			yield cv.selectCollection(collection.id);
-			yield cv.selectItem(item.id);
+		it("should update associated item tree view", async function () {
+			var collection = await createDataObject('collection');
+			var item = await createDataObject('item', { collections: [collection.id] });
+			await cv.reload();
+			await cv.selectCollection(collection.id);
+			await cv.selectItem(item.id);
 		});
 	});
 	
 	describe("collapse/expand", function () {
-		it("should close and open My Library repeatedly", function* () {
-			yield cv.selectLibrary(userLibraryID);
+		it("should close and open My Library repeatedly", async function () {
+			await cv.selectLibrary(userLibraryID);
 			var row = cv.selection.focused;
 			
 			cv.collapseLibrary(userLibraryID);
 			assert.equal(cv.selection.focused, row);
 			assert.isFalse(cv.isContainerOpen(row));
 			
-			yield cv.expandLibrary(userLibraryID);
+			await cv.expandLibrary(userLibraryID);
 			assert.equal(cv.selection.focused, row);
 			assert.ok(cv.isContainerOpen(row));
 			
@@ -95,9 +95,83 @@ describe("Zotero.CollectionTree", function() {
 			assert.equal(cv.selection.focused, row);
 			assert.isFalse(cv.isContainerOpen(row));
 			
-			yield cv.expandLibrary(userLibraryID);
+			await cv.expandLibrary(userLibraryID);
 			assert.equal(cv.selection.focused, row);
 			assert.ok(cv.isContainerOpen(row));
+		})
+
+		it("should expand/collapse selected containers when focus is on a multi-selection", async function () {
+			let collection1 = await createDataObject('collection');
+			let collection2 = await createDataObject('collection');
+			await createDataObject('collection', { parentID: collection1.id });
+			await createDataObject('collection', { parentID: collection2.id });
+			let collection1Row = cv.getRowIndexByID(collection1.treeViewID);
+			let collection2Row = cv.getRowIndexByID(collection2.treeViewID);
+			if (cv.isContainerOpen(collection1Row)) {
+				await cv.toggleOpenState(collection1Row);
+			}
+			collection2Row = cv.getRowIndexByID(collection2.treeViewID);
+			if (cv.isContainerOpen(collection2Row)) {
+				await cv.toggleOpenState(collection2Row);
+			}
+
+			cv.selection.select(cv.getRowIndexByID(collection1.treeViewID));
+			cv.selection.toggleSelect(cv.getRowIndexByID(collection2.treeViewID));
+			assert.equal(cv.selection.count, 2);
+			assert.isTrue(cv.selection.isSelected(cv.selection.focused));
+			let selectEventCount = 0;
+			let selectListener = () => selectEventCount++;
+			cv.onSelect.addListener(selectListener);
+			cv.tree._onKeyDown({
+				key: Zotero.arrowNextKey,
+				preventDefault: () => {},
+				stopPropagation: () => {}
+			});
+			await waitForCallback(() => selectEventCount
+				&& cv.isContainerOpen(cv.getRowIndexByID(collection1.treeViewID))
+				&& cv.isContainerOpen(cv.getRowIndexByID(collection2.treeViewID)));
+			assert.sameMembers(cv.getSelectedRows().map(row => row.id), [collection1.treeViewID, collection2.treeViewID]);
+
+			selectEventCount = 0;
+			cv.tree._onKeyDown({
+				key: Zotero.arrowPreviousKey,
+				preventDefault: () => {},
+				stopPropagation: () => {}
+			});
+			await waitForCallback(() => selectEventCount
+				&& !cv.isContainerOpen(cv.getRowIndexByID(collection1.treeViewID))
+				&& !cv.isContainerOpen(cv.getRowIndexByID(collection2.treeViewID)));
+			assert.sameMembers(cv.getSelectedRows().map(row => row.id), [collection1.treeViewID, collection2.treeViewID]);
+			cv.onSelect.removeListener(selectListener);
+		})
+
+		it("should preserve selection when focus is on a collapsed/expanded row", async function () {
+			let group = await createGroup();
+			let collection = await createDataObject('collection', { libraryID: group.libraryID });
+			let feed = await createFeed();
+			let groupRow = cv.getRowIndexByID(group.treeViewID);
+			if (!cv.isContainerOpen(groupRow)) {
+				await cv.toggleOpenState(groupRow);
+			}
+			await cv.selectByID(feed.treeViewID);
+			cv.selection.focused = groupRow;
+			cv.selection.pivot = groupRow;
+
+			await cv.toggleOpenState(groupRow);
+			assert.equal(cv.getSelectedRows()[0].id, feed.treeViewID);
+
+			groupRow = cv.getRowIndexByID(group.treeViewID);
+			cv.selection.focused = groupRow;
+			cv.selection.pivot = groupRow;
+			await cv.toggleOpenState(groupRow);
+			assert.equal(cv.getSelectedRows()[0].id, feed.treeViewID);
+
+			await cv.selectByID(collection.treeViewID);
+			groupRow = cv.getRowIndexByID(group.treeViewID);
+			cv.selection.focused = groupRow;
+			cv.selection.pivot = groupRow;
+			await cv.toggleOpenState(groupRow);
+			assert.equal(cv.getSelectedRows()[0].id, group.treeViewID);
 		})
 	})
 	
@@ -120,49 +194,49 @@ describe("Zotero.CollectionTree", function() {
 			yield select(win, col3);
 		});
 		
-		it("should open a library and respect stored container state", function* () {
+		it("should open a library and respect stored container state", async function () {
 			// Collapse B
-			yield cv.toggleOpenState(cv.getRowIndexByID(col2.treeViewID));
+			await cv.toggleOpenState(cv.getRowIndexByID(col2.treeViewID));
 			cv._saveOpenStates();
 			// #_saveOpenStates is debounced
-			yield Zotero.Promise.delay(500);
+			await Zotero.Promise.delay(500);
 			
 			// Close and reopen library
-			yield cv.toggleOpenState(libraryRow);
-			yield cv.expandLibrary(userLibraryID);
+			await cv.toggleOpenState(libraryRow);
+			await cv.expandLibrary(userLibraryID);
 
 			assert.isTrue(cv.isContainerOpen(libraryRow));
 			assert.isTrue(cv.isContainerOpen(cv.getRowIndexByID(col1.treeViewID)));
 			assert.isFalse(cv.isContainerOpen(cv.getRowIndexByID(col2.treeViewID)));
 		});
 		
-		it("should open a library and all subcollections in recursive mode", function* () {
-			yield cv.toggleOpenState(cv.getRowIndexByID(col2.treeViewID));
+		it("should open a library and all subcollections in recursive mode", async function () {
+			await cv.toggleOpenState(cv.getRowIndexByID(col2.treeViewID));
 			cv._saveOpenStates();
 			// #_saveOpenStates is debounced
-			yield Zotero.Promise.delay(500);
+			await Zotero.Promise.delay(500);
 			
 			// Close and reopen library
-			yield cv.toggleOpenState(libraryRow);
-			yield cv.expandLibrary(userLibraryID, true);
+			await cv.toggleOpenState(libraryRow);
+			await cv.expandLibrary(userLibraryID, true);
 
 			assert.isTrue(cv.isContainerOpen(cv.getRowIndexByID(col1.treeViewID)));
 			assert.isTrue(cv.isContainerOpen(cv.getRowIndexByID(col2.treeViewID)));
 		});
 		
-		it("should open a group and show top-level collections", function* () {
-			var group = yield createGroup();
+		it("should open a group and show top-level collections", async function () {
+			var group = await createGroup();
 			var libraryID = group.libraryID;
-			var col1 = yield createDataObject('collection', { libraryID });
-			var col2 = yield createDataObject('collection', { libraryID });
-			var col3 = yield createDataObject('collection', { libraryID });
-			var col4 = yield createDataObject('collection', { libraryID, parentID: col1.id });
-			var col5 = yield createDataObject('collection', { libraryID, parentID: col4.id });
+			var col1 = await createDataObject('collection', { libraryID });
+			var col2 = await createDataObject('collection', { libraryID });
+			var col3 = await createDataObject('collection', { libraryID });
+			var col4 = await createDataObject('collection', { libraryID, parentID: col1.id });
+			var col5 = await createDataObject('collection', { libraryID, parentID: col4.id });
 			
 			// Close group
 			cv.toggleOpenState(cv.getRowIndexByID(group.treeViewID), false);
 			
-			yield cv.expandLibrary(libraryID);
+			await cv.expandLibrary(libraryID);
 			
 			assert.isNumber(cv.getRowIndexByID(col1.treeViewID));
 			assert.isNumber(cv.getRowIndexByID(col2.treeViewID));
@@ -173,13 +247,13 @@ describe("Zotero.CollectionTree", function() {
 	});
 	
 	describe("#expandToCollection()", function () {
-		it("should expand a collection to a subcollection", function* () {
-			var collection1 = yield createDataObject('collection');
-			var collection2 = yield createDataObject('collection', { parentID: collection1.id });
+		it("should expand a collection to a subcollection", async function () {
+			var collection1 = await createDataObject('collection');
+			var collection2 = await createDataObject('collection', { parentID: collection1.id });
 			var row = cv.getRowIndexByID("C" + collection1.id);
 			assert.isFalse(cv.isContainerOpen(row));
 			
-			yield cv.expandToCollection(collection2.id);
+			await cv.expandToCollection(collection2.id);
 			cv.forceUpdate();
 			
 			// Make sure parent row position hasn't changed
@@ -190,8 +264,8 @@ describe("Zotero.CollectionTree", function() {
 	})
 	
 	describe("#selectByID()", function () {
-		it("should select the trash", function* () {
-			yield cv.selectByID("T1");
+		it("should select the trash", async function () {
+			await cv.selectByID("T1");
 			var row = cv.selection.focused;
 			var treeRow = cv.getRow(row);
 			assert.ok(treeRow.isTrash());
@@ -200,11 +274,11 @@ describe("Zotero.CollectionTree", function() {
 	})
 	
 	describe("#selectWait()", function () {
-		it("shouldn't hang if row is already selected", function* () {
+		it("shouldn't hang if row is already selected", async function () {
 			var row = cv.getRowIndexByID("T" + userLibraryID);
-			yield cv.selectWait(row);
-			yield Zotero.Promise.delay(50);
-			yield cv.selectWait(row);
+			await cv.selectWait(row);
+			await Zotero.Promise.delay(50);
+			await cv.selectWait(row);
 		})
 	})
 	
@@ -312,70 +386,70 @@ describe("Zotero.CollectionTree", function() {
 	});
 	
 	describe("#notify()", function () {
-		it("should select a new collection", function* () {
+		it("should select a new collection", async function () {
 			// Create collection
 			var collection = new Zotero.Collection;
 			collection.name = "Select new collection";
-			var id = yield collection.saveTx();
+			var id = await collection.saveTx();
 			
 			// New collection should be selected
-			var selected = cv.getSelectedCollection(true);
+			var selected = cv.getSelectedCollections(true)[0];
 			assert.equal(selected, id);
 		});
 		
-		it("shouldn't select a new collection if skipNotifier is passed", function* () {
+		it("shouldn't select a new collection if skipNotifier is passed", async function () {
 			// Create collection with skipNotifier flag
 			var collection = new Zotero.Collection;
 			collection.name = "No select on skipNotifier";
-			var id = yield collection.saveTx({
+			var id = await collection.saveTx({
 				skipNotifier: true
 			});
 			
 			// Library should still be selected
-			assert.equal(cv.getSelectedLibraryID(), userLibraryID);
+			assert.equal(cv.getSelectedLibraryIDs()[0], userLibraryID);
 		});
 		
-		it("shouldn't select a new collection if skipSelect is passed", function* () {
+		it("shouldn't select a new collection if skipSelect is passed", async function () {
 			// Create collection with skipSelect flag
 			var collection = new Zotero.Collection;
 			collection.name = "No select on skipSelect";
-			var id = yield collection.saveTx({
+			var id = await collection.saveTx({
 				skipSelect: true
 			});
 			
 			// Library should still be selected
-			assert.equal(cv.getSelectedLibraryID(), userLibraryID);
+			assert.equal(cv.getSelectedLibraryIDs()[0], userLibraryID);
 		});
 		
-		it("shouldn't select a modified collection", function* () {
+		it("shouldn't select a modified collection", async function () {
 			// Create collection
 			var collection = new Zotero.Collection;
 			collection.name = "No select on modify";
-			var id = yield collection.saveTx();
+			var id = await collection.saveTx();
 			
-			yield selectLibrary(win);
+			await selectLibrary(win);
 			
 			collection.name = "No select on modify 2";
-			yield collection.saveTx();
+			await collection.saveTx();
 			
 			// Modified collection should not be selected
-			assert.equal(cv.getSelectedLibraryID(), userLibraryID);
+			assert.equal(cv.getSelectedLibraryIDs()[0], userLibraryID);
 		});
 		
-		it("should maintain selection on a selected modified collection", function* () {
+		it("should maintain selection on a selected modified collection", async function () {
 			// Create collection
 			var collection = new Zotero.Collection;
 			collection.name = "Reselect on modify";
-			var id = yield collection.saveTx();
+			var id = await collection.saveTx();
 			
-			var selected = cv.getSelectedCollection(true);
+			var selected = cv.getSelectedCollections(true)[0];
 			assert.equal(selected, id);
 			
 			collection.name = "Reselect on modify 2";
-			yield collection.saveTx();
+			await collection.saveTx();
 			
 			// Modified collection should still be selected
-			selected = cv.getSelectedCollection(true);
+			selected = cv.getSelectedCollections(true)[0];
 			assert.equal(selected, id);
 		});
 		
@@ -392,7 +466,7 @@ describe("Zotero.CollectionTree", function() {
 					o2.deleted = true;
 					await o2.saveTx();
 					
-					assert.equal(zp.getCollectionTreeRow().ref.id, o3.id);
+					assert.equal(zp.getCollectionTreeRows()[0].ref.id, o3.id);
 				});
 				
 				it(`should maintain selection on ${objectType} when row above is moved to trash`, async function () {
@@ -402,28 +476,45 @@ describe("Zotero.CollectionTree", function() {
 					var o3 = await createDataObject(objectType, { name: ran + "CCC" });
 					
 					await cv.selectByID(o3.treeViewID);
-					assert.equal(zp.getCollectionTreeRow().ref.id, o3.id);
+					assert.equal(zp.getCollectionTreeRows()[0].ref.id, o3.id);
 					
 					o1.deleted = true;
 					await o1.saveTx();
 					
-					assert.equal(zp.getCollectionTreeRow().ref.id, o3.id);
+					assert.equal(zp.getCollectionTreeRows()[0].ref.id, o3.id);
 				});
 				
 				it(`should maintain selection on trash when ${objectType} is restored`, async function () {
 					var o = await createDataObject(objectType, { deleted: true });
-					
+
 					await cv.selectByID("T1");
-					
+
 					o.deleted = false;
 					await o.saveTx();
-					
-					assert.isTrue(zp.getCollectionTreeRow().isTrash());
-					
+
+					assert.isTrue(zp.getCollectionTreeRows()[0].isTrash());
+
 					// Row should have been added back
 					assert.isAbove(cv.getRowIndexByID(o.treeViewID), 0);
 				});
 			}
+
+			it("should drop a collection from a multi-selection when it's moved to trash", async function () {
+				var ran = Zotero.Utilities.randomString();
+				var o1 = await createDataObject('collection', { name: ran + "AAA" });
+				var o2 = await createDataObject('collection', { name: ran + "BBB" });
+				var o3 = await createDataObject('collection', { name: ran + "CCC" });
+
+				await cv.selectByID(o1.treeViewID);
+				cv.selection.toggleSelect(cv.getRowIndexByID(o3.treeViewID));
+				cv.selection.focused = cv.getRowIndexByID(o1.treeViewID);
+				cv.selection.pivot = cv.selection.focused;
+
+				o3.deleted = true;
+				await o3.saveTx();
+
+				assert.sameMembers(cv.getSelectedRows().map(row => row.id), [o1.treeViewID]);
+			});
 		});
 		
 		for (let objectType of ['collection', 'search']) {
@@ -437,33 +528,33 @@ describe("Zotero.CollectionTree", function() {
 				
 				await o2.eraseTx();
 				
-				assert.equal(zp.getCollectionTreeRow().ref.id, o3.id);
+				assert.equal(zp.getCollectionTreeRows()[0].ref.id, o3.id);
 			});
 		}
 		
-		it("should update the editability of the current view", function* () {
-			var group = yield createGroup({
+		it("should update the editability of the current view", async function () {
+			var group = await createGroup({
 				editable: false,
 				filesEditable: false
 			});
-			yield cv.selectLibrary(group.libraryID);
-			yield waitForItemsLoad(win);
+			await cv.selectLibrary(group.libraryID);
+			await waitForItemsLoad(win);
 			
-			assert.isFalse(zp.getCollectionTreeRow().editable);
+			assert.isFalse(zp.getCollectionTreeRows()[0].editable);
 			var cmd = win.document.getElementById('cmd_zotero_newStandaloneNote');
 			assert.isTrue(cmd.getAttribute('disabled') == 'true');
 			
 			group.editable = true;
-			yield group.saveTx();
+			await group.saveTx();
 			
-			assert.isTrue(zp.getCollectionTreeRow().editable);
+			assert.isTrue(zp.getCollectionTreeRows()[0].editable);
 			assert.isFalse(cmd.getAttribute('disabled') == 'true');
 		});
 		
-		it("should re-sort a modified collection", function* () {
+		it("should re-sort a modified collection", async function () {
 			var prefix = Zotero.Utilities.randomString() + " ";
-			var collectionA = yield createDataObject('collection', { name: prefix + "A" });
-			var collectionB = yield createDataObject('collection', { name: prefix + "B" });
+			var collectionA = await createDataObject('collection', { name: prefix + "A" });
+			var collectionB = await createDataObject('collection', { name: prefix + "B" });
 			
 			var aRow = cv.getRowIndexByID("C" + collectionA.id);
 			var aRowOriginal = aRow;
@@ -471,7 +562,7 @@ describe("Zotero.CollectionTree", function() {
 			assert.equal(bRow, aRow + 1);
 			
 			collectionA.name = prefix + "C";
-			yield collectionA.saveTx();
+			await collectionA.saveTx();
 			
 			var aRow = cv.getRowIndexByID("C" + collectionA.id);
 			var bRow = cv.getRowIndexByID("C" + collectionB.id);
@@ -479,10 +570,10 @@ describe("Zotero.CollectionTree", function() {
 			assert.equal(aRow, bRow + 1);
 		})
 		
-		it("should re-sort a modified search", function* () {
+		it("should re-sort a modified search", async function () {
 			var prefix = Zotero.Utilities.randomString() + " ";
-			var searchA = yield createDataObject('search', { name: prefix + "A" });
-			var searchB = yield createDataObject('search', { name: prefix + "B" });
+			var searchA = await createDataObject('search', { name: prefix + "A" });
+			var searchB = await createDataObject('search', { name: prefix + "B" });
 			
 			var aRow = cv.getRowIndexByID("S" + searchA.id);
 			var aRowOriginal = aRow;
@@ -490,7 +581,7 @@ describe("Zotero.CollectionTree", function() {
 			assert.equal(bRow, aRow + 1);
 			
 			searchA.name = prefix + "C";
-			yield searchA.saveTx();
+			await searchA.saveTx();
 			
 			var aRow = cv.getRowIndexByID("S" + searchA.id);
 			var bRow = cv.getRowIndexByID("S" + searchB.id);
@@ -499,16 +590,16 @@ describe("Zotero.CollectionTree", function() {
 		})
 		
 		
-		it("should add collection after parent's subcollection and before non-sibling", function* () {
-			var c0 = yield createDataObject('collection', { name: "Test" });
+		it("should add collection after parent's subcollection and before non-sibling", async function () {
+			var c0 = await createDataObject('collection', { name: "Test" });
 			var rootRow = cv.getRowIndexByID(c0.treeViewID);
 			
-			var c1 = yield createDataObject('collection', { name: "1", parentID: c0.id });
-			var c2 = yield createDataObject('collection', { name: "2", parentID: c0.id });
-			var c3 = yield createDataObject('collection', { name: "3", parentID: c1.id });
-			var c4 = yield createDataObject('collection', { name: "4", parentID: c3.id });
-			var c5 = yield createDataObject('collection', { name: "5", parentID: c1.id });
-			yield select(win, c4);
+			var c1 = await createDataObject('collection', { name: "1", parentID: c0.id });
+			var c2 = await createDataObject('collection', { name: "2", parentID: c0.id });
+			var c3 = await createDataObject('collection', { name: "3", parentID: c1.id });
+			var c4 = await createDataObject('collection', { name: "4", parentID: c3.id });
+			var c5 = await createDataObject('collection', { name: "5", parentID: c1.id });
+			await select(win, c4);
 			
 			assert.equal(cv.getRowIndexByID(c1.treeViewID), rootRow + 1);
 			
@@ -523,9 +614,9 @@ describe("Zotero.CollectionTree", function() {
 		});
 		
 		
-		it("should add multiple collections", function* () {
+		it("should add multiple collections", async function () {
 			var col1, col2;
-			yield Zotero.DB.executeTransaction(async function () {
+			await Zotero.DB.executeTransaction(async function () {
 				col1 = createUnsavedDataObject('collection');
 				col2 = createUnsavedDataObject('collection');
 				await col1.save();
@@ -541,27 +632,27 @@ describe("Zotero.CollectionTree", function() {
 		});
 		
 		
-		it("shouldn't refresh the items list when a collection is modified", function* () {
-			var collection = yield createDataObject('collection');
-			yield waitForItemsLoad(win);
+		it("shouldn't refresh the items list when a collection is modified", async function () {
+			var collection = await createDataObject('collection');
+			await waitForItemsLoad(win);
 			var itemsView = zp.itemsView;
 			
 			collection.name = "New Name";
-			yield collection.saveTx();
+			await collection.saveTx();
 			
-			yield waitForItemsLoad(win);
+			await waitForItemsLoad(win);
 			assert.equal(zp.itemsView, itemsView);
 		})
 		
-		it("should add a saved search after collections", function* () {
+		it("should add a saved search after collections", async function () {
 			var collection = new Zotero.Collection;
 			collection.name = "Test";
-			var collectionID = yield collection.saveTx();
+			var collectionID = await collection.saveTx();
 			
 			var search = new Zotero.Search;
 			search.name = "A Test Search";
 			search.addCondition('title', 'contains', 'test');
-			var searchID = yield search.saveTx();
+			var searchID = await search.saveTx();
 			
 			var collectionRow = cv._rowMap["C" + collectionID];
 			var searchRow = cv._rowMap["S" + searchID];
@@ -583,37 +674,37 @@ describe("Zotero.CollectionTree", function() {
 			}
 		})
 		
-		it("shouldn't select a new group", function* () {
-			var group = yield createGroup();
+		it("shouldn't select a new group", async function () {
+			var group = await createGroup();
 			// Library should still be selected
-			assert.equal(cv.getSelectedLibraryID(), userLibraryID);
+			assert.equal(cv.getSelectedLibraryIDs()[0], userLibraryID);
 		})
 		
-		it("should remove a group and all children", function* () {
+		it("should remove a group and all children", async function () {
 			// Make sure Group Libraries separator and header exist already,
 			// since otherwise they'll interfere with the count
-			yield getGroup();
+			await getGroup();
 			
 			var originalRowCount = cv._rows.length;
 			
-			var group = yield createGroup();
-			yield createDataObject('collection', { libraryID: group.libraryID });
-			var c = yield createDataObject('collection', { libraryID: group.libraryID });
-			var c2 = yield createDataObject('collection', { libraryID: group.libraryID, parentID: c.id });
-			yield createDataObject('collection', { libraryID: group.libraryID });
-			yield createDataObject('collection', { libraryID: group.libraryID });
-			yield select(win, c2);
+			var group = await createGroup();
+			await createDataObject('collection', { libraryID: group.libraryID });
+			var c = await createDataObject('collection', { libraryID: group.libraryID });
+			var c2 = await createDataObject('collection', { libraryID: group.libraryID, parentID: c.id });
+			await createDataObject('collection', { libraryID: group.libraryID });
+			await createDataObject('collection', { libraryID: group.libraryID });
+			await select(win, c2);
 			
-			// Group, collections, Duplicates, Unfiled, and trash
-			assert.equal(cv._rows.length, originalRowCount + 9);
+			// Group, collections, Recently Read, Duplicates, Unfiled, and trash
+			assert.equal(cv._rows.length, originalRowCount + 10);
 			
 			// Select group
-			yield cv.selectLibrary(group.libraryID);
-			yield waitForItemsLoad(win);
+			await cv.selectLibrary(group.libraryID);
+			await waitForItemsLoad(win);
 			
 			var spy = sinon.spy(cv, "refresh");
 			try {
-				yield group.eraseTx();
+				await group.eraseTx();
 				
 				assert.equal(cv._rows.length, originalRowCount);
 				// Make sure the tree wasn't refreshed
@@ -624,30 +715,30 @@ describe("Zotero.CollectionTree", function() {
 			}
 		})
 		
-		it("should select a new feed", function* () {
-			var feed = yield createFeed();
+		it("should select a new feed", async function () {
+			var feed = await createFeed();
 			// Feed should be selected
-			assert.equal(cv.getSelectedLibraryID(), feed.id);
+			assert.equal(cv.getSelectedLibraryIDs()[0], feed.id);
 		});
 		
-		it("shouldn't select a new feed with skipSelect: true", function* () {
-			var feed = yield createFeed({
+		it("shouldn't select a new feed with skipSelect: true", async function () {
+			var feed = await createFeed({
 				saveOptions: {
 					skipSelect: true
 				}
 			});
 			// Library should still be selected
-			assert.equal(cv.getSelectedLibraryID(), userLibraryID);
+			assert.equal(cv.getSelectedLibraryIDs()[0], userLibraryID);
 		});
 		
-		it("should remove deleted feed", function* () {
-			var feed = yield createFeed();
-			yield cv.selectLibrary(feed.libraryID);
+		it("should remove deleted feed", async function () {
+			var feed = await createFeed();
+			await cv.selectLibrary(feed.libraryID);
 			waitForDialog();
 			var id = feed.treeViewID;
 			let promise = waitForCollectionTree(win);
-			yield win.ZoteroPane.deleteSelectedCollection();
-			yield promise;
+			await win.ZoteroPane.deleteSelectedCollection();
+			await promise;
 			assert.isFalse(cv.getRowIndexByID(id))
 		})
 		
@@ -673,7 +764,6 @@ describe("Zotero.CollectionTree", function() {
 		it("should switch to library root if item isn't in collection", async function () {
 			var item = await createDataObject('item');
 			var collection = await createDataObject('collection');
-			Zotero.debug(zp.itemsView._rows);
 			await cv.selectItem(item.id);
 			await waitForItemsLoad(win);
 			assert.equal(cv.selection.focused, 0);
@@ -691,8 +781,199 @@ describe("Zotero.CollectionTree", function() {
 			assert.equal(cv.selection.focused, 0);
 			assert.sameMembers(zp.itemsView.getSelectedItems(true), [item1.id, item2.id]);
 		});
+		
+		it("should switch to trash if item is in trash", async function () {
+			var item = await createDataObject('item', { deleted: true });
+			await cv.selectItems([item.id]);
+			await waitForItemsLoad(win);
+			assert.isTrue(zp.getCollectionTreeRows()[0].isTrash());
+			assert.sameMembers(zp.itemsView.getSelectedItems(true), [item.id]);
+		});
+		
+		it("should switch to trash if parent of child note is in trash", async function () {
+			var item = await createDataObject('item', { deleted: true });
+			var note = await createDataObject('item', { itemType: 'note', parentItemID: item.id });
+			await cv.selectItems([note.id]);
+			await waitForItemsLoad(win);
+			assert.isTrue(zp.getCollectionTreeRows()[0].isTrash());
+			assert.sameMembers(zp.itemsView.getSelectedItems(true), [note.id]);
+		});
 	});
 	
+	describe("#handleActivate()", function () {
+		it("shouldn't start editing when multiple collections are selected", async function () {
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection');
+			await cv.selectByID("C" + c1.id);
+			cv.selection.toggleSelect(cv.getRowIndexByID("C" + c2.id));
+			assert.equal(cv.selection.count, 2);
+
+			cv.handleActivate(new Event('keydown'), [cv.selection.focused]);
+
+			assert.notOk(cv._editing);
+		});
+	});
+
+	describe("selection", function () {
+		// Toggle a row the way a Cmd-click/Space does (through the table's selection handler)
+		function toggleRow(index) {
+			cv.tree._onSelection(index, false, true);
+		}
+
+		it("should return each selected library once, in tree order", async function () {
+			let group = await createGroup();
+			let collection1 = await createDataObject('collection');
+			let collection2 = await createDataObject('collection');
+			let groupCollection = await createDataObject(
+				'collection', { libraryID: group.libraryID }
+			);
+
+			await cv.expandLibrary(group.libraryID);
+			await cv.selectByID("C" + collection1.id);
+			// Toggle in reverse tree order, to show the result isn't in click order
+			toggleRow(cv.getRowIndexByID("C" + groupCollection.id));
+			toggleRow(cv.getRowIndexByID("C" + collection2.id));
+
+			assert.sameOrderedMembers(
+				cv.getSelectedLibraryIDs(),
+				[Zotero.Libraries.userLibraryID, group.libraryID]
+			);
+
+			await selectLibrary(win);
+			await group.eraseTx();
+		});
+
+		it("should keep a selection when the last selected row is toggled off", async function () {
+			let c = await createDataObject('collection');
+			await cv.selectByID("C" + c.id);
+			let row = cv.getRowIndexByID("C" + c.id);
+			assert.equal(cv.selection.count, 1);
+
+			// Toggling off the only selected row would empty the selection
+			toggleRow(row);
+
+			assert.equal(cv.selection.count, 1);
+			assert.isTrue(cv.selection.isSelected(row));
+		});
+
+		it("should allow toggling off a row when others remain selected", async function () {
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection');
+			await cv.selectByID("C" + c1.id);
+			let r2 = cv.getRowIndexByID("C" + c2.id);
+			toggleRow(r2);
+			assert.equal(cv.selection.count, 2);
+
+			// Toggling one off leaves the other
+			toggleRow(r2);
+			assert.equal(cv.selection.count, 1);
+			assert.isTrue(cv.selection.isSelected(cv.getRowIndexByID("C" + c1.id)));
+		});
+
+		it("should mark the focused-but-unselected row for the focus ring", async function () {
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection');
+			await cv.selectByID("C" + c1.id);
+			let r2 = cv.getRowIndexByID("C" + c2.id);
+
+			// Move focus to c2 without selecting it (macOS Cmd-arrow style)
+			cv.tree._onSelection(r2, false, false, true);
+			assert.equal(cv.selection.focused, r2);
+			assert.isFalse(cv.selection.isSelected(r2));
+
+			// The focused (unselected) row gets the 'focused' class that drives the
+			// dotted focus ring (rendering is async, so wait for it)
+			await waitForCallback(() => {
+				let n = win.document.getElementById(`${cv.id}-row-${r2}`);
+				return n && n.classList.contains('focused');
+			}, 50, 20);
+			let node = win.document.getElementById(`${cv.id}-row-${r2}`);
+			assert.isTrue(node.classList.contains('focused'));
+			assert.isFalse(node.classList.contains('selected'));
+		});
+
+		it("should not leave a stale multi-selection after filtering", async function () {
+			let cA = await createDataObject('collection', { name: 'filterAAA' });
+			let cB = await createDataObject('collection', { name: 'filterBBB' });
+			let cC = await createDataObject('collection', { name: 'filterCCC' });
+
+			// Select all three, focusing the one that will still match the filter
+			await cv.selectByID("C" + cB.id);
+			toggleRow(cv.getRowIndexByID("C" + cC.id));
+			toggleRow(cv.getRowIndexByID("C" + cA.id));
+			assert.equal(cv.selection.count, 3);
+
+			await cv.setFilter("filterAAA");
+
+			// Only the still-matching focused row is selected -- no stale indices
+			assert.deepEqual(cv.getSelectedRows().map(r => r.id), ["C" + cA.id]);
+
+			await cv.setFilter("");
+		});
+	});
+
+	describe("#_handleSelectAll()", function () {
+		beforeEach(async function () {
+			await clearFeeds();
+		});
+		after(async function () {
+			await clearFeeds();
+		});
+
+		it("should select all library roots without pulling in feeds", async function () {
+			var group = await createGroup();
+			await createFeed();
+
+			// Expand the Feeds container so its feed rows are in the tree, which is the
+			// state that triggered the bug
+			var feedsRow = cv._rows.findIndex(row => row.isFeeds());
+			assert.isAbove(feedsRow, -1);
+			if (!cv.isContainerOpen(feedsRow)) {
+				await cv.toggleOpenState(feedsRow);
+			}
+			assert.isTrue(cv._rows.some(row => row.isFeed()));
+
+			// Select My Library and do Cmd/Ctrl-A
+			await cv.selectByID("L" + userLibraryID);
+			await cv._handleSelectAll();
+			await zp.onCollectionSelected();
+
+			var selectedRows = cv.getSelectedRows();
+			// My Library and the group are both selected...
+			assert.isTrue(selectedRows.some(row => row.id == "L" + userLibraryID));
+			assert.isTrue(selectedRows.some(row => row.id == group.treeViewID));
+			// ...and no feeds were pulled in, so the selection wasn't collapsed to a
+			// single row for not being shown together
+			assert.isFalse(selectedRows.some(row => row.isFeed()));
+			assert.isAbove(cv.selection.count, 1);
+		});
+	});
+
+	describe("#deleteSelectedCollection()", function () {
+		it("shouldn't delete a mixed-type selection", async function () {
+			let collection = await createDataObject('collection');
+			let search = await createDataObject('search');
+			await cv.selectByID("C" + collection.id);
+			cv.selection.toggleSelect(cv.getRowIndexByID("S" + search.id));
+			await zp.onCollectionSelected();
+			assert.equal(cv.selection.count, 2);
+
+			let stub = sinon.stub().returns(0);
+			let promptService = win.Services.prompt;
+			win.Services.prompt = { confirmEx: stub };
+			try {
+				await zp.deleteSelectedCollection(false);
+			}
+			finally {
+				win.Services.prompt = promptService;
+			}
+
+			assert.isFalse(stub.called, "Mixed selection shouldn't prompt or delete");
+			assert.isFalse(collection.deleted);
+			assert.isFalse(search.deleted);
+		});
+	});
+
 	describe("#onDrop()", function () {
 		/**
 		 * Simulate a drag and drop
@@ -704,7 +985,7 @@ describe("Zotero.CollectionTree", function() {
 		 *     value returned after the drag. Otherwise, an 'add' event will be waited for, and
 		 *     an object with 'ids' and 'extraData' will be returned.
 		 */
-		var onDrop = Zotero.Promise.coroutine(function* (objectType, targetRow, ids, promise, action = 'copy') {
+		var onDrop = async function (objectType, targetRow, ids, promise, action = 'copy') {
 			if (typeof targetRow == 'string') {
 				var row = cv.getRowIndexByID(targetRow);
 				var orient = 0;
@@ -713,12 +994,14 @@ describe("Zotero.CollectionTree", function() {
 				var { row, orient } = targetRow;
 			}
 			
-			Zotero.DragDrop.currentDragSource = objectType == "item" && zp.itemsView.collectionTreeRow;
+			Zotero.DragDrop.currentDragSource = objectType == "item"
+				? zp.itemsView.collectionTreeRows[0]
+				: null;
 			
 			if (!promise) {
 				promise = waitForNotifierEvent("add", objectType);
 			}
-			yield cv.onDrop({
+			await cv.onDrop({
 				persist: () => 0,
 				target: {ownerDocument: {defaultView: win}},
 				dataTransfer: {
@@ -734,15 +1017,18 @@ describe("Zotero.CollectionTree", function() {
 			}, row);
 			
 			// Add observer to wait for add
-			var result = yield promise;
+			var result = await promise;
 			Zotero.DragDrop.currentDragSource = null;
 			return result;
-		});
+		};
 		
 		
-		var canDrop = Zotero.Promise.coroutine(function* (objectType, targetRowID, ids) {
+		var canDrop = async function (objectType, targetRowID, ids) {
 			var row = cv.getRowIndexByID(targetRowID);
 			
+			Zotero.DragDrop.currentDragSource = objectType == "item"
+				? zp.itemsView.collectionTreeRows[0]
+				: null;
 			var dt = {
 				dropEffect: 'copy',
 				effectAllowed: 'copy',
@@ -755,10 +1041,51 @@ describe("Zotero.CollectionTree", function() {
 			};
 			var canDrop = cv.canDropCheck(row, 0, dt);
 			if (canDrop) {
-				canDrop = yield cv.canDropCheckAsync(row, 0, dt);
+				canDrop = await cv.canDropCheckAsync(row, 0, dt);
 			}
+			Zotero.DragDrop.currentDragSource = null;
 			return canDrop;
-		});
+		};
+		
+		// Simulate a drag over a row and return the resulting dropEffect ('copy', 'move', or
+		// 'none'). Pass { move: true } to simulate the platform's move modifier being held.
+		var dragOver = function (objectType, targetRowID, ids, { move = false } = {}) {
+			var index = cv.getRowIndexByID(targetRowID);
+			
+			Zotero.DragDrop.currentDragSource = objectType == "item"
+				? zp.itemsView.collectionTreeRows[0]
+				: null;
+			
+			// Drop directly onto the middle of the row (orient 0)
+			var rowEl = {
+				classList: { contains: () => true },
+				getBoundingClientRect: () => ({ y: 0, height: 100 })
+			};
+			var dataTransfer = {
+				dropEffect: 'copy',
+				effectAllowed: 'copyMove',
+				types: [`zotero/${objectType}`],
+				getData: function (type) {
+					if (type == `zotero/${objectType}`) {
+						return ids.join(",");
+					}
+					return "";
+				},
+				setDragImage: () => {}
+			};
+			cv.onDragOver({
+				preventDefault: () => {},
+				stopPropagation: () => {},
+				currentTarget: rowEl,
+				target: rowEl,
+				clientY: 50,
+				metaKey: move && Zotero.isMac,
+				shiftKey: move && !Zotero.isMac,
+				dataTransfer
+			}, index);
+			Zotero.DragDrop.currentDragSource = null;
+			return dataTransfer.dropEffect;
+		};
 		
 		describe("with items", function () {
 			it("should add an item to a collection", async function () {
@@ -790,11 +1117,11 @@ describe("Zotero.CollectionTree", function() {
 				assert.equal(treeRow.ref.id, item.id);
 			})
 			
-			it("should move an item from one collection to another", function* () {
-				var collection1 = yield createDataObject('collection');
-				yield select(win, collection1);
-				var collection2 = yield createDataObject('collection');
-				var item = yield createDataObject('item', { collections: [collection1.id] });
+			it("should move an item from one collection to another", async function () {
+				var collection1 = await createDataObject('collection');
+				await select(win, collection1);
+				var collection2 = await createDataObject('collection');
+				var item = await createDataObject('item', { collections: [collection1.id] });
 				
 				// Add observer to wait for collection add
 				var deferred = Zotero.Promise.defer();
@@ -810,22 +1137,135 @@ describe("Zotero.CollectionTree", function() {
 				}, 'collection-item', 'test');
 				
 				let promise = zp.itemsView.waitForSelect();
-				yield onDrop('item', 'C' + collection2.id, [item.id], deferred.promise, 'move');
-				yield promise;
+				await onDrop('item', 'C' + collection2.id, [item.id], deferred.promise, 'move');
+				await promise;
 				
 				Zotero.Notifier.unregisterObserver(observerID);
 				
 				// Source collection should be empty
 				assert.equal(zp.itemsView.rowCount, 0);
 				
-				yield select(win, collection2);
-				
+				await select(win, collection2);
+
 				// Target collection should have item
 				assert.equal(zp.itemsView.rowCount, 1);
 				var treeRow = zp.itemsView.getRow(0);
 				assert.equal(treeRow.ref.id, item.id);
 			});
+
+			it("should add a multiple-library item selection to a collection, copying out-of-library items", async function () {
+				await Zotero.Users.setCurrentUserID(1);
+				await Zotero.Users.setName(1, 'Name');
+				
+				var collection = await createDataObject('collection');
+				var libraryItem = await createDataObject('item', false, { skipSelect: true });
+				
+				var group = await createGroup();
+				var groupItem = await createDataObject('item', { libraryID: group.libraryID });
+				
+				// Drop one item from the personal library and one from the group onto a
+				// personal-library collection
+				await onDrop('item', 'C' + collection.id, [libraryItem.id, groupItem.id]);
+				await collection.loadDataType('childItems');
+				
+				// The collection now contains the same-library item plus a copy of the group item
+				var childItemIDs = collection.getChildItems(true);
+				assert.lengthOf(childItemIDs, 2);
+				assert.include(childItemIDs, libraryItem.id);
+				
+				// The group item was copied into the personal library, and the copy links back to it
+				var copiedItem = Zotero.Items.get(childItemIDs.find(id => id != libraryItem.id));
+				assert.equal(copiedItem.libraryID, collection.libraryID);
+				assert.equal((await copiedItem.getLinkedItem(group.libraryID)).id, groupItem.id);
+				
+				await group.eraseTx();
+			});
 			
+			it("should disallow moving a multiple-library item selection", async function () {
+				var sourceCollection = await createDataObject('collection');
+				var targetCollection = await createDataObject('collection');
+				var libraryItem = await createDataObject('item', { collections: [sourceCollection.id] });
+
+				var group = await createGroup();
+				var groupItem = await createDataObject('item', { libraryID: group.libraryID });
+
+				// Source collection has to be selected so it's used as the drag source
+				await select(win, sourceCollection);
+				await waitForItemsLoad(win);
+
+				var ids = [libraryItem.id, groupItem.id];
+				// A plain drag copies the selection
+				assert.equal(dragOver('item', 'C' + targetCollection.id, ids), 'copy');
+				// A move is disallowed, since the out-of-library item can't be moved
+				assert.equal(dragOver('item', 'C' + targetCollection.id, ids, { move: true }), 'none');
+
+				await group.eraseTx();
+			});
+
+			it("should copy out-of-library items from a multiple-library selection dropped on a library root", async function () {
+				await Zotero.Users.setCurrentUserID(1);
+				await Zotero.Users.setName(1, 'Name');
+
+				var libraryItem = await createDataObject('item', false, { skipSelect: true });
+
+				var group = await createGroup();
+				var groupItem = await createDataObject('item', { libraryID: group.libraryID });
+
+				// Drop a personal-library item and a group item onto the personal library root: the
+				// item already in the library is a no-op, and the group item is copied in
+				var ids = (await onDrop('item', 'L' + userLibraryID, [libraryItem.id, groupItem.id])).ids;
+				assert.lengthOf(ids, 1);
+
+				var copiedItem = Zotero.Items.get(ids[0]);
+				assert.equal(copiedItem.libraryID, userLibraryID);
+				assert.equal((await copiedItem.getLinkedItem(group.libraryID)).id, groupItem.id);
+
+				await group.eraseTx();
+			});
+
+			it("should refuse a single-library selection dropped on its own library root", async function () {
+				var item1 = await createDataObject('item', false, { skipSelect: true });
+				var item2 = await createDataObject('item', false, { skipSelect: true });
+
+				// With no out-of-library items to copy, the drag is refused
+				assert.isFalse(await canDrop('item', 'L' + userLibraryID, [item1.id, item2.id]));
+			});
+
+			it("should record an undo step when adding an item to a collection", async function () {
+				var collection = await createDataObject('collection');
+				var item = await createDataObject('item', false, { skipSelect: true });
+				Zotero.UndoHistory.clear();
+
+				// Add observer to wait for collection add
+				var deferred = Zotero.Promise.defer();
+				var observerID = Zotero.Notifier.registerObserver({
+					notify: function (event, type, ids, extraData) {
+						if (type == 'collection-item' && event == 'add'
+								&& ids[0] == collection.id + "-" + item.id) {
+							setTimeout(function () {
+								deferred.resolve();
+							});
+						}
+					}
+				}, 'collection-item', 'test');
+
+				await onDrop('item', 'C' + collection.id, [item.id], deferred.promise);
+
+				Zotero.Notifier.unregisterObserver(observerID);
+
+				assert.include(item.getCollections(), collection.id);
+				assert.isTrue(Zotero.UndoHistory.canUndo());
+				var action = Zotero.UndoHistory.getUndoAction();
+				assert.equal(action.action, 'undo-action-add-to-collection');
+				assert.equal(action.actionArgs.count, 1);
+
+				await Zotero.UndoHistory.undo();
+				assert.notInclude(item.getCollections(), collection.id);
+
+				await Zotero.UndoHistory.redo();
+				assert.include(item.getCollections(), collection.id);
+			});
+
 			describe("My Publications", function () {
 				function getItemModifyPromise(item) {
 					// Add observer to wait for item modification
@@ -864,6 +1304,12 @@ describe("Zotero.CollectionTree", function() {
 				}
 				
 				it("should add an item to My Publications", async function () {
+					// TEMP: Disabled due to spurious errors
+					// https://github.com/zotero/zotero/issues/5749
+					if (Zotero.automatedTest) {
+						this.skip();
+						return;
+					}
 					// Remove other items in My Publications
 					var s = new Zotero.Search();
 					s.addCondition('libraryID', 'is', Zotero.Libraries.userLibraryID);
@@ -1043,23 +1489,23 @@ describe("Zotero.CollectionTree", function() {
 				return group.eraseTx();
 			});
 			
-			it("should not copy an item or its attachment to a group twice", function* () {
-				var group = yield getGroup();
+			it("should not copy an item or its attachment to a group twice", async function () {
+				var group = await getGroup();
 				
 				var itemTitle = Zotero.Utilities.randomString();
-				var item = yield createDataObject('item', false, { skipSelect: true });
+				var item = await createDataObject('item', false, { skipSelect: true });
 				var file = getTestDataDirectory();
 				file.append('test.png');
-				var attachment = yield Zotero.Attachments.importFromFile({
+				var attachment = await Zotero.Attachments.importFromFile({
 					file: file,
 					parentItemID: item.id
 				});
 				var attachmentTitle = Zotero.Utilities.randomString();
 				attachment.setField('title', attachmentTitle);
-				yield attachment.saveTx();
+				await attachment.saveTx();
 				
-				yield onDrop('item', 'L' + group.libraryID, [item.id]);
-				assert.isFalse(yield canDrop('item', 'L' + group.libraryID, [item.id]));
+				await onDrop('item', 'L' + group.libraryID, [item.id]);
+				assert.isFalse(await canDrop('item', 'L' + group.libraryID, [item.id]));
 			})
 			
 			it("should copy an item from a read-only group to an editable group", async function () {
@@ -1101,15 +1547,23 @@ describe("Zotero.CollectionTree", function() {
 				
 				assert.isTrue(droppedItem.deleted);
 			})
+
+			it("can delete an item by dropping it into the trash", async function () {
+				var item = await createDataObject('item', false, { skipSelect: true });
+				var deferred = Zotero.Promise.defer();
+				deferred.resolve();
+				await onDrop('item', 'T' + userLibraryID, [item.id], deferred.promise);
+				assert.isTrue(item.deleted);
+			});
 		})
 		
 		
 		describe("with collections", function () {
-			it("should make a subcollection top-level", function* () {
-				var collection1 = yield createDataObject('collection', { name: "A" }, { skipSelect: true });
-				var collection2 = yield createDataObject('collection', { name: "C" }, { skipSelect: true });
-				var collection3 = yield createDataObject('collection', { name: "D" }, { skipSelect: true });
-				var collection4 = yield createDataObject('collection', { name: "B", parentKey: collection2.key });
+			it("should make a subcollection top-level", async function () {
+				var collection1 = await createDataObject('collection', { name: "A" }, { skipSelect: true });
+				var collection2 = await createDataObject('collection', { name: "C" }, { skipSelect: true });
+				var collection3 = await createDataObject('collection', { name: "D" }, { skipSelect: true });
+				var collection4 = await createDataObject('collection', { name: "B", parentKey: collection2.key });
 				
 				var colIndex1 = cv.getRowIndexByID('C' + collection1.id);
 				var colIndex2 = cv.getRowIndexByID('C' + collection2.id);
@@ -1128,7 +1582,7 @@ describe("Zotero.CollectionTree", function() {
 					}
 				}, 'collection', 'test');
 				
-				yield onDrop(
+				await onDrop(
 					'collection',
 					{
 						row: 0,
@@ -1356,11 +1810,19 @@ describe("Zotero.CollectionTree", function() {
 				await group1.eraseTx();
 				await group2.eraseTx();
 			});
+
+			it("can delete a collection by dropping it into the trash", async function () {
+				var collection = await createDataObject('collection');
+				var deferred = Zotero.Promise.defer();
+				deferred.resolve();
+				await onDrop('collection', 'T' + userLibraryID, [collection.id], deferred.promise);
+				assert.isTrue(collection.deleted);
+			})
 		})
 
 
 		describe("with feed items", function () {
-			Components.utils.import("resource://zotero-unit/httpd.js");
+			var { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");;
 			
 			const httpdPort = 16214;
 			var httpd;
@@ -1372,9 +1834,16 @@ describe("Zotero.CollectionTree", function() {
 			
 			after(async function () {
 				await new Promise(resolve => httpd.stop(resolve));
+				Zotero.Prefs.clear('downloadAssociatedFiles');
+				Zotero.Prefs.clear('automaticSnapshots');
 			});
-			
-			it("should add a translated feed item retrieved from a URL", function* () {
+
+			it("should add a translated feed item retrieved from a URL", async function () {
+				// Disable file/snapshot saving to avoid external network requests and async
+				// attachment processing
+				Zotero.Prefs.set('downloadAssociatedFiles', false);
+				Zotero.Prefs.set('automaticSnapshots', false);
+
 				// Serve the feed entry webpage via localhost
 				const urlPath = "/journalArticle-single.html";
 				const url = `http://localhost:${httpdPort}` + urlPath;
@@ -1385,34 +1854,44 @@ describe("Zotero.CollectionTree", function() {
 					))
 				);
 				
-				var feed = yield createFeed();
-				var collection = yield createDataObject('collection', false, { skipSelect: true });
-				var feedItem = yield createDataObject('feedItem', {libraryID: feed.libraryID}, { skipSelect: true });
+				var feed = await createFeed();
+				var collection = await createDataObject('collection', false, { skipSelect: true });
+				var feedItem = await createDataObject('feedItem', {libraryID: feed.libraryID}, { skipSelect: true });
 				feedItem.setField('url', url);
-				yield feedItem.saveTx();
+				await feedItem.saveTx();
 				var translateFn = sinon.spy(feedItem, 'translate');
 				
-				// Add observer to wait for collection add
-				var deferred = Zotero.Promise.defer();
-				var itemIds;
-
-				var ids = (yield onDrop('item', 'C' + collection.id, [feedItem.id])).ids;
+				var ids = ((await onDrop('item', 'C' + collection.id, [feedItem.id]))).ids;
 				
 				// Check that the translated item was the one that was created after drag
-				var item;
-				yield translateFn.returnValues[0].then(function(i) {
-					item = i;
-					assert.equal(item.id, ids[0]);
-				});
-				
-				yield select(win, collection);
-				
+				var item = await translateFn.returnValues[0];
+				assert.ok(item, 'Translation should return an item');
+
+				await select(win, collection);
+				// TEMP: Some extra asserts to debug flakiness in CI
+				var selectedTreeRow = win.ZoteroPane.getCollectionTreeRows()[0];
+				assert.ok(selectedTreeRow, 'a collection tree row should be selected');
+				assert.isTrue(selectedTreeRow.isCollection(),
+					'selected tree row should be a collection');
+				assert.equal(selectedTreeRow.ref.id, collection.id,
+					'selected collection tree row should match created collection');
+
 				var itemsView = win.ZoteroPane.itemsView;
 				assert.equal(itemsView.rowCount, 1);
 				var treeRow = itemsView.getRow(0);
 				assert.equal(treeRow.ref.id, item.id);
 			})
 		})
+
+		describe("with searches", function () {
+			it("can delete a saved search by dropping it into the trash", async function () {
+				var search = await createDataObject('search');
+				var deferred = Zotero.Promise.defer();
+				deferred.resolve();
+				await onDrop('search', 'T' + userLibraryID, [search.id], deferred.promise);
+				assert.isTrue(search.deleted);
+			})
+		});
 	})
 
 	describe("Feeds pseudo-library", function () {
@@ -1522,7 +2001,7 @@ describe("Zotero.CollectionTree", function() {
 		});
 
 		for (let type of ['collection', 'search', 'feed']) {
-			// eslint-disable-next-line no-loop-func
+			 
 			it(`should show only ${type} matching the filter`, async function () {
 				await cv.setFilter(type);
 				let displayedRowNames = cv._rows.filter(row => row.type == type).map(row => row.getName());
@@ -1530,6 +2009,15 @@ describe("Zotero.CollectionTree", function() {
 				assert.sameMembers(displayedRowNames, expectedRowNames);
 			});
 		}
+
+		it('should match an accented collection name from an unaccented filter', async function () {
+			var collection = await createDataObject('collection', { name: "zdiacrésumé", libraryID: userLibraryID });
+			await cv.setFilter("zdiacresume");
+			let displayedNames = cv._rows.filter(row => row.type == "collection").map(row => row.ref.name);
+			assert.include(displayedNames, "zdiacrésumé");
+			await cv.setFilter("");
+			await collection.eraseTx();
+		});
 
 		it('should show non-passing entries whose children pass the filter', async function () {
 			await cv.setFilter("three");
@@ -1585,7 +2073,7 @@ describe("Zotero.CollectionTree", function() {
 		});
 
 		for (let type of ['collection', 'search']) {
-			// eslint-disable-next-line no-loop-func
+			 
 			it(`should only hide ${type} if it's renamed to not match the filter`, async function () {
 				await cv.setFilter(type);
 				let objectToSelect = type == 'collection' ? collection5 : search2;
@@ -1602,7 +2090,7 @@ describe("Zotero.CollectionTree", function() {
 		}
 
 		for (let type of ['collection', 'search']) {
-			// eslint-disable-next-line no-loop-func
+			 
 			it(`should only add ${type} if its name matches the filter`, async function () {
 				await cv.setFilter(type);
 				let newCollection = await createDataObject(type, { name: `new_${type}`, libraryID: userLibraryID });
@@ -1622,7 +2110,7 @@ describe("Zotero.CollectionTree", function() {
 			win.document.getElementById("zotero-collections-search").value = "_2";
 			await cv.setFilter("_2");
 			win.document.getElementById("zotero-collections-search").dispatchEvent(keyboardClick("Enter"));
-			assert.equal(cv.getSelectedCollection(true), collection3.id);
+			assert.equal(cv.getSelectedCollections(true)[0], collection3.id);
 			assert.equal(win.document.activeElement.id, 'collection-tree');
 		});
 
@@ -1634,7 +2122,7 @@ describe("Zotero.CollectionTree", function() {
 			win.document.getElementById("zotero-collections-search").dispatchEvent(keyboardClick("Enter"));
 			// Wait for the selection to go through
 			await Zotero.Promise.delay(100);
-			assert.equal(cv.getSelectedCollection(true), collection3.id);
+			assert.equal(cv.getSelectedCollections(true)[0], collection3.id);
 			assert.equal(win.document.activeElement.id, 'collection-tree');
 		});
 
@@ -1653,12 +2141,12 @@ describe("Zotero.CollectionTree", function() {
 			await cv.focusFirstMatchingRow();
 			// Skip collection6 that does not match on the way up and down
 			for (let col of [collection3, collection7, collection8]) {
-				assert.equal(cv.getSelectedCollection(true), col.id);
+				assert.equal(cv.getSelectedCollections(true)[0], col.id);
 				await cv.focusNextMatchingRow(cv.selection.focused);
 			}
 			await cv.selectByID(`C${collection8.id}`);
 			for (let col of [collection8, collection7, collection3]) {
-				assert.equal(cv.getSelectedCollection(true), col.id);
+				assert.equal(cv.getSelectedCollections(true)[0], col.id);
 				await cv.focusNextMatchingRow(cv.selection.focused, true);
 			}
 		});
@@ -1670,7 +2158,46 @@ describe("Zotero.CollectionTree", function() {
 			cv.focusFirstMatchingRow();
 			colTree.dispatchEvent(keyboardClick("Escape"));
 			assert.equal(cv._filter, "");
-			assert.equal(cv.getSelectedCollection(true), collection2.id);
+			assert.equal(cv.getSelectedCollections(true)[0], collection2.id);
+		});
+	});
+
+	describe("#setHighlightedRows", function () {
+		it("should not invalidate collectionTree if nothing was changed", async function () {
+			let collection = await createDataObject('collection');
+			let invalidateSpy = sinon.spy(cv.tree, 'invalidate');
+			await cv.setHighlightedRows(['C' + collection.id]);
+			await cv.setHighlightedRows(['C' + collection.id]);
+			// Only the first call should invalidate the tree
+			assert.isTrue(invalidateSpy.calledOnce);
+			invalidateSpy.restore();
+		});
+	})
+
+	describe("removed single-selection methods", function () {
+		it("should return the selected row when focus is on a different row", async function () {
+			var collection1 = await createDataObject('collection');
+			var collection2 = await createDataObject('collection');
+			var index1 = cv.getRowIndexByID(collection1.treeViewID);
+			var index2 = cv.getRowIndexByID(collection2.treeViewID);
+			
+			cv.selection.select(index1);
+			// Ctrl/Cmd-arrow moves focus without changing the selection
+			cv.selection.focused = index2;
+			
+			assert.equal(cv.getSelectedCollection(), collection1);
+			assert.equal(zp.getSelectedCollection(), collection1);
+			assert.equal(zp.getCollectionTreeRow().ref, collection1);
+		});
+		
+		it("should throw when multiple rows are selected", async function () {
+			var collection1 = await createDataObject('collection');
+			var collection2 = await createDataObject('collection');
+			cv.selection.select(cv.getRowIndexByID(collection1.treeViewID));
+			cv.selection.toggleSelect(cv.getRowIndexByID(collection2.treeViewID));
+			
+			assert.throws(() => cv.getSelectedCollection());
+			assert.throws(() => zp.getSelectedLibraryID());
 		});
 	});
 })

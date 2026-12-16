@@ -1,3 +1,4 @@
+general-sentence-separator = { " " }
 general-key-control = Control
 general-key-shift = Shift
 general-key-alt = Alt
@@ -8,10 +9,26 @@ option-or-alt =
         [macos] { general-key-option }
        *[other] { general-key-alt }
     }
+command-or-control =
+    { PLATFORM() ->
+        [macos] { general-key-command }
+       *[other] { general-key-control }
+    }
 return-or-enter =
     { PLATFORM() ->
         [macos] Return
        *[other] Enter
+    }
+delete-or-backspace =
+    { PLATFORM() ->
+        [macos] Delete
+       *[other] Backspace
+    }
+-os-name =
+    { PLATFORM() ->
+        [macos] macOS
+        [windows] Windows
+       *[other] Linux
     }
 general-print = Распечатать
 general-remove = Удалить
@@ -20,13 +37,65 @@ general-remind-me-later = Напомнить позже
 general-dont-ask-again = Не спрашивать больше
 general-choose-file = Выберите файл…
 general-open-settings = Открыть настройки
+general-settings = Настройки…
 general-help = Справка
 general-tag = Тег
+general-got-it = Получено
 general-done = Завершено
-general-view-troubleshooting-instructions = View Troubleshooting Instructions
-general-go-back = Go Back
+general-view-troubleshooting-instructions = Показать инструкции по отладке
+general-go-back = Вернуться
+general-accept = Принять
+general-cancel = Отменить
+cancel-button =
+    .label = { general-cancel }
+general-show-in-library = Показать в библиотеке
+general-restartApp = Перезапустить { -app-name }
+general-restartInTroubleshootingMode = Перезапустить в режиме отладки
+general-save = Сохранить:
+general-clear = Очистить
+clear-button =
+    .label = { general-clear }
+general-update = Обновить
+general-reset-to-default = Сбросить настройки к умолчаниям
+general-back = Назад
+general-edit = Редактировать
+general-cut = Вырезать
+general-copy = Копировать
+general-paste = Вставить
+general-find = Найти
+general-delete = Удалить
+general-insert = Вставить
+general-and = и
+general-et-al = и др.
+general-previous = Предыдущий
+general-next = Следующий
+general-learn-more = Узнать больше
+general-more-information = Дополнительные сведения
+general-warning = Внимание
+general-type-to-continue = Введите “{ $text }”, чтобы продолжить.
+general-continue = Продолжить
+general-allow = Разрешить
+general-always-allow = Всегда разрешать
+general-deny = Запретить
+general-red = Красный
+general-orange = Оранжевый
+general-yellow = Жёлтый
+general-green = Зелёный
+general-teal = Бирюзовый
+general-blue = Синий
+general-purple = Пурпурный
+general-magenta = Фуксин
+general-violet = Фиолетовый
+general-maroon = Тёмно-бордовый
+general-gray = Серый
+general-black = Чёрный
+general-loading = Загрузка...
+db-checking-integrity = Проверка целостности базы данных…
+db-repairing = Восстановление базы данных…
 citation-style-label = Стиль цитирования:
 language-label = Язык:
+menu-custom-group-submenu =
+    .label = Дополнительные параметры…
 menu-file-show-in-finder =
     .label = Показать в файловом менеджере
 menu-file-show-file =
@@ -36,7 +105,7 @@ menu-file-show-files =
 menu-print =
     .label = { general-print }
 menu-density =
-    .label = Плотность
+    .label = Плотность интерфейса
 add-attachment = Добавить вложение
 new-note = Новая заметка
 menu-add-by-identifier =
@@ -66,16 +135,32 @@ menu-deletePermanently =
 menu-tools-plugins =
     .label = Плагины
 menu-view-columns-move-left =
-    .label = Move Column Left
+    .label = Переместить колонку влево
 menu-view-columns-move-right =
-    .label = Move Column Right
+    .label = Переместить колонку вправо
+menu-view-hide-context-annotation-rows =
+    .label = Скрыть неподходящие аннотации
+menu-view-note-font-size =
+    .label = Размер шрифта заметок
+menu-view-note-tab-font-size =
+    .label = Размер шрифта вкладки Заметка
+menu-show-tabs-menu =
+    .label = Показать меню вкладок
+menu-edit-copy-annotation =
+    .label =
+        { $count ->
+            [one] Скопировать аннотацию
+            [few] Скопировать { $count } аннотации
+            [many] Скопировать { $count } аннотаций
+           *[other] Скопировать { $count } аннотации
+        }
 main-window-command =
-    .label = Library
+    .label = Библиотека
 main-window-key =
     .key = L
 zotero-toolbar-tabs-menu =
-    .tooltiptext = Список все вкладки
-filter-collections = Filter Collections
+    .tooltiptext = Список всех вкладок
+filter-collections = Фильтровать коллекции
 zotero-collections-search =
     .placeholder = { filter-collections }
 zotero-collections-search-btn =
@@ -84,16 +169,156 @@ zotero-tabs-menu-filter =
     .placeholder = Найти вкладки
 zotero-tabs-menu-close-button =
     .title = Закрыть вкладку
+zotero-toolbar-tabs-scroll-forwards =
+    .title = Прокрутить вперёд
+zotero-toolbar-tabs-scroll-backwards =
+    .title = Прокрутить назад
 toolbar-add-attachment =
     .tooltiptext = { add-attachment }
-collections-menu-rename-collection =
-    .label = Переименовать коллекцию
-collections-menu-edit-saved-search =
-    .label = Редактировать сохраненный поиск
+recently-read = Недавно прочитано
+collections-menu-show-recently-read =
+    .label = Показать { recently-read }
+item-menu-remove-from-recently-read =
+    .label = Удалить из { recently-read }…
+collections-menu-clear-all-last-read =
+    .label = Очистить все даты последнего чтения…
+recently-read-clear-all-confirm = Все даты последнего чтения в этой библиотеке будут удалены.
+items-section-collections-selected =
+    { $count ->
+        [one] { $count } коллекция выбрана
+        [few] { $count } коллекции выбрано
+        [many] { $count } коллекций выбрано
+       *[other] { $count } коллекций выбрано
+    }
+items-section-searches-selected =
+    { $count ->
+        [one] { $count } сохранённый поисковый запрос выбран
+        [few] { $count } сохранённых поисковых запроса выбраны
+        [many] { $count } сохранённых поисковых запросов выбраны
+       *[other] { $count } сохранённых поисковых запросов выбраны
+    }
+items-section-sources-selected =
+    { $count ->
+        [one] { $count } выбранный источник
+        [few] { $count } выбранных источника
+        [many] { $count } выбранных источников
+       *[other] { $count } выбранных источников
+    }
+items-section-library-collections =
+    { $count ->
+        [one] { $library } ({ $count } коллекция выбрана)
+        [few] { $library } ({ $count } коллекции выбраны)
+        [many] { $library } ({ $count } коллекций выбраны)
+       *[other] { $library } ({ $count } коллекций выбраны)
+    }
+items-section-library-searches =
+    { $count ->
+        [one] { $library } ({ $count } сохранённый поисковый запрос выбран)
+        [few] { $library } ({ $count } сохранённых поисковых запроса выбраны)
+        [many] { $library } ({ $count } сохранённых поисковых запросов выбраны)
+       *[other] { $library } ({ $count } сохранённых поисковых запросов выбраны)
+    }
+items-section-library-sources =
+    { $count ->
+        [one] { $library } ({ $count } источник выбран)
+        [few] { $library } ({ $count } источника выбраны)
+        [many] { $library } ({ $count } источников выбраны)
+       *[other] { $library } ({ $count } источников выбраны)
+    }
+items-section-library-recently-read = { $library } ({ recently-read })
+items-section-library = { $library }
+collections-menu-rename =
+    .label = Переименовать
+edit-saved-search = Редактировать сохранённый поисковый запрос
+collections-menu-edit-search =
+    .label = Редактировать поисковый запрос
+collections-menu-duplicate-search =
+    .label = Дублировать поисковый запрос
 collections-menu-move-collection =
-    .label = Move To
+    .label = Переместить в
 collections-menu-copy-collection =
-    .label = Copy To
+    .label = Копировать в
+collections-menu-export =
+    .label = Экспорт…
+collections-menu-generate-report =
+    .label = Создать отчёт…
+collections-menu-create-bibliography =
+    .label = Создать библиографию…
+collections-menu-unsubscribe =
+    .label = Отписаться…
+collections-menu-delete =
+    .label =
+        { $count ->
+            [one] Удалить коллекцию…
+            [few] Удалить коллекции…
+            [many] Удалить коллекции…
+           *[other] Удалить коллекции…
+        }
+collections-menu-delete-with-items =
+    .label =
+        { $count ->
+            [one] Удалить коллекцию и элементы…
+            [few] Удалить коллекции и элементы…
+            [many] Удалить коллекции и элементы…
+           *[other] Удалить коллекции и элементы…
+        }
+collections-menu-delete-search =
+    .label =
+        { $count ->
+            [one] Удалить поисковый запрос…
+            [few] Удалить поисковые запросы…
+            [many] Удалить поисковые запросы…
+           *[other] Удалить поисковые запросы…
+        }
+collections-delete-title =
+    { $count ->
+        [one] Удалить коллекцию
+        [few] Удалить коллекции
+        [many] Удалить коллекции
+       *[other] Удалить коллекции
+    }
+collections-delete-message =
+    { $count ->
+        [one] Вы уверены, что хотите удалить эту коллекцию?
+        [few] Вы уверены, что хотите удалить { $count } коллекции?
+        [many] Вы уверены, что хотите удалить { $count } коллекций?
+       *[other] Вы уверены, что хотите удалить { $count } коллекций?
+    }
+collections-delete-keep-items =
+    { $count ->
+        [one] Элементы в этой коллекции не будут удалены.
+        [few] Элементы в этих коллекциях не будут удалены.
+        [many] Элементы в этих коллекциях не будут удалены.
+       *[other] Элементы в этих коллекциях не будут удалены.
+    }
+collections-delete-with-items-title =
+    { $count ->
+        [one] Удалить коллекцию и элементы
+        [few] Удалить коллекции и элементы
+        [many] Удалить коллекции и элементы
+       *[other] Удалить коллекции и элементы
+    }
+collections-delete-with-items-message =
+    { $count ->
+        [one] Вы уверены, что хотите удалить эту коллекцию и переместить все элементы из неё в корзину?
+        [few] Вы уверены, что хотите удалить коллекции { $count } и переместить все элементы из них в корзину?
+        [many] Вы уверены, что хотите удалить коллекции { $count } и переместить все элементы из них в корзину?
+       *[other] Вы уверены, что хотите удалить коллекции { $count } и переместить все элементы из них в корзину?
+    }
+collections-delete-search-title =
+    { $count ->
+        [one] Удалить поисковый запрос
+        [few] Удалить поисковые запросы
+        [many] Удалить поисковые запросы
+       *[other] Удалить поисковые запросы
+    }
+collections-delete-search-message =
+    { $count ->
+        [one] Вы уверены, что хотите удалить этот поисковый запрос?
+        [few] Вы уверены, что хотите удалить { $count } поисковых запросов?
+        [many] Вы уверены, что хотите удалить { $count } поисковых запросов?
+       *[other] Вы уверены, что хотите удалить { $count } поисковых запросов?
+    }
 item-creator-moveDown =
     .label = Переместить вниз
 item-creator-moveToTop =
@@ -102,24 +327,26 @@ item-creator-moveUp =
     .label = Переместить вверх
 item-menu-viewAttachment =
     .label =
-        Open { $numAttachments ->
+        Открыть { $numAttachments ->
             [one]
                 { $attachmentType ->
                     [pdf] PDF
                     [epub] EPUB
-                    [snapshot] Snapshot
-                   *[other] Attachment
+                    [snapshot] Снапшот
+                    [note] Заметка
+                   *[other] Вложение
                 }
            *[other]
                 { $attachmentType ->
-                    [pdf] PDFs
-                    [epub] EPUBs
-                    [snapshot] Snapshots
-                   *[other] Attachments
+                    [pdf] PDF
+                    [epub] EPUB
+                    [snapshot] Снапшот
+                    [note] Заметка
+                   *[other] Вложения
                 }
         } { $openIn ->
-            [tab] in New Tab
-            [window] in New Window
+            [tab] в новой вкладке
+            [window] в новом окне
            *[other] { "" }
         }
 item-menu-add-file =
@@ -129,22 +356,24 @@ item-menu-add-linked-file =
 item-menu-add-url =
     .label = Web-ссылка
 item-menu-change-parent-item =
-    .label = Change Parent Item…
+    .label = Изменить родительскую запись…
+item-menu-relate-items =
+    .label = Связать элементы
 view-online = Просмотреть онлайн
 item-menu-option-view-online =
     .label = { view-online }
 item-button-view-online =
     .tooltiptext = { view-online }
-file-renaming-file-renamed-to = File renamed to { $filename }
+file-renaming-file-renamed-to = Файл переименован в { $filename }
 itembox-button-options =
     .tooltiptext = Открыть контекстное меню
 itembox-button-merge =
     .aria-label = Выберите версию поля { $field }
 create-parent-intro = Введите DOI, ISBN, PMID, arXiv ID, или ADS Bibcode для идентификации этого файла:
 reader-use-dark-mode-for-content =
-    .label = Использовать темную тему для содержимого
-update-updates-found-intro-minor = An update for { -app-name } is available:
-update-updates-found-desc = It is recommended that you apply this update as soon as possible.
+    .label = Использовать Тёмную тему для содержимого
+update-updates-found-intro-minor = Обновление для { -app-name } доступно:
+update-updates-found-desc = Рекомендуется применить обновление как можно скорее.
 import-window =
     .title = Импорт
 import-where-from = Откуда вы хотите импортировать?
@@ -154,112 +383,119 @@ import-source-file =
 import-source-folder =
     .label = Каталог файлов PDF и прочих
 import-source-online =
-    .label = { $targetApp } online import
+    .label = { $targetApp } онлайн импорт
 import-options = Настройки
 import-importing = Идёт импортирование…
 import-create-collection =
     .label = Поместить импортированные коллекции и записи в новую коллекцию
 import-recreate-structure =
-    .label = Recreate folder structure as collections
-import-fileTypes-header = File Types to Import:
+    .label = Воссоздать структуру папок коллекциями
+import-fileTypes-header = Типы файлов для импорта:
 import-fileTypes-pdf =
     .label = PDF-файлы
 import-fileTypes-other =
-    .placeholder = Other files by pattern, comma-separated (e.g., *.jpg,*.png)
+    .placeholder = Остальные файлы по шаблону, через запятую (напр. *.jpg,*.png)
 import-file-handling = Обработка файлов
 import-file-handling-store =
-    .label = Copy files to the { -app-name } storage folder
+    .label = Скопировать файлы в папку { -app-name }
 import-file-handling-link =
-    .label = Link to files in original location
-import-fileHandling-description = Linked files cannot be synced by { -app-name }.
+    .label = Ссылка на файлы в исходном расположении
+import-fileHandling-description = Связанные файлы не могут быть синхронизированы с помощью { -app-name }.
 import-online-new =
     .label = Загрузить только новые записи; не обновлять ранее импортированные записи
 import-mendeley-username = Имя пользователя
 import-mendeley-password = Пароль
 general-error = Ошибка
-file-interface-import-error = Произошла ошибка во время импортирования выбранного файла. Пожалуйста, убедитесь что файл валиден и попробуйте ещё раз.
-file-interface-import-complete = Импорт завершен
+file-interface-import-error = Произошла ошибка при импорте выбранного файла. Убедитесь что файл валиден и попробуйте ещё раз.
+file-interface-import-complete = Импорт завершён
 file-interface-items-were-imported =
     { $numItems ->
-        [0] No items were imported
-        [one] One item was imported
-       *[other] { $numItems } items were imported
+        [0] Файлы не были импортированы
+        [one] Импортирован один файл
+       *[other] { $numItems } файлов было импортировано
     }
 file-interface-items-were-relinked =
     { $numRelinked ->
-        [0] No items were relinked
-        [one] One item was relinked
-       *[other] { $numRelinked } items were relinked
+        [0] Ни один элемент не был повторно связан
+        [one] Один элемент был повторно связан
+       *[other] { $numRelinked } элементов были повторно связаны
     }
-import-mendeley-encrypted = The selected Mendeley database cannot be read, likely because it is encrypted. See <a data-l10n-name="mendeley-import-kb">How do I import a Mendeley library into Zotero?</a> for more information.
-file-interface-import-error-translator = An error occurred importing the selected file with “{ $translator }”. Please ensure that the file is valid and try again.
-import-online-intro = In the next step you will be asked to log in to { $targetAppOnline } and grant { -app-name } access. This is necessary to import your { $targetApp } library into { -app-name }.
-import-online-intro2 = { -app-name } will never see or store your { $targetApp } password.
-import-online-form-intro = Please enter your credentials to log in to { $targetAppOnline }. This is necessary to import your { $targetApp } library into { -app-name }.
-import-online-wrong-credentials = Login to { $targetApp } failed. Please re-enter credentials and try again.
-import-online-blocked-by-plugin = The import cannot continue with { $plugin } installed. Please disable this plugin and try again.
+import-mendeley-encrypted = Выбранную базу данных Mendeley невозможно прочитать, вероятно она зашифрована. См. раздел <a data-l10n-name="mendeley-import-kb">Как импортировать библиотеку Mendeley в Zotero?</a> для подробностей.
+file-interface-import-error-translator = Произошла ошибка при импорте выбранного файла с помощью “{ $translator }”. Убедитесь, что файл валиден, и повторите попытку.
+import-online-intro = На следующем шаге вам будет предложено войти в { $targetAppOnline } и предоставить доступ { -app-name }. Это необходимо для импорта вашей библиотеки { $targetApp } в { -app-name }.
+import-online-intro2 = { -app-name } никогда не увидит и не сохранит ваш { $targetApp } пароль.
+import-online-form-intro = Пожалуйста, введите свои учётные данные для входа в { $targetAppOnline }. Это необходимо для импорта вашей библиотеки { $targetApp } в { -app-name }.
+import-online-wrong-credentials = Не удалось войти в { $targetApp }. Пожалуйста, введите учётные данные ещё раз и повторите попытку.
+import-online-blocked-by-plugin = Импорт не может быть продолжен, если установлен { $plugin }. Пожалуйста, отключите этот плагин и повторите попытку.
 import-online-relink-only =
     .label = Заменить ссылки на цитирования из Mendeley Desktop
-import-online-relink-kb = Дополнительные сведения
-import-online-connection-error = { -app-name } could not connect to { $targetApp }. Please check your internet connection and try again.
+import-online-relink-kb = { general-more-information }
+import-online-connection-error = { -app-name } не смог подсоединиться к { $targetApp }. Пожалуйста, проверьте своё подключение к интернету и попробуйте снова.
+tab-title-multiple-collections = Множественный
 items-table-cell-notes =
     .aria-label =
         { $count ->
-            [one] { $count } Note
-           *[other] { $count } Notes
+            [one] { $count } заметка
+            [few] { $count } заметки
+            [many] { $count } заметок
+           *[other] { $count } заметок
         }
+items-column-added-by = Добавлено
+items-column-modified-by = Изменено
+items-column-last-read = Последнее прочитанное
 report-error =
     .label = Сообщить об ошибке…
 rtfScan-wizard =
     .title = Поиск ссылок в RTF-документе
-rtfScan-introPage-description = { -app-name } can automatically extract and reformat citations and insert a bibliography into RTF files. It currently supports citations in variations of the following formats:
+rtfScan-introPage-description = { -app-name } может автоизвлекать и переформатировать цитаты, а также вставлять библиографию в файлы RTF. Сейчас поддерживаются цитаты в следующих форматах:
 rtfScan-introPage-description2 = Чтобы начать, выберите ниже входной файл RTF и выходной файл:
-rtfScan-input-file = Input File:
-rtfScan-output-file = Output File:
+rtfScan-input-file = Входной файл:
+rtfScan-output-file = Выходной файл:
 rtfScan-no-file-selected = Файл не выбран
 rtfScan-choose-input-file =
     .label = { general-choose-file }
-    .aria-label = Choose Input File
+    .aria-label = Выберите входной файл
 rtfScan-choose-output-file =
     .label = { general-choose-file }
-    .aria-label = Choose Output File
+    .aria-label = Выберите выходной файл
 rtfScan-intro-page = Введение
 rtfScan-scan-page = Сканирование на наличие цитат
-rtfScan-scanPage-description = { -app-name } is scanning your document for citations. Please be patient.
+rtfScan-scanPage-description = { -app-name } сканирует цитирования в документе. Пожалуйста подождите.
 rtfScan-citations-page = Проверить цитированные записи
-rtfScan-citations-page-description = Please review the list of recognized citations below to ensure that { -app-name } has selected the corresponding items correctly. Any unmapped or ambiguous citations must be resolved before proceeding to the next step.
+rtfScan-citations-page-description = Просмотрите список распознанных цитат ниже, чтобы убедиться, что { -app-name } правильно выбрал соответствующие элементы. Любые несопоставленные или двусмысленные цитаты должны быть устранены до перехода к следующему шагу.
 rtfScan-style-page = Форматирование документа
 rtfScan-format-page = Форматирование цитат
-rtfScan-format-page-description = { -app-name } is processing and formatting your RTF file. Please be patient.
+rtfScan-format-page-description = { -app-name } обрабатывает и форматирует ваш RTF-файл. Пожалуйста, будьте терпеливы.
 rtfScan-complete-page = Сканирование RTF завершено
-rtfScan-complete-page-description = Ваш документ был сканирован и обработан. Пожалуйста, проверьте, что он отформатирован правильно.
+rtfScan-complete-page-description = Ваш документ был сканирован и обработан. Пожалуйста, проверьте корректность форматирования.
 rtfScan-action-find-match =
-    .title = Select matching item
+    .title = Выберите подходящий элемент
 rtfScan-action-accept-match =
-    .title = Accept this match
-runJS-title = Run JavaScript
+    .title = Принять это совпадение
+runJS-title = Запустить JavaScript
 runJS-editor-label = Code:
-runJS-run = Run
+runJS-run = Запустить
 runJS-help = { general-help }
+runJS-completed = завершено успешно
 runJS-result =
     { $type ->
         [async] Return value:
        *[other] Result:
     }
-runJS-run-async = Run as async function
+runJS-run-async = Запустить как async функцию
 bibliography-window =
-    .title = { -app-name } - Create Citation/Bibliography
+    .title = { -app-name } - Создать Цитату/Библиографию
 bibliography-style-label = { citation-style-label }
 bibliography-locale-label = { language-label }
-bibliography-displayAs-label = Display citations as:
+bibliography-displayAs-label = Отображать цитаты как:
 bibliography-advancedOptions-label = Расширенные настройки
 bibliography-outputMode-label = Режим вывода:
 bibliography-outputMode-citations =
     .label =
         { $type ->
-            [citation] Citations
-            [note] Notes
-           *[other] Citations
+            [citation] Цитирования
+            [note] Заметки
+           *[other] Цитирования
         }
 bibliography-outputMode-bibliography =
     .label = Библиография
@@ -273,79 +509,34 @@ bibliography-outputMethod-copyToClipboard =
 bibliography-outputMethod-print =
     .label = Распечатать
 bibliography-manageStyles-label = Управление стилями…
-integration-docPrefs-window =
-    .title = { -app-name } - Document Preferences
-integration-addEditCitation-window =
-    .title = { -app-name } - Add/Edit Citation
-integration-editBibliography-window =
-    .title = { -app-name } - Edit Bibliography
-integration-editBibliography-add-button =
-    .aria-label = { general-add }
-integration-editBibliography-remove-button =
-    .aria-label = { general-remove }
-integration-editBibliography-editor =
-    .aria-label = Edit reference
--integration-editBibliography-include-uncited = To include an uncited item in your bibliography, select it from the items list and press { general-add }.
--integration-editBibliography-exclude-cited = You can also exclude a cited item by selecting it from the list of references and pressing { general-remove }.
--integration-editBibliography-edit-reference = To change how a reference is formatted, use the text editor.
-integration-editBibliography-wrapper =
-    .aria-label = Edit Bibliography dialog
-    .aria-description =
-        { -integration-editBibliography-include-uncited }
-        { -integration-editBibliography-exclude-cited }
-        { -integration-editBibliography-edit-reference }
-integration-quickFormatDialog-window =
-    .title = { -app-name } - Quick Format Citation
 styleEditor-locatorType =
-    .aria-label = Locator type
-styleEditor-locatorInput = Locator input
+    .aria-label = Тип локатора
+styleEditor-locatorInput = Вход локатора
 styleEditor-citationStyle = { citation-style-label }
 styleEditor-locale = { language-label }
 styleEditor-editor =
-    .aria-label = Style editor
+    .aria-label = Редактор стилей
 styleEditor-preview =
-    .aria-label = Preview
-integration-prefs-displayAs-label = Отобразить цитаты как:
-integration-prefs-footnotes =
-    .label = Сноски
-integration-prefs-endnotes =
-    .label = Концевые сноски
-integration-prefs-bookmarks =
-    .label = Store citation as bookmarks
-integration-prefs-bookmarks-description = Механизм закладок будет работать и в Word, и в LibreOffice, но может вызывать внезапные ошибки, также он не позволяет использовать ссылки в сносках.
-integration-prefs-bookmarks-formatNotice =
-    { $show ->
-        [true] The document must be saved as .doc or .docx.
-       *[other] { "" }
-    }
-integration-prefs-automaticCitationUpdates =
-    .label = Автоматически обновлять ссылки и библиографии
-    .tooltip = Ссылки, ожидающие обновления, будут выделены в документе
-integration-prefs-automaticCitationUpdates-description = Отключение обновления библиографии может ускорить вставку цитирования в большие документы. Нажимайте «Обновить», чтобы обновить цитирование вручную.
-integration-prefs-automaticJournalAbbeviations =
-    .label = Использовать сокращённые названия журналов MEDLINE
-integration-prefs-automaticJournalAbbeviations-description = Поле «Сокращ. журнала» будет проигнорировано.
-integration-prefs-exportDocument =
-    .label = Переключиться на другой текстовый редактор…
-integration-error-unable-to-find-winword = { -app-name } could not find a running Word instance.
+    .aria-label = Предпросмотр
+stylePreview-generating = Generating previews…
 publications-intro-page = Мои публикации
-publications-intro = Записи, добавленные в раздел «Мои публикации», будут показаны на странице вашего профиля в zotero.org. Если вы присоединили файлы, они также станут доступны публично под указанной вами лицензией. Добавляйте только ваши собственные работы и размещайте только те файлы, для которых у вас есть разрешение на распространение.
+publications-intro = Записи, добавленные в раздел Мои публикации, будут показаны на странице вашего профиля в zotero.org. Если вы присоединили файлы, они будут доступны публично под указанной вами лицензией. Добавляйте только ваши собственные работы и размещайте только те файлы, для которых у вас есть разрешение на распространение.
 publications-include-checkbox-files =
     .label = Включая файлы
 publications-include-checkbox-notes =
     .label = Включая заметки
-publications-include-adjust-at-any-time = Вы можете настроить отображение в любой момент из коллекции «Мои публикации»
+publications-include-adjust-at-any-time = Вы можете настроить отображение в любой момент из коллекции Мои публикации.
 publications-intro-authorship =
-    .label = Я создал эту работу.
+    .label = Я автор этой работы.
 publications-intro-authorship-files =
-    .label = Я создал эту работу и владею правами на распространение вложенных файлов.
-publications-sharing-page = Выберите как ваша работа будет распространяться
+    .label = Я автор этой работы и владею правами на распространение вложений.
+publications-sharing-page = Выберите, как ваша работа будет распространяться
 publications-sharing-keep-rights-field =
     .label = Сохранить существующее поле «Права»
 publications-sharing-keep-rights-field-where-available =
     .label = Сохранить существующее поле «Права», если оно доступно.
 publications-sharing-text = Вы можете защитить все права на свою работу, лицензировав её по лицензии «Creative Commons» или передать её в общественное достояние. В любом случае, работа будет опубликована на сайте zotero.org.
-publications-sharing-prompt = Вы хотите разрешить распространять вашу работу третьим лицам?
+publications-sharing-prompt = Вы хотите разрешить распространение работы третьими лицами?
 publications-sharing-reserved =
     .label = Нет, опубликовать только на zotero.org
 publications-sharing-cc =
@@ -366,9 +557,9 @@ publications-choose-license-sharealike =
     .accesskey = S
 publications-choose-license-commercial-prompt = Разрешить коммерческое использование вашей работы?
 publications-buttons-add-to-my-publications =
-    .label = Add to My Publications
+    .label = Добавить в Мои публикации
 publications-buttons-next-sharing =
-    .label = Next: Sharing
+    .label = Далее: Распространение
 publications-buttons-next-choose-license =
     .label = Выбрать лицензию
 licenses-cc-0 = CC0 1.0 Universal Public Domain Dedication
@@ -378,29 +569,31 @@ licenses-cc-by-sa = международная лицензия Creative Commons
 licenses-cc-by-nc = международная лицензия Creative Commons Attribution-NonCommercial 4.0
 licenses-cc-by-nc-nd = международная лицензия Creative Commons Attribution-NonCommercial-NoDerivatives 4.0
 licenses-cc-by-nc-sa = международная лицензия Creative Commons Attribution-NonCommercial-ShareAlike 4.0
-licenses-cc-more-info = Be sure you have read the Creative Commons <a data-l10n-name="license-considerations">Considerations for licensors</a> before placing your work under a CC license. Note that the license you apply cannot be revoked, even if you later choose different terms or cease publishing the work.
-licenses-cc0-more-info = Be sure you have read the Creative Commons <a data-l10n-name="license-considerations">CC0 FAQ</a> before applying CC0 to your work. Please note that dedicating your work to the public domain is irreversible, even if you later choose different terms or cease publishing the work.
+licenses-cc-more-info = До размещения своей работы под лицензией Creative Commons, обязательно ознакомьтесь с рекомендациями <a data-l10n-name="license-considerations">Creative Commons для лицензиаров</a>. Применяемую вами лицензию нельзя будет отозвать, даже если вы позже выберете другие условия или прекратите публикацию произведения.
+licenses-cc0-more-info = Прежде чем применять Creative Commons в своей работе, обязательно прочтите <a data-l10n-name="license-considerations">FAQ по Creative Commons</a> CC0. Обратите внимание, что передача вашей работы в общественное достояние является необратимой, даже если позже вы выберете другие условия или прекратите публикацию работы.
+debug-output-logging-restart-in-troubleshooting-mode-checkbox = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-menuitem =
-    .label = Restart in Troubleshooting Mode…
+    .label = Перезапустить в режиме отладки…
     .accesskey = T
-restart-in-troubleshooting-mode-dialog-title = Restart in Troubleshooting Mode
-restart-in-troubleshooting-mode-dialog-description = { -app-name } will restart with all plugins disabled. Some features may not function correctly while Troubleshooting Mode is enabled.
+restart-in-troubleshooting-mode-dialog-title = { general-restartInTroubleshootingMode }
+restart-in-troubleshooting-mode-dialog-description = { -app-name } перезагрузится со всеми отключенными плагинами. Некоторые функции могут работать некорректно, если включен Режим устранения неполадок.
 menu-ui-density =
-    .label = Плотность
+    .label = Плотность интерфейса
 menu-ui-density-comfortable =
-    .label = Comfortable
+    .label = Комфортная
 menu-ui-density-compact =
-    .label = Compact
-pane-item-details = Item Details
+    .label = Компактная
+pane-item-details = Детали элемента
 pane-info = Информация
 pane-abstract = Аннотация
 pane-attachments = Вложения
 pane-notes = Заметки
-pane-libraries-collections = Libraries and Collections
+pane-note-info = Информация Заметки
+pane-libraries-collections = Библиотеки и коллекции
 pane-tags = Теги
 pane-related = Связанные
-pane-attachment-info = Attachment Info
-pane-attachment-preview = Preview
+pane-attachment-info = Информация Вложения
+pane-attachment-preview = Предпросмотр
 pane-attachment-annotations = Аннотации
 pane-header-attachment-associated =
     .label = Переименовать связанный файл
@@ -413,33 +606,42 @@ section-abstract =
 section-attachments =
     .label =
         { $count ->
-            [one] { $count } Attachment
-           *[other] { $count } Attachments
+            [one] { $count } Вложение
+            [few] { $count } Вложения
+            [many] { $count } Вложений
+           *[other] { $count } Вложений
         }
 section-attachment-preview =
     .label = { pane-attachment-preview }
 section-attachments-annotations =
     .label =
         { $count ->
-            [one] { $count } Annotation
-           *[other] { $count } Annotations
+            [one] { $count } Аннотация
+            [few] { $count } Аннотации
+            [many] { $count } Аннотаций
+           *[other] { $count } Аннотаций
         }
+section-attachments-move-to-trash-message = Вы уверены, что хотите переместить “{ $title }” в корзину?
 section-notes =
     .label =
         { $count ->
-            [one] { $count } Note
-           *[other] { $count } Notes
+            [one] { $count } Заметка
+            [few] { $count } Заметки
+            [many] { $count } Заметок
+           *[other] { $count } Заметок
         }
 section-libraries-collections =
     .label = { pane-libraries-collections }
 section-tags =
     .label =
         { $count ->
-            [one] { $count } Tag
-           *[other] { $count } Tags
+            [one] { $count } Тег
+            [few] { $count } Тега
+            [many] { $count } Тегов
+           *[other] { $count } Тегов
         }
 section-related =
-    .label = { $count } Related
+    .label = { $count } Относящихся
 section-attachment-info =
     .label = { pane-attachment-info }
 section-button-remove =
@@ -447,15 +649,17 @@ section-button-remove =
 section-button-add =
     .tooltiptext = { general-add }
 section-button-expand =
-    .dynamic-tooltiptext = Expand section
-    .label = Expand { $section } section
+    .dynamic-tooltiptext = Развернуть секцию
+    .label = Развернуть { $section } секцию
 section-button-collapse =
-    .dynamic-tooltiptext = Collapse section
-    .label = Collapse { $section } section
+    .dynamic-tooltiptext = Свернуть секцию
+    .label = Свернуть { $section } секцию
 annotations-count =
     { $count ->
-        [one] { $count } Annotation
-       *[other] { $count } Annotations
+        [one] { $count } Аннотация
+        [few] { $count } Аннотации
+        [many] { $count } Аннотаций
+       *[other] { $count } Аннотаций
     }
 section-button-annotations =
     .title = { annotations-count }
@@ -470,6 +674,8 @@ sidenav-attachments =
     .tooltiptext = { pane-attachments }
 sidenav-notes =
     .tooltiptext = { pane-notes }
+sidenav-note-info =
+    .tooltiptext = { pane-note-info }
 sidenav-attachment-info =
     .tooltiptext = { pane-attachment-info }
 sidenav-attachment-preview =
@@ -484,177 +690,323 @@ sidenav-related =
     .tooltiptext = { pane-related }
 sidenav-main-btn-grouping =
     .aria-label = { pane-item-details }
+sidenav-reorder-up =
+    .label = Переместить секцию вверх
+sidenav-reorder-down =
+    .label = Переместить секцию вниз
+sidenav-reorder-reset =
+    .label = Сбросить порядок секций
+toggle-item-pane =
+    .tooltiptext = Переключить панель элемента
+toggle-context-pane =
+    .tooltiptext = Переключить контекстную панель
 pin-section =
-    .label = Pin Section
+    .label = Закрепить секцию
 unpin-section =
-    .label = Unpin Section
+    .label = Открепить секцию
 collapse-other-sections =
-    .label = Collapse Other Sections
+    .label = Свернуть другие секции
 expand-all-sections =
-    .label = Expand All Sections
+    .label = Развернуть все секции
 abstract-field =
-    .placeholder = Add abstract…
+    .placeholder = Добавить Абстракт…
 tag-field =
     .aria-label = { general-tag }
 tagselector-search =
-    .placeholder = Filter Tags
+    .placeholder = Фильтровать Теги
 context-notes-search =
-    .placeholder = Search Notes
+    .placeholder = Искать Заметки
 context-notes-return-button =
     .aria-label = { general-go-back }
-new-collection = Новая коллекция…
+new-collection = Новая Коллекция…
 menu-new-collection =
     .label = { new-collection }
 toolbar-new-collection =
     .tooltiptext = { new-collection }
 new-collection-dialog =
-    .title = Новая коллекция
-    .buttonlabelaccept = Create Collection
+    .title = Новая Коллекция
+    .buttonlabelaccept = Создать Коллекцию
 new-collection-name = Название:
-new-collection-create-in = Create in:
+new-collection-create-in = Создать в:
+show-publications-menuitem =
+    .label = Показать Мои Публикации
 attachment-info-title = Название
 attachment-info-filename = Имя файла
 attachment-info-accessed = Дата доступа
 attachment-info-pages = Страницы
-attachment-info-modified = Modified
+attachment-info-modified = Изменено
 attachment-info-index = Проиндексировано
 attachment-info-convert-note =
     .label =
-        Migrate to { $type ->
-            [standalone] Standalone
-            [child] Item
-           *[unknown] New
-        } Note
-    .tooltiptext = Adding notes to attachments is no longer supported, but you can edit this note by migrating it to a separate note.
-attachment-preview-placeholder = No attachment to preview
+        Мигрировать в { $type ->
+           *[standalone] Отдельный
+        } Заметка
+    .tooltiptext = Добавление примечаний к вложениям больше не поддерживается, но вы можете редактировать эту заметку, перенеся её в отдельную заметку.
+section-note-info =
+    .label = { pane-note-info }
+note-info-title = Название
+note-info-parent-item = Родительский Элемент
+note-info-parent-item-button =
+    { $hasParentItem ->
+        [true] { $parentItemTitle }
+       *[false] None
+    }
+    .title =
+        { $hasParentItem ->
+            [true] Показать родительский элемент в библиотеке
+           *[false] Показать заметку в библиотеке
+        }
+note-info-date-created = Создано
+note-info-date-modified = Изменено
+note-info-size = Размер
+note-info-word-count = Количество слов
+note-info-character-count = Количество символов
+item-title-empty-note = Заметка без названия
+attachment-preview-placeholder = Нет вложений для предпросмотра
+attachment-rename-from-parent =
+    .tooltiptext = Переименовать файл в соответствии с родительским элементом
+account-log-in = Войти
+account-not-logged-in-text = Войдите в свой аккаунт Zotero для синхронизации данных.
+account-error-login-session-expired = Время вашей сессии входа закончилось. Пожалуйста, попробуйте ещё раз.
 toggle-preview =
     .label =
         { $type ->
             [open] Hide
             [collapsed] Show
            *[unknown] Toggle
-        } Attachment Preview
-quickformat-general-instructions =
-    Use Left/Right Arrow to navigate the items of this citation. { $dialogMenu ->
-        [active] Press Shift-Tab to focus the dialog's menu.
-       *[other] { "" }
-    } Press { return-or-enter } to save edits to this citation. Press Escape to discard the changes and close the dialog.
-quickformat-aria-bubble = This item is included in the citation. Press space bar to customize the item. { quickformat-general-instructions }
-quickformat-aria-input = Type to search for an item to include in this citation. Press Tab to navigate the list of search results. { quickformat-general-instructions }
-quickformat-aria-item = Press { return-or-enter } to add this item to the citation. Press Tab to go back to the search field.
-quickformat-accept =
-    .tooltiptext = Save edits to this citation
-quickformat-locator-type =
-    .aria-label = Locator type
-quickformat-locator-value = Locator
-quickformat-citation-options =
-    .tooltiptext = Show citation options
-insert-note-aria-input = Type to search for a note. Press Tab to navigate the list of results. Press Escape to close the dialog.
-insert-note-aria-item = Press { return-or-enter } to select this note. Press Tab to go back to the search field. Press Escape to close the dialog.
+        } Предпросмотр Вложения
+annotation-image-not-available = [Image not available]
 quicksearch-mode =
-    .aria-label = Quick Search mode
+    .aria-label = Режим быстрого поиска
 quicksearch-input =
     .aria-label = Быстрый поиск
     .placeholder = { $placeholder }
     .aria-description = { $placeholder }
+advanced-search = Расширенный поиск
+menuitem-advanced-search =
+    .label = { advanced-search }
+quicksearch-advanced-search-button =
+    .tooltiptext = { advanced-search }
+    .aria-label = { advanced-search }
+advanced-search-close =
+    .tooltiptext = Закрыть расширенный поиск
+advanced-search-expand =
+    .tooltiptext = Развернуть расширенный поиск
+advanced-search-collapse =
+    .tooltiptext = Свернуть расширенный поиск
 item-pane-header-view-as =
-    .label = View As
+    .label = Показать как
 item-pane-header-none =
     .label = Нет
 item-pane-header-title =
     .label = Название
 item-pane-header-titleCreatorYear =
-    .label = Заглавие, Автор, Год
+    .label = Название, Автор, Год
 item-pane-header-bibEntry =
-    .label = Bibliography Entry
+    .label = Библиографическая запись
 item-pane-header-more-options =
-    .label = More Options
+    .label = Больше опций
 item-pane-message-items-selected =
     { $count ->
-        [0] No items selected
-        [one] { $count } item selected
-       *[other] { $count } items selected
+        [0] Не выбран ни один элементов
+        [one] { $count } элемент выбран
+       *[other] { $count } элементов выбрано
     }
 item-pane-message-collections-selected =
     { $count ->
-        [one] { $count } collection selected
-       *[other] { $count } collections selected
+        [one] { $count } коллекция выбрана
+        [few] { $count } коллекции выбрано
+        [many] { $count } коллекций выбрано
+       *[other] { $count } коллекций выбрано
     }
 item-pane-message-searches-selected =
     { $count ->
-        [one] { $count } search selected
-       *[other] { $count } searches selected
+        [one] { $count } поисковый запрос выбран
+        [few] { $count } поисковых запроса выбрано
+        [many] { $count } поисковых запросов выбрано
+       *[other] { $count } поисковых запросов выбрано
     }
 item-pane-message-objects-selected =
     { $count ->
-        [one] { $count } object selected
-       *[other] { $count } objects selected
+        [one] { $count } объект выбран
+        [few] { $count } объекта выбрано
+        [many] { $count } объектов выбрано
+       *[other] { $count } объектов выбрано
     }
 item-pane-message-unselected =
     { $count ->
-        [0] No items in this view
-        [one] { $count } item in this view
-       *[other] { $count } items in this view
+        [0] Нет элементов в этом представлении
+        [one] { $count } элемент в этом представлении
+       *[other] { $count } элементов в этом представлении
     }
 item-pane-message-objects-unselected =
     { $count ->
-        [0] No objects in this view
-        [one] { $count } object in this view
-       *[other] { $count } objects in this view
+        [0] Нет объектов в этом представлении
+        [one] { $count } объект в этом представлении
+       *[other] { $count } объектов в этом представлении
     }
 item-pane-duplicates-merge-items =
     .label =
         { $count ->
-            [one] Merge { $count } item
-           *[other] Merge { $count } items
+            [one] Объединить { $count } элемент
+            [few] Объединить { $count } элемента
+            [many] Объединить { $count } элементов
+           *[other] Объединить { $count } элементов
         }
-locate-library-lookup-no-resolver = You must choose a resolver from the { $pane } pane of the { -app-name } settings.
-architecture-win32-warning-message = Switch to 64-bit { -app-name } for the best performance. Your data won’t be affected.
-architecture-warning-action = Download 64-bit { -app-name }
-architecture-x64-on-arm64-message = { -app-name } is running in emulated mode. A native version of { -app-name } will run more efficiently.
-architecture-x64-on-arm64-action = Download { -app-name } for ARM64
-first-run-guidance-quickFormat =
-    Type a title, author, and/or year to search for a reference.
-    
-    After you’ve made your selection, click the bubble or select it via the keyboard and press ↓/Space to show citation options such as page number, prefix, and suffix.
-    
-    You can also add a page number directly by including it with your search terms or typing it after the bubble and pressing { return-or-enter }.
-first-run-guidance-authorMenu = { -app-name } lets you specify editors and translators too. You can turn an author into an editor or translator by selecting from this menu.
+locate-library-lookup-no-resolver = Вы должны выбрать резолвер из { $pane } панели { -app-name } настроек.
+architecture-win32-warning-message = Переключитесь на 64-bit { -app-name } для лучшей производительности. Данные не будут затронуты.
+architecture-warning-action = Скачать 64-bit { -app-name }
+architecture-x64-on-arm64-message = { -app-name } работает в режиме эмуляции. Нативная версия { -app-name } будет работать эффективнее.
+architecture-x64-on-arm64-action = Скачать { -app-name } для ARM64
+first-run-guidance-authorMenu = { -app-name } позволяет также указать редакторов и переводчиков. Вы можете превратить автора в редактора или переводчика, выбрав это меню.
+first-run-guidance-readAloud = { -app-name } теперь может читать ваши документы с естественным звучанием голоса.
 advanced-search-remove-btn =
-    .tooltiptext = { general-remove }
+    .tooltiptext = Удалить условие
 advanced-search-add-btn =
-    .tooltiptext = { general-add }
+    .tooltiptext = Добавить условие
+advanced-search-group-btn =
+    .tooltiptext = Добавить группу условий
+advanced-search-remove-group-btn =
+    .tooltiptext = Удалить группу
+advanced-search-ungroup-btn =
+    .tooltiptext = Разгруппировать условия
+advanced-search-result-level-menu =
+    .aria-label = Тип результата
+advanced-search-result-level-prefix-root =
+    .value = Найти
+advanced-search-join-prefix-root =
+    .value = сопоставление
+advanced-search-result-level-any =
+    .label = любые элементы
+advanced-search-result-level-item =
+    .label = элементы верхнего уровня
+advanced-search-result-level-attachment =
+    .label = вложения
+advanced-search-result-level-note =
+    .label = заметки
+advanced-search-result-level-annotation =
+    .label = аннотации
+advanced-search-binding-menu =
+    .aria-label = Сопоставить с тем же элементом
+advanced-search-binding-separate =
+    .label = отдельно
+advanced-search-binding-same-attachment =
+    .label = в том же вложении
+advanced-search-binding-same-note =
+    .label = в той же заметке
+advanced-search-binding-same-annotation =
+    .label = в той же аннотации
+advanced-search-of-the-following =
+    .value = из следующих
+advanced-search-binding-hint-attachment =
+    .value = Этим условиям могут соответствовать отдельные вложения.
+advanced-search-binding-hint-note =
+    .value = Этим условиям могут соответствовать отдельные заметки.
+advanced-search-binding-hint-annotation =
+    .value = Этим условиям могут соответствовать отдельные аннотации.
+advanced-search-level-warning-mixed = Эти условия не могут соответствовать одному и тому же элементу, поэтому этот поиск никогда не даст результатов. Попробуйте сопоставить “{ $matchAny }”  из них или установите тип результата “{ $topLevelItems }”.
+advanced-search-level-warning-unreachable = У этого поиска есть условие, которое не может применяться к выбранному типу результатов. Установите тип результата “{ $topLevelItems }” или удалите несовместимое условие.
+advanced-search-group-warning-unreachable =
+    Условие здесь не может находиться в одной и той же { $entity ->
+        [attachment] attachment
+        [note] note
+       *[annotation] annotation
+    }. Сопоставьте их отдельно или удалите несовместимое условие.
+advanced-search-group-warning-mixed = Эти условия не могут соответствовать одному и тому же элементу, поэтому эта группа никогда не будет совпадать. Попробуйте сопоставить “{ $matchAny }” из них или установите тип результата “{ $topLevelItems }”.
+advanced-search-bind-same-attachment =
+    .label = Соответствует тому же вложению
+advanced-search-bind-same-note =
+    .label = Соответствует той же заметке
+advanced-search-bind-same-annotation =
+    .label = Соответствует той же аннотации
 advanced-search-conditions-menu =
-    .aria-label = Search condition
+    .aria-label = Условия поиска
     .label = { $label }
 advanced-search-operators-menu =
-    .aria-label = Operator
+    .aria-label = Оператор
     .label = { $label }
 advanced-search-condition-input =
-    .aria-label = Value
+    .aria-label = Значение
     .label = { $label }
+search-operator-isEmpty = пусто
+search-operator-isNotEmpty = не пусто
+search-conditions-tooltip-fields = Поля:
+search-conditions-collection = Коллекция
+search-conditions-savedSearch = Сохранённый поиск
+search-conditions-itemTypeID = Тип записи
+search-conditions-tag = Тег
+search-conditions-numTags = # Тегов
+search-conditions-numNotes = # Заметок
+search-conditions-numAttachments = # Вложений
+search-conditions-numAnnotations = # Аннотаций
+search-conditions-note = Заметка
+search-conditions-childNote = Дочерняя заметка
+search-conditions-creator = Автор
+search-conditions-thesisType = Тип диссертации
+search-conditions-reportType = Тип отчёта
+search-conditions-videoRecordingFormat = Формат видеозаписи
+search-conditions-audioFileType = Тип аудио файла
+search-conditions-audioRecordingFormat = Формат аудиозаписи
+search-conditions-letterType = Тип письма
+search-conditions-interviewMedium = Носитель интервью
+search-conditions-manuscriptType = Тип рукописи
+search-conditions-presentationType = Тип презентации
+search-conditions-mapType = Тип карты
+search-conditions-artworkMedium = Художественный носитель
+search-conditions-dateModified = Дата изменения
+search-conditions-fulltextContent = Содержание Вложения
+search-conditions-programmingLanguage = Язык программирования
+search-conditions-fileTypeID = Тип Вложения
+search-conditions-attachmentStorageType = Тип хранилища вложений
+search-conditions-lastRead = Вложение Последнее прочитанное
+search-conditions-annotationText = Текст аннотации
+search-conditions-annotationComment = Комментарий к аннотации
+search-conditions-annotationType = Тип аннотации
+search-conditions-annotationColor = Цвет аннотации
+search-conditions-annotationAuthor = Автор аннотации
+search-conditions-anyField = Любое поле
+search-conditions-titleCreatorYear = Название, Автор, Год
+search-conditions-submenu-attachment = Вложение
+search-conditions-submenu-annotation = Аннотация
+search-conditions-short-fulltextContent = Содержимое
+search-conditions-short-fileTypeID = Тип файла
+search-conditions-short-attachmentStorageType = Тип хранилища
+search-conditions-short-lastRead = Последнее прочитанное
+search-conditions-short-annotationText = Текст
+search-conditions-short-annotationComment = Комментарий
+search-conditions-short-annotationType = Тип
+search-conditions-short-annotationColor = Цвет
+search-conditions-short-annotationAuthor = Автор
 find-pdf-files-added =
     { $count ->
-        [one] { $count } file added
-       *[other] { $count } files added
+        [one] Добавлен { $count } файл
+        [few] Добавлено { $count } файла
+        [many] Добавлено { $count } файлов
+       *[other] Добавлено { $count } файла
     }
+select-items-window =
+    .title = Выбрать записи
 select-items-dialog =
-    .buttonlabelaccept = Select
+    .buttonlabelaccept = Выбрать
 select-items-convertToStandalone =
-    .label = Convert to Standalone
+    .label = Конвертировать в Отдельное
 select-items-convertToStandaloneAttachment =
     .label =
         { $count ->
-            [one] Convert to Standalone Attachment
-           *[other] Convert to Standalone Attachments
+            [one] Преобразовать в Отдельное Вложение
+            [few] Преобразовать в отдельные вложения
+            [many] Преобразовать в Отдельные Вложения
+           *[other] Преобразовать в Отдельные Вложения
         }
 select-items-convertToStandaloneNote =
     .label =
         { $count ->
-            [one] Convert to Standalone Note
-           *[other] Convert to Standalone Notes
+            [one] Преобразовать в Отдельную Заметку
+            [few] Преобразовать в Отдельные Заметки
+            [many] Преобразовать в Отдельные Заметки
+           *[other] Преобразовать в Отдельные Заметки
         }
-file-type-webpage = Webpage
+file-type-webpage = Веб-страница
 file-type-image = Изображение
 file-type-pdf = PDF
 file-type-audio = Аудио
@@ -662,18 +1014,233 @@ file-type-video = Видео
 file-type-presentation = Презентация
 file-type-document = Документ
 file-type-ebook = Электронная книга
-post-upgrade-message = Learn about the <a data-l10n-name="new-features-link">new features in { -app-name } { $version }</a>
-post-upgrade-density = Choose your preferred layout density:
+attachment-storage-type-storedFile = Сохранённый файл
+attachment-storage-type-linkedFile = Связанные файлы
+attachment-storage-type-webLink = Web-ссылка
+post-upgrade-message = Вы проапгрейдились до <span data-l10n-name="post-upgrade-appver">{ -app-name } { $version }</span>! Узнайте <a data-l10n-name="new-features-link">что нового</a>.
 post-upgrade-remind-me-later =
     .label = { general-remind-me-later }
 post-upgrade-done =
     .label = { general-done }
 text-action-paste-and-search =
-    .label = Paste and Search
-mac-word-plugin-install-message = Zotero needs access to Word data to install the Word plugin.
+    .label = Вставить и Искать
+mac-word-plugin-install-message = Zotero необходим доступ к данным Word для установки плагина для Word.
+mac-word-plugin-install-folder-message = { -app-name } необходим доступ к папке автозагрузки Word для установки плагина Word.
 mac-word-plugin-install-action-button =
-    .label = Install Word plugin
+    .label = Установить плагин для Word
 mac-word-plugin-install-remind-later-button =
     .label = { general-remind-me-later }
 mac-word-plugin-install-dont-ask-again-button =
     .label = { general-dont-ask-again }
+mac-word-plugin-install-folder-dialog-title = Установите плагин в папку автозагрузки Word
+mac-word-plugin-install-folder-dialog-button = Установить
+mac-word-plugin-install-wrong-folder-selected = Предложенная папка должна быть выбрана. Пожалуйста, повторите попытку, не выбирая другую папку.
+file-renaming-banner-message = { -app-name } теперь автосинхронизирует имена файлов вложений при внесении изменений в элементы.
+file-renaming-banner-documentation-link = { general-learn-more }
+file-renaming-banner-settings-link = { general-settings }
+connector-version-warning = { -app-name } коннектор должен быть обновлён для работы с этой версией { -app-name }.
+userjs-pref-warning = Некоторые настройки { -app-name } были переопределены с помощью неподдерживаемого метода. { -app-name } отменяет их и перезапускает.
+migrate-extra-fields-progress-headline = Обновление элементов…
+migrate-extra-fields-progress-message = Перенос новых полей из Extra field
+fulltext-indexing-progress-title = Индексирование
+fulltext-indexing-progress-message = Результаты полнотекстового поиска могут быть неполными до завершения индексирования.
+long-tag-fixer-window-title =
+    .title = Разделить теги
+long-tag-fixer-button-dont-split =
+    .label = Не разделять
+menu-normalize-attachment-titles =
+    .label = Нормализовать названия вложений…
+normalize-attachment-titles-title = Нормализовать названия вложений
+normalize-attachment-titles-text =
+    { -app-name } автоматически переименовывает файлы на диске, используя метаданные родительской записи, но использует отдельные, более простые названия, такие как “Полный текст PDF”, “Препринт PDF”, или “PDF” для первичных вложений, для поддержания визуальной чистоты списка записей и избежания повторения информации.
+    
+    В более старых версиях { -app-name }, а также при использовании определённых плагинов, названия вложений могут быть изменены без необходимости в соответствии с именами файлов.
+    
+    Хотите сделать названия выбранных вложений более простыми? Только первичные вложения с названиями, которые совпадают с именами файлов, будут изменены.
+banner-close-button =
+    .aria-label = Скрыть уведомление
+plugins-blocked-plugin =
+    .message = Этот плагин был отключён { -app-name }.
+data-dir-unsupported-storage = Это может произойти, если каталог данных { -app-name } находится в папке облачного хранилища (OneDrive, Dropbox и т. д.) или в общей сетевой папке.
+login-manager-reset = { -app-name } не смог прочитать сохраненную информацию для входа в систему, поэтому она была сброшена. Пожалуйста, войдите снова в { preferences-pane-account } панель настроек { -app-name }.
+os-keystore-save-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } не удалось получить доступ к связке ключей { -os-name } для безопасного сохранения ваших учётных данных. Убедитесь, что ваша связка ключей доступна, и повторите попытку.
+       *[windows] { -app-name } не удалось безопасно сохранить ваши учетные данные. Попробуйте ещё раз или перезапустите { -app-name }.
+    }
+os-keystore-read-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to read your saved credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t use { -os-name } Credential Manager to read your saved credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to read your saved credentials. Make sure a keyring service such as GNOME Keyring or KWallet is running and try again.
+    }
+os-keystore-save-unencrypted = { -app-name } can save your credentials unencrypted instead. Anyone with access to your { -app-name } profile folder would then be able to read them.
+os-keystore-save-unencrypted-button = Save Anyway
+os-keystore-migrate-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } не удалось получить доступ к связке ключей { -os-name } для шифрования сохранённых вами учётных данных. Ваши учётные данные остаются на диске в незашифрованном виде. Убедитесь, что ваша связка ключей доступна, и перезапустите { -app-name }.
+        [Windows] { -app-name } не удалось зашифровать ваши сохранённые учётные данные. Ваши учётные данные остаются на диске в незашифрованном виде. Перезапустите { -app-name } и повторите попытку.
+       *[Other] { -app-name } не удалось получить доступ к вашему набору ключей { -os-name } для шифрования сохранённых учётных данных. Ваши учётные данные остаются на диске в незашифрованном виде. Убедитесь, что служба набора ключей запущена, и перезапустите { -app-name }.
+    }
+search-button =
+    .label = Поиск
+save-search-new-button =
+    .label = Сохранить поисковый запрос…
+save-search-edit-button =
+    .label = Сохранить:
+save-search-name-title = Сохранить поиск
+save-search-name-message = Введите имя для сохранённого поискового запроса:
+saved-search-close-confirmation-title = Редактировать сохранённый поисковый запрос
+saved-search-close-confirmation-body = Хотите сохранить изменения, внесённые в этот сохранённый поисковый запрос?
+item-pane-batch-editing-prompt =
+    .aria-label = Пакетное редактирование
+item-pane-batch-editing-enable =
+    .label = Редактировать несколько элементов…
+item-pane-batch-editing-multiple-values-placeholder = Множественный
+item-pane-batch-editing-clear-values = Очистить все значения
+item-pane-batch-editing-header =
+    { $count ->
+        [one] Редактирование { $count } элемент
+        [few] Редактирование { $count } элемента
+        [many] Редактирование { $count } элементов
+       *[other] Редактирование { $count } элементов
+    }
+item-pane-batch-editing-done =
+    .label = { general-done }
+undo-action-edit-metadata =
+    { $count ->
+        [one] Редактировать метаданные
+        [few] Редактировать метаданные для { $count } элементов
+        [many] Редактировать метаданные для { $count } элементов
+       *[other] Редактировать метаданные для { $count } элементов
+    }
+undo-action-edit-field =
+    { $count ->
+        [one] Изменение “{ $field }”
+        [few] Изменение “{ $field }” для { $count } элементов
+        [many] Изменение “{ $field }” для { $count } элементов
+       *[other] Изменение “{ $field }” для { $count } элементов
+    }
+undo-action-normalize-attachment-titles = Нормализовать заголовок вложения
+undo-action-trash =
+    { $count ->
+        [one] Корзина элемент
+        [few] Корзина { $count } элементов
+        [many] Корзина { $count } элементов
+       *[other] Корзина { $count } элементов
+    }
+undo-action-restore-items =
+    { $count ->
+        [one] Восстановить элемент
+        [few] Восстановить { $count } элементов
+        [many] Восстановить { $count } элементов
+       *[other] Восстановить { $count } элементов
+    }
+undo-action-trash-collection =
+    { $count ->
+        [one] Корзина Коллекция
+        [few] Корзина { $count } Коллекций
+        [many] Корзина { $count } Коллекций
+       *[other] Корзина { $count } Коллекций
+    }
+undo-action-trash-search =
+    { $count ->
+        [one] Корзина Сохранённый поисковый запрос
+        [few] Корзина { $count } Сохранённых поисковых запросов
+        [many] Корзина { $count } Сохранённых поисковых запросов
+       *[other] Корзина { $count } Сохранённых поисковых запросов
+    }
+undo-action-restore-collection =
+    { $count ->
+        [one] Восстановить Коллекцию
+        [few] Восстановить { $count } Коллекций
+        [many] Восстановить { $count } Коллекций
+       *[other] Восстановить { $count } Коллекций
+    }
+undo-action-restore-objects =
+    { $count ->
+        [one] Восстановить Объект
+        [few] Восстановить { $count } Объектов
+        [many] Восстановить { $count } Объектов
+       *[other] Восстановить { $count } Объектов
+    }
+undo-action-add-to-collection =
+    { $count ->
+        [one] Добавить в Коллекцию
+        [few] Добавить { $count } элементов в Коллекцию
+        [many] Добавить { $count } элементов в Коллекцию
+       *[other] Добавить { $count } элементов в Коллекцию
+    }
+undo-action-remove-from-collection =
+    { $count ->
+        [one] Удалить из Коллекции
+        [few] Удалить { $count } элементов из Коллекции
+        [many] Удалить { $count } элементов из Коллекции
+       *[other] Удалить { $count } элементов из Коллекции
+    }
+undo-action-move-to-collection =
+    { $count ->
+        [one] Переместить в Коллекцию
+        [few] Переместить { $count } элементов в Коллекцию
+        [many] Переместить { $count } элементов в Коллекцию
+       *[other] Переместить { $count } элементов в Коллекцию
+    }
+undo-action-rename-collection = Переименовать коллекцию
+undo-action-move-collection = Переместить Коллекцию
+undo-action-add-tag =
+    { $count ->
+        [one] Добавить Тег
+        [few] Добавить Тег к { $count } Элементам
+        [many] Добавить Тег к { $count } Элементам
+       *[other] Добавить Тег к { $count } Элементам
+    }
+undo-action-change-tag = Изменить Тег
+undo-action-split-tag = Разделить Тег
+undo-action-remove-tag =
+    { $count ->
+        [one] Удалить Тег
+        [few] Удалить Тег из { $count } Элементов
+        [many] Удалить Тег из { $count } Элементов
+       *[other] Удалить Тег из { $count } Элементов
+    }
+undo-action-remove-tags-from-item =
+    { $count ->
+        [one] Удалить Тег
+        [few] Удалить { $count } Тегов
+        [many] Удалить { $count } Тегов
+       *[other] Удалить { $count } Тегов
+    }
+undo-action-remove-all-tags = Удалить все Теги
+undo-action-edit-note = Редактировать заметку
+undo-action-add-creator = Добавить Создателя
+undo-action-remove-creator = Удалить Создателя
+undo-action-edit-creator = Редактировать Создателя
+undo-action-reorder-creator = Переупорядочить Создателя
+undo-action-change-type = Изменить тип записи
+undo-action-change-parent-item =
+    { $count ->
+        [one] Изменить Родительский элемент
+        [few] Изменить Родительский элемент для { $count } Элементов
+        [many] Изменить Родительский элемент для { $count } Элементов
+       *[other] Изменить Родительский элемент для { $count } Элементов
+    }
+undo-action-convert-to-standalone =
+    { $count ->
+        [one] Преобразовать в Автономный
+        [few] Преобразовать { $count } Элементов в Автономные
+        [many] Преобразовать { $count } Элементов в Автономные
+       *[other] Преобразовать { $count } Элементов в Автономные
+    }
+undo-action-add-related = Добавить Относящееся
+undo-action-remove-related = Удалить Относящееся
+undo-action-merge-items =
+    { $count ->
+        [one] Объединить Элемент
+        [few] Объединить { $count } Элементов
+        [many] Объединить { $count } Элементов
+       *[other] Объединить { $count } Элементов
+    }
+menu-edit-undo-action = Отменить { $action }
+menu-edit-redo-action = Повторить { $action }
+local-api-authorize-title = Локальная API авторизация
+local-api-authorize-text = “{ $appName }”, приложение, работающее на вашем компьютере, хочет изменить вашу библиотеку { -app-name }.

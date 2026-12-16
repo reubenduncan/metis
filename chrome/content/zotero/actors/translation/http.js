@@ -23,6 +23,8 @@
 	***** END LICENSE BLOCK *****
 */
 
+var { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+
 /**
  * Functions for performing HTTP requests, both via XMLHTTPRequest and using a hidden browser
  * @namespace
@@ -101,12 +103,12 @@ Zotero.HTTP = new function() {
 		}
 		Zotero.debug(`HTTP ${method} ${url}${logBody}`);
 
-		var xmlhttp = new XMLHttpRequest();
+		var xmlhttp = new XMLHttpRequest({ mozAnon: false });
 		xmlhttp.timeout = options.timeout;
 		var promise = Zotero.HTTP._attachHandlers(url, xmlhttp, options);
 
 		xmlhttp.open(method, url, true);
-
+		
 		for (let header in options.headers) {
 			xmlhttp.setRequestHeader(header, options.headers[header]);
 		}
@@ -147,7 +149,7 @@ Zotero.HTTP = new function() {
 	 * @param {String}			url				URL to request
 	 * @param {Function} 		onDone			Callback to be executed upon request completion
 	 * @param {String}			responseCharset
-	 * @param {N/A}				cookieSandbox	Not used in Connector
+	 * @param {N/A}				cookieSandbox	Unused, kept for compatibility with translate submodule
 	 * @param {Object}			headers			HTTP headers to include with the request
 	 * @return {Boolean} True if the request was sent, or false if the browser is offline
 	 */

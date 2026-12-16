@@ -1,3 +1,4 @@
+general-sentence-separator = { " " }
 general-key-control = Control
 general-key-shift = Shift
 general-key-alt = Alt
@@ -8,10 +9,26 @@ option-or-alt =
         [macos] { general-key-option }
        *[other] { general-key-alt }
     }
+command-or-control =
+    { PLATFORM() ->
+        [macos] { general-key-command }
+       *[other] { general-key-control }
+    }
 return-or-enter =
     { PLATFORM() ->
         [macos] Return
        *[other] Enter
+    }
+delete-or-backspace =
+    { PLATFORM() ->
+        [macos] Delete
+       *[other] Backspace
+    }
+-os-name =
+    { PLATFORM() ->
+        [macos] macOS
+        [windows] Windows
+       *[other] Linux
     }
 general-print = Imprimir
 general-remove = Remover
@@ -20,13 +37,65 @@ general-remind-me-later = Lembrar-me mais tarde
 general-dont-ask-again = Não perguntar novamente
 general-choose-file = Selecionar arquivo...
 general-open-settings = Abrir configurações
+general-settings = Configuração...
 general-help = Ajuda
 general-tag = Etiqueta
+general-got-it = Got It
 general-done = Feito
 general-view-troubleshooting-instructions = Ver instruções de resolução de problemas
-general-go-back = Retroceder
+general-go-back = Voltar
+general-accept = Aceitar
+general-cancel = Cancelar
+cancel-button =
+    .label = { general-cancel }
+general-show-in-library = Mostrar na biblioteca
+general-restartApp = Reiniciar { -app-name }
+general-restartInTroubleshootingMode = Reiniciar no modo de resolução de erros
+general-save = Salvar
+general-clear = Limpar
+clear-button =
+    .label = { general-clear }
+general-update = Atualizar
+general-reset-to-default = Reset to Default
+general-back = Voltar
+general-edit = Editar
+general-cut = Cortar
+general-copy = Copiar
+general-paste = Colar
+general-find = Buscar
+general-delete = Remover
+general-insert = Inserir
+general-and = e
+general-et-al = et al.
+general-previous = Anterior
+general-next = Próximo
+general-learn-more = Saber Mais
+general-more-information = Mais informações
+general-warning = Aviso
+general-type-to-continue = Digite “{ $text }” para continuar.
+general-continue = Continuar
+general-allow = Allow
+general-always-allow = Always Allow
+general-deny = Deny
+general-red = Vermelho
+general-orange = Laranja
+general-yellow = Amarelo
+general-green = Verde
+general-teal = verde-azulado
+general-blue = Azul
+general-purple = Roxo
+general-magenta = Magenta
+general-violet = violeta
+general-maroon = Marrom
+general-gray = Cinza
+general-black = Preto
+general-loading = Carregando...
+db-checking-integrity = Checking database integrity…
+db-repairing = Repairing database…
 citation-style-label = Estilo da citação:
 language-label = Idioma:
+menu-custom-group-submenu =
+    .label = Mais opções...
 menu-file-show-in-finder =
     .label = Mostrar no Finder
 menu-file-show-file =
@@ -69,10 +138,25 @@ menu-view-columns-move-left =
     .label = Mover Coluna à Esquerda
 menu-view-columns-move-right =
     .label = Mover Coluna à Direita
+menu-view-hide-context-annotation-rows =
+    .label = Ocultar anotações não correspondentes
+menu-view-note-font-size =
+    .label = Tamanho da fonte das notas
+menu-view-note-tab-font-size =
+    .label = Tamanho da fonte das notas em Aba
+menu-show-tabs-menu =
+    .label = Mostrar menu de abas
+menu-edit-copy-annotation =
+    .label =
+        { $count ->
+            [one] Copiar anotação
+            [many] Copiar { $count } anotações
+           *[other] Copiar { $count } anotações
+        }
 main-window-command =
-    .label = Library
+    .label = Biblioteca
 main-window-key =
-    .key = L
+    .key = D
 zotero-toolbar-tabs-menu =
     .tooltiptext = Listar todas as abas
 filter-collections = Filtrar coleções
@@ -84,16 +168,125 @@ zotero-tabs-menu-filter =
     .placeholder = Buscar abas
 zotero-tabs-menu-close-button =
     .title = Fechar aba
+zotero-toolbar-tabs-scroll-forwards =
+    .title = Avançar
+zotero-toolbar-tabs-scroll-backwards =
+    .title = Retroceder
 toolbar-add-attachment =
     .tooltiptext = { add-attachment }
-collections-menu-rename-collection =
-    .label = Renomear coleção
-collections-menu-edit-saved-search =
-    .label = Editar pesquisa salva
+recently-read = Lido recentemente
+collections-menu-show-recently-read =
+    .label = Mostrar { recently-read }
+item-menu-remove-from-recently-read =
+    .label = Remover dos { recently-read }…
+collections-menu-clear-all-last-read =
+    .label = Clear All Last Read Dates…
+recently-read-clear-all-confirm = All Last Read dates in this library will be erased.
+items-section-collections-selected =
+    { $count ->
+        [one] { $count } coleção selecionada
+        [many] { $count } coleções selecionadas
+       *[other] { $count } coleções selecionadas
+    }
+items-section-searches-selected =
+    { $count ->
+        [one] { $count } saved search selected
+       *[other] { $count } saved searches selected
+    }
+items-section-sources-selected =
+    { $count ->
+        [one] { $count } source selected
+       *[other] { $count } sources selected
+    }
+items-section-library-collections =
+    { $count ->
+        [one] { $library } ({ $count } collection selected)
+       *[other] { $library } ({ $count } collections selected)
+    }
+items-section-library-searches =
+    { $count ->
+        [one] { $library } ({ $count } saved search selected)
+       *[other] { $library } ({ $count } saved searches selected)
+    }
+items-section-library-sources =
+    { $count ->
+        [one] { $library } ({ $count } source selected)
+       *[other] { $library } ({ $count } sources selected)
+    }
+items-section-library-recently-read = { $library } ({ recently-read })
+items-section-library = { $library }
+collections-menu-rename =
+    .label = Rename
+edit-saved-search = Editar pesquisa salva
+collections-menu-edit-search =
+    .label = Edit Search
+collections-menu-duplicate-search =
+    .label = Duplicate Search
 collections-menu-move-collection =
     .label = Mover para
 collections-menu-copy-collection =
     .label = Copiar para
+collections-menu-export =
+    .label = Exportar...
+collections-menu-generate-report =
+    .label = Generate Report…
+collections-menu-create-bibliography =
+    .label = Create Bibliography…
+collections-menu-unsubscribe =
+    .label = Unsubscribe…
+collections-menu-delete =
+    .label =
+        { $count ->
+            [one] Delete Collection…
+           *[other] Delete Collections…
+        }
+collections-menu-delete-with-items =
+    .label =
+        { $count ->
+            [one] Delete Collection and Items…
+           *[other] Delete Collections and Items…
+        }
+collections-menu-delete-search =
+    .label =
+        { $count ->
+            [one] Delete Search…
+           *[other] Delete Searches…
+        }
+collections-delete-title =
+    { $count ->
+        [one] Delete Collection
+       *[other] Delete Collections
+    }
+collections-delete-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection?
+       *[other] Are you sure you want to delete { $count } collections?
+    }
+collections-delete-keep-items =
+    { $count ->
+        [one] Items within this collection will not be deleted.
+       *[other] Items within these collections will not be deleted.
+    }
+collections-delete-with-items-title =
+    { $count ->
+        [one] Delete Collection and Items
+       *[other] Delete Collections and Items
+    }
+collections-delete-with-items-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection and move all items within it to the Trash?
+       *[other] Are you sure you want to delete { $count } collections and move all items within them to the Trash?
+    }
+collections-delete-search-title =
+    { $count ->
+        [one] Delete Search
+       *[other] Delete Searches
+    }
+collections-delete-search-message =
+    { $count ->
+        [one] Are you sure you want to delete this search?
+       *[other] Are you sure you want to delete { $count } searches?
+    }
 item-creator-moveDown =
     .label = Mover para baixo
 item-creator-moveToTop =
@@ -102,24 +295,26 @@ item-creator-moveUp =
     .label = Mover para cima
 item-menu-viewAttachment =
     .label =
-        Open { $numAttachments ->
+        Abrir { $numAttachments ->
             [one]
                 { $attachmentType ->
                     [pdf] PDF
                     [epub] EPUB
-                    [snapshot] Snapshot
-                   *[other] Attachment
+                    [snapshot] captura
+                    [note] nota
+                   *[other] anexo
                 }
            *[other]
                 { $attachmentType ->
                     [pdf] PDFs
                     [epub] EPUBs
-                    [snapshot] Snapshots
-                   *[other] Attachments
+                    [snapshot] capturas
+                    [note] notas
+                   *[other] anexos
                 }
         } { $openIn ->
-            [tab] in New Tab
-            [window] in New Window
+            [tab] em nova aba
+            [window] em nova janela
            *[other] { "" }
         }
 item-menu-add-file =
@@ -130,6 +325,8 @@ item-menu-add-url =
     .label = Ligação web
 item-menu-change-parent-item =
     .label = Mudar item pai
+item-menu-relate-items =
+    .label = Relacionar itens
 view-online = Ver online
 item-menu-option-view-online =
     .label = { view-online }
@@ -200,8 +397,9 @@ import-online-wrong-credentials = Login para { $targetApp } falhou. Por favor, r
 import-online-blocked-by-plugin = A importação não pode continuar com o { $plugin } instalado. Por favor, desabilite a extensão e tente novamente.
 import-online-relink-only =
     .label = Religar citações do Mendeley Desktop
-import-online-relink-kb = Mais informações
+import-online-relink-kb = { general-more-information }
 import-online-connection-error = { -app-name } não conseguiu se conectar ao { $targetApp }. Por favor, verifique sua conexão com a internet e tente novamente.
+tab-title-multiple-collections = Multiple
 items-table-cell-notes =
     .aria-label =
         { $count ->
@@ -209,6 +407,9 @@ items-table-cell-notes =
             [many] { $count } notas
            *[other] { $count } notas
         }
+items-column-added-by = Adicionado por
+items-column-modified-by = Modificado por
+items-column-last-read = Última leitura
 report-error =
     .label = Relatar erro...
 rtfScan-wizard =
@@ -242,10 +443,11 @@ runJS-title = Executar JavaScript
 runJS-editor-label = Código:
 runJS-run = Executar
 runJS-help = { general-help }
+runJS-completed = Concluído com sucesso
 runJS-result =
     { $type ->
-        [async] Return value:
-       *[other] Result:
+        [async] Valor de retorno:
+       *[other] Resultado:
     }
 runJS-run-async = Executar como função assíncrona
 bibliography-window =
@@ -258,9 +460,9 @@ bibliography-outputMode-label = Modo de saída:
 bibliography-outputMode-citations =
     .label =
         { $type ->
-            [citation] Citations
-            [note] Notes
-           *[other] Citations
+            [citation] Citações
+            [note] Notas
+           *[other] Citações
         }
 bibliography-outputMode-bibliography =
     .label = Bibliografia
@@ -274,61 +476,16 @@ bibliography-outputMethod-copyToClipboard =
 bibliography-outputMethod-print =
     .label = Imprimir
 bibliography-manageStyles-label = Gerenciar estilos...
-integration-docPrefs-window =
-    .title = { -app-name } - Preferências do documento
-integration-addEditCitation-window =
-    .title = { -app-name } - Adicionar/Editar citação
-integration-editBibliography-window =
-    .title = { -app-name } - Editar bibliografia
-integration-editBibliography-add-button =
-    .aria-label = { general-add }
-integration-editBibliography-remove-button =
-    .aria-label = { general-remove }
-integration-editBibliography-editor =
-    .aria-label = Editar referência
--integration-editBibliography-include-uncited = To include an uncited item in your bibliography, select it from the items list and press { general-add }.
--integration-editBibliography-exclude-cited = You can also exclude a cited item by selecting it from the list of references and pressing { general-remove }.
--integration-editBibliography-edit-reference = To change how a reference is formatted, use the text editor.
-integration-editBibliography-wrapper =
-    .aria-label = Edit Bibliography dialog
-    .aria-description =
-        { -integration-editBibliography-include-uncited }
-        { -integration-editBibliography-exclude-cited }
-        { -integration-editBibliography-edit-reference }
-integration-quickFormatDialog-window =
-    .title = { -app-name } - Formatação rápida de citação
 styleEditor-locatorType =
     .aria-label = Tipo de localizador
-styleEditor-locatorInput = Locator input
+styleEditor-locatorInput = Entrada do localizador
 styleEditor-citationStyle = { citation-style-label }
 styleEditor-locale = { language-label }
 styleEditor-editor =
     .aria-label = Editor de Estilos
 styleEditor-preview =
     .aria-label = Visualização
-integration-prefs-displayAs-label = Exibir citações como:
-integration-prefs-footnotes =
-    .label = Notas de rodapé
-integration-prefs-endnotes =
-    .label = Notas de fim
-integration-prefs-bookmarks =
-    .label = Guardar citações como marcadores
-integration-prefs-bookmarks-description = Os marcadores podem ser compartilhados entre o Word e o LibreOffice, mas podem causar erros caso sejam modificados acidentalmente e não podem ser inserido nas notas de rodapé.
-integration-prefs-bookmarks-formatNotice =
-    { $show ->
-        [true] The document must be saved as .doc or .docx.
-       *[other] { "" }
-    }
-integration-prefs-automaticCitationUpdates =
-    .label = Atualizar citações automaticamente
-    .tooltip = Citações com atualizações pendentes serão destacadas no documento
-integration-prefs-automaticCitationUpdates-description = Desativar atualizações acelera a inserção de citação em documentos grandes. Clique em Refresh para atualizar citações manualmente.
-integration-prefs-automaticJournalAbbeviations =
-    .label = Usar as abreviaturas de periódicos MEDLINE
-integration-prefs-automaticJournalAbbeviations-description = O campo "Abreviatura do periódico" será ignorado.
-integration-prefs-exportDocument =
-    .label = Trocar para um Editor de Texto diferente...
-integration-error-unable-to-find-winword = { -app-name } não conseguiu encontrar uma instância do Word em execução.
+stylePreview-generating = Generating previews…
 publications-intro-page = Minhas Publicações
 publications-intro = Itens que você adiciona a Minhas Publicações serão mostrados na sua página de perfil em zotero.org. Se você escolher incluir arquivos anexos, eles serão disponibilizados publicamente sob a licença que você especificar. Adicione apenas trabalhos que foram criados por você e inclua arquivos apenas se você tem direitos de distribuição e assim o deseja.
 publications-include-checkbox-files =
@@ -381,10 +538,11 @@ licenses-cc-by-nc-nd = Licença Creative Commons Attribution-NonCommercial-NoDer
 licenses-cc-by-nc-sa = Licença Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
 licenses-cc-more-info = Certifique-se que leu as <a data-l10n-name="license-considerations">Considerações para licenças</a>do Creative Commons antes de colocar seu trabalho sob a licença CC. Saiba que a licença que você aplica não pode ser retirada, mesmo que posteriormente escolha termos diferentes ou retire a publicação do trabalho.
 licenses-cc0-more-info = Certifique-se que leu as <a data-l10n-name="license-considerations">CC0 FAQ</a> do Creative Commons antes de aplicar CC0 a seu trabalho. Saiba que a colocar seu trabalho em domínio público é irreversível, mesmo que posteriormente escolha termos diferentes ou retire a publicação do trabalho.
+debug-output-logging-restart-in-troubleshooting-mode-checkbox = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-menuitem =
     .label = Reiniciar no modo de resolução de erros...
     .accesskey = T
-restart-in-troubleshooting-mode-dialog-title = Reiniciar no modo de resolução de erros
+restart-in-troubleshooting-mode-dialog-title = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-dialog-description = { -app-name } iniciará com todas as extensões desabilitadas. Alguns recursos podem não funcionar corretamente enquanto o modo de resolução de erros está ativo.
 menu-ui-density =
     .label = Densidade
@@ -397,6 +555,7 @@ pane-info = Informações
 pane-abstract = Resumo
 pane-attachments = Anexos
 pane-notes = Notas
+pane-note-info = Informações da nota
 pane-libraries-collections = Bibliotecas e Coleções
 pane-tags = Etiquetas
 pane-related = Relacionar
@@ -427,6 +586,7 @@ section-attachments-annotations =
             [many] { $count } anotações
            *[other] { $count } anotações
         }
+section-attachments-move-to-trash-message = Tem certeza que deseja mover “{ $title }” para a lixeira ?
 section-notes =
     .label =
         { $count ->
@@ -476,6 +636,8 @@ sidenav-attachments =
     .tooltiptext = { pane-attachments }
 sidenav-notes =
     .tooltiptext = { pane-notes }
+sidenav-note-info =
+    .tooltiptext = { pane-note-info }
 sidenav-attachment-info =
     .tooltiptext = { pane-attachment-info }
 sidenav-attachment-preview =
@@ -490,6 +652,16 @@ sidenav-related =
     .tooltiptext = { pane-related }
 sidenav-main-btn-grouping =
     .aria-label = { pane-item-details }
+sidenav-reorder-up =
+    .label = Mover seção para cima
+sidenav-reorder-down =
+    .label = Mover seção para baixo
+sidenav-reorder-reset =
+    .label = Reiniciar Ordem da Seção
+toggle-item-pane =
+    .tooltiptext = Alternar Painel de Item
+toggle-context-pane =
+    .tooltiptext = Ativar Painel de Contexto
 pin-section =
     .label = Fixar seção
 unpin-section =
@@ -518,6 +690,8 @@ new-collection-dialog =
     .buttonlabelaccept = Criar coleção
 new-collection-name = Nome:
 new-collection-create-in = Criar em:
+show-publications-menuitem =
+    .label = Mostrar Minhas Publicações
 attachment-info-title = Título
 attachment-info-filename = Nome do arquivo
 attachment-info-accessed = Acessado em
@@ -532,7 +706,32 @@ attachment-info-convert-note =
            *[unknown] nova
         }
     .tooltiptext = Adicionar notas nos anexos não é mais permitido, mas você pode editar esta nota transformando em uma nota separada.
+section-note-info =
+    .label = { pane-note-info }
+note-info-title = Título
+note-info-parent-item = Item pai
+note-info-parent-item-button =
+    { $hasParentItem ->
+        [true] { $parentItemTitle }
+       *[false] Nenhum
+    }
+    .title =
+        { $hasParentItem ->
+            [true] Ver item pai na biblioteca
+           *[false] Ver nota na biblioteca
+        }
+note-info-date-created = Criado
+note-info-date-modified = Data de modificação
+note-info-size = Tamanho
+note-info-word-count = Contagem de palavras
+note-info-character-count = Contagem de caracteres
+item-title-empty-note = Nota sem título
 attachment-preview-placeholder = Sem anexo para visualizar
+attachment-rename-from-parent =
+    .tooltiptext = Renomear arquivo para corresponder ao item pai
+account-log-in = Log In
+account-not-logged-in-text = Log in to your Zotero account to sync your data.
+account-error-login-session-expired = Your login session has expired. Please try again.
 toggle-preview =
     .label =
         { $type ->
@@ -540,29 +739,25 @@ toggle-preview =
             [collapsed] Mostrar
            *[unknown] Toggle
         } visualização de anexo
-quickformat-general-instructions =
-    Utilizar setas esquerda/direita para navegar pelos itens desta citação. { $dialogMenu ->
-        [active] Pressione Shift-Tab para focar no menu.
-       *[other] { "" }
-    } Pressione { return-or-enter } para salvar edições a esta citação. Pressione Escape para descartar as mudanças e fechar a janela.
-quickformat-aria-bubble = Este item está incluído na citação. Pressione a barra de espaço para customizar o item. { quickformat-general-instructions }
-quickformat-aria-input = Digitar para pesquisar por um item para incluir na citação. Pressione Tab para navegar a lista de resultados de pesquisa. { quickformat-general-instructions }
-quickformat-aria-item = Pressione { return-or-enter } para adicionar este item na citação. Pressione Tab para voltar para o campo de busca.
-quickformat-accept =
-    .tooltiptext = Salvar edições desta citação
-quickformat-locator-type =
-    .aria-label = Tipo de localizador
-quickformat-locator-value = Localizador
-quickformat-citation-options =
-    .tooltiptext = Mostrar opções de citação
-insert-note-aria-input = Digitar para buscar por uma nota. Pressionar Tab para navegar a lista de resultados. Pressionar Escape para fechar a janela.
-insert-note-aria-item = Pressionar { return-or-enter } para selecionar esta nota. Pressionar Tab para voltar para o campo de busca. Pressionar Escape para fechar a janela.
+annotation-image-not-available = [Imagem não disponível]
 quicksearch-mode =
     .aria-label = Modo busca rápida
 quicksearch-input =
     .aria-label = Pesquisa rápida
     .placeholder = { $placeholder }
     .aria-description = { $placeholder }
+advanced-search = Pesquisa avançada
+menuitem-advanced-search =
+    .label = { advanced-search }
+quicksearch-advanced-search-button =
+    .tooltiptext = { advanced-search }
+    .aria-label = { advanced-search }
+advanced-search-close =
+    .tooltiptext = Close Advanced Search
+advanced-search-expand =
+    .tooltiptext = Expand Advanced Search
+advanced-search-collapse =
+    .tooltiptext = Collapse Advanced Search
 item-pane-header-view-as =
     .label = Ver como
 item-pane-header-none =
@@ -577,9 +772,9 @@ item-pane-header-more-options =
     .label = Mais opções
 item-pane-message-items-selected =
     { $count ->
-        [0] No items selected
-        [one] { $count } item selected
-       *[other] { $count } items selected
+        [0] Sem itens selecionados
+        [one] { $count } item selecionado
+       *[other] { $count } itens selecionados
     }
 item-pane-message-collections-selected =
     { $count ->
@@ -601,38 +796,89 @@ item-pane-message-objects-selected =
     }
 item-pane-message-unselected =
     { $count ->
-        [0] No items in this view
-        [one] { $count } item in this view
-       *[other] { $count } items in this view
+        [0] Não há itens nesta visualização
+        [one] { $count } item nesta visualização
+       *[other] { $count } itens nesta visualização
     }
 item-pane-message-objects-unselected =
     { $count ->
-        [0] No objects in this view
-        [one] { $count } object in this view
-       *[other] { $count } objects in this view
+        [0] Não há objetos nesta visualização
+        [one] { $count } objeto nesta visualização
+       *[other] { $count } objetos nesta visualização
     }
 item-pane-duplicates-merge-items =
     .label =
         { $count ->
-            [one] Merge { $count } item
-           *[other] Merge { $count } items
+            [one] Mesclar { $count } item
+            [many] Mesclar { $count } itens
+           *[other] Mesclar { $count } itens
         }
 locate-library-lookup-no-resolver = Você deve escolher um resolvedor a partir do painel { $pane } nas configurações do { -app-name } .
 architecture-win32-warning-message = Mude para { -app-name } 64-bit para ter uma performance melhor. Seus dados não serão afetados.
 architecture-warning-action = Baixar { -app-name } 64-bit
-architecture-x64-on-arm64-message = { -app-name } is running in emulated mode. A native version of { -app-name } will run more efficiently.
+architecture-x64-on-arm64-message = { -app-name } está sendo executado em modo emulado. Uma versão nativa do { -app-name } será mais eficientemente.
 architecture-x64-on-arm64-action = Baixar { -app-name } para ARM64
-first-run-guidance-quickFormat =
-    Digitar um título, autor e/ou um ano para buscar uma referência.
-    
-    Após selecionar, clicar no balão ou selecionar pelo teclado e pressionar ↓/Espaço para mostrar as opções de citação como número de página, prefixo e sufixo.
-    
-    Vocês também pode adicionar o número de página diretamente ao incluir com os termos da sua busca ou digitar depois do balão e pressionar { return-or-enter }.
 first-run-guidance-authorMenu = { -app-name } permite que você especifique editores e tradutores também. Você pode transformar um autor em um editor ou tradutor selecionando a partir deste menu.
+first-run-guidance-readAloud = { -app-name } agora pode ler seus documentos utilizando vozes com entonação natural.
 advanced-search-remove-btn =
-    .tooltiptext = { general-remove }
+    .tooltiptext = Remove Condition
 advanced-search-add-btn =
-    .tooltiptext = { general-add }
+    .tooltiptext = Add Condition
+advanced-search-group-btn =
+    .tooltiptext = Add Condition Group
+advanced-search-remove-group-btn =
+    .tooltiptext = Remove Group
+advanced-search-ungroup-btn =
+    .tooltiptext = Ungroup Conditions
+advanced-search-result-level-menu =
+    .aria-label = Result type
+advanced-search-result-level-prefix-root =
+    .value = Buscar
+advanced-search-join-prefix-root =
+    .value = matching
+advanced-search-result-level-any =
+    .label = any items
+advanced-search-result-level-item =
+    .label = top-level items
+advanced-search-result-level-attachment =
+    .label = attachments
+advanced-search-result-level-note =
+    .label = notes
+advanced-search-result-level-annotation =
+    .label = anotações
+advanced-search-binding-menu =
+    .aria-label = Match against the same item
+advanced-search-binding-separate =
+    .label = separately
+advanced-search-binding-same-attachment =
+    .label = in the same attachment
+advanced-search-binding-same-note =
+    .label = in the same note
+advanced-search-binding-same-annotation =
+    .label = in the same annotation
+advanced-search-of-the-following =
+    .value = of the following
+advanced-search-binding-hint-attachment =
+    .value = These conditions can match separate attachments.
+advanced-search-binding-hint-note =
+    .value = These conditions can match separate notes.
+advanced-search-binding-hint-annotation =
+    .value = These conditions can match separate annotations.
+advanced-search-level-warning-mixed = These conditions cannot all match the same item, so this search will never return results. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-level-warning-unreachable = This search has a condition that cannot apply to the chosen result type. Set the result type to “{ $topLevelItems }” or remove the incompatible condition.
+advanced-search-group-warning-unreachable =
+    A condition here cannot be in the same { $entity ->
+        [attachment] attachment
+        [note] note
+       *[annotation] annotation
+    }. Match these separately or remove the incompatible condition.
+advanced-search-group-warning-mixed = These conditions cannot all match the same item, so this group will never match. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-bind-same-attachment =
+    .label = Match the same attachment
+advanced-search-bind-same-note =
+    .label = Match the same note
+advanced-search-bind-same-annotation =
+    .label = Match the same annotation
 advanced-search-conditions-menu =
     .aria-label = Critérios de busca
     .label = { $label }
@@ -642,16 +888,67 @@ advanced-search-operators-menu =
 advanced-search-condition-input =
     .aria-label = Valor
     .label = { $label }
+search-operator-isEmpty = is empty
+search-operator-isNotEmpty = is not empty
+search-conditions-tooltip-fields = Campos:
+search-conditions-collection = Coleção
+search-conditions-savedSearch = Pesquisa salva
+search-conditions-itemTypeID = Tipo do item
+search-conditions-tag = Etiqueta
+search-conditions-numTags = # of Tags
+search-conditions-numNotes = # of Notes
+search-conditions-numAttachments = # of Attachments
+search-conditions-numAnnotations = # of Annotations
+search-conditions-note = Nota
+search-conditions-childNote = Nota associada
+search-conditions-creator = Autor
+search-conditions-thesisType = Tipo de tese
+search-conditions-reportType = Tipo de relatório
+search-conditions-videoRecordingFormat = Formato de gravação de video
+search-conditions-audioFileType = Tipo de arquivo de áudio
+search-conditions-audioRecordingFormat = Formato de gravação de áudio
+search-conditions-letterType = Tipo de carta
+search-conditions-interviewMedium = Suporte da entrevista
+search-conditions-manuscriptType = Tipo de manuscrito
+search-conditions-presentationType = Tipo de apresentação
+search-conditions-mapType = Tipo de mapa
+search-conditions-artworkMedium = Suporte da obra de arte
+search-conditions-dateModified = Data de modificação
+search-conditions-fulltextContent = Conteúdo do anexo
+search-conditions-programmingLanguage = Linguagem de programação
+search-conditions-fileTypeID = Tipo de arquivo anexo
+search-conditions-attachmentStorageType = Attachment Storage Type
+search-conditions-lastRead = Último anexo lido
+search-conditions-annotationText = Anotação de texto
+search-conditions-annotationComment = Anotação de comentário
+search-conditions-annotationType = Annotation Type
+search-conditions-annotationColor = Annotation Color
+search-conditions-annotationAuthor = Annotation Author
+search-conditions-anyField = Todos os campos
+search-conditions-titleCreatorYear = Título, autor, ano
+search-conditions-submenu-attachment = Anexo
+search-conditions-submenu-annotation = Anotação
+search-conditions-short-fulltextContent = Content
+search-conditions-short-fileTypeID = Tipo de arquivo
+search-conditions-short-attachmentStorageType = Storage Type
+search-conditions-short-lastRead = Última leitura
+search-conditions-short-annotationText = Text
+search-conditions-short-annotationComment = Comment
+search-conditions-short-annotationType = Tipo
+search-conditions-short-annotationColor = Color
+search-conditions-short-annotationAuthor = Autor
 find-pdf-files-added =
     { $count ->
         [one] { $count } arquivo adicionado
         [many] { $count } arquivos adicionados
        *[other] { $count } arquivos adicionados
     }
+select-items-window =
+    .title = Selecionar itens
 select-items-dialog =
     .buttonlabelaccept = Selecionar
 select-items-convertToStandalone =
-    .label = Convert to Standalone
+    .label = Transformar em isolada
 select-items-convertToStandaloneAttachment =
     .label =
         { $count ->
@@ -662,8 +959,9 @@ select-items-convertToStandaloneAttachment =
 select-items-convertToStandaloneNote =
     .label =
         { $count ->
-            [one] Convert to Standalone Note
-           *[other] Convert to Standalone Notes
+            [one] Transformar em nota isolada
+            [many] Transformar em notas isoladas
+           *[other] Transformar em notas isoladas
         }
 file-type-webpage = Página web
 file-type-image = Imagem
@@ -673,18 +971,198 @@ file-type-video = Vídeo
 file-type-presentation = Apresentação
 file-type-document = Documento
 file-type-ebook = Livro eletrônico
-post-upgrade-message = Learn about the <a data-l10n-name="new-features-link">new features in { -app-name } { $version }</a>
-post-upgrade-density = Choose your preferred layout density:
+attachment-storage-type-storedFile = Stored File
+attachment-storage-type-linkedFile = Arquivo relacionado
+attachment-storage-type-webLink = Ligação web
+post-upgrade-message = Foi atualizado para <span data-l10n-name="post-upgrade-appver">{ -app-name } { $version }</span>! Descubra <a data-l10n-name="new-features-link">as novidades</a>.
 post-upgrade-remind-me-later =
     .label = { general-remind-me-later }
 post-upgrade-done =
     .label = { general-done }
 text-action-paste-and-search =
-    .label = Paste and Search
-mac-word-plugin-install-message = Zotero needs access to Word data to install the Word plugin.
+    .label = Colar e buscar
+mac-word-plugin-install-message = Zotero precisa acessar os dados do Word para instalar a extensão do Word.
+mac-word-plugin-install-folder-message = { -app-name } needs access to Word’s startup folder to install the Word plugin.
 mac-word-plugin-install-action-button =
     .label = Instalar Extensão do Word
 mac-word-plugin-install-remind-later-button =
     .label = { general-remind-me-later }
 mac-word-plugin-install-dont-ask-again-button =
     .label = { general-dont-ask-again }
+mac-word-plugin-install-folder-dialog-title = Install the plugin in the Word startup folder
+mac-word-plugin-install-folder-dialog-button = Instalar
+mac-word-plugin-install-wrong-folder-selected = The suggested folder must be selected. Please try again without choosing a different folder.
+file-renaming-banner-message = { -app-name }  agora mantém nomes de arquivos de anexos automaticamente sincronizados a medida que faz alteração nos itens.
+file-renaming-banner-documentation-link = { general-learn-more }
+file-renaming-banner-settings-link = { general-settings }
+connector-version-warning = O conector do { -app-name } deve ser atualizado para funcionar com esta versão do { -app-name }.
+userjs-pref-warning = Algumas configurações do { -app-name } foram substituídas utilizando um método sem suporte. { -app-name } irá revertê-las e reiniciar.
+migrate-extra-fields-progress-headline = Updating Items…
+migrate-extra-fields-progress-message = Migrando novos campos a partir do campo Extra
+fulltext-indexing-progress-title = Indexing
+fulltext-indexing-progress-message = Full-text search results may be incomplete until indexing finishes.
+long-tag-fixer-window-title =
+    .title = Dividir etiquetas
+long-tag-fixer-button-dont-split =
+    .label = Não dividir
+menu-normalize-attachment-titles =
+    .label = Padronizar títulos de anexos...
+normalize-attachment-titles-title = Padronizar títulos de anexos
+normalize-attachment-titles-text =
+    { -app-name } renomeia automaticamente os arquivos salvos usando os metadados do item pai, mas utiliza títulos mais simples como “Full Text PDF”, “Preprint PDF”, ou “PDF” para anexos principais visando manter a lista de itens mais limpa e evitar duplicação de informação.
+    
+    Em versões mais antigas do { -app-name }, assim como no uso de algumas extensões, títulos dos anexos podiam ser alterados, desnecessariamente, para coincidir com o nome dos arquivos.
+    
+    Gostaria de atualizar os anexos selecionados para usar títulos mais simples? Apenas anexos principais com títulos que correspondem ao nome do arquivo serão alterados.
+banner-close-button =
+    .aria-label = Dispensar notificação
+plugins-blocked-plugin =
+    .message = Este complemento foi desabilitado por { -app-name }.
+data-dir-unsupported-storage = Isto pode acontecer se o diretório de dados do { -app-name } estiver em uma pasta de armazenamento na nuvem (OneDrive, Dropbox, etc.) ou em uma rede de compartilhamento.
+login-manager-reset = { -app-name } was unable to read your saved login information, so it has been reset. Please log in again in the { preferences-pane-account } pane of the { -app-name } settings.
+os-keystore-save-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to securely save your credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t securely save your credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to securely save your credentials. Make sure a keyring service is running and try again.
+    }
+os-keystore-read-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to read your saved credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t use { -os-name } Credential Manager to read your saved credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to read your saved credentials. Make sure a keyring service such as GNOME Keyring or KWallet is running and try again.
+    }
+os-keystore-save-unencrypted = { -app-name } can save your credentials unencrypted instead. Anyone with access to your { -app-name } profile folder would then be able to read them.
+os-keystore-save-unencrypted-button = Save Anyway
+os-keystore-migrate-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure your Keychain is accessible and restart { -app-name }.
+        [windows] { -app-name } couldn’t encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Restart { -app-name } and try again.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure a keyring service is running and restart { -app-name }.
+    }
+search-button =
+    .label = Pesquisa
+save-search-new-button =
+    .label = Save Search…
+save-search-edit-button =
+    .label = Salvar
+save-search-name-title = Salvar pesquisa
+save-search-name-message = Enter a name for the saved search:
+saved-search-close-confirmation-title = Editing Saved Search
+saved-search-close-confirmation-body = Do you want to save changes you made to this saved search?
+item-pane-batch-editing-prompt =
+    .aria-label = Batch editing
+item-pane-batch-editing-enable =
+    .label = Edit Multiple Items…
+item-pane-batch-editing-multiple-values-placeholder = Multiple
+item-pane-batch-editing-clear-values = Clear all values
+item-pane-batch-editing-header =
+    { $count ->
+        [one] Editing { $count } item
+       *[other] Editing { $count } items
+    }
+item-pane-batch-editing-done =
+    .label = { general-done }
+undo-action-edit-metadata =
+    { $count ->
+        [one] Edit Metadata
+       *[other] Edit Metadata for { $count } Items
+    }
+undo-action-edit-field =
+    { $count ->
+        [one] Edit of “{ $field }”
+       *[other] Edit of “{ $field }” for { $count } Items
+    }
+undo-action-normalize-attachment-titles = Normalize Attachment Title
+undo-action-trash =
+    { $count ->
+        [one] Trash Item
+       *[other] Trash { $count } Items
+    }
+undo-action-restore-items =
+    { $count ->
+        [one] Restore Item
+       *[other] Restore { $count } Items
+    }
+undo-action-trash-collection =
+    { $count ->
+        [one] Trash Collection
+       *[other] Trash { $count } Collections
+    }
+undo-action-trash-search =
+    { $count ->
+        [one] Trash Saved Search
+       *[other] Trash { $count } Saved Searches
+    }
+undo-action-restore-collection =
+    { $count ->
+        [one] Restore Collection
+       *[other] Restore { $count } Collections
+    }
+undo-action-restore-objects =
+    { $count ->
+        [one] Restore Object
+       *[other] Restore { $count } Objects
+    }
+undo-action-add-to-collection =
+    { $count ->
+        [one] Add to Collection
+       *[other] Add { $count } Items to Collection
+    }
+undo-action-remove-from-collection =
+    { $count ->
+        [one] Remove from Collection
+       *[other] Remove { $count } Items from Collection
+    }
+undo-action-move-to-collection =
+    { $count ->
+        [one] Move to Collection
+       *[other] Move { $count } Items to Collection
+    }
+undo-action-rename-collection = Renomear coleção
+undo-action-move-collection = Move Collection
+undo-action-add-tag =
+    { $count ->
+        [one] Add Tag
+       *[other] Add Tag to { $count } Items
+    }
+undo-action-change-tag = Change Tag
+undo-action-split-tag = Split Tag
+undo-action-remove-tag =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove Tag from { $count } Items
+    }
+undo-action-remove-tags-from-item =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove { $count } Tags
+    }
+undo-action-remove-all-tags = Remove All Tags
+undo-action-edit-note = Editar Nota
+undo-action-add-creator = Add Creator
+undo-action-remove-creator = Remove Creator
+undo-action-edit-creator = Edit Creator
+undo-action-reorder-creator = Reorder Creator
+undo-action-change-type = Mudar tipo do item
+undo-action-change-parent-item =
+    { $count ->
+        [one] Change Parent Item
+       *[other] Change Parent for { $count } Items
+    }
+undo-action-convert-to-standalone =
+    { $count ->
+        [one] Convert to Standalone
+       *[other] Convert { $count } Items to Standalone
+    }
+undo-action-add-related = Add Related
+undo-action-remove-related = Remove Related
+undo-action-merge-items =
+    { $count ->
+        [one] Merge Item
+       *[other] Merge { $count } Items
+    }
+menu-edit-undo-action = Undo { $action }
+menu-edit-redo-action = Redo { $action }
+local-api-authorize-title = Local API Authorization
+local-api-authorize-text = “{ $appName }”, an application running on your computer, wants to modify your { -app-name } library.

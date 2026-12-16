@@ -5,6 +5,7 @@ annotation-row {
 	border-radius: 5px;
 	border: 1px solid var(--color-quinary-on-sidepane);
 	background: var(--material-background);
+	@include focus-ring;
 
 	.head {
 		display: flex;
@@ -23,11 +24,18 @@ annotation-row {
 		.title {
 			font-weight: 600;
 		}
+
+		.action {
+			margin-inline-start: auto;
+		}
 	}
 	
 	.body {
 		img {
 			max-width: 100%;
+			@media (prefers-color-scheme: dark) {
+				filter: brightness(80%);
+			}
 		}
 		
 		.quote, .comment {
@@ -53,7 +61,7 @@ annotation-row {
 			padding: 3px 8px;
 			
 			@include comfortable {
-				padding-block: 4px;
+				margin-block: 4px;
 			}
 		}
 	}
@@ -61,5 +69,6 @@ annotation-row {
 	.tags {
 		border-top: 1px solid var(--fill-quinary);
 		padding: 3px 8px;
+		word-break: break-word;
 	}
 }

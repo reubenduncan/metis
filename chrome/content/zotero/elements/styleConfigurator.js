@@ -25,19 +25,40 @@
 
 {
 	class StyleSelector extends XULElementBase {
+		ready = new Promise((resolve) => {
+			this._readyResolve = resolve;
+		});
+		
 		content = MozXULElement.parseXULToFragment(`
 			<div id="style-selector"
 				xmlns="http://www.w3.org/1999/xhtml"
 				xmlns:xul="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
 			>
-				<div>
+				<div class="style-list-container">
 					<xul:richlistbox id="style-list" tabindex="0" />
+					<div class="placeholder">
+						<span data-l10n-id="general-loading" />
+					</div>
 				</div>
 			</div>
 		`);
 
 		set value(val) {
-			if (!this.values.includes(val)) return;
+			if (!this.values.includes(val)) {
+				try {
+					let style = Zotero.Styles.get(val);
+					// Check for remapped style id
+					if (style) {
+						val = style.styleID;
+					}
+					else {
+						return;
+					}
+				}
+				catch (e) {
+					return;
+				}
+			}
 			let styleList = this.querySelector('#style-list');
 			styleList.value = val;
 			this._scrollToSelected();
@@ -52,8 +73,9 @@
 		}
 
 		async init() {
-			await Zotero.Styles.init();
 			const styleListEl = this.querySelector('#style-list');
+			const placeholderEl = this.querySelector('.placeholder');
+			await Zotero.Styles.init();
 
 			Zotero.Styles.getVisible().forEach((so) => {
 				const value = so.styleID;
@@ -63,16 +85,23 @@
 					.replace(/^American Psychological Association/, "American Psychological Association (APA)")
 					.replace(/^American Sociological Association/, "American Sociological Association (ASA)");
 				
-				styleListEl.appendChild(MozXULElement.parseXULToFragment(`
-					<richlistitem value="${value}">${Zotero.Utilities.htmlSpecialChars(label)}</richlistitem>
-				`));
+				let richlistitem = document.createXULElement('richlistitem');
+				let labelEL = document.createXULElement("label");
+				labelEL.setAttribute("value", label);
+				labelEL.setAttribute("tooltiptext", label);
+				richlistitem.appendChild(labelEL);
+				richlistitem.value = value;
+				styleListEl.append(richlistitem);
 			});
 			this.value = this.getAttribute('value');
-			this.querySelector('#style-list').addEventListener("select", () => {
+			styleListEl.addEventListener("select", () => {
 				const event = document.createEvent("Events");
 				event.initEvent("select", true, true);
 				this.dispatchEvent(event);
 			});
+			
+			placeholderEl.style.display = 'none';
+			this._readyResolve();
 		}
 
 		_scrollToSelected() {
@@ -106,9 +135,21 @@
 		}
 
 		set value(val) {
+			try {
+				// eslint-disable-next-line no-new
+				new Intl.Locale(val);
+			}
+			catch (e) {
+				Zotero.logError(e);
+				val = '';
+			}
+			
+			val = Zotero.Styles.resolveLocale(val);
 			this._value = val;
 			const styleData = this._style ? Zotero.Styles.get(this._style) : null;
-			this.localeListEl.value = styleData && styleData.locale || this._value;
+			this.localeListEl.value = Zotero.Styles.resolveLocale(
+				styleData && styleData.effectiveLocale || this._value
+			);
 		}
 
 		get style() {
@@ -118,8 +159,10 @@
 		set style(style) {
 			this._style = style;
 			const styleData = style ? Zotero.Styles.get(style) : null;
-			this.localeListEl.disabled = !style || !!styleData.locale;
-			this.localeListEl.value = styleData && styleData.locale || this._value || this.fallbackLocale;
+			this.localeListEl.disabled = !style || !!styleData.effectiveLocale;
+			this.localeListEl.value = Zotero.Styles.resolveLocale(
+				styleData && styleData.effectiveLocale || this._value || this.fallbackLocale
+			);
 		}
 
 		connectedCallback() {
@@ -133,7 +176,7 @@
 			this._value = this.getAttribute('value');
 
 			await Zotero.Styles.init();
-			this.fallbackLocale = Zotero.Styles?.primaryDialects[Zotero.locale] || Zotero.locale;
+			this.fallbackLocale = Zotero.Styles.resolveLocale(Zotero.locale);
 
 			const menuLocales = Zotero.Utilities.deepCopy(Zotero.Styles.locales);
 			const menuLocalesKeys = Object.keys(menuLocales).sort();
@@ -147,9 +190,10 @@
 			menuLocalesKeys.forEach((key) => {
 				const label = menuLocales[key];
 				
-				this.localePopupEl.appendChild(MozXULElement.parseXULToFragment(`
-					<menuitem value="${key}" label="${label}"/>
-				`));
+				let menuitem = document.createXULElement('menuitem');
+				menuitem.value = key;
+				menuitem.label = label;
+				this.localePopupEl.append(menuitem);
 			});
 
 			this.value = this._value;
@@ -172,18 +216,11 @@
 			>
 				<div class="style-list-container">
 					<label for="style-selector" data-l10n-id="bibliography-style-label" />
-					<div class="style-selector-wrapper">
-						<xul:style-selector id="style-selector" value="${this.getAttribute('style') || Zotero.Prefs.get('export.lastStyle') || ''}" />
-					</div>
+					<div class="style-selector-wrapper"/>
 					<label id="manage-styles" tabindex="0" role="link" class="text-link" data-l10n-id="bibliography-manageStyles-label"></label>
 				</div>
 				<div class="locale-selector-wrapper">
 					<label for="locale-selector" class="locale-selector-label" data-l10n-id="bibliography-locale-label" />
-					<xul:locale-selector
-						id="locale-selector"
-						value="${this.getAttribute('locale') || Zotero.Prefs.get('export.lastLocale') || ''}"
-						style="${this.getAttribute('style') || Zotero.Prefs.get('export.lastStyle') || ''}"
-					/>
 				</div>
 				<div class="display-as-wrapper">
 					<label for="style-selector" data-l10n-id="bibliography-displayAs-label" />
@@ -224,11 +261,27 @@
 			return this.querySelector('#display-as').value;
 		}
 
+		connectedCallback() {
+			super.connectedCallback();
+			MozXULElement.insertFTLIfNeeded("integration.ftl");
+		}
+
 		async init() {
-			this.querySelector('.style-configurator').style.display = 'none';
+			let styleSelector = document.createXULElement('style-selector');
+			styleSelector.id = 'style-selector';
+			// value needs to be initialized before the style-selector CE connects
+			styleSelector.setAttribute('value', this.getAttribute('style') || Zotero.Prefs.get('export.lastStyle'));
+			this.querySelector('.style-selector-wrapper').append(styleSelector);
+
+			let localeSelector = document.createXULElement('locale-selector');
+			localeSelector.id = 'locale-selector';
+			// As above - initialize values first to avoid race conditions in LocaleSelector#init()
+			localeSelector.setAttribute('value', this.getAttribute('locale') || Zotero.Prefs.get('export.lastLocale') || '');
+			localeSelector.setAttribute('style', this.getAttribute('style') || Zotero.Prefs.get('export.lastStyle') || '');
+			this.querySelector('.locale-selector-wrapper').append(localeSelector);
+			
 			await Zotero.Styles.init();
-			this.querySelector('.style-configurator').style.display = '';
-			this.querySelector('#style-selector').addEventListener('select', (_event) => {
+			styleSelector.addEventListener('select', (_event) => {
 				this.handleStyleChanged(_event.target.value);
 
 				const event = new CustomEvent("select", {
@@ -241,7 +294,7 @@
 				this.dispatchEvent(event,);
 			});
 
-			this.querySelector('#locale-selector').addEventListener('select', (_event) => {
+			localeSelector.addEventListener('select', (_event) => {
 				const event = new CustomEvent("select", {
 					detail: {
 						type: "locale",
@@ -276,14 +329,23 @@
 				}
 			});
 		}
-
-		handleStyleChanged(style) {
-			this.querySelector('#locale-selector').style = style;
+		
+		toggleNoteTypePicker(style) {
 			const styleData = style ? Zotero.Styles.get(style) : null;
 			const isNoteStyle = (styleData || {}).class === 'note';
 			const noMultipleNotes = this.hasAttribute('no-multi-notes');
 			this.querySelector('.display-as-wrapper').style.display
 				= (isNoteStyle && !noMultipleNotes) ? '' : 'none';
+		}
+		
+		toggleAttribute(name, force) {
+			super.toggleAttribute(name, force);
+			this.toggleNoteTypePicker(this.querySelector('#locale-selector').style);
+		}
+
+		handleStyleChanged(style) {
+			this.querySelector('#locale-selector').style = style;
+			this.toggleNoteTypePicker(style);
 		}
 	}
 

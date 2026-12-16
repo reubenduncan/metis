@@ -32,6 +32,11 @@
 // Class to provide options for bibliography
 // Used by integrationDocPrefs.xhtml and bibliography.xhtml
 
+window.isPristine = true;
+
+window.isLoadedDeferred = Zotero.Promise.defer();
+window.isLoadedPromise = window.isLoadedDeferred.promise;
+
 window.Zotero_File_Interface_Bibliography = new function () {
 	var _io;
 	
@@ -55,7 +60,12 @@ window.Zotero_File_Interface_Bibliography = new function () {
 	this.init = async function (args = {}) {
 		window.addEventListener('dialogaccept', () => this.acceptSelection());
 		window.addEventListener('dialoghelp', () => this.openHelpLink());
-
+		styleConfigurator = document.querySelector("#style-configurator");
+		
+		// Disable accept button until CE is initialized
+		document.querySelector("dialog").getButton('accept').setAttribute('disabled', 'true');
+		document.querySelector("dialog").getButton('cancel').focus();
+		
 		// Set font size from pref
 		// Affects bibliography.xhtml and integrationDocPrefs.xhtml
 		var bibContainer = document.getElementById("zotero-bibliography-container");
@@ -79,7 +89,6 @@ window.Zotero_File_Interface_Bibliography = new function () {
 			"bibliography-window": "bibliography"
 		}[document.querySelector("window").id];
 		
-		styleConfigurator = document.querySelector("#style-configurator");
 		
 		// if no style is requested, get the last style used
 		if (!_io.style) {
@@ -93,30 +102,45 @@ window.Zotero_File_Interface_Bibliography = new function () {
 		}
 		
 		// Wait for CE initialization
-		let i = 0;
-		while (!styleConfigurator.initialized && i < 300) {
-			await Zotero.Promise.delay(10);
-			i++;
-		}
+		await styleConfigurator.ready;
+		document.querySelector("dialog").getButton('accept').removeAttribute('disabled');
+		// reset focus to the first focusable element (requestAnimationFrame to make sure richlistbox has already appeared)
+		requestAnimationFrame(() => {
+			Services.focus.moveFocus(
+				window,
+				null,
+				Services.focus.MOVEFOCUS_FIRST,
+				0
+			);
+		});
 
-		// Select supplied style and locale
+		// Select the supplied style and locale
 		if (_io.style) {
 			styleConfigurator.style = _io.style;
 			if (styleConfigurator.style !== _io.style) {
-				styleConfigurator.style = styleConfigurator.styles[0];
+				// Get style with potentially remapped styleID
+				let style;
+				try {
+					style = Zotero.Styles.get(_io.style);
+					if (style) {
+						styleConfigurator.style = style.styleID;
+					}
+				}
+				catch (e) {}
+				if (styleConfigurator.style !== style?.styleID) {
+					styleConfigurator.style = styleConfigurator.styles[0];
+				}
 			}
 			else if (_io.locale) {
 				styleConfigurator.locale = _io.locale;
 			}
 		}
 
-		if (_io.supportedNotes?.length < 1) {
+		if (_io.supportedNotes?.length < 2) {
 			styleConfigurator.toggleAttribute("no-multi-notes", true);
 		}
 
 		styleConfigurator.addEventListener("select", event => this.styleChanged(event));
-
-		styleConfigurator.toggleAttribute("show-manage-styles", true);
 		styleConfigurator.addEventListener("manage-styles", this.manageStyles.bind(this));
 		
 		this.initBibWindow();
@@ -127,6 +151,7 @@ window.Zotero_File_Interface_Bibliography = new function () {
 		
 		// set style to false, in case this is cancelled
 		_io.style = false;
+		isLoadedDeferred.resolve();
 	};
 
 	this.initBibWindow = function () {
@@ -191,7 +216,7 @@ window.Zotero_File_Interface_Bibliography = new function () {
 
 		document.querySelector("#exportDocument")?.addEventListener("command", this.exportDocument.bind(this));
 
-		this.onDocPrefsWindowStyleChange(Zotero.Styles.get(styleConfigurator.style));
+		this.onDocPrefsWindowStyleChange(Zotero.Styles.get(styleConfigurator.style), true);
 
 		// If any advanced options are checked, expand the advanced options section
 		let hasCheckedAdvancedOption
@@ -199,6 +224,11 @@ window.Zotero_File_Interface_Bibliography = new function () {
 				.find(elem => elem.checked);
 		if (hasCheckedAdvancedOption) {
 			this.toggleAdvancedOptions(false);
+		}
+		
+		const checkboxes = document.querySelectorAll('.advanced-checkbox');
+		for (const checkbox of checkboxes) {
+			checkbox.addEventListener('command', _ => window.isPristine = false);
 		}
 	};
 	
@@ -231,8 +261,9 @@ window.Zotero_File_Interface_Bibliography = new function () {
 		citations.dataset.l10nArgs = `{"type": "${style.class}"}`;
 	};
 
-	this.onDocPrefsWindowStyleChange = function (style) {
+	this.onDocPrefsWindowStyleChange = function (style, init = false) {
 		if (windowType !== "docPrefs") return;
+		window.isPristine = init;
 
 		let isNote = style.class == "note";
 		// update status of formatUsing box based on style class
@@ -358,3 +389,7 @@ window.Zotero_File_Interface_Bibliography = new function () {
 		}
 	};
 };
+
+window.cancel = () => {
+	window.close();
+}

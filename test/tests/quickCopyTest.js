@@ -1,4 +1,4 @@
-describe("Zotero.QuickCopy", function() {
+describe("Zotero.QuickCopy", function () {
 	var quickCopyPref;
 	var prefName = "export.quickCopy.setting";
 	
@@ -46,12 +46,12 @@ describe("Zotero.QuickCopy", function() {
 	})
 	
 	describe("#getContentFromItems()", function () {
-		it("should generate BibTeX", function* () {
-			var item = yield createDataObject('item');
+		it("should generate BibTeX", async function () {
+			var item = await createDataObject('item');
 			var content = "";
 			var worked = false;
 			
-			yield Zotero.Translators.init();
+			await Zotero.Translators.init();
 			
 			var translatorID = '9cb70025-a888-4a29-a210-93ec52da40d4'; // BibTeX
 			var format = 'export=' + translatorID;
@@ -59,7 +59,7 @@ describe("Zotero.QuickCopy", function() {
 			// Translator code for selected format is loaded automatically, so wait for it
 			var translator = Zotero.Translators.get(translatorID);
 			while (!translator.code) {
-				yield Zotero.Promise.delay(50);
+				await Zotero.Promise.delay(50);
 			}
 			
 			Zotero.QuickCopy.getContentFromItems(
@@ -99,5 +99,27 @@ describe("Zotero.QuickCopy", function() {
 		assert.isTrue(html.startsWith('<div'));
 		assert.include(html, '<i>Foo</i>');
 		assert.include(html, 'March');
+	});
+
+	it("should use correct punctuation in a Chinese style", async function () {
+		let styleFile = getTestDataDirectory();
+		styleFile.append('handbook-of-legal-citations-zh.csl');
+		await Zotero.Styles.install({ file: styleFile }, '', true);
+		
+		let styleID = 'https://www.zotero-chinese.com/styles/法学引注手册（多语言，重复引用不省略）';
+		let format = `bibliography=${styleID}`;
+
+		Zotero.Prefs.set(prefName, format);
+		
+		let item = createUnsavedDataObject('item', {
+			itemType: 'journalArticle',
+			title: '新型数据财产的行为主义保护：基于财产权理论的分析'
+		});
+		item.setField('language', 'zh');
+		await item.saveTx();
+		
+		// Copy citation, not bibliography
+		let { text } = Zotero.QuickCopy.getContentFromItems([item], format, null, true);
+		assert.equal(text, '《新型数据财产的行为主义保护：基于财产权理论的分析》。');
 	});
 })

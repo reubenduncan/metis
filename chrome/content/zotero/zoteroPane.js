@@ -23,13 +23,13 @@
     ***** END LICENSE BLOCK *****
 */
 
+const { ZOTERO_CONFIG } = ChromeUtils.importESModule('resource://zotero/config.mjs');
 var { FilePicker } = ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
 
 /*
  * This object contains the various functions for the interface
  */
-var ZoteroPane = new function()
-{
+var ZoteroPane = new function () {
 	var _unserialized = false;
 	this.collectionsView = false;
 	this.itemsView = false;
@@ -48,10 +48,7 @@ var ZoteroPane = new function()
 	this.captureKeyDown = captureKeyDown;
 	this.handleKeyUp = handleKeyUp;
 	this.handleKeyPress = handleKeyPress;
-	this.getSelectedCollection = getSelectedCollection;
 	this.getSelectedSavedSearch = getSelectedSavedSearch;
-	this.getSelectedItems = getSelectedItems;
-	this.getSortedItems = getSortedItems;
 	this.getSortField = getSortField;
 	this.getSortDirection = getSortDirection;
 	this.setItemsPaneMessage = setItemsPaneMessage;
@@ -65,6 +62,8 @@ var ZoteroPane = new function()
 	|| ev.getModifierState("Control") || ev.getModifierState("OS");
 	
 	const TAB_NUMBER_CODE_RE = /^(?:Numpad|Digit)([0-9])$/;
+	
+	const RECENT_COLLECTIONS_SHOWN = 5;
 
 	var self = this,
 		_loaded = false, _madeVisible = false,
@@ -108,13 +107,16 @@ var ZoteroPane = new function()
 		}
 		
 		_loaded = true;
-		
+
+		// Register a window controller for global undo/redo. Appending (rather
+		// than inserting at 0) ensures text-editing controllers take priority.
+		window.controllers.appendController(Zotero.UndoHistory.getController(document));
+
 		var zp = document.getElementById('zotero-pane');
 		Zotero.UIProperties.registerRoot(zp);
 		zp.addEventListener('UIPropertiesChanged', () => {
 			this.collectionsView?.updateFontSize();
 			this.itemsView?.updateFontSize();
-			this.updatePostUpgradeBanner();
 		});
 		Zotero.UIProperties.registerRoot(document.getElementById('zotero-context-pane'));
 		this.itemPane = document.querySelector("#zotero-item-pane");
@@ -133,12 +135,17 @@ var ZoteroPane = new function()
 		
 		if (Zotero.isMac) {
 			document.getElementById('zotero-pane-stack').setAttribute('platform', 'mac');
+			Zotero.getOSVersion().then((osVersion) => {
+				let [_, version] = osVersion.split(' ');
+				if (Services.vc.compare(version, '26.0') >= 0) {
+					document.documentElement.setAttribute('macos-tahoe', 'true');
+				}
+			});
 		} else if(Zotero.isWin) {
 			document.getElementById('zotero-pane-stack').setAttribute('platform', 'win');
 		}
 		
 		// Set the sync tooltip label
-		Components.utils.import("resource://zotero/config.js");
 		let syncLabel = document.getElementById('zotero-tb-sync-label');
 		syncLabel.value = Zotero.getString('sync.syncWith', ZOTERO_CONFIG.DOMAIN_NAME);
 		let syncButton = document.querySelector("#zotero-tb-sync");
@@ -163,14 +170,14 @@ var ZoteroPane = new function()
 	};
 
 	function setUpKeyboardNavigation() {
-		let collectionTreeToolbar = this.document.getElementById("zotero-toolbar-collection-tree");
-		let itemTreeToolbar = this.document.getElementById("zotero-toolbar-item-tree");
-		let titleBar = this.document.getElementById("zotero-title-bar");
-		let itemTree = this.document.getElementById("zotero-items-tree");
-		let collectionsTree = this.document.getElementById("zotero-collections-tree");
-		let tagSelector = this.document.getElementById("zotero-tag-selector");
-		let tagContainer = this.document.getElementById('zotero-tag-selector-container');
-		let collectionsPane = this.document.getElementById("zotero-collections-pane");
+		let collectionTreeToolbar = document.getElementById("zotero-toolbar-collection-tree");
+		let itemTreeToolbar = document.getElementById("zotero-toolbar-item-tree");
+		let titleBar = document.getElementById("zotero-title-bar");
+		let itemTree = document.getElementById("zotero-items-tree");
+		let collectionsTree = document.getElementById("zotero-collections-tree");
+		let tagSelector = document.getElementById("zotero-tag-selector");
+		let tagContainer = document.getElementById('zotero-tag-selector-container');
+		let collectionsPane = document.getElementById("zotero-collections-pane");
 
 		// function to handle actual focusing based on a given event
 		// and a mapping of event targets + keys to the focus destinations
@@ -229,7 +236,8 @@ var ZoteroPane = new function()
 				// If desired target is hidden/disabled, create a fake event
 				// and dispatch it on the hidden target to rerun moveFocus
 				// and place focus on the next non-hidden node
-				if (target.disabled || target.hidden || target.parentNode.hidden) {
+				if (target.disabled || target.hidden || target.parentNode.hidden
+						|| getComputedStyle(target).display === 'none') {
 					event.target = target;
 					let fakeEventCopy = new KeyboardEvent('keydown', {
 						key: event.key,
@@ -264,19 +272,8 @@ var ZoteroPane = new function()
 					ArrowNext: () => null,
 					ArrowPrevious: () => null,
 					Tab: () => {
-						if (Zotero_Tabs.selectedIndex > 0) {
-							let reader = Zotero.Reader.getByTabID(Zotero_Tabs.selectedID);
-							if (reader) {
-								// Move focus to the reader and focus the toolbar
-								reader.focusFirst();
-								reader.focusToolbar();
-							}
-							return null;
-						}
-						if (collectionsPane.getAttribute("collapsed")) {
-							return document.getElementById('zotero-tb-add');
-						}
-						return document.getElementById('zotero-tb-collection-add');
+						Zotero_Tabs.focusFirst();
+						return null;
 					},
 					ShiftTab: () => document.getElementById('zotero-tb-sync-error')
 				},
@@ -372,7 +369,7 @@ var ZoteroPane = new function()
 				'zotero-tb-add': {
 					ArrowNext: () => document.getElementById("zotero-tb-lookup"),
 					ArrowPrevious: () => null,
-					Tab: () => document.getElementById("zotero-tb-search")._searchModePopup.flattenedTreeParentNode.focus(),
+					Tab: () => document.getElementById("zotero-tb-search").focus(),
 					ShiftTab: () => {
 						if (collectionsPane.getAttribute("collapsed")) {
 							return document.getElementById('zotero-tb-sync');
@@ -386,7 +383,7 @@ var ZoteroPane = new function()
 				'zotero-tb-lookup': {
 					ArrowNext: () => document.getElementById("zotero-tb-attachment-add"),
 					ArrowPrevious: () => document.getElementById("zotero-tb-add"),
-					Tab: () => document.getElementById("zotero-tb-search")._searchModePopup.flattenedTreeParentNode.focus(),
+					Tab: () => document.getElementById("zotero-tb-search").focus(),
 					ShiftTab: () => document.getElementById('zotero-tb-collections-search').click(),
 					Enter: () => Zotero_Lookup.showPanel(event.target),
 					' ': () => Zotero_Lookup.showPanel(event.target)
@@ -394,27 +391,36 @@ var ZoteroPane = new function()
 				'zotero-tb-attachment-add': {
 					ArrowNext: () => document.getElementById("zotero-tb-note-add"),
 					ArrowPrevious: () => document.getElementById("zotero-tb-lookup"),
-					Tab: () => document.getElementById("zotero-tb-search")._searchModePopup.flattenedTreeParentNode.focus(),
+					Tab: () => document.getElementById("zotero-tb-search").focus(),
 					ShiftTab: () => document.getElementById('zotero-tb-collections-search').click()
 				},
 				'zotero-tb-note-add': {
 					ArrowNext: () => null,
 					ArrowPrevious: () => document.getElementById("zotero-tb-attachment-add"),
-					Tab: () => document.getElementById("zotero-tb-search")._searchModePopup.flattenedTreeParentNode.focus(),
+					Tab: () => document.getElementById("zotero-tb-search").focus(),
 					ShiftTab: () => document.getElementById('zotero-tb-collections-search').click()
-				},
-				'zotero-tb-search-textbox': {
-					ShiftTab: () => {
-						document.getElementById("zotero-tb-search")._searchModePopup.flattenedTreeParentNode.focus();
-					},
-					Tab: () => itemTree.querySelector(".virtualized-table")
 				},
 				'zotero-tb-search-dropmarker': {
 					ArrowNext: () => null,
 					ArrowPrevious: () => null,
 					Tab: () => document.getElementById("zotero-tb-search-textbox"),
 					ShiftTab: () => document.getElementById('zotero-tb-add')
-				}
+				},
+				'advanced-collapse-button': {
+					ShiftTab: () => document.getElementById('zotero-tb-add')
+				},
+				'zotero-tb-search-textbox': {
+					Tab: () => document.getElementById("zotero-tb-search-advanced-button"),
+					ShiftTab: () => document.getElementById("zotero-tb-search").focus()
+				},
+				'zotero-tb-search-advanced-button': {
+					Tab: () => document.getElementById("zotero-tb-toggle-item-pane-stacked"),
+					ShiftTab: () => document.getElementById("zotero-tb-search-textbox")
+				},
+				'zotero-tb-toggle-item-pane-stacked': {
+					Tab: () => itemTree.querySelector(".virtualized-table"),
+					ShiftTab: () => document.getElementById("zotero-tb-search-advanced-button")
+				},
 			};
 			moveFocus(actionsMap, event, true);
 		});
@@ -442,8 +448,26 @@ var ZoteroPane = new function()
 
 		itemTree.addEventListener("keydown", (event) => {
 			let actionsMap = {
-				'item-tree-main-default': {
-					ShiftTab: () => document.getElementById('zotero-tb-search-textbox')
+				// The item tree's DOM id has a view-specific suffix, so key on the current view's id
+				[ZoteroPane.itemsView?.id]: {
+					ShiftTab: () => {
+						let advancedSearchDeck = document.getElementById('zotero-advanced-search-pane-deck');
+						// Advanced Search open - focus the last focusable element of the deck
+						if (advancedSearchDeck?.state === 'open') {
+							Services.focus.moveFocus(
+								window,
+								document.getElementById('zotero-items-pane'),
+								Services.focus.MOVEFOCUS_BACKWARD,
+								0
+							);
+							return null;
+						}
+						// Advanced Search collapsed - focus the close button
+						if (advancedSearchDeck?.state === 'collapsed') {
+							return document.querySelector('#zotero-tb-search .advanced-close-button');
+						}
+						return document.getElementById('zotero-tb-toggle-item-pane-stacked');
+					}
 				}
 			};
 			moveFocus(actionsMap, event);
@@ -491,7 +515,9 @@ var ZoteroPane = new function()
 		// When a panel popup hides, refocus the previous element
 		// When a menupopup hides, stop hiding the focus-ring
 		document.addEventListener("popuphiding", (e) => {
-			if (ZoteroPane.lastFocusedElement && e.target.tagName == "panel"
+			if (ZoteroPane.lastFocusedElement
+					&& !Components.utils.isDeadWrapper(ZoteroPane.lastFocusedElement)
+					&& e.target.tagName == "panel"
 					&& document.activeElement && e.target.contains(document.activeElement)) {
 				ZoteroPane.lastFocusedElement.focus();
 			}
@@ -549,8 +575,10 @@ var ZoteroPane = new function()
 			
 		Zotero_Tabs.init();
 		ZoteroContextPane.init();
-		await ZoteroPane.initCollectionsTree();
+		// The items tree has to be initialized first, since the collections tree selects a
+		// row as soon as it's initialized, which loads items into the items tree
 		await ZoteroPane.initItemsTree();
+		await ZoteroPane.initCollectionsTree();
 		ZoteroPane.initCollectionTreeSearch();
 		
 		// Add a default progress window
@@ -630,10 +658,17 @@ var ZoteroPane = new function()
 		}
 		
 		setTimeout(function () {
+			ZoteroPane.setBannerZIndexes();
 			ZoteroPane.showPostUpgradeBanner();
 			ZoteroPane.showRetractionBanner();
 			ZoteroPane.showArchitectureWarning();
+			ZoteroPane.showFileRenamingBanner();
 			ZoteroPane.initSyncReminders(true);
+
+			if (Zotero.Prefs.get('reopenAccountPrefsOnRestart')) {
+				Zotero.Prefs.clear('reopenAccountPrefsOnRestart');
+				Zotero.Utilities.Internal.openPreferences('zotero-prefpane-account');
+			}
 		});
 		
 		// TEMP: Clean up extra files from Mendeley imports <5.0.51
@@ -643,7 +678,9 @@ var ZoteroPane = new function()
 			)
 			if (!needsCleanup) return;
 			
-			Components.utils.import("chrome://zotero/content/import/mendeley/mendeleyImport.js");
+			var { Zotero_Import_Mendeley } = ChromeUtils.importESModule(
+				"chrome://zotero/content/import/mendeley/mendeleyImport.mjs"
+			);
 			var importer = new Zotero_Import_Mendeley();
 			importer.deleteNonPrimaryFiles();
 		}, 10000)
@@ -701,15 +738,18 @@ var ZoteroPane = new function()
 				localized: Zotero.ItemTypes.getLocalizedString(type.id)
 			};
 		});
+
+		let allItemTypes = [...primaryItemTypes, ...secondaryItemTypes];
+		
 		var collation = Zotero.getLocaleCollation();
 		primaryItemTypes.sort(function (a, b) {
 			return collation.compareString(1, a.localized, b.localized);
 		});
-		secondaryItemTypes.sort(function (a, b) {
+		allItemTypes.sort(function (a, b) {
 			return collation.compareString(1, a.localized, b.localized);
 		});
-		let lastPrimaryType = primaryItemTypes[primaryItemTypes.length - 1];
-		let itemTypes = primaryItemTypes.concat(secondaryItemTypes);
+		// The array of all item types with MRU prepended to the top
+		let itemTypes = primaryItemTypes.concat(allItemTypes);
 		for (let itemType of itemTypes) {
 			let menuitem = document.createXULElement("menuitem");
 			menuitem.setAttribute("label", itemType.localized);
@@ -720,7 +760,7 @@ var ZoteroPane = new function()
 			});
 			addMenu.appendChild(menuitem);
 			// Add a separator between primary and secondary types
-			if (lastPrimaryType.id == type) {
+			if (addMenu.childElementCount == primaryItemTypes.length) {
 				let separator = document.createXULElement("menuseparator");
 				addMenu.appendChild(separator);
 			}
@@ -750,6 +790,7 @@ var ZoteroPane = new function()
 		observerService.removeObserver(_reloadObserver, "zotero-reloaded");
 		
 		ZoteroContextPane.destroy();
+		Zotero_Tabs.destroy();
 
 		if (!Zotero.getZoteroPanes().length) {
 			Zotero.Session.setLastClosedZoteroPaneState(this.getState());
@@ -763,12 +804,12 @@ var ZoteroPane = new function()
 	 * @return {Boolean} True if Zotero pane should be loaded, false otherwise (if an error
 	 * 		occurred)
 	 */
-	this.makeVisible = Zotero.Promise.coroutine(function* () {
+	this.makeVisible = async function () {
 		if (Zotero.locked) {
 			Zotero.showZoteroPaneProgressMeter();
 		}
 		
-		yield Zotero.unlockPromise;
+		await Zotero.unlockPromise;
 		
 		// The items pane is hidden initially to avoid showing column lines
 		Zotero.hideZoteroPaneOverlays();
@@ -796,53 +837,6 @@ var ZoteroPane = new function()
 			searchBar.searchTextbox.select();
 		}, 1);
 		
-		//
-		// TEMP: Remove after people are no longer upgrading from Zotero for Firefox
-		//
-		var showFxProfileWarning = false;
-		var pref = 'firstRun.skipFirefoxProfileAccessCheck';
-		if (Zotero.fxProfileAccessError != undefined && Zotero.fxProfileAccessError) {
-			showFxProfileWarning = true;
-		}
-		else if (!Zotero.Prefs.get(pref)) {
-			showFxProfileWarning = !(yield Zotero.Profile.checkFirefoxProfileAccess());
-		}
-		if (showFxProfileWarning) {
-			Zotero.uiReadyPromise.delay(2000).then(function () {
-				var ps = Services.prompt;
-				var buttonFlags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
-					+ ps.BUTTON_POS_1 * ps.BUTTON_TITLE_IS_STRING;
-				var text = "Zotero was unable to access your Firefox profile to check for "
-					+ "existing Zotero data.\n\n"
-					+ "If you’ve upgraded from Zotero 4.0 for Firefox and don’t see the data "
-					+ "you expect, it may be located elsewhere on your computer. "
-					+ "Click “More Information” for help restoring your previous data.\n\n"
-					+ "If you’re new to Zotero, you can ignore this message.";
-				var url = 'https://www.zotero.org/support/kb/data_missing_after_zotero_5_upgrade';
-				var dontShowAgain = {};
-				let index = ps.confirmEx(null,
-					Zotero.getString('general.warning'),
-					text,
-					buttonFlags,
-					Zotero.getString('general.moreInformation'),
-					"Ignore",
-					null,
-					Zotero.getString('general.dontShowAgain'),
-					dontShowAgain
-				);
-				if (dontShowAgain.value) {
-					Zotero.Prefs.set(pref, true)
-				}
-				if (index == 0) {
-					this.loadURI(url);
-				}
-			}.bind(this));
-		}
-		// Once we successfully find it once, don't bother checking again
-		else {
-			Zotero.Prefs.set(pref, true);
-		}
-		
 		if (Zotero.proxyFailure) {
 			try {
 				Zotero.Sync.Runner.updateIcons(Zotero.proxyFailure);
@@ -853,9 +847,10 @@ var ZoteroPane = new function()
 		}
 		
 		// Auto-sync on pane open or if new account
+		let startupSync = false;
 		if (Zotero.Prefs.get('sync.autoSync') || Zotero.initAutoSync) {
-			yield Zotero.proxyAuthComplete;
-			yield Zotero.uiReadyPromise;
+			await Zotero.proxyAuthComplete;
+			await Zotero.uiReadyPromise;
 			
 			if (!Zotero.Sync.Runner.enabled) {
 				Zotero.debug('Sync not enabled -- skipping auto-sync', 4);
@@ -866,14 +861,19 @@ var ZoteroPane = new function()
 			else if (Zotero.Sync.Server.manualSyncRequired) {
 				Zotero.debug('Manual sync required -- skipping auto-sync', 4);
 			}
-			else if (showFxProfileWarning) {
-				Zotero.debug('Firefox profile access error -- skipping initial auto-sync', 4);
-			}
 			else {
+				startupSync = true;
 				Zotero.Sync.Runner.sync({
 					background: true
-				}).then(() => Zotero.initAutoSync = false);
+				})
+				.then(() => {
+					Zotero.initAutoSync = false;
+					Zotero.startupSyncDeferred.resolve();
+				});
 			}
+		}
+		if (!startupSync) {
+			Zotero.startupSyncDeferred.resolve();
 		}
 		
 		// Set sync icon to spinning if there's an existing sync
@@ -882,9 +882,9 @@ var ZoteroPane = new function()
 		if (Zotero.Sync.Runner.syncInProgress) {
 			Zotero.Sync.Runner.updateIcons('animate');
 		}
-		
+
 		return true;
-	});
+	};
 	
 	
 	function isFullScreen() {
@@ -1018,6 +1018,7 @@ var ZoteroPane = new function()
 				}
 			}
 		}
+
 	}
 	
 	/*
@@ -1095,7 +1096,9 @@ var ZoteroPane = new function()
 			else {
 				enableHighlight = !event.shiftKey && !event.metaKey && event.key == "Control" && !event.altKey;
 			}
-			let isItemTreeFocused = document.activeElement.id == "item-tree-main-default";
+			// The item tree's DOM id has a view-specific suffix (e.g. "item-tree-main-default",
+			// "item-tree-main-recentlyRead"), so match on the prefix to cover all views
+			let isItemTreeFocused = document.activeElement.id.startsWith("item-tree-main");
 			// Only highlight collections when itemTree is focused to try to avoid
 			// conflicts with other shortcuts
 			if (enableHighlight && isItemTreeFocused) {
@@ -1248,10 +1251,10 @@ var ZoteroPane = new function()
 			}
 		}
 		// Get collections containing items
-		toHighlight.push(...await Zotero.Collections.getCollectionsContainingItems(
+		toHighlight.push(...(await Zotero.Collections.getCollectionsContainingItems(
 			items.map(x => x.id),
 			true
-		));
+		)));
 		var treeViewIDs = toHighlight.map(id => 'C' + id);
 		var userLibraryID = Zotero.Libraries.userLibraryID;
 		// If no collections selected and every item is in My Publications, highlight that
@@ -1365,29 +1368,30 @@ var ZoteroPane = new function()
 					Zotero.Sync.Runner.sync();
 					break;
 				case 'saveToZotero':
-					var collectionTreeRow = this.getCollectionTreeRow();
-					if (collectionTreeRow.isFeedsOrFeed()) {
+					var collectionTreeRows = this.getCollectionTreeRows();
+					if (collectionTreeRows[0].isFeedsOrFeed()) {
 						this.itemPane.translateSelectedItems();
 					} else {
 						Zotero.debug(command + ' does not do anything in non-feed views')
 					}
 					break;
 				case 'toggleAllRead':
-					var collectionTreeRow = this.getCollectionTreeRow();
-					if (collectionTreeRow.isFeed()) {
+					var collectionTreeRows = this.getCollectionTreeRows();
+					if (collectionTreeRows[0].isFeed()) {
 						this.markFeedRead();
 					}
 					break;
-				case 'toggleRead':
+				case 'toggleRead': {
 					// Toggle read/unread
-					let row = this.getCollectionTreeRow();
-					if (!row || !row.isFeedsOrFeed()) return;
+					let rows = this.getCollectionTreeRows();
+					if (!rows.some(row => row.isFeedsOrFeed())) return;
 					this.toggleSelectedItemsRead();
-					if (itemReadPromise) {
-						itemReadPromise.cancel();
-						itemReadPromise = null;
+					if (itemReadTimeout) {
+						clearTimeout(itemReadTimeout);
+						itemReadTimeout = null;
 					}
 					break;
+				}
 				
 				// Handled by <key>s in standalone.js, pointing to <command>s in zoteroPane.xul,
 				// which are enabled or disabled by this.updateQuickCopyCommands(), called by
@@ -1414,9 +1418,15 @@ var ZoteroPane = new function()
 	 *
 	 * _data_ is an optional object with field:value for itemData
 	 */
-	this.newItem = Zotero.Promise.coroutine(function* (typeID, data, row, manual)
-	{
-		if ((row === undefined || row === null) && this.getCollectionTreeRow()) {
+	this.newItem = async function (typeID, data, row, manual) {
+		// Shouldn't be reachable with multiple libraries selected (toolbar is disabled),
+		// but just in case
+		let rows = this.getCollectionTreeRows();
+		if (new Set(rows.map(r => r.ref.libraryID)).size > 1) {
+			return;
+		}
+
+		if ((row === undefined || row === null) && rows.length) {
 			row = this.collectionsView.selection.focused;
 			
 			// Make sure currently selected view is editable
@@ -1426,7 +1436,7 @@ var ZoteroPane = new function()
 			}
 		}
 		
-		yield this.itemPane.handleBlur();
+		await this.itemPane.handleBlur();
 		
 		if (row !== undefined && row !== null) {
 			var collectionTreeRow = this.collectionsView.getRow(row);
@@ -1437,8 +1447,10 @@ var ZoteroPane = new function()
 			var collectionTreeRow = null;
 		}
 		
+		let selectedCollectionTreeRows = rows.filter(r => r.isCollection());
+
 		let itemID;
-		yield Zotero.DB.executeTransaction(async function () {
+		await Zotero.DB.executeTransaction(async function () {
 			var item = new Zotero.Item(typeID);
 			item.libraryID = libraryID;
 			for (var i in data) {
@@ -1446,8 +1458,8 @@ var ZoteroPane = new function()
 			}
 			itemID = await item.save();
 			
-			if (collectionTreeRow && collectionTreeRow.isCollection()) {
-				await collectionTreeRow.ref.addItem(itemID);
+			for (let r of selectedCollectionTreeRows) {
+				await r.ref.addItem(itemID);
 			}
 		});
 		
@@ -1460,7 +1472,7 @@ var ZoteroPane = new function()
 		document.getElementById('zotero-view-item').selectedIndex = 0;
 		
 		// Ensure item is visible
-		yield this.selectItem(itemID);
+		await this.selectItem(itemID);
 
 		if (manual) {
 			// Update most-recently-used list for New Item menu
@@ -1473,7 +1485,7 @@ var ZoteroPane = new function()
 		}
 		
 		return Zotero.Items.getAsync(itemID);
-	});
+	};
 	
 	
 	this.addItemTypeToNewItemTypeMRU = function (itemType) {
@@ -1502,7 +1514,7 @@ var ZoteroPane = new function()
 			return null;
 		}
 		
-		var libraryID = this.getSelectedLibraryID();
+		var libraryID = this.getSelectedLibraryIDs()[0];
 		
 		// Get a unique "Untitled" name for this level in the collection hierarchy
 		var collections;
@@ -1546,7 +1558,7 @@ var ZoteroPane = new function()
 			fp.init(window, Zotero.getString('fileInterface.importOPML'), fp.modeOpen);
 			fp.appendFilter(Zotero.getString('fileInterface.OPMLFeedFilter'), '*.opml; *.xml');
 			fp.appendFilters(fp.filterAll);
-			if (await fp.show() == fp.returnOK) {
+			if ((await fp.show()) == fp.returnOK) {
 				var contents = await Zotero.File.getContentsAsync(fp.file);
 				var success = await Zotero.Feeds.importFromOPML(contents);
 				if (success) {
@@ -1561,7 +1573,7 @@ var ZoteroPane = new function()
 	};
 	
 	
-	this.newFeedFromURL = Zotero.Promise.coroutine(function* () {
+	this.newFeedFromURL = async function () {
 		let data = {};
 		window.openDialog('chrome://zotero/content/feedSettings.xhtml',
 			null, 'centerscreen, modal', data);
@@ -1572,77 +1584,26 @@ var ZoteroPane = new function()
 			feed.refreshInterval = data.ttl;
 			feed.cleanupReadAfter = data.cleanupReadAfter;
 			feed.cleanupUnreadAfter = data.cleanupUnreadAfter;
-			yield feed.saveTx();
-			yield feed.updateFeed();
+			await feed.saveTx();
+			await feed.updateFeed();
 		}
-	});
+	};
 	
 	this.newGroup = function () {
 		this.loadURI(Zotero.Groups.addGroupURL);
 	}
 	
-	
-	this.newSearch = Zotero.Promise.coroutine(function* () {
-		if (Zotero.DB.inTransaction()) {
-			yield Zotero.DB.waitForTransaction();
-		}
-		
-		var libraryID = this.getSelectedLibraryID();
-		
-		var s = new Zotero.Search();
-		s.libraryID = libraryID;
-		s.addCondition('title', 'contains', '');
-		
-		var searches = yield Zotero.Searches.getAll(libraryID)
-		var prefix = Zotero.getString('pane.collections.untitled');
-		var name = Zotero.Utilities.Internal.getNextName(
-			prefix,
-			searches.map(s => s.name).filter(n => n.startsWith(prefix))
-		);
-		
-		var io = { dataIn: { search: s, name }, dataOut: null };
-		window.openDialog('chrome://zotero/content/searchDialog.xhtml','','chrome,modal,centerscreen',io);
-		if (!io.dataOut) {
-			return false;
-		}
-		s.fromJSON(io.dataOut.json);
-		yield s.saveTx();
-		return s.id;
-	});
-	
-	this.setVirtual = function(libraryID, type, show, select) {
+	this.setVirtual = function (libraryID, type, show, select) {
 		return this.collectionsView.toggleVirtualCollection(libraryID, type, show, select);
-	};
-	
-	this.openAdvancedSearchWindow = function () {
-		var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
-					.getService(Components.interfaces.nsIWindowMediator);
-		var enumerator = wm.getEnumerator('zotero:search');
-		while (enumerator.hasMoreElements()) {
-			var win = enumerator.getNext();
-		}
-		
-		if (win) {
-			win.focus();
-			return;
-		}
-		
-		var s = new Zotero.Search();
-		s.libraryID = this.getSelectedLibraryID();
-		s.addCondition('title', 'contains', '');
-		
-		var io = {dataIn: {search: s}, dataOut: null};
-		window.openDialog('chrome://zotero/content/advancedSearch.xhtml', '', 'chrome,dialog=no,centerscreen', io);
 	};
 
 	this.initItemsTree = async function () {
 		try {
-			const ItemTree = require('zotero/itemTree');
+			const CollectionViewItemTree = require('zotero/collectionViewItemTree');
 			var itemsTree = document.getElementById('zotero-items-tree');
-			ZoteroPane.itemsView = await ItemTree.init(itemsTree, {
+			ZoteroPane.itemsView = await CollectionViewItemTree.init(itemsTree, {
 				id: "main",
 				dragAndDrop: true,
-				persistColumns: true,
 				columnPicker: true,
 				onSelectionChange: selection => ZoteroPane.itemSelected(selection),
 				onContextMenu: (...args) => ZoteroPane.onItemsContextMenuOpen(...args),
@@ -1650,6 +1611,12 @@ var ZoteroPane = new function()
 				emptyMessage: Zotero.getString('pane.items.loading')
 			});
 			ZoteroPane.itemsView.onRefresh.addListener(() => ZoteroPane.setTagScope());
+			// Update the item pane on every refresh, so the "items in this view" count stays in
+			// sync when the result set changes without a selection change (e.g., quick search,
+			// tag filter, or sort with nothing selected)
+			ZoteroPane.itemsView.onRefresh.addListener(async () => {
+				await ZoteroPane.itemSelected();
+			});
 			ZoteroPane.itemsView.waitForLoad().then(() => Zotero.uiIsReady());
 
 			ItemTreeMenuBar.setItemTreeSortKeys(ZoteroPane.itemsView);
@@ -1667,7 +1634,8 @@ var ZoteroPane = new function()
 			ZoteroPane.collectionsView = await CollectionTree.init(collectionsTree, {
 				onSelectionChange: prevSelection => ZoteroPane.onCollectionSelected(prevSelection),
 				onContextMenu: (...args) => ZoteroPane.onCollectionsContextMenuOpen(...args),
-				dragAndDrop: true
+				dragAndDrop: true,
+				multiSelect: true
 			});
 			collectionsTree.firstChild.addEventListener("focus", ZoteroPane.collectionsView.recordCollectionTreeFocus);
 		}
@@ -1703,17 +1671,13 @@ var ZoteroPane = new function()
 	};
 	
 	
-	this.handleTagSelectorResize = Zotero.Utilities.debounce(function() {
+	this.handleTagSelectorResize = Zotero.Utilities.debounce(async function () {
 		if (this.tagSelectorShown()) {
 			// Initialize if dragging open after startup
 			if (!this.tagSelector) {
-				this.initTagSelector();
-				this.setTagScope();
+				await this.setTagScope();
 			}
 			this.tagSelector.handleResize();
-		}
-		if (this.collectionsView) {
-			this.collectionsView.updateHeight();
 		}
 	}, 100);
 	
@@ -1721,15 +1685,15 @@ var ZoteroPane = new function()
 	/*
 	 * Sets the tag filter on the items view
 	 */
-	this.updateTagFilter = Zotero.Promise.coroutine(function* () {
+	this.updateTagFilter = async function () {
 		if (this.itemsView) {
-			yield this.itemsView.setFilter('tags', ZoteroPane_Local.tagSelector.getTagSelection());
+			await this.itemsView.setFilter('tags', ZoteroPane_Local.tagSelector.getTagSelection());
 		}
-	});
+	};
 	
 	
 	// Keep in sync with ZoteroStandalone.updateViewOption()
-	this.toggleTagSelector = function () {
+	this.toggleTagSelector = async function () {
 		var container = document.getElementById('zotero-tag-selector-container');
 		var showing = container.getAttribute('collapsed') == 'true';
 		container.setAttribute('collapsed', !showing);
@@ -1737,9 +1701,8 @@ var ZoteroPane = new function()
 		// If showing, set scope to items in current view
 		// and focus filter textbox
 		if (showing) {
-			this.initTagSelector();
+			await this.setTagScope();
 			ZoteroPane.tagSelector.focusTextbox();
-			this.setTagScope();
 		}
 		// If hiding, clear selection
 		else {
@@ -1750,11 +1713,26 @@ var ZoteroPane = new function()
 	
 	
 	this.tagSelectorShown = function () {
-		var collectionTreeRow = this.getCollectionTreeRow();
-		if (!collectionTreeRow) return;
+		var collectionTreeRows = this.getCollectionTreeRows();
+		if (!collectionTreeRows.length) return;
 		var tagSelector = document.getElementById('zotero-tag-selector-container');
 		return !tagSelector.hasAttribute('collapsed')
 			|| tagSelector.getAttribute('collapsed') == 'false';
+	};
+
+
+	this.updateTagSelectorViewSettingsMenu = async function () {
+		document.getElementById('show-automatic').setAttribute('checked', ZoteroPane.tagSelector.showAutomatic);
+		document.getElementById('display-all-tags').setAttribute('checked', ZoteroPane.tagSelector.displayAllTags);
+		document.getElementById('num-selected').label = ZoteroPane.tagSelector.label;
+		var libraryID = ZoteroPane.tagSelector.libraryID;
+		var library = Zotero.Libraries.get(libraryID);
+		// 'Delete Automatic Tags in This Library' is per-library, so disable it when the
+		// selection spans multiple libraries
+		var enabled = !ZoteroPane.tagSelector.multiLibrary
+			&& library.editable
+			&& (await Zotero.Tags.getAutomaticInLibrary(libraryID)).length > 0;
+		document.getElementById('delete-automatic-tags').disabled = !enabled;
 	};
 	
 	
@@ -1763,56 +1741,121 @@ var ZoteroPane = new function()
 	 *
 	 * Passed to the items tree to trigger on changes
 	 */
-	this.setTagScope = function () {
-		var collectionTreeRow = self.getCollectionTreeRow();
+	this.setTagScope = async function () {
+		var collectionTreeRows = this.getCollectionTreeRows();
 		if (self.tagSelectorShown()) {
-			if (collectionTreeRow.editable) {
+			if (!ZoteroPane.tagSelector) {
+				await this.initTagSelector();
+			}
+			if (collectionTreeRows.every(o => o.editable)) {
 				ZoteroPane_Local.tagSelector.setMode('edit');
 			}
 			else {
 				ZoteroPane_Local.tagSelector.setMode('view');
 			}
 			ZoteroPane_Local.tagSelector.onItemViewChanged({
-				libraryID: collectionTreeRow.ref && collectionTreeRow.ref.libraryID,
-				collectionTreeRow
+				libraryID: collectionTreeRows[0].ref && collectionTreeRows[0].ref.libraryID,
+				collectionTreeRows
 			});
 		}
 	};
 	
-	
 	this.onCollectionSelected = Zotero.serial(async function () {
-		try {
-			var collectionTreeRow = this.getCollectionTreeRow();
-			if (!collectionTreeRow) {
-				Zotero.debug('ZoteroPane.onCollectionSelected: No selected collection found');
-				return;
-			}
-			
-			if (this.itemsView && this.itemsView.collectionTreeRow && this.itemsView.collectionTreeRow.id == collectionTreeRow.id) {
-				Zotero.debug("ZoteroPane.onCollectionSelected: Collection selection hasn't changed");
+		var collectionTreeRows = this.getCollectionTreeRows();
+		if (!collectionTreeRows.length) {
+			Zotero.debug('ZoteroPane.onCollectionSelected: No selected collection found');
+			return;
+		}
 
-				// Update enabled actions, in case editability has changed
-				this._updateEnabledActionsForRow(collectionTreeRow);
+		// Only certain combinations of rows can be shown together in one items view.
+		// Collections, saved searches, and library roots can be mixed freely, within or
+		// across libraries, except that a library root can't be combined with a collection
+		// or saved search -- a library already shows all of its items, so pairing it with
+		// one of its own child collections/searches has no use case. Recently Read can be
+		// combined only with other Recently Read rows (across libraries). All other special
+		// views (Trash, Duplicates, etc.) can't be shown alongside anything else. The
+		// visibility-group check enforces both the Recently Read restriction and the
+		// feed/non-feed split: Recently Read and feeds are each their own group, so pairing
+		// one with a collection (or with each other) spans two groups, which can't share an
+		// items view. When the selected rows can't be shown together, drop everything except
+		// the focused row and show just that. Selections spanning multiple libraries are
+		// shown grouped by library in the items list.
+		if (collectionTreeRows.length > 1) {
+			let combinable = collectionTreeRows.every(
+				row => row.isCollection() || row.isSearch() || row.isLibrary(true)
+					|| row.isFeeds() || row.isRecentlyRead()
+			);
+			let mixesVisibilityGroups = new Set(
+				collectionTreeRows.map(row => row.visibilityGroup)
+			).size > 1;
+			// A library root already shows all of its items, so don't combine it with a
+			// collection or saved search (which share its visibility group)
+			let mixesLibraryAndCollection = collectionTreeRows.some(row => row.isLibrary(true))
+				&& collectionTreeRows.some(row => row.isCollection() || row.isSearch());
+			if (!combinable || mixesVisibilityGroups || mixesLibraryAndCollection) {
+				Zotero.debug("ZoteroPane.onCollectionSelected: Selected rows can't be shown "
+					+ "together -- keeping only the focused row");
+				// Drop all but the focused row. Don't await selectByID() here: it awaits
+				// waitForSelect(), whose 'select' event can't fire until this handler
+				// returns, so it would deadlock. Reducing the selection directly
+				// re-triggers onCollectionSelected() with the single row.
+				this.collectionsView.selection.select(this.collectionsView.selection.focused);
 				return;
 			}
-			
-			// Rename tab
-			Zotero_Tabs.rename('zotero-pane', collectionTreeRow.getName());
-			
-			let type = Zotero.Libraries.get(collectionTreeRow.ref.libraryID).libraryType;
-			
-			// Clear quick search and tag selector when switching views
-			document.getElementById('zotero-tb-search-textbox').value = "";
-			if (ZoteroPane.tagSelector) {
-				ZoteroPane.tagSelector.clearTagSelection();
+		}
+
+		if (this.itemsView?.collectionTreeRows
+				&& Zotero.Utilities.arrayEquals(
+					collectionTreeRows.map(r => r.id).sort(),
+					this.itemsView.collectionTreeRows.map(r => r.id).sort()
+				)) {
+			Zotero.debug("ZoteroPane.onCollectionSelected: Collection selection hasn't changed");
+
+			// Update enabled actions, in case editability has changed
+			this._updateEnabledActionsForCollectionTreeRows(collectionTreeRows);
+			return;
+		}
+		
+		let advancedSearchDeck = document.getElementById('zotero-advanced-search-pane-deck');
+		if (this.itemsView.collectionTreeRows[0]?.isSearch()
+				&& advancedSearchDeck.state === 'open'
+				&& advancedSearchDeck.selectedSearchType === 'saved'
+				&& !(await this._confirmCloseSavedSearchEditor())) {
+			// Revert the selection to just the search being edited, suppressing the
+			// selection event so that this handler doesn't re-run and re-prompt
+			this.collectionsView.selection.selectEventsSuppressed = true;
+			try {
+				let index = this.collectionsView.getRowIndexByID(this.itemsView.collectionTreeRows[0].id);
+				if (index !== false) {
+					this.collectionsView.selection.select(index);
+				}
 			}
-			
+			finally {
+				this.collectionsView.selection.selectEventsSuppressed = false;
+			}
+			return;
+		}
+		
+		// Rename tab
+		let tabName = collectionTreeRows.length == 1
+			? collectionTreeRows[0].getName()
+			: Zotero.getString('tab-title-multiple-collections');
+		Zotero_Tabs.rename('zotero-pane', tabName);
+		
+		// Clear quick search and tag selector when switching views
+		document.getElementById('zotero-tb-search').onCollectionSelected();
+		if (ZoteroPane.tagSelector) {
+			ZoteroPane.tagSelector.clearTagSelection();
+		}
+		
+		this._refreshAdvancedSearchPane(collectionTreeRows);
+		this._updateEnabledActionsForCollectionTreeRows(collectionTreeRows);
+		
+		for (let collectionTreeRow of collectionTreeRows) {
 			collectionTreeRow.setSearch('');
 			if (ZoteroPane.tagSelector) {
 				collectionTreeRow.setTags(ZoteroPane.tagSelector.getTagSelection());
 			}
-			
-			this._updateEnabledActionsForRow(collectionTreeRow);
 
 			// If item data not yet loaded for library, load it now.
 			// Other data types are loaded at startup
@@ -1834,20 +1877,262 @@ var ZoteroPane = new function()
 					await library.waitForDataLoad('item');
 				}
 			}
-			
-			this.itemsView.changeCollectionTreeRow(collectionTreeRow);
-			
-			Zotero.Prefs.set('lastViewedFolder', collectionTreeRow.id);
-		} finally {
-			this.collectionsView.runListeners('select');
+		}
+		
+		await this.itemsView.changeCollectionTreeRows(collectionTreeRows);
+		
+		Zotero.Prefs.set('lastViewedFolder', collectionTreeRows[0].id);
+		// The focused row is the one just clicked, whereas collectionTreeRows is in tree order
+		let focusedRow = this.collectionsView.selectedTreeRow;
+		if (focusedRow && focusedRow.isCollection()) {
+			Zotero.Collections.addToRecent(focusedRow.ref);
 		}
 	});
+
+
+	/**
+	 * @param {Zotero.CollectionTreeRow[]} [collectionTreeRows] - During collection selection,
+	 *     the newly selected rows, which aren't in the items view yet
+	 */
+	this._refreshAdvancedSearchPane = function (collectionTreeRows) {
+		let deck = document.getElementById('zotero-advanced-search-pane-deck');
+
+		deck.pane.refresh();
+
+		let search = deck.state === 'closed' || deck.selectedSearchType !== 'temporary' || !deck.pane.active
+			? null
+			: deck.pane.search;
+		if (collectionTreeRows) {
+			for (let collectionTreeRow of collectionTreeRows) {
+				collectionTreeRow.setAdvancedSearch(search);
+			}
+			return undefined;
+		}
+		// Apply via the items view, whose rows can be different objects from the
+		// collection tree's current rows
+		return this.itemsView.setFilter('advanced-search', search);
+	};
+
+
+	/**
+	 * Prompt to save changes in the open saved-search editor and close it
+	 *
+	 * If the editor has no changes to save, or if the search being edited was deleted or
+	 * trashed, leaving nothing to save the changes to, the editor is closed without a prompt.
+	 *
+	 * @return {Promise<Boolean>} - False if the user chose Cancel, leaving the editor open
+	 */
+	this._confirmCloseSavedSearchEditor = async function () {
+		let deck = document.getElementById('zotero-advanced-search-pane-deck');
+		let editedSearch = Zotero.Searches.get(deck.pane.editedSearchID);
+		if (!editedSearch || editedSearch.deleted || !deck.pane.hasChanges) {
+			await deck.pane.cancel();
+			return true;
+		}
+		let result = Zotero.Prompt.confirm({
+			window,
+			title: Zotero.getString('saved-search-close-confirmation-title'),
+			text: Zotero.getString('saved-search-close-confirmation-body'),
+			button0: Zotero.Prompt.BUTTON_TITLE_SAVE,
+			button1: Zotero.Prompt.BUTTON_TITLE_CANCEL,
+			button2: Zotero.Prompt.BUTTON_TITLE_DONT_SAVE
+		});
+		switch (result) {
+			case 0:
+				await deck.pane.save();
+				return true;
+			case 1:
+				return false;
+			default:
+				await deck.pane.cancel();
+				return true;
+		}
+	};
+	
+	
+	/**
+	 * @param {'open' | 'collapsed' | 'closed'} state
+	 * @param {Boolean} [skipRefresh=false] - Don't refresh the items view
+	 */
+	this.setAdvancedSearchState = async function (state, { skipRefresh = false } = {}) {
+		let deck = document.getElementById('zotero-advanced-search-pane-deck');
+		// Replacing or closing the saved-search editor discards its working copy, so
+		// prompt to save changes first, as when switching collections
+		if (deck.state === 'open' && deck.selectedSearchType === 'saved') {
+			if (!(await this._confirmCloseSavedSearchEditor())) {
+				return;
+			}
+			// The editor is now closed, which is all a close or collapse needs; only
+			// opening the temporary pane continues
+			if (state !== 'open') {
+				return;
+			}
+		}
+		let oldState = deck.state;
+		deck.selectedSearchType = 'temporary';
+		deck.state = state;
+		
+		let advancedSearchPane = deck.pane;
+
+		document.getElementById('zotero-tb-search').updateMode();
+		let refreshPromise;
+		if (!skipRefresh && !(state === 'open' && oldState === 'collapsed'
+				|| state === 'collapsed' && oldState === 'open')) {
+			// State change changes displayed items - refresh the tree
+			refreshPromise = this._refreshAdvancedSearchPane();
+		}
+		
+		// Update the pane state synchronously, so that a state change initiated
+		// while the refresh below is pending doesn't see a stale search
+		if (state === 'closed') {
+			advancedSearchPane.search = null;
+		}
+		else if (state === 'open') {
+			Zotero_Tabs.select('zotero-pane');
+			advancedSearchPane.focus();
+		}
+		
+		await refreshPromise;
+	};
+	
+	
+	/**
+	 * @param {'open' | 'collapsed' | 'closed'} state
+	 */
+	this.toggleAdvancedSearchState = async function (state) {
+		let deck = document.getElementById('zotero-advanced-search-pane-deck');
+		if (state === deck.state && deck.selectedSearchType !== 'saved') {
+			// If we're trying to open the pane, and it's already open but not focused,
+			// focus it
+			if (state === 'open' && !deck.pane.matches(':focus-within')) {
+				deck.pane.focus();
+				return;
+			}
+			
+			// Flip the state
+			switch (state) {
+				case 'open':
+					state = 'closed';
+					break;
+				case 'collapsed':
+				case 'closed':
+					state = 'open';
+					break;
+			}
+		}
+		await this.setAdvancedSearchState(state);
+	};
+
+
+	/**
+	 * Open the Advanced Search pane seeded from the quick search text, reproducing
+	 * the current quick search mode as editable conditions.
+	 *
+	 * The quick search field is cleared, since its text now lives in the Advanced
+	 * Search. Closing the Advanced Search resets to an unfiltered view rather than
+	 * restoring the quick search.
+	 *
+	 * @param {String} searchText
+	 * @param {String} [mode='fields'] - The quick search mode to reproduce
+	 */
+	this.openAdvancedSearchFromQuickSearch = async function (searchText, mode = 'fields') {
+		// Split into words (keeping quoted phrases intact), as the quick search does
+		let parts = Zotero.SearchConditions.parseSearchString(searchText);
+		if (!parts.length) {
+			await this.toggleAdvancedSearchState('open');
+			return;
+		}
+
+		let deck = document.getElementById('zotero-advanced-search-pane-deck');
+		let search = new Zotero.Search();
+		let libraryID = this.getSelectedLibraryIDs()[0];
+		if (libraryID) {
+			search.libraryID = libraryID;
+		}
+
+		// Reproduce the quick search mode as editable conditions, one per word joined
+		// with "all": Title/Creator/Year and All Fields & Tags each map to a single
+		// condition, Everything to an "any" group of Any Field plus full-text.
+		// Title/Creator/Year matches only top-level items, so set the result level to item.
+		if (mode === 'titleCreatorYear') {
+			search.addCondition('resultLevel', 'item');
+		}
+		for (let part of parts) {
+			if (mode === 'everything') {
+				search.addCondition('groupStart', 'true', '');
+				search.addCondition('joinMode', 'any');
+				search.addCondition('anyField', 'contains', part.text);
+				search.addCondition('fulltextContent', 'contains', part.text);
+				search.addCondition('groupEnd', 'true', '');
+			}
+			else if (mode === 'titleCreatorYear') {
+				search.addCondition('titleCreatorYear', 'contains', part.text);
+			}
+			else {
+				search.addCondition('anyField', 'contains', part.text);
+			}
+		}
+
+		// Show the Advanced Search and seed it, without yet touching the items list,
+		// so that the quick search results stay visible until they're replaced below
+		deck.selectedSearchType = 'temporary';
+		deck.state = 'open';
+		deck.pane.search = search;
+		deck.pane.refresh();
+
+		// Clear the quick search text and every selected row's filter (without their own
+		// refresh), so the field doesn't flash empty and closing Advanced Search returns
+		// to an unfiltered view. The submit() below replaces the results in place.
+		let searchBox = document.getElementById('zotero-tb-search');
+		searchBox.updateMode();
+		searchBox.value = '';
+		for (let collectionTreeRow of this.itemsView.collectionTreeRows) {
+			collectionTreeRow.setSearch('');
+		}
+
+		Zotero_Tabs.select('zotero-pane');
+		await deck.pane.submit();
+		// Focus the first condition so the user can refine the seeded search
+		deck.pane.focus();
+	};
+
+
+	/**
+	 * @param {'open' | 'closed'} state
+	 */
+	this.setSavedSearchEditorState = async function (state) {
+		let collectionTreeRow = this.getCollectionTreeRows()[0];
+		if (state === 'open' && !collectionTreeRow.isSearch()) {
+			throw new Error('Cannot show saved search editor outside search row');
+		}
+		
+		let deck = document.getElementById('zotero-advanced-search-pane-deck');
+		deck.selectedSearchType = 'saved';
+		deck.state = state;
+		
+		if (state === 'open') {
+			deck.pane.search = collectionTreeRow.ref;
+		}
+
+		document.getElementById('zotero-tb-search').updateMode();
+		let refreshPromise = this._refreshAdvancedSearchPane();
+		if (state === 'open') {
+			deck.pane.focus();
+		}
+		await refreshPromise;
+	};
+
+
+	this.openAdvancedSearchWindow = function () {
+		Zotero.debug(`ZoteroPane.openAdvancedSearchWindow() is deprecated -- use ZoteroPane.toggleAdvancedSearchState() instead`);
+		this.toggleAdvancedSearchState('open');
+	};
 	
 	
 	/**
 	 * Enable or disable toolbar icons, menu options, and commands as necessary
 	 */
-	this._updateEnabledActionsForRow = function (collectionTreeRow) {
+	this._updateEnabledActionsForCollectionTreeRows = function (collectionTreeRows) {
 		const disableIfNoEdit = [
 			"menu_newItem",
 			"cmd_zotero_addByIdentifier",
@@ -1855,7 +2140,6 @@ var ZoteroPane = new function()
 			"menu_noteAdd",
 			
 			"cmd_zotero_newCollection",
-			"cmd_zotero_newSavedSearch",
 			"cmd_zotero_import",
 			"cmd_zotero_importFromClipboard",
 			
@@ -1872,6 +2156,11 @@ var ZoteroPane = new function()
 			"zotero-tb-attachment-add",
 			"zotero-tb-note-add",
 		];
+		// Disable item/collection creation when selected rows span multiple libraries
+		let multipleLibraries = new Set(
+			collectionTreeRows.map(o => (o.isFeeds() ? -1 : o.ref.libraryID))
+		).size > 1;
+
 		for (let i = 0; i < disableIfNoEdit.length; i++) {
 			let command = disableIfNoEdit[i];
 			let el = document.getElementById(command);
@@ -1879,8 +2168,8 @@ var ZoteroPane = new function()
 			
 			// If a trash is selected, new collection depends on the
 			// editability of the library
-			if (collectionTreeRow.isTrash() && command == 'cmd_zotero_newCollection') {
-				var overrideEditable = Zotero.Libraries.get(collectionTreeRow.ref.libraryID).editable;
+			if (collectionTreeRows[0].isTrash() && command == 'cmd_zotero_newCollection') {
+				var overrideEditable = Zotero.Libraries.get(collectionTreeRows[0].ref.libraryID).editable;
 			}
 			else {
 				var overrideEditable = false;
@@ -1888,11 +2177,12 @@ var ZoteroPane = new function()
 			
 			// Don't allow normal buttons in My Publications, because things need to
 			// be dragged and go through the wizard
-			let forceDisable = collectionTreeRow.isPublications()
+			let forceDisable = collectionTreeRows[0].isPublications()
 				&& command != 'cmd_zotero_newCollection'
 				&& command != 'zotero-tb-note-add';
 			
-			if ((collectionTreeRow.editable || overrideEditable) && !forceDisable) {
+			if ((collectionTreeRows.every(o => o.editable) || overrideEditable)
+					&& !forceDisable && !multipleLibraries) {
 				if(el.hasAttribute("disabled")) el.removeAttribute("disabled");
 			} else {
 				el.setAttribute("disabled", "true");
@@ -1902,8 +2192,26 @@ var ZoteroPane = new function()
 	
 	
 	this.getCollectionTreeRow = function () {
-		return this.collectionsView && this.collectionsView.selection.count
-			&& this.collectionsView.getRow(this.collectionsView.selection.focused);
+		if (!this.collectionsView) {
+			return false;
+		}
+		this.collectionsView._requireSingleSelection("ZoteroPane.getCollectionTreeRow()",
+			"ZoteroPane.getCollectionTreeRows()");
+		return this.getCollectionTreeRows()[0] || false;
+	}
+	
+	
+	/**
+	 * return {CollectionTreeRow[]}
+	 */
+	this.getCollectionTreeRows = function () {
+		if (!this.collectionsView) {
+			return [];
+		}
+		// selection.selected is in click order -- return rows in collections-list order
+		return [...this.collectionsView.selection.selected]
+			.sort((a, b) => a - b)
+			.map(index => this.collectionsView.getRow(index));
 	}
 	
 	
@@ -1913,14 +2221,14 @@ var ZoteroPane = new function()
 	 *                              be a better test for whether the item pane changed)
 	 */
 	this.itemSelected = function () {
-		return Zotero.Promise.coroutine(function* () {
+		return async function () {
 			if (!this.itemsView || !this.itemsView.selection) {
 				Zotero.debug("Items view not available in itemSelected", 2);
 				return false;
 			}
-			let collectionTreeRow = this.getCollectionTreeRow();
+			let collectionTreeRows = this.getCollectionTreeRows();
 			// I don't think this happens in normal usage, but it can happen during tests
-			if (!collectionTreeRow) {
+			if (!collectionTreeRows.length) {
 				return false;
 			}
 			
@@ -1929,21 +2237,21 @@ var ZoteroPane = new function()
 			// Display buttons at top of item pane depending on context. This needs to run even if the
 			// selection hasn't changed, because the selected items might have been modified.
 			this.itemPane.data = selectedItems;
-			this.itemPane.collectionTreeRow = collectionTreeRow;
+			this.itemPane.collectionTreeRows = collectionTreeRows;
 			this.itemPane.itemsView = this.itemsView;
 			this.itemPane.editable = this.collectionsView.editable;
 			this.itemPane.updateItemPaneButtons(selectedItems);
 			
 			// Tab selection observer in standalone.js makes sure that
 			// updateQuickCopyCommands is called
-			if (Zotero_Tabs.selectedID == 'zotero-pane') {
+			if (Zotero_Tabs.selectedType == 'library') {
 				this.updateQuickCopyCommands(selectedItems);
 			}
 			
 			// Check if selection has actually changed. The onselect event that calls this
 			// can be called in various situations where the selection didn't actually change,
 			// such as whenever selectEventsSuppressed is set to false.
-			var ids = selectedItems.map(item => item.id);
+			var ids = selectedItems.map(item => item.treeViewID);
 			ids.sort();
 			if (ids.length && Zotero.Utilities.arrayEquals(_lastSelectedItems, ids)) {
 				return false;
@@ -1951,18 +2259,18 @@ var ZoteroPane = new function()
 			_lastSelectedItems = ids;
 			
 			return this.itemPane.render();
-		}.bind(this))()
-		.catch(function (e) {
+		}.bind(this)()
+		.catch((e) => {
 			Zotero.logError(e);
 			Zotero.crash();
 			throw e;
-		}.bind(this))
-		.finally(function () {
-			return this.itemsView.runListeners('select');
-		}.bind(this));
-	};
+		});
+	}
 	
-	this.updateAddAttachmentMenu = function (popup) {
+	this.updateAddAttachmentMenu = function (event, popup) {
+		if (event.target !== popup) {
+			return;
+		}
 		if (!this.canEdit()) {
 			for (let node of popup.childNodes) {
 				if (node.tagName == 'menuitem') {
@@ -1985,16 +2293,47 @@ var ZoteroPane = new function()
 		for (let command of commandsEnabled) {
 			document.getElementById(command[0]).setAttribute('disabled', !command[1]);
 		}
+
+		Zotero.MenuManager.updateMenuPopup(
+			popup,
+			"main/library/addAttachment",
+			{
+				event,
+				getContext: () => ({
+					items,
+					tabType: "library",
+					tabSubType: undefined,
+					tabID: "zotero-pane",
+				})
+			}
+		);
 	};
 	
 	/**
 	 * @return {Promise}
 	 */
-	this.updateNewNoteMenu = function () {
+	this.updateNewNoteMenu = function (event, popup) {
+		if (event.target !== popup) {
+			return;
+		}
 		var items = ZoteroPane_Local.getSelectedItems();
 		var cmd = document.getElementById('cmd_zotero_newChildNote');
 		cmd.setAttribute("disabled", !this.canEdit() ||
 			!(items.length == 1 && (items[0].isRegularItem() || !items[0].isTopLevelItem())));
+		
+		Zotero.MenuManager.updateMenuPopup(
+			popup,
+			"main/library/addNote",
+			{
+				event,
+				getContext: () => ({
+					items,
+					tabType: "library",
+					tabSubType: undefined,
+					tabID: "zotero-pane",
+				})
+			}
+		);
 	};
 	
 	/**
@@ -2014,7 +2353,7 @@ var ZoteroPane = new function()
 			let format = Zotero.QuickCopy.getFormatFromURL(Zotero.QuickCopy.lastActiveURL);
 			format = Zotero.QuickCopy.unserializeSetting(format);
 			if (format.mode == 'bibliography') {
-				canCopy = selectedItems.some(item => item.isRegularItem());
+				canCopy = selectedItems.some(item => item.isRegularItem() || item.isAnnotation());
 			}
 			else {
 				canCopy = true;
@@ -2023,13 +2362,14 @@ var ZoteroPane = new function()
 		
 		document.getElementById('cmd_zotero_copyCitation').setAttribute('disabled', !canCopy);
 		document.getElementById('cmd_zotero_copyBibliography').setAttribute('disabled', !canCopy);
+		document.getElementById('cmd_zotero_copyAnnotation').setAttribute('disabled', !canCopy);
 	};
 	
 	
 	/**
 	 * @return {Promise}
 	 */
-	this.reindexItem = Zotero.Promise.coroutine(function* () {
+	this.reindexItem = async function () {
 		var items = this.getSelectedItems();
 		if (!items) {
 			return;
@@ -2041,15 +2381,15 @@ var ZoteroPane = new function()
 			itemIDs.push(items[i].id);
 		}
 		
-		yield Zotero.FullText.indexItems(itemIDs, { complete: true });
-		yield document.getElementById('zotero-attachment-box').updateItemIndexedState();
-	});
+		await Zotero.FullText.indexItems(itemIDs, { complete: true });
+		await document.getElementById('zotero-attachment-box').updateItemIndexedState();
+	};
 	
 	
 	/**
 	 * @return {Promise<Zotero.Item>} - The new Zotero.Item
 	 */
-	this.duplicateSelectedItem = Zotero.Promise.coroutine(function* () {
+	this.duplicateSelectedItem = async function () {
 		var self = this;
 		if (!self.canEdit()) {
 			self.displayCannotEditLibraryMessage();
@@ -2058,18 +2398,24 @@ var ZoteroPane = new function()
 		
 		var item = self.getSelectedItems()[0];
 		if (item.isNote()
-			&& !(yield Zotero.Notes.ensureEmbeddedImagesAreAvailable(item))
+			&& !((await Zotero.Notes.ensureEmbeddedImagesAreAvailable(item)))
 			&& !Zotero.Notes.promptToIgnoreMissingImage()) {
 			return;
 		}
 		
 		var newItem;
 		
-		yield Zotero.DB.executeTransaction(async function () {
+		await Zotero.DB.executeTransaction(async function () {
 			newItem = item.clone();
-			// If in a collection, add new item to it
-			if (self.getCollectionTreeRow().isCollection() && newItem.isTopLevelItem()) {
-				newItem.setCollections([self.getCollectionTreeRow().ref.id]);
+			// If in collections, add new item to all selected collections
+			// that the original item belongs to
+			if (newItem.isTopLevelItem()) {
+				let collectionIDs = self.getCollectionTreeRows()
+					.filter(r => r.isCollection() && item.inCollection(r.ref.id))
+					.map(r => r.ref.id);
+				if (collectionIDs.length) {
+					newItem.setCollections(collectionIDs);
+				}
 			}
 			await newItem.save();
 			if (item.isNote() && Zotero.Libraries.get(newItem.libraryID).filesEditable) {
@@ -2090,10 +2436,10 @@ var ZoteroPane = new function()
 			}
 		});
 		
-		yield self.selectItem(newItem.id);
+		await self.selectItem(newItem.id);
 		
 		return newItem;
-	});
+	};
 	
 
 	this.duplicateAndConvertSelectedItem = async function () {
@@ -2149,6 +2495,7 @@ var ZoteroPane = new function()
 		}
 		
 		duplicate.setField('abstractNote', '');
+		duplicate.setField('DOI', '');
 
 		duplicate.addRelatedItem(original);
 		original.addRelatedItem(duplicate);
@@ -2168,8 +2515,8 @@ var ZoteroPane = new function()
 	 * @return {Boolean}
 	 */
 	this.canDeleteSelectedItems = function () {
-		let collectionTreeRow = this.getCollectionTreeRow();
-		if (collectionTreeRow.isTrash()) {
+		let collectionTreeRows = this.getCollectionTreeRows();
+		if (collectionTreeRows[0].isTrash()) {
 			for (let index of this.itemsView.selection.selected) {
 				while (index != -1 && !this.itemsView.getRow(index).ref.deleted) {
 					index = this.itemsView.getParentIndex(index);
@@ -2179,8 +2526,15 @@ var ZoteroPane = new function()
 				}
 			}
 		}
-		else if (collectionTreeRow.isShare()) {
+		else if (collectionTreeRows[0].isShare()) {
 			return false;
+		}
+		// If multiple items are selected and only some are annotations, disallow delete unless we
+		// are in the trash, in which case any selected item can be erased
+		let selected = this.itemsView.getSelectedItems();
+		if (!selected.every(item => item.isAnnotation())
+			&& selected.some(item => item.isAnnotation())) {
+			return collectionTreeRows[0].isTrash();
 		}
 		return true;
 	};
@@ -2198,13 +2552,13 @@ var ZoteroPane = new function()
 	 *                                      or trash without prompt in library
 	 * @param  {Boolean}  [fromMenu=false]  If triggered from context menu, which always prompts for deletes
 	 */
-	this.deleteSelectedItems = function (force, fromMenu) {
+	this.deleteSelectedItems = async function (force, fromMenu) {
 		if (!this.itemsView || !this.itemsView.selection.count) {
 			return;
 		}
-		var collectionTreeRow = this.getCollectionTreeRow();
+		var collectionTreeRows = this.getCollectionTreeRows();
 		
-		if (!collectionTreeRow.isTrash() && !collectionTreeRow.isBucket() && !this.canEdit()) {
+		if (!collectionTreeRows[0].isTrash() && !collectionTreeRows[0].isBucket() && !this.canEdit()) {
 			this.displayCannotEditLibraryMessage();
 			return;
 		}
@@ -2231,27 +2585,34 @@ var ZoteroPane = new function()
 		if (!this.canDeleteSelectedItems()) {
 			return;
 		}
-		
-		if (collectionTreeRow.isPublications()) {
+		var prompt;
+		// Backspace on annotation items = prompt to erase
+		if (this.itemsView.getSelectedItems().every(item => item.isAnnotation())) {
+			prompt = toDelete;
+		}
+		else if (collectionTreeRows[0].isPublications()) {
 			let toRemoveFromPublications = {
 				title: Zotero.getString('pane.items.removeFromPublications.title'),
 				text: Zotero.getString(
 					'pane.items.removeFromPublications' + (this.itemsView.selection.count > 1 ? '.multiple' : '')
 				)
 			};
-			var prompt = force ? toTrash : toRemoveFromPublications;
+			prompt = force ? toTrash : toRemoveFromPublications;
 		}
-		else if (collectionTreeRow.isLibrary(true)
-				|| collectionTreeRow.isSearch()
-				|| collectionTreeRow.isUnfiled()
-				|| collectionTreeRow.isRetracted()
-				|| collectionTreeRow.isDuplicates()) {
+		else if (collectionTreeRows[0].isRecentlyRead()) {
+			prompt = force ? toTrash : toRemove;
+		}
+		else if (collectionTreeRows[0].isLibrary(true)
+				|| collectionTreeRows.some(row => row.isSearch())
+				|| collectionTreeRows[0].isUnfiled()
+				|| collectionTreeRows[0].isRetracted()
+				|| collectionTreeRows[0].isDuplicates()) {
 			// In library, don't prompt if meta key was pressed
-			var prompt = (force && !fromMenu) ? false : toTrash;
+			prompt = (force && !fromMenu) ? false : toTrash;
 		}
-		else if (collectionTreeRow.isCollection()) {
+		else if (collectionTreeRows.every(row => row.isCollection())) {
 			if (force) {
-				var prompt = toTrash;
+				prompt = toTrash;
 			}
 			else {
 				// Ignore unmodified action if only child items are selected
@@ -2263,9 +2624,14 @@ var ZoteroPane = new function()
 				// descendant collections (even if also in the selected collection),
 				// prompt to remove from all
 				if (Zotero.Prefs.get('recursiveCollections')) {
-					let descendants = collectionTreeRow.ref.getDescendents(false, 'collection');
-					let inSubcollection = descendants
-						.some(({ id }) => this.itemsView.getSelectedItems()
+					// Removal recurses into the descendants of every selected collection
+					// (see CollectionViewItemTree), so check all of them when deciding
+					// whether to show the recursive-removal prompt
+					let descendantIDs = collectionTreeRows
+						.filter(row => row.isCollection())
+						.flatMap(row => row.ref.getDescendents(false, 'collection').map(({ id }) => id));
+					let inSubcollection = descendantIDs
+						.some(id => this.itemsView.getSelectedItems()
 							.some(item => item.inCollection(id)));
 					if (inSubcollection) {
 						var prompt = {
@@ -2280,16 +2646,16 @@ var ZoteroPane = new function()
 					}
 				}
 				else {
-					var prompt = toRemove;
+					prompt = toRemove;
 				}
 			}
 		}
-		else if (collectionTreeRow.isTrash() || collectionTreeRow.isBucket()) {
-			var prompt = toDelete;
+		else if (collectionTreeRows[0].isTrash() || collectionTreeRows[0].isBucket()) {
+			prompt = toDelete;
 		}
 		
 		if (!prompt || Services.prompt.confirm(window, prompt.title, prompt.text)) {
-			this.itemsView.deleteSelection(force);
+			await this.itemsView.deleteSelection(force);
 		}
 	}
 	
@@ -2307,78 +2673,147 @@ var ZoteroPane = new function()
 	};
 	
 	
-	this.deleteSelectedCollection = function (deleteItems) {
-		var collectionTreeRow = this.getCollectionTreeRow();
-		
-		// Don't allow deleting libraries or My Publications
-		if (collectionTreeRow.isLibrary(true) && !collectionTreeRow.isFeed()
-				|| collectionTreeRow.isPublications()) {
-			return;
-		}
-		
-		// Remove virtual duplicates collection
-		if (collectionTreeRow.isDuplicates()) {
-			this.setVirtual(collectionTreeRow.ref.libraryID, 'duplicates', false);
-			return;
-		}
-		// Remove virtual unfiled collection
-		else if (collectionTreeRow.isUnfiled()) {
-			this.setVirtual(collectionTreeRow.ref.libraryID, 'unfiled', false);
-			return;
-		}
-		// Remove virtual retracted collection
-		else if (collectionTreeRow.isRetracted()) {
-			this.setVirtual(collectionTreeRow.ref.libraryID, 'retracted', false);
-			return;
-		}
-		
-		if (!this.canEdit() && !collectionTreeRow.isFeedsOrFeed()) {
+	this.relateSelectedItems = async function () {
+		if (!this.canEdit()) {
 			this.displayCannotEditLibraryMessage();
 			return;
 		}
 		
+		let selectedItems = this.getSelectedItems();
+		let saveOptions = {
+			skipDateModifiedUpdate: true
+		};
+		await Zotero.DB.executeTransaction(async () => {
+			Zotero.UndoHistory.stageAction('undo-action-add-related');
+			for (let index1 = 0; index1 < selectedItems.length; index1++) {
+				for (let index2 = index1 + 1; index2 < selectedItems.length; index2++) {
+					let item1 = selectedItems[index1];
+					let item2 = selectedItems[index2];
+					item1.addRelatedItem(item2);
+					item2.addRelatedItem(item1);
+					await item1.save(saveOptions);
+					await item2.save(saveOptions);
+				}
+			}
+		});
+	};
+	
+	
+	this.deleteSelectedCollection = async function (deleteItems) {
+		var collectionTreeRows = this.getCollectionTreeRows();
+		if (!collectionTreeRows.length) {
+			return;
+		}
 		
+		// Don't allow deleting libraries
+		if (collectionTreeRows.some(o => o.isLibrary(true)) && !collectionTreeRows.every(o => o.isFeed())) {
+			return;
+		}
+		
+		// Remove virtual duplicates collection
+		if (collectionTreeRows[0].isDuplicates()) {
+			this.setVirtual(collectionTreeRows[0].ref.libraryID, 'duplicates', false);
+			return;
+		}
+		// Remove virtual unfiled collection
+		else if (collectionTreeRows[0].isUnfiled()) {
+			this.setVirtual(collectionTreeRows[0].ref.libraryID, 'unfiled', false);
+			return;
+		}
+		// Remove virtual recently read collection
+		else if (collectionTreeRows[0].isRecentlyRead()) {
+			this.setVirtual(collectionTreeRows[0].ref.libraryID, 'recentlyRead', false);
+			return;
+		}
+		// Remove virtual retracted collection
+		else if (collectionTreeRows[0].isRetracted()) {
+			this.setVirtual(collectionTreeRows[0].ref.libraryID, 'retracted', false);
+			return;
+		}
+		// Hide "My Publications"
+		else if (collectionTreeRows[0].isPublications()) {
+			this.setVirtual(collectionTreeRows[0].ref.libraryID, 'publications', false);
+			return;
+		}
+		
+		if (!this.canEdit() && !collectionTreeRows[0].isFeedsOrFeed()) {
+			this.displayCannotEditLibraryMessage();
+			return;
+		}
+
+		// A mixed-type selection (e.g., a collection and a saved search) has no
+		// coherent confirmation, so only delete a homogeneous selection
+		if (collectionTreeRows.length > 1
+				&& !collectionTreeRows.every(r => r.type === collectionTreeRows[0].type)) {
+			return;
+		}
+
 		var ps = Services.prompt;
 		buttonFlags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
 			+ ps.BUTTON_POS_1 * ps.BUTTON_TITLE_CANCEL;
-		if (this.getCollectionTreeRow()) {
-			var title, message;
-			// Work out the required title and message
-			if (collectionTreeRow.isCollection()) {
-				if (deleteItems) {
-					title = Zotero.getString('pane.collections.deleteWithItems.title');
-					message = Zotero.getString('pane.collections.deleteWithItems');
-				}
-				else {
-					title = Zotero.getString('pane.collections.delete.title');
-					message = Zotero.getString('pane.collections.delete')
-							+ "\n\n"
-							+ Zotero.getString('pane.collections.delete.keepItems');
-				}
+		var title, message;
+		var count = collectionTreeRows.length;
+		// Work out the required title and message
+		if (collectionTreeRows[0].isCollection()) {
+			if (deleteItems) {
+				[title, message] = await document.l10n.formatValues([
+					{ id: 'collections-delete-with-items-title', args: { count } },
+					{ id: 'collections-delete-with-items-message', args: { count } },
+				]);
 			}
-			else if (collectionTreeRow.isFeed()) {
-				title = Zotero.getString('pane.feed.deleteWithItems.title');
-				message = Zotero.getString('pane.feed.deleteWithItems');
-			}
-			else if (collectionTreeRow.isSearch()) {
-				title = Zotero.getString('pane.collections.deleteSearch.title');
-				message = Zotero.getString('pane.collections.deleteSearch');
-			}
-			
-			// Display prompt
-			var index = ps.confirmEx(
-				null,
-				title,
-				message,
-				buttonFlags,
-				title,
-				"", "", "", {}
-			);
-			if (index == 0) {
-				return this.collectionsView.deleteSelection(deleteItems);
+			else {
+				let keepItems;
+				[title, message, keepItems] = await document.l10n.formatValues([
+					{ id: 'collections-delete-title', args: { count } },
+					{ id: 'collections-delete-message', args: { count } },
+					{ id: 'collections-delete-keep-items', args: { count } },
+				]);
+				message = message + "\n\n" + keepItems;
 			}
 		}
+		else if (collectionTreeRows[0].isFeed()) {
+			title = Zotero.getString('pane.feed.deleteWithItems.title');
+			message = Zotero.getString('pane.feed.deleteWithItems');
+		}
+		else if (collectionTreeRows[0].isSearch()) {
+			[title, message] = await document.l10n.formatValues([
+				{ id: 'collections-delete-search-title', args: { count } },
+				{ id: 'collections-delete-search-message', args: { count } },
+			]);
+		}
+			
+		// Display prompt
+		var index = ps.confirmEx(
+			null,
+			title,
+			message,
+			buttonFlags,
+			title,
+			"", "", "", {}
+		);
+		if (index == 0) {
+			return this.collectionsView.deleteSelection(deleteItems);
+		}
 	}
+
+	this.clearAllLastRead = async function () {
+		let collectionTreeRows = this.getCollectionTreeRows();
+		if (collectionTreeRows.length != 1 || !collectionTreeRows[0].isRecentlyRead()) {
+			return;
+		}
+
+		let result = Services.prompt.confirm(
+			window,
+			Zotero.getString('general.warning'),
+			Zotero.getString('recently-read-clear-all-confirm')
+		);
+		if (!result) {
+			return;
+		}
+
+		await Zotero.Items.clearAllLastRead(collectionTreeRows[0].ref.libraryID);
+	};
+
 
 	/**
 	 * Check whether every selected item can be restored from trash
@@ -2386,8 +2821,7 @@ var ZoteroPane = new function()
 	 * @return {Boolean}
 	 */
 	this.canRestoreSelectedItems = function () {
-		let collectionTreeRow = this.getCollectionTreeRow();
-		if (!collectionTreeRow.isTrash()) {
+		if (!this.getCollectionTreeRows()[0].isTrash()) {
 			return false;
 		}
 
@@ -2407,9 +2841,22 @@ var ZoteroPane = new function()
 		let isSelected = object => selectedObjects.includes(object);
 
 		await Zotero.DB.executeTransaction(async () => {
+			let undoAction;
+			if (selectedObjects.every(o => o instanceof Zotero.Item)) {
+				undoAction = 'undo-action-restore-items';
+			}
+			else if (selectedObjects.every(o => o instanceof Zotero.Collection)) {
+				undoAction = 'undo-action-restore-collection';
+			}
+			else {
+				undoAction = 'undo-action-restore-objects';
+			}
+			Zotero.UndoHistory.stageAction(undoAction, { count: selectedObjects.length });
+
 			for (let row = 0; row < this.itemsView.rowCount; row++) {
 				// Only look at top-level items
-				if (this.itemsView.getLevel(row) !== 0) {
+				if (this.itemsView.getLevel(row) !== 0
+						|| !this.itemsView.getRow(row).isObjectRow) {
 					continue;
 				}
 
@@ -2462,8 +2909,8 @@ var ZoteroPane = new function()
 	/**
 	 * @return {Promise}
 	 */
-	this.emptyTrash = Zotero.Promise.coroutine(function* () {
-		var libraryID = this.getSelectedLibraryID();
+	this.emptyTrash = async function () {
+		var libraryID = this.getSelectedLibraryIDs()[0];
 		
 		var result = Services.prompt.confirm(
 			null,
@@ -2474,11 +2921,11 @@ var ZoteroPane = new function()
 		if (result) {
 			Zotero.showZoteroPaneProgressMeter(null, true);
 			try {
-				let deletedSearches = yield Zotero.Searches.getDeleted(libraryID, true);
-				yield Zotero.Searches.erase(deletedSearches);
-				let deletedCollections = yield Zotero.Collections.getDeleted(libraryID, true);
-				yield Zotero.Collections.erase(deletedCollections);
-				let deleted = yield Zotero.Items.emptyTrash(
+				let deletedSearches = await Zotero.Searches.getDeleted(libraryID, true);
+				await Zotero.Searches.erase(deletedSearches);
+				let deletedCollections = await Zotero.Collections.getDeleted(libraryID, true);
+				await Zotero.Collections.erase(deletedCollections);
+				let deleted = await Zotero.Items.emptyTrash(
 					libraryID,
 					{
 						onProgress: (progress, progressMax) => {
@@ -2491,9 +2938,10 @@ var ZoteroPane = new function()
 			finally {
 				Zotero.hideZoteroPaneOverlays();
 			}
-			yield Zotero.purgeDataObjects();
+			await Zotero.purgeDataObjects();
+			Zotero.UndoHistory.clear();
 		}
-	});
+	};
 	
 	
 	// Currently only works on searches
@@ -2503,7 +2951,7 @@ var ZoteroPane = new function()
 			return;
 		}
 
-		var row = this.getCollectionTreeRow();
+		var row = this.getCollectionTreeRows()[0];
 		if (!row) {
 			return;
 		}
@@ -2514,48 +2962,27 @@ var ZoteroPane = new function()
 	};
 	
 	
-	this.editSelectedCollection = Zotero.Promise.coroutine(function* () {
+	this.editSelectedCollection = async function () {
 		if (!this.canEdit()) {
 			this.displayCannotEditLibraryMessage();
 			return;
 		}
 
-		var row = this.getCollectionTreeRow();
+		var row = this.getCollectionTreeRows()[0];
 		if (row) {
 			if (row.isCollection()) {
 				this.collectionsView.startEditing(row);
 			}
 			else {
-				let s = row.ref.clone();
-				let groups = [];
-				// Promises don't work in the modal dialog, so get the group name here, if
-				// applicable, and pass it in. We only need the group that this search belongs
-				// to, if any, since the library drop-down is disabled for saved searches.
-				if (Zotero.Libraries.get(s.libraryID).libraryType == 'group') {
-					groups.push(Zotero.Groups.getByLibraryID(s.libraryID));
-				}
-				var io = {
-					dataIn: {
-						search: s,
-						name: row.getName(),
-						groups: groups
-					},
-					dataOut: null
-				};
-				window.openDialog('chrome://zotero/content/searchDialog.xhtml','','chrome,modal,centerscreen',io);
-				if (io.dataOut) {
-					row.ref.fromJSON(io.dataOut.json);
-					yield row.ref.saveTx();
-					Zotero_Tabs.rename("zotero-pane", row.ref.name);
-				}
+				this.setSavedSearchEditorState('open');
 			}
 		}
-	});
+	};
 
 	// Move selected collection to specified target collection or library.
 	// Target has to be in the same library as the currently selected collection.
 	this.moveCollection = async (target) => {
-		let selected = this.getSelectedCollection();
+		let selected = this.getSelectedCollections()[0];
 		if (!selected) return;
 
 		if (target.libraryID !== selected.libraryID) {
@@ -2568,13 +2995,13 @@ var ZoteroPane = new function()
 			selected.parentID = target.id;
 		}
 		
-		await selected.saveTx();
+		await selected.saveTx({ undoAction: 'undo-action-move-collection' });
 	};
 
 	// Copy selected collection into another collection or library.
 	// Partially, a replication of drag-drop mechanism from CollectionTree.onDrop.
 	this.copyCollection = async (target) => {
-		let selected = this.getSelectedCollection();
+		let selected = this.getSelectedCollections()[0];
 		if (!selected) return;
 
 		let targetTreeRowID = `L${target.libraryID}`;
@@ -2601,25 +3028,26 @@ var ZoteroPane = new function()
 		});
 	};
 
-	this.toggleSelectedItemsRead = Zotero.Promise.coroutine(function* () {
-		yield Zotero.FeedItems.toggleReadByID(this.getSelectedItems(true));
-	});
+	this.toggleSelectedItemsRead = async function () {
+		await Zotero.FeedItems.toggleReadByID(this.getSelectedItems(true));
+	};
 
-	this.markFeedRead = Zotero.Promise.coroutine(function* () {
-		var row = this.getCollectionTreeRow();
-		if (!row) return;
+	this.markFeedRead = async function () {
+		var rows = this.getCollectionTreeRows();
+		if (!rows.length) return;
 
-		let feeds = row.isFeeds() ? Zotero.Feeds.getAll() : [row.ref];
+		let feeds = rows.some(row => row.isFeeds()) ? Zotero.Feeds.getAll() : rows.map(row => row.ref);
 		for (let feed of feeds) {
-			let feedItemIDs = yield Zotero.FeedItems.getAll(feed.libraryID, true, false, true);
-			yield Zotero.FeedItems.toggleReadByID(feedItemIDs, true);
+			let feedItemIDs = await Zotero.FeedItems.getAll(feed.libraryID, true, false, true);
+			await Zotero.FeedItems.toggleReadByID(feedItemIDs, true);
 		}
-	});
+	};
 
 	
-	this.editSelectedFeed = Zotero.Promise.coroutine(function* () {
-		var row = this.getCollectionTreeRow();
-		if (!row) return;
+	this.editSelectedFeed = async function () {
+		var rows = this.getCollectionTreeRows();
+		if (!rows.length) return;
+		var row = rows[0];
 		
 		let feed = row.ref;
 		let data = {
@@ -2638,12 +3066,12 @@ var ZoteroPane = new function()
 		feed.refreshInterval = data.ttl;
 		feed.cleanupReadAfter = data.cleanupReadAfter;
 		feed.cleanupUnreadAfter = data.cleanupUnreadAfter;
-		yield feed.saveTx();
+		await feed.saveTx();
 		Zotero_Tabs.rename("zotero-pane", feed.name);
-	});
+	};
 	
-	this.refreshFeed = function() {
-		var row = this.getCollectionTreeRow();
+	this.refreshFeed = function () {
+		var row = this.getCollectionTreeRows()[0];
 		if (!row) return;
 		
 		let feed = row.ref;
@@ -2654,21 +3082,10 @@ var ZoteroPane = new function()
 	
 	this.copySelectedItemsToClipboard = function (asCitations) {
 		var items = [];
-		if (Zotero_Tabs.selectedID == 'zotero-pane') {
-			let itemIDs = this.getSelectedItems(true);
-			// Get selected item IDs in the item tree order
-			itemIDs = this.getSortedItems(true).filter(id => itemIDs.includes(id));
-			items = Zotero.Items.get(itemIDs);
-		}
-		else {
-			var reader = Zotero.Reader.getByTabID(Zotero_Tabs.selectedID);
-			if (reader) {
-				let item = Zotero.Items.get(reader.itemID);
-				if (item.parentItem) {
-					items = [item.parentItem];
-				}
-			}
-		}
+		let itemIDs = this.getSelectedItems(true);
+		// Get selected item IDs in the item tree order
+		itemIDs = this.getSortedItems(true).filter(id => itemIDs.includes(id));
+		items = Zotero.Items.get(itemIDs);
 		
 		if (!items.length) {
 			return;
@@ -2677,6 +3094,11 @@ var ZoteroPane = new function()
 		var format = Zotero.QuickCopy.getFormatFromURL(Zotero.QuickCopy.lastActiveURL);
 		if (items.every(item => item.isNote() || item.isAttachment())) {
 			format = Zotero.QuickCopy.getNoteFormat();
+		}
+		// To copy annotations, wrap them in a temp note
+		if (items.every(item => item.isAnnotation())) {
+			format = Zotero.QuickCopy.getNoteFormat();
+			items = [Zotero.QuickCopy.annotationsToNote(items)];
 		}
 		format = Zotero.QuickCopy.unserializeSetting(format);
 		
@@ -2719,15 +3141,17 @@ var ZoteroPane = new function()
 	}
 	
 	
-	this.clearQuicksearch = Zotero.Promise.coroutine(function* () {
+	this.clearQuicksearch = async function (skipSearchRun) {
 		var search = document.getElementById('zotero-tb-search');
 		if (search.searchTextbox.value !== '') {
 			search.searchTextbox.value = '';
-			yield this.search();
+			if (!skipSearchRun) {
+				await this.search();
+			}
 			return true;
 		}
 		return false;
-	});
+	};
 	
 	
 	/**
@@ -2771,7 +3195,7 @@ var ZoteroPane = new function()
 	/**
 	 * @return {Promise}
 	 */
-	this.search = Zotero.Promise.coroutine(function* (runAdvanced) {
+	this.search = async function (runAdvanced) {
 		if (!this.itemsView) {
 			return;
 		}
@@ -2783,13 +3207,13 @@ var ZoteroPane = new function()
 		var spinner = document.getElementById('zotero-tb-search-spinner');
 		spinner.setAttribute("status", "animate");
 		spinner.style.visibility = 'visible';
-		yield this.itemsView.setFilter('search', searchVal);
+		await this.itemsView.setFilter('search', searchVal);
 		spinner.style.removeProperty("visibility");
 		spinner.removeAttribute("status");
 		if (runAdvanced) {
 			this.clearItemsPaneMessage();
 		}
-	});
+	};
 	
 	
 	this.sync = function () {
@@ -2867,7 +3291,6 @@ var ZoteroPane = new function()
 			'item',
 			'syncReminder');
 	};
-
 
 	this.showSetUpSyncReminder = function () {
 		const sevenDays = 60 * 60 * 24 * 7;
@@ -2952,7 +3375,7 @@ var ZoteroPane = new function()
 
 			switch (reminderType) {
 				case 'setUp':
-					Zotero.Utilities.Internal.openPreferences('zotero-prefpane-sync');
+					Zotero.Utilities.Internal.openPreferences('zotero-prefpane-account');
 					break;
 				case 'autoSync':
 					Zotero.Prefs.set(`sync.autoSync`, true);
@@ -3001,15 +3424,20 @@ var ZoteroPane = new function()
 	};
 
 
-	this.selectItem = async function (itemID, inLibraryRoot) {
+	this.selectItem = async function (itemID, options) {
 		if (!itemID) {
 			return false;
 		}
-		return this.selectItems([itemID], inLibraryRoot);
+		return this.selectItems([itemID], options);
 	};
 	
 	
-	this.selectItems = async function (itemIDs, inLibraryRoot) {
+	this.selectItems = async function (itemIDs, options = {}) {
+		if (typeof options == "boolean") {
+			Zotero.warn("ZoteroPane.selectItems() now takes an 'options' object -- update your code");
+			options = { inLibraryRoot: options };
+		}
+		let { inLibraryRoot, noTabSwitch, noWindowRestore } = options;
 		if (!itemIDs.length) {
 			return false;
 		}
@@ -3020,7 +3448,7 @@ var ZoteroPane = new function()
 		}
 		
 		// Restore window if it's in the dock
-		if (window.windowState == window.STATE_MINIMIZED) {
+		if (window.windowState == window.STATE_MINIMIZED && !noWindowRestore) {
 			window.restore();
 		}
 		
@@ -3035,27 +3463,77 @@ var ZoteroPane = new function()
 			document.getElementById(ZoteroPane.itemsView.id).focus();
 		}
 		
-		Zotero_Tabs.select('zotero-pane', false, { focusElementID: ZoteroPane.itemsView.id });
+		if (!noTabSwitch) {
+			Zotero_Tabs.select('zotero-pane', false, { focusElementID: ZoteroPane.itemsView.id });
+		}
+		return true;
 	};
 	
+	this.selectAll = function () {
+		if (this.itemsView.domEl.contains(document.activeElement)) {
+			this.itemsView.selection.selectAll();
+		}
+		else {
+			const command = "cmd_selectAll";
+			let controller = document.commandDispatcher.getControllerForCommand(command);
+			if (controller && controller.isCommandEnabled(command)) {
+				controller.doCommand(command);
+			}
+		}
+	};
 	
 	this.getSelectedLibraryID = function () {
-		return this.collectionsView.getSelectedLibraryID();
+		this.collectionsView._requireSingleSelection("ZoteroPane.getSelectedLibraryID()",
+			"ZoteroPane.getSelectedLibraryIDs()");
+		var libraryIDs = this.getSelectedLibraryIDs();
+		return libraryIDs.length ? libraryIDs[0] : false;
 	}
-	
-	
-	function getSelectedCollection(asID) {
-		return this.collectionsView.getSelectedCollection(asID);
+
+
+	/**
+	 * @return {Integer[]} - libraryIDs of the selected rows, in collections-list order
+	 */
+	this.getSelectedLibraryIDs = function () {
+		if (!this.collectionsView) {
+			return [];
+		}
+		return this.collectionsView.getSelectedLibraryIDs();
 	}
-	
-	
+
+
+	this.getSelectedCollection = function (asID) {
+		this.collectionsView._requireSingleSelection("ZoteroPane.getSelectedCollection()",
+			"ZoteroPane.getSelectedCollections()");
+		return this.getSelectedCollections(asID)[0];
+	}
+
+
+	this.getSelectedCollections = function (asID) {
+		return this.collectionsView.getSelectedCollections(asID);
+	}
+
+
 	function getSelectedSavedSearch(asID) {
-		return this.collectionsView.getSelectedSearch(asID);
+		this.collectionsView._requireSingleSelection("ZoteroPane.getSelectedSavedSearch()",
+			"ZoteroPane.getSelectedSavedSearches()");
+		var searches = this.getSelectedSavedSearches(asID);
+		return searches.length ? searches[0] : false;
 	}
-	
-	
+
+
+	this.getSelectedSavedSearches = function (asID) {
+		return this.collectionsView.getSelectedSearches(asID);
+	}
+
+
 	this.getSelectedGroup = function (asID) {
-		return this.collectionsView.getSelectedGroup(asID);
+		this.collectionsView._requireSingleSelection("ZoteroPane.getSelectedGroup()",
+			"ZoteroPane.getCollectionTreeRows() filtered by isGroup()");
+		var group = this.getCollectionTreeRows().find(row => row.isGroup());
+		if (group) {
+			return asID ? group.ref.id : group.ref;
+		}
+		return false;
 	}
 	
 	
@@ -3069,15 +3547,46 @@ var ZoteroPane = new function()
 	 * Return an array of Item objects for selected items
 	 *
 	 * If asIDs is true, return an array of itemIDs instead
+	 *
+	 * If libraryTabOnly is true, return the library tab's item tree selection even if
+	 * another tab is currently selected
 	 */
-	function getSelectedItems(asIDs)
-	{
-		if (!this.itemsView) {
-			return [];
+	this.getSelectedItems = function (asIDs, { libraryTabOnly = false } = {}) {
+		if (libraryTabOnly) {
+			if (!this.itemsView) {
+				return [];
+			}
+			return this.itemsView.getSelectedItems(asIDs);
 		}
-		
-		return this.itemsView.getSelectedItems(asIDs);
-	}
+		switch (Zotero_Tabs.selectedType) {
+			case 'library':
+				if (!this.itemsView) {
+					return [];
+				}
+				return this.itemsView.getSelectedItems(asIDs);
+			case 'reader': {
+				let reader = Zotero.Reader.getByTabID(Zotero_Tabs.selectedID);
+				if (reader) {
+					let item = Zotero.Items.get(reader.itemID);
+					if (item.parentItem) {
+						item = item.parentItem;
+					}
+					return asIDs ? [item.id] : [item];
+				}
+				return [];
+			}
+			case 'note': {
+				let tab = Zotero_Tabs.getTabInfo(Zotero_Tabs.selectedID);
+				if (tab) {
+					let item = Zotero.Items.get(tab.data.itemID);
+					return asIDs ? [item.id] : [item];
+				}
+				return [];
+			}
+			default:
+				return [];
+		}
+	};
 	
 
 	/*
@@ -3085,13 +3594,35 @@ var ZoteroPane = new function()
 	 *
 	 * If asIDs is true, return an array of itemIDs instead
 	 */
-	function getSortedItems(asIDs) {
-		if (!this.itemsView) {
-			return [];
+	this.getSortedItems = function (asIDs) {
+		switch (Zotero_Tabs.selectedType) {
+			case 'library':
+				if (!this.itemsView) {
+					return [];
+				}
+				return this.itemsView.getSortedItems(asIDs);
+			default:
+				// ALl non-library tabs: Visible items == "selected" items
+				return this.getSelectedItems(asIDs);
 		}
-		
-		return this.itemsView.getSortedItems(asIDs);
-	}
+	};
+
+
+	/**
+	 * Returns all items in the selected collection tree rows, ignoring quicksearch,
+	 * tag, and advanced search filters
+	 *
+	 * @return {Promise<Zotero.Item[]>}
+	 */
+	this.getUnfilteredItems = async function () {
+		var itemSet = new Set();
+		for (let row of this.getCollectionTreeRows()) {
+			for (let item of await row.getItems({ unfiltered: true })) {
+				itemSet.add(item);
+			}
+		}
+		return [...itemSet];
+	};
 	
 	
 	function getSortField() {
@@ -3136,6 +3667,11 @@ var ZoteroPane = new function()
 	 * Show context menu once it's ready
 	 */
 	this.onItemsContextMenuOpen = async function (event, x, y) {
+		// Library section headers (in a grouped cross-library view) aren't items, so
+		// don't show the item context menu when one is right-clicked
+		if (event.target?.closest?.('.library-header-row')) {
+			return;
+		}
 		await ZoteroPane.buildItemContextMenu();
 		x = x || event.screenX;
 		y = y || event.screenY;
@@ -3150,7 +3686,7 @@ var ZoteroPane = new function()
 	this.onCollectionContextMenuSelect = function (event) {
 		event.stopPropagation();
 		var o = _collectionContextMenuOptions.find(o => o.id == event.target.id)
-		if (o.oncommand) {
+		if (o?.oncommand) {
 			o.oncommand();
 		}
 	};
@@ -3167,7 +3703,7 @@ var ZoteroPane = new function()
 			label: Zotero.getString('sync.sync'),
 			oncommand: () => {
 				Zotero.Sync.Runner.sync({
-					libraries: [this.getSelectedLibraryID()],
+					libraries: [this.getSelectedLibraryIDs()[0]],
 				});
 			}
 		},
@@ -3179,13 +3715,9 @@ var ZoteroPane = new function()
 			command: "cmd_zotero_newCollection"
 		},
 		{
-			id: "newSavedSearch",
-			command: "cmd_zotero_newSavedSearch"
-		},
-		{
 			id: "newSubcollection",
 			oncommand: () => {
-				this.newCollection(this.getSelectedCollection().key);
+				this.newCollection(this.getSelectedCollections()[0].key);
 			}
 		},
 		{
@@ -3198,19 +3730,31 @@ var ZoteroPane = new function()
 		{
 			id: "showDuplicates",
 			oncommand: () => {
-				this.setVirtual(this.getSelectedLibraryID(), 'duplicates', true, true);
+				this.setVirtual(this.getSelectedLibraryIDs()[0], 'duplicates', true, true);
 			}
 		},
 		{
 			id: "showUnfiled",
 			oncommand: () => {
-				this.setVirtual(this.getSelectedLibraryID(), 'unfiled', true, true);
+				this.setVirtual(this.getSelectedLibraryIDs()[0], 'unfiled', true, true);
+			}
+		},
+		{
+			id: "showRecentlyRead",
+			oncommand: () => {
+				this.setVirtual(this.getSelectedLibraryIDs()[0], 'recentlyRead', true, true);
 			}
 		},
 		{
 			id: "showRetracted",
 			oncommand: () => {
-				this.setVirtual(this.getSelectedLibraryID(), 'retracted', true, true);
+				this.setVirtual(this.getSelectedLibraryIDs()[0], 'retracted', true, true);
+			}
+		},
+		{
+			id: "showPublications",
+			oncommand: () => {
+				this.setVirtual(this.getSelectedLibraryIDs()[0], 'publications', true, true);
 			}
 		},
 		{
@@ -3243,6 +3787,10 @@ var ZoteroPane = new function()
 			oncommand: () => this.deleteSelectedCollection()
 		},
 		{
+			id: "clearAllLastRead",
+			oncommand: () => this.clearAllLastRead()
+		},
+		{
 			id: "deleteCollectionAndItems",
 			oncommand: () => this.deleteSelectedCollection(true)
 		},
@@ -3273,7 +3821,7 @@ var ZoteroPane = new function()
 			id: "removeLibrary",
 			label: Zotero.getString('pane.collections.menu.remove.library'),
 			oncommand: () => {
-				let library = Zotero.Libraries.get(this.getSelectedLibraryID());
+				let library = Zotero.Libraries.get(this.getSelectedLibraryIDs()[0]);
 				let ps = Services.prompt;
 				let buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
 					+ (ps.BUTTON_POS_1) * (ps.BUTTON_TITLE_CANCEL);
@@ -3294,20 +3842,22 @@ var ZoteroPane = new function()
 	];
 	
 	this.buildCollectionContextMenu = async function () {
-		var libraryID = this.getSelectedLibraryID();
+		var libraryID = this.getSelectedLibraryIDs()[0];
 		var options = _collectionContextMenuOptions;
 		
-		var collectionTreeRow = this.getCollectionTreeRow();
+		var collectionTreeRows = this.getCollectionTreeRows();
 		// This can happen if selection is changing during delayed second call below
-		if (!collectionTreeRow) {
+		if (!collectionTreeRows.length) {
 			return;
 		}
+		let libraryIDs = new Set(collectionTreeRows.map(o => o.ref.libraryID));
+		let multipleLibraries = libraryIDs.size > 1;
 		
 		// If the items view isn't initialized, this was a right-click on a different collection
 		// and the new collection's items are still loading, so continue menu after loading is
 		// done. This causes some menu items (e.g., export/createBib/loadReport) to appear gray
 		// in the menu at first and then turn black once there are items
-		if (!collectionTreeRow.isHeader() && !this.itemsView.initialized) {
+		if (!collectionTreeRows[0].isHeader() && !this.itemsView.initialized) {
 			await this.itemsView.waitForLoad();
 		}
 		
@@ -3336,7 +3886,7 @@ var ZoteroPane = new function()
 		var show = [], disable = [];
 		
 		let useHideOrDelete = "delete";
-		if (collectionTreeRow.isCollection()) {
+		if (collectionTreeRows[0].isCollection()) {
 			show = [
 				'newSubcollection',
 				'sep2',
@@ -3354,42 +3904,62 @@ var ZoteroPane = new function()
 			if (!this.itemsView.rowCount) {
 				disable = ['createBibCollection', 'loadReport'];
 				
-				// If no items in subcollections either, disable export
-				if (!(await collectionTreeRow.ref.getDescendents(false, 'item', false).length)) {
+				// If no items in any of the collections' subcollections either, disable export
+				if (!(await Promise.all(collectionTreeRows.map(o => o.ref.getDescendents(false, 'item', false)))).flat().length) {
 					disable.push('exportCollection');
 				}
 			}
 			
 			// Adjust labels
-			document.l10n.setAttributes(m.editSelectedCollection, 'collections-menu-rename-collection');
+			document.l10n.setAttributes(m.editSelectedCollection, 'collections-menu-rename');
 			document.l10n.setAttributes(m.moveCollection, 'collections-menu-move-collection');
 			document.l10n.setAttributes(m.copyCollection, 'collections-menu-copy-collection');
 			
-			m.deleteCollection.setAttribute('label', Zotero.getString('pane.collections.menu.delete.collection'));
-			m.deleteCollectionAndItems.setAttribute('label', Zotero.getString('pane.collections.menu.delete.collectionAndItems'));
-			m.exportCollection.setAttribute('label', Zotero.getString('pane.collections.menu.export.collection'));
-			m.createBibCollection.setAttribute('label', Zotero.getString('pane.collections.menu.createBib.collection'));
-			m.loadReport.setAttribute('label', Zotero.getString('pane.collections.menu.generateReport.collection'));
+			document.l10n.setAttributes(m.deleteCollection, 'collections-menu-delete', { count: collectionTreeRows.length });
+			document.l10n.setAttributes(m.deleteCollectionAndItems, 'collections-menu-delete-with-items', { count: collectionTreeRows.length });
+			document.l10n.setAttributes(m.exportCollection, 'collections-menu-export');
+			document.l10n.setAttributes(m.createBibCollection, 'collections-menu-create-bibliography');
+			document.l10n.setAttributes(m.loadReport, 'collections-menu-generate-report');
+
+			// New Subcollection and Rename act on a single collection, so hide them
+			// when more than one row is selected
+			if (collectionTreeRows.length > 1) {
+				show = show.filter(id => id != 'newSubcollection' && id != 'editSelectedCollection');
+			}
+			// A mixed-type selection has no coherent delete confirmation, so hide the
+			// delete actions unless every selected row is a collection
+			if (!collectionTreeRows.every(r => r.isCollection())) {
+				show = show.filter(id => id != 'deleteCollection' && id != 'deleteCollectionAndItems');
+			}
+
+			// Hide move/copy when collections span multiple libraries, and disable
+			// the report (its URL is scoped to a single library)
+			if (multipleLibraries) {
+				show = show.filter(id => id != 'moveCollection' && id != 'copyCollection');
+				disable.push('loadReport');
+			}
 		}
-		else if (collectionTreeRow.isFeed()) {
+		else if (collectionTreeRows[0].isFeed()) {
 			show = [
 				'refreshFeed',
 				'sep2',
 				'markReadFeed',
-				'editSelectedFeed',
-				'deleteCollectionAndItems'
+				'deleteCollectionAndItems',
 			];
+			if (collectionTreeRows.length == 1) {
+				show.push('editSelectedFeed');
+			}
 			
-			if (collectionTreeRow.ref.unreadCount == 0) {
+			if (collectionTreeRows.every(o => o.ref.unreadCount == 0)) {
 				disable = ['markReadFeed'];
 			}
 			
 			// Adjust labels
 			m.refreshFeed.setAttribute('label', Zotero.getString('pane.collections.menu.refresh.feed'));
 			m.markReadFeed.setAttribute('label', Zotero.getString('pane.collections.menu.markAsRead.feed'));
-			m.deleteCollectionAndItems.setAttribute('label', Zotero.getString('pane.collections.menu.delete.feedAndItems'));
+			document.l10n.setAttributes(m.deleteCollectionAndItems, 'collections-menu-unsubscribe');
 		}
-		else if (collectionTreeRow.isFeeds()) {
+		else if (collectionTreeRows.some(row => row.isFeeds())) {
 			show = [
 				'refreshFeed',
 				'sep2',
@@ -3397,7 +3967,7 @@ var ZoteroPane = new function()
 				'addFeed',
 			];
 
-			if (collectionTreeRow.ref.unreadCount == 0) {
+			if (collectionTreeRows.every(row => row.ref.unreadCount === 0)) {
 				disable = ['markReadFeed'];
 			}
 
@@ -3405,45 +3975,56 @@ var ZoteroPane = new function()
 			m.refreshFeed.setAttribute('label', Zotero.getString('pane.collections.menu.refresh.allFeeds'));
 			m.markReadFeed.setAttribute('label', Zotero.getString('pane.collections.menu.markAsRead.allFeeds'));
 		}
-		else if (collectionTreeRow.isSearch()) {
+		else if (collectionTreeRows[0].isSearch()) {
 			show = [
-				'editSelectedCollection',
-				'duplicate',
 				'deleteCollection',
 				'sep3',
 				'exportCollection',
 				'createBibCollection',
 				'loadReport'
 			];
-			
+			if (collectionTreeRows.length == 1) {
+				show.push('editSelectedCollection', 'duplicate');
+			}
 			
 			if (!this.itemsView.rowCount) {
 				disable.push('exportCollection', 'createBibCollection', 'loadReport');
 			}
 			
 			// Adjust labels
-			document.l10n.setAttributes(m.editSelectedCollection, 'collections-menu-edit-saved-search');
-			m.duplicate.setAttribute('label', Zotero.getString('pane.collections.menu.duplicate.savedSearch'));
-			m.deleteCollection.setAttribute('label', Zotero.getString('pane.collections.menu.delete.savedSearch'));
-			m.exportCollection.setAttribute('label', Zotero.getString('pane.collections.menu.export.savedSearch'));
-			m.createBibCollection.setAttribute('label', Zotero.getString('pane.collections.menu.createBib.savedSearch'));
-			m.loadReport.setAttribute('label', Zotero.getString('pane.collections.menu.generateReport.savedSearch'));
+			document.l10n.setAttributes(m.editSelectedCollection, 'collections-menu-edit-search');
+			document.l10n.setAttributes(m.duplicate, 'collections-menu-duplicate-search');
+			m.duplicate.classList.add('zotero-menuitem-duplicate-saved-search');
+			m.duplicate.classList.remove('zotero-menuitem-duplicate-collection');
+			document.l10n.setAttributes(m.deleteCollection, 'collections-menu-delete-search', { count: collectionTreeRows.length });
+			document.l10n.setAttributes(m.exportCollection, 'collections-menu-export');
+			document.l10n.setAttributes(m.createBibCollection, 'collections-menu-create-bibliography');
+			document.l10n.setAttributes(m.loadReport, 'collections-menu-generate-report');
+
+			// Hide delete for a mixed-type selection (see the collection branch)
+			if (!collectionTreeRows.every(r => r.isSearch())) {
+				show = show.filter(id => id != 'deleteCollection');
+			}
 		}
-		else if (collectionTreeRow.isTrash()) {
+		else if (collectionTreeRows[0].isTrash()) {
 			show = ['emptyTrash'];
 		}
-		else if (collectionTreeRow.isDuplicates() || collectionTreeRow.isUnfiled() || collectionTreeRow.isRetracted()) {
+		else if (collectionTreeRows[0].isDuplicates() || collectionTreeRows[0].isUnfiled() || collectionTreeRows[0].isRecentlyRead()
+				|| collectionTreeRows[0].isRetracted()) {
 			show = ['deleteCollection'];
+			if (collectionTreeRows.length == 1 && collectionTreeRows[0].isRecentlyRead()) {
+				show.push('clearAllLastRead');
+			}
 			
 			m.deleteCollection.setAttribute('label', Zotero.getString('general.hide'));
 			useHideOrDelete = "hide";
 		}
-		else if (collectionTreeRow.isHeader()) {
+		else if (collectionTreeRows[0].isHeader()) {
 		}
-		else if (collectionTreeRow.isPublications()) {
-			show = [
-				'exportFile'
-			];
+		else if (collectionTreeRows[0].isPublications()) {
+			show = ['exportFile', 'deleteCollection'];
+			m.deleteCollection.setAttribute('label', Zotero.getString('general.hide'));
+			useHideOrDelete = "hide";
 		}
 		// Library
 		else {
@@ -3453,8 +4034,7 @@ var ZoteroPane = new function()
 				show.push(
 					'sync',
 					'sep1',
-					'newCollection',
-					'newSavedSearch'
+					'newCollection'
 				);
 			}
 				// Only show "Show Duplicates", "Show Unfiled Items", and "Show Retracted" if rows are hidden
@@ -3464,10 +4044,16 @@ var ZoteroPane = new function()
 			let unfiled = Zotero.Prefs.getVirtualCollectionStateForLibrary(
 				libraryID, 'unfiled'
 			);
+			let recentlyRead = Zotero.Prefs.getVirtualCollectionStateForLibrary(
+				libraryID, 'recentlyRead'
+			);
 			let retracted = Zotero.Prefs.getVirtualCollectionStateForLibrary(
 				libraryID, 'retracted'
 			);
-			if (!duplicates || !unfiled || !retracted) {
+			let publications = Zotero.Prefs.getVirtualCollectionStateForLibrary(
+				libraryID, 'publications'
+			);
+			if (!duplicates || !unfiled || !recentlyRead || !retracted || !publications) {
 				if (!library.archived) {
 					show.push('sep2');
 				}
@@ -3477,8 +4063,14 @@ var ZoteroPane = new function()
 				if (!unfiled) {
 					show.push('showUnfiled');
 				}
+				if (!recentlyRead) {
+					show.push('showRecentlyRead');
+				}
 				if (!retracted) {
 					show.push('showRetracted');
+				}
+				if (!publications) {
+					show.push('showPublications');
 				}
 			}
 			if (!library.archived) {
@@ -3504,11 +4096,11 @@ var ZoteroPane = new function()
 		// Disable some actions if user doesn't have write access
 		//
 		// Some actions are disabled via their commands in onCollectionSelected()
-		if (collectionTreeRow.isWithinGroup()
-				&& !collectionTreeRow.editable
-				&& !collectionTreeRow.isDuplicates()
-				&& !collectionTreeRow.isUnfiled()
-				&& !collectionTreeRow.isRetracted()) {
+		if (collectionTreeRows[0].isWithinGroup()
+				&& collectionTreeRows.every(o => !o.editable)
+				&& !collectionTreeRows[0].isDuplicates()
+				&& !collectionTreeRows[0].isUnfiled()
+				&& !collectionTreeRows[0].isRetracted()) {
 			disable.push(
 				'newSubcollection',
 				'editSelectedCollection',
@@ -3519,8 +4111,8 @@ var ZoteroPane = new function()
 		}
 		
 		// If within non-editable group or trash it empty, disable Empty Trash
-		if (collectionTreeRow.isTrash()) {
-			if ((collectionTreeRow.isWithinGroup() && !collectionTreeRow.isWithinEditableGroup()) || !this.itemsView.rowCount) {
+		if (collectionTreeRows[0].isTrash()) {
+			if ((collectionTreeRows[0].isWithinGroup() && !collectionTreeRows[0].isWithinEditableGroup()) || !this.itemsView.rowCount) {
 				disable.push('emptyTrash');
 			}
 		}
@@ -3538,10 +4130,31 @@ var ZoteroPane = new function()
 		for (let id of disable) {
 			m[id].setAttribute('disabled', true);
 		}
+
+		Zotero.MenuManager.updateMenuPopup(
+			menu,
+			"main/library/collection",
+			{
+				getContext: () => ({
+					get collectionTreeRow() {
+						if (collectionTreeRows.length > 1) {
+							throw new Error("collectionTreeRow was removed -- use collectionTreeRows");
+						}
+						Zotero.Plugins.warnRemovedAPICall("Menu context collectionTreeRow",
+							"collectionTreeRows");
+						return collectionTreeRows[0];
+					},
+					collectionTreeRows,
+					tabType: "library",
+					tabSubType: undefined,
+					tabID: "zotero-pane",
+				})
+			}
+		);
 	};
 	
 	
-	this.buildItemContextMenu = Zotero.Promise.coroutine(function* () {
+	this.buildItemContextMenu = async function () {
 		var options = [
 			'showInLibrary',
 			'sep1',
@@ -3561,6 +4174,7 @@ var ZoteroPane = new function()
 			'moveToTrash',
 			'deleteFromLibrary',
 			'mergeItems',
+			'relateItems',
 			'sep4',
 			'exportItems',
 			'createBib',
@@ -3569,7 +4183,6 @@ var ZoteroPane = new function()
 			'recognizePDF',
 			'unrecognize',
 			'createParent',
-			'renameAttachments',
 			'reindexItem',
 		];
 		
@@ -3591,8 +4204,8 @@ var ZoteroPane = new function()
 			return;
 		}
 		
-		var collectionTreeRow = this.getCollectionTreeRow();
-		var isTrash = collectionTreeRow.isTrash();
+		var collectionTreeRows = this.getCollectionTreeRows();
+		var isTrash = collectionTreeRows[0].isTrash();
 		
 		if (isTrash) {
 			show.add(m.deleteFromLibrary);
@@ -3604,39 +4217,53 @@ var ZoteroPane = new function()
 				disable.add(m.restoreToLibrary);
 			}
 		}
-		else if (!collectionTreeRow.isFeedsOrFeed()) {
+		else if (!collectionTreeRows[0].isFeedsOrFeed()) {
 			show.add(m.moveToTrash);
 		}
 
-		if(!collectionTreeRow.isFeedsOrFeed()) {
+		if (!collectionTreeRows[0].isFeedsOrFeed()) {
 			show.add(m.sep4);
 			show.add(m.exportItems);
 			show.add(m.createBib);
 			show.add(m.loadReport);
 		}
 		
-		var items = this.getSelectedObjects();
-		
+		var items = this.getSelectedItems();
+
+		// A report URL is scoped to a single library, so disable it when the selected
+		// items span libraries (possible in a cross-library items list)
+		if (new Set(items.map(item => item.libraryID)).size > 1) {
+			disable.add(m.loadReport);
+		}
+
 		if (items.length > 0) {
 			// Multiple items selected
 			if (items.length > 1) {
-				var multiple =  '.multiple';
+				multiple = '.multiple';
 				
 				var canMerge = true,
+					showRelate = true, canRelate = true,
 					canIndex = true,
 					canRecognize = true,
-					canUnrecognize = true,
-					canRename = true;
-				var canMarkRead = collectionTreeRow.isFeedsOrFeed();
+					canUnrecognize = true;
+				var canMarkRead = collectionTreeRows[0].isFeedsOrFeed();
 				var markUnread = true;
 				
-				for (let i = 0; i < items.length; i++) {
-					let item = items[i];
-					if (canMerge && (!item.isRegularItem() || item.isFeedItem || collectionTreeRow.isDuplicates())) {
+				for (let item of items) {
+					if (canMerge && (!item.isRegularItem() || item.isFeedItem || collectionTreeRows[0].isDuplicates())) {
 						canMerge = false;
 					}
 					
-					if (canIndex && !(yield Zotero.Fulltext.canReindex(item))) {
+					if (showRelate) {
+						if (item.isFeedItem) {
+							showRelate = false;
+						}
+						else if (canRelate && items.every(otherItem => otherItem === item || otherItem.relatedItems.includes(item.key))) {
+							canRelate = false;
+						}
+					}
+					
+					if (canIndex && !((await Zotero.Fulltext.canReindex(item)))) {
 						canIndex = false;
 					}
 					
@@ -3648,18 +4275,20 @@ var ZoteroPane = new function()
 						canUnrecognize = false;
 					}
 					
-					// Show rename option only if all items are child attachments
-					if (canRename && (!item.isAttachment() || item.isTopLevelItem() || item.attachmentLinkMode == Zotero.Attachments.LINK_MODE_LINKED_URL)) {
-						canRename = false;
-					}
-					
-					if(canMarkRead && markUnread && !item.isRead) {
+					if (canMarkRead && markUnread && !item.isRead) {
 						markUnread = false;
 					}
 				}
 				
 				if (canMerge) {
 					show.add(m.mergeItems);
+				}
+
+				if (showRelate) {
+					show.add(m.relateItems);
+					if (!canRelate) {
+						disable.add(m.relateItems);
+					}
 				}
 				
 				if (canIndex) {
@@ -3684,11 +4313,12 @@ var ZoteroPane = new function()
 				}
 				
 				// "Add/Create Note from Annotations" and "Find Available PDFs"
-				if (collectionTreeRow.filesEditable
-						&& !collectionTreeRow.isDuplicates()
-						&& !collectionTreeRow.isFeedsOrFeed()) {
+				if (collectionTreeRows[0].filesEditable
+						&& !collectionTreeRows[0].isDuplicates()
+						&& !collectionTreeRows[0].isFeedsOrFeed()) {
 					if (items.some(item => attachmentsWithExtractableAnnotations(item).length)
-							|| items.some(item => isAttachmentWithExtractableAnnotations(item))) {
+							|| items.some(item => isAttachmentWithExtractableAnnotations(item))
+							|| items.some(item => item.isAnnotation())) {
 						let menuitem = menu.childNodes[m.createNoteFromAnnotations];
 						show.add(m.createNoteFromAnnotations);
 						let key;
@@ -3726,24 +4356,20 @@ var ZoteroPane = new function()
 				if (canCreateParent) {
 					show.add(m.createParent);
 				}
-				
-				if (canRename) {
-					show.add(m.renameAttachments);
-				}
+
 				
 				// Add in attachment separator
-				if (canCreateParent || canRecognize || canUnrecognize || canRename || canIndex) {
+				if (canCreateParent || canRecognize || canUnrecognize || canIndex) {
 					show.add(m.sep5);
 				}
 				
 				// Block certain actions on files if no access and at least one item is a file
 				// attachment
-				if (!collectionTreeRow.filesEditable) {
+				if (!collectionTreeRows[0].filesEditable) {
 					for (let item of items) {
 						if (item.isFileAttachment()) {
 							disable.add(m.moveToTrash);
 							disable.add(m.createParent);
-							disable.add(m.renameAttachments);
 							break;
 						}
 					}
@@ -3760,7 +4386,7 @@ var ZoteroPane = new function()
 				
 				if (!isTrash) {
 					// Show in Library
-					if (!collectionTreeRow.isLibrary(true)) {
+					if (!collectionTreeRows.every(o => o.isLibrary(true))) {
 						show.add(m.showInLibrary);
 						show.add(m.sep1);
 					}
@@ -3778,7 +4404,7 @@ var ZoteroPane = new function()
 						}
 					}
 					// Show "(Create|Add) Note from Annotations" on attachment with extractable annotations
-					else if (isAttachmentWithExtractableAnnotations(item)) {
+					else if (isAttachmentWithExtractableAnnotations(item) || item.isAnnotation()) {
 						show.add(m.createNoteFromAnnotations);
 						show.add(m.sep2);
 					}
@@ -3801,7 +4427,7 @@ var ZoteroPane = new function()
 					if (Zotero.Attachments.canFindFileForItem(item)) {
 						show.add(m.findFile);
 						show.add(m.sep3);
-						if (!collectionTreeRow.filesEditable) {
+						if (!collectionTreeRows[0].filesEditable) {
 							disable.add(m.findFile);
 						}
 					}
@@ -3825,14 +4451,8 @@ var ZoteroPane = new function()
 							showSep5 = true;
 						}
 						
-						// Attachment rename option
-						if (!item.isTopLevelItem() && item.attachmentLinkMode != Zotero.Attachments.LINK_MODE_LINKED_URL) {
-							show.add(m.renameAttachments);
-							showSep5 = true;
-						}
-						
 						// If not linked URL, show reindex line
-						if (yield Zotero.Fulltext.canReindex(item)) {
+						if (await Zotero.Fulltext.canReindex(item)) {
 							show.add(m.reindexItem);
 							showSep5 = true;
 						}
@@ -3840,6 +4460,9 @@ var ZoteroPane = new function()
 						if (showSep5) {
 							show.add(m.sep5);
 						}
+					}
+					else if (item.isAnnotation()) {
+						// Some annotation specific menus?
 					}
 					else if (item.isFeedItem) {
 						show.add(m.toggleRead);
@@ -3849,7 +4472,7 @@ var ZoteroPane = new function()
 							menu.childNodes[m.toggleRead].setAttribute('label', Zotero.getString('pane.item.markAsRead'));
 						}
 					}
-					else if (!collectionTreeRow.isPublications()) {
+					else if (!collectionTreeRows[0].isPublications()) {
 						if (item.itemType == 'book' || item.itemType == 'bookSection') {
 							let toBookMenuItem = menu.childNodes[m.duplicateAndConvert];
 							toBookMenuItem.setAttribute('label', Zotero.getString('pane.items.menu.duplicateAndConvert.'
@@ -3870,12 +4493,14 @@ var ZoteroPane = new function()
 				}
 				
 				// Update attachment submenu
-				var popup = document.getElementById('zotero-add-attachment-popup')
-				this.updateAddAttachmentMenu(popup);
+				var popup = document.getElementById('zotero-add-attachment-popup');
+				popup.addEventListener('popupshowing', (event) => {
+					this.updateAddAttachmentMenu(event, popup);
+				});
 				
 				// Block certain actions on files if no access
-				if (item.isFileAttachment() && !collectionTreeRow.filesEditable) {
-					[m.moveToTrash, m.createParent, m.renameAttachments]
+				if (item.isFileAttachment() && !collectionTreeRows[0].filesEditable) {
+					[m.moveToTrash, m.createParent]
 						.forEach(function (x) {
 							disable.add(x);
 						});
@@ -3886,7 +4511,7 @@ var ZoteroPane = new function()
 		else
 		{
 			// Show in Library
-			if (!collectionTreeRow.isLibrary()) {
+			if (!collectionTreeRows.every(o => o.isLibrary(true))) {
 				show.add(m.showInLibrary);
 				show.add(m.sep1);
 			}
@@ -3903,6 +4528,7 @@ var ZoteroPane = new function()
 			].forEach(x => disable.add(x));
 			
 		}
+		
 		// Show "Export Note…" if all notes or attachments
 		var noteExport = items.every(item => item.isNote() || item.isAttachment());
 		// Disable export if all notes are empty
@@ -3924,7 +4550,7 @@ var ZoteroPane = new function()
 			show.delete(m.createBib);
 		}
 		
-		if ((!collectionTreeRow.editable || collectionTreeRow.isPublications()) && !collectionTreeRow.isFeedsOrFeed()) {
+		if ((!collectionTreeRows[0].editable || collectionTreeRows[0].isPublications()) && !collectionTreeRows[0].isFeedsOrFeed()) {
 			for (let i in m) {
 				// Still allow some options for non-editable views
 				switch (i) {
@@ -3942,7 +4568,7 @@ var ZoteroPane = new function()
 						continue;
 					}
 				}
-				else if (collectionTreeRow.isPublications()) {
+				else if (collectionTreeRows[0].isPublications()) {
 					switch (i) {
 					case 'addNote':
 					case 'removeItems':
@@ -3955,26 +4581,43 @@ var ZoteroPane = new function()
 		}
 
 		// Add to collection
-		if (!collectionTreeRow.isFeedsOrFeed()
-			&& collectionTreeRow.editable
+		if (!collectionTreeRows[0].isFeedsOrFeed()
+			&& collectionTreeRows[0].editable
 			&& Zotero.Items.keepTopLevel(items).every(item => item.isTopLevelItem())
 		) {
 			menu.childNodes[m.addToCollection].setAttribute('label', Zotero.getString('pane.items.menu.addToCollection'));
 			show.add(m.addToCollection);
 		}
 		
-		// Remove from collection
-		if (collectionTreeRow.isCollection() && items.every(item => item.isTopLevelItem())) {
+		// Remove from collection / Recently Read
+		menu.childNodes[m.removeItems].removeAttribute('data-l10n-id');
+		// Removing from a collection isn't meaningful when a saved search is also
+		// selected, since its items needn't be in any of the collections
+		if (collectionTreeRows.every(row => row.isCollection())
+				&& items.every(item => item.isTopLevelItem())) {
 			menu.childNodes[m.removeItems].setAttribute('label', Zotero.getString('pane.items.menu.remove' + multiple));
 			show.add(m.removeItems);
 		}
-		else if (collectionTreeRow.isPublications()) {
+		else if (collectionTreeRows[0].isPublications()) {
 			menu.childNodes[m.removeItems].setAttribute('label', Zotero.getString('pane.items.menu.removeFromPublications' + multiple));
 			show.add(m.removeItems);
 		}
+		else if (collectionTreeRows[0].isRecentlyRead()) {
+			// Disable for child items that aren't attachments with lastRead
+			let canRemove = items.every((item) => {
+				if (item.isTopLevelItem()) return true;
+				return item.isAttachment() && item.attachmentLastRead;
+			});
+			menu.childNodes[m.removeItems].removeAttribute('label');
+			menu.childNodes[m.removeItems].setAttribute('data-l10n-id', 'item-menu-remove-from-recently-read');
+			show.add(m.removeItems);
+			if (!canRemove) {
+				disable.add(m.removeItems);
+			}
+		}
 		
 		// Show in library
-		if (collectionTreeRow.isFeeds()) {
+		if (collectionTreeRows[0].isFeeds()) {
 			menu.childNodes[m.showInLibrary].setAttribute('label', Zotero.getString('pane.items.menu.showInFeed'));
 		}
 		else {
@@ -3994,6 +4637,19 @@ var ZoteroPane = new function()
 			show.add(m.changeParentItem);
 		}
 
+		// Only keep annotation-specific options if annotations are selected
+		let annotationsSelected = items.some(item => item.isAnnotation());
+		if (annotationsSelected) {
+			let menuItemsForAnnotations = [
+				'createNoteFromAnnotations',
+				'deleteFromLibrary'
+			];
+			for (let i in m) {
+				if (menuItemsForAnnotations.includes(i)) continue;
+				show.delete(m[i]);
+			}
+		}
+
 		// Set labels, plural if necessary
 		menu.childNodes[m.findFile].setAttribute('label', Zotero.getString('pane.items.menu.findAvailableFile'));
 		menu.childNodes[m.moveToTrash].setAttribute('label', Zotero.getString('pane.items.menu.moveToTrash' + multiple));
@@ -4003,7 +4659,6 @@ var ZoteroPane = new function()
 		menu.childNodes[m.loadReport].setAttribute('label', Zotero.getString('pane.items.menu.generateReport' + multiple));
 		menu.childNodes[m.createParent].setAttribute('label', Zotero.getString('pane.items.menu.createParent' + multiple));
 		menu.childNodes[m.recognizePDF].setAttribute('label', Zotero.getString('pane.items.menu.recognizeDocument'));
-		menu.childNodes[m.renameAttachments].setAttribute('label', Zotero.getString('pane.items.menu.renameAttachments' + multiple));
 		menu.childNodes[m.reindexItem].setAttribute('label', Zotero.getString('pane.items.menu.reindexItem' + multiple));
 		
 		// Hide and enable all actions by default (so if they're shown they're enabled)
@@ -4020,10 +4675,35 @@ var ZoteroPane = new function()
 		for (let x of show) {
 			menu.childNodes[x].setAttribute('hidden', false);
 		}
-		
+
+		// No locate menu options if annotations are selected
+		if (annotationsSelected) return;
+
 		// add locate menu options
-		yield Zotero_LocateMenu.buildContextMenu(menu, true);
-	});
+		await Zotero_LocateMenu.buildContextMenu(menu, true);
+
+		Zotero.MenuManager.updateMenuPopup(
+			menu,
+			"main/library/item",
+			{
+				getContext: () => ({
+					get collectionTreeRow() {
+						if (collectionTreeRows.length > 1) {
+							throw new Error("collectionTreeRow was removed -- use collectionTreeRows");
+						}
+						Zotero.Plugins.warnRemovedAPICall("Menu context collectionTreeRow",
+							"collectionTreeRows");
+						return collectionTreeRows[0];
+					},
+					collectionTreeRows,
+					items,
+					tabType: "library",
+					tabSubType: undefined,
+					tabID: "zotero-pane",
+				})
+			}
+		);
+	};
 
 
 	// Build a menu to move or copy a collection into another collection and library.
@@ -4033,10 +4713,10 @@ var ZoteroPane = new function()
 		let popup = event.target;
 		popup.replaceChildren();
 
-		let selected = this.getSelectedCollection();
+		let selected = this.getSelectedCollections();
 
 		// Add current library at the top to be able to move collections into it
-		let library = Zotero.Libraries.get(ZoteroPane.getSelectedLibraryID());
+		let library = Zotero.Libraries.get(ZoteroPane.getSelectedLibraryIDs()[0]);
 		let libraryMenuItem = document.createXULElement("menuitem");
 		libraryMenuItem.setAttribute("label", library.name);
 		libraryMenuItem.setAttribute("image", library.treeViewImage);
@@ -4047,13 +4727,14 @@ var ZoteroPane = new function()
 				event.stopPropagation();
 			}
 		});
-		// Disable for already top-level collections
-		libraryMenuItem.disabled = !selected.parentID;
+		// Disable if all collections are already top-level collections
+		libraryMenuItem.disabled = selected.every(o => !o.parentID);
+		libraryMenuItem.classList.add('menuitem-iconic');
 		popup.appendChild(libraryMenuItem);
 		popup.appendChild(document.createXULElement("menuseparator"));
 		
 		// Build menus for each top-level collection of this library
-		let collections = Zotero.Collections.getByLibrary(this.getSelectedLibraryID());
+		let collections = Zotero.Collections.getByLibrary(this.getSelectedLibraryIDs()[0]);
 		for (let col of collections) {
 			let menuItem = Zotero.Utilities.Internal.createMenuForTarget(
 				col,
@@ -4068,9 +4749,11 @@ var ZoteroPane = new function()
 				
 				(target) => {
 					// can't move collection into itself, its parent or its children
-					return selected == target
-						|| selected.parentKey == target.key
-						|| selected.hasDescendent('collection', target.id);
+					return selected.some((c) => {
+						return c == target
+							|| c.parentKey == target.key
+							|| c.hasDescendent('collection', target.id);
+					});
 				}
 			);
 			popup.append(menuItem);
@@ -4082,7 +4765,7 @@ var ZoteroPane = new function()
 		if (event.target !== event.currentTarget) return;
 		let popup = document.getElementById("zotero-copy-collection-popup");
 		popup.replaceChildren();
-		let selected = this.getSelectedCollection();
+		let selected = this.getSelectedCollections()[0];
 
 		// Fetch all libraries
 		let topLevelEntries = Zotero.Libraries.getAll().filter(lib => !(lib instanceof Zotero.Feed));
@@ -4122,6 +4805,7 @@ var ZoteroPane = new function()
 			myLibraryMenuItem.setAttribute("label", myLibrary.name);
 			myLibraryMenuItem.setAttribute("image", myLibrary.treeViewImage);
 			myLibraryMenuItem.setAttribute("value", myLibrary.treeViewID);
+			myLibraryMenuItem.classList.add('menuitem-iconic');
 			myLibraryMenuItem.addEventListener("command", (event) => {
 				if (event.target.tagName == 'menuitem') {
 					this.copyCollection(myLibrary);
@@ -4158,6 +4842,19 @@ var ZoteroPane = new function()
 		}
 	};
 
+	
+	function _getCollectionPathLabel(collection) {
+		var names = [collection.name];
+		var parentID = collection.parentID;
+		while (parentID) {
+			let parent = Zotero.Collections.get(parentID);
+			names.unshift(parent.name);
+			parentID = parent.parentID;
+		}
+		return names.join(' \u203A ');
+	}
+	
+	
 	this.buildAddItemToCollectionMenu = function (event, items = this.getSelectedItems()) {
 		if (event.target !== event.currentTarget) return;
 		let popup = event.target;
@@ -4166,6 +4863,8 @@ var ZoteroPane = new function()
 		
 		let newCollectionMenuitem = document.createXULElement('menuitem');
 		document.l10n.setAttributes(newCollectionMenuitem, 'menu-new-collection');
+		newCollectionMenuitem.classList.add('menuitem-iconic');
+		newCollectionMenuitem.classList.add('zotero-menuitem-new-collection');
 		newCollectionMenuitem.addEventListener('command', () => this.addItemsToCollection(items, null, true));
 		let separator = document.createXULElement('menuseparator');
 		popup.replaceChildren(newCollectionMenuitem, separator);
@@ -4180,6 +4879,27 @@ var ZoteroPane = new function()
 			throw new Error('All items must be the same library');
 		}
 		
+		let containsItems = collection => items.every(item => collection.hasItem(item));
+		
+		// Recently used collections above the full list, skipping any that already contain
+		// all the items so that every slot is a usable target
+		let recent = Zotero.Collections.getRecent(libraryID)
+			.filter(collection => !containsItems(collection))
+			.slice(0, RECENT_COLLECTIONS_SHOWN);
+		if (recent.length) {
+			let menuitems = recent.map((collection) => {
+				let menuitem = document.createXULElement('menuitem');
+				// Full path, since collections in different parts of the tree can share a name
+				menuitem.setAttribute('label', _getCollectionPathLabel(collection));
+				menuitem.setAttribute('image', collection.treeViewImage);
+				menuitem.classList.add('menuitem-iconic');
+				menuitem.addEventListener('command',
+					() => this.addItemsToCollection(items, collection));
+				return menuitem;
+			});
+			popup.append(...menuitems, document.createXULElement('menuseparator'));
+		}
+		
 		let collections = Zotero.Collections.getByLibrary(libraryID);
 		for (let col of collections) {
 			let menuItem = Zotero.Utilities.Internal.createMenuForTarget(
@@ -4192,7 +4912,7 @@ var ZoteroPane = new function()
 						event.stopPropagation();
 					}
 				},
-				collection => items.every(item => collection.hasItem(item))
+				containsItems
 			);
 			popup.append(menuItem);
 		}
@@ -4210,15 +4930,22 @@ var ZoteroPane = new function()
 			}
 			// Only allow targets within the current library for now
 			// TODO: Come back to this once we support copying items between libraries from the Add to Collection menu
-			let id = await this.newCollection();
+			let id = await this.newCollection(this.getSelectedCollections()[0]?.key);
 			if (!id) {
 				return;
 			}
 			collection = Zotero.Collections.get(id);
 		}
 
-		await Zotero.DB.executeTransaction(
-			() => collection.addItems(items.map(item => item.id)));
+		let ids = items.map(item => item.id);
+		await Zotero.DB.executeTransaction(async () => {
+			Zotero.UndoHistory.stageAction(
+				'undo-action-add-to-collection',
+				{ count: ids.length }
+			);
+			await collection.addItems(ids);
+		});
+		Zotero.Collections.addToRecent(collection);
 	};
 
 
@@ -4227,7 +4954,7 @@ var ZoteroPane = new function()
 	};
 
 	
-	this.onItemTreeActivate = function(event, items) {
+	this.onItemTreeActivate = function (event, items) {
 		var viewOnDoubleClick = Zotero.Prefs.get('viewOnDoubleClick');
 		// Mouse event
 		if (event.button && items.length == 1 && viewOnDoubleClick) {
@@ -4343,7 +5070,14 @@ var ZoteroPane = new function()
 	 * @return {Promise<Integer|null|false>} - The id of the new note in non-popup mode, null in
 	 *     popup mode (where a note isn't created immediately), or false if library isn't editable
 	 */
-	this.newNote = Zotero.Promise.coroutine(function* (popup, parentKey, text, citeURI) {
+	this.newNote = async function (popup, parentKey, text, citeURI) {
+		// Shouldn't be reachable with multiple libraries selected (toolbar is disabled),
+		// but just in case
+		let rows = this.getCollectionTreeRows();
+		if (new Set(rows.map(r => r.ref.libraryID)).size > 1) {
+			return;
+		}
+
 		if (!this.canEdit()) {
 			this.displayCannotEditLibraryMessage();
 			return false;
@@ -4351,13 +5085,7 @@ var ZoteroPane = new function()
 		
 		if (popup) {
 			// TODO: _text_
-			var c = this.getSelectedCollection();
-			if (c) {
-				this.openNoteWindow(null, c.id, parentKey);
-			}
-			else {
-				this.openNoteWindow(null, null, parentKey);
-			}
+			this.openNote(null, { parentKey });
 			return null;
 		}
 		
@@ -4373,26 +5101,28 @@ var ZoteroPane = new function()
 		}
 		
 		var item = new Zotero.Item('note');
-		item.libraryID = this.getSelectedLibraryID();
+		item.libraryID = this.getSelectedLibraryIDs()[0];
 		item.setNote(text);
 		if (parentKey) {
 			item.parentKey = parentKey;
 		}
-		else if (this.getCollectionTreeRow().isCollection()) {
-			item.addToCollection(this.getCollectionTreeRow().ref.id);
+		else if (this.getCollectionTreeRows().every(row => row.isCollection())) {
+			for (let row of this.getCollectionTreeRows()) {
+				item.addToCollection(row.ref.id);
+			}
 		}
-		var itemID = yield item.saveTx({
+		var itemID = await item.saveTx({
 			notifierData: {
 				autoSyncDelay: Zotero.Notes.AUTO_SYNC_DELAY
 			}
 		});
 		
-		yield this.selectItem(itemID);
+		await this.selectItem(itemID);
 		
 		document.getElementById('zotero-note-editor').focus();
 		
 		return itemID;
-	});
+	};
 	
 	
 	/**
@@ -4409,7 +5139,7 @@ var ZoteroPane = new function()
 	
 	
 	// TODO: Move to server_connector
-	this.addSelectedTextToCurrentNote = Zotero.Promise.coroutine(function* () {
+	this.addSelectedTextToCurrentNote = async function () {
 		if (!this.canEdit()) {
 			this.displayCannotEditLibraryMessage();
 			return;
@@ -4437,7 +5167,7 @@ var ZoteroPane = new function()
 			var note = items[0].note;
 			
 			items[0].setNote(note + text);
-			yield items[0].saveTx();
+			await items[0].saveTx();
 			
 			var noteElem = document.getElementById('zotero-note-editor')
 			noteElem.focus();
@@ -4445,37 +5175,33 @@ var ZoteroPane = new function()
 		}
 		
 		return false;
-	});
+	};
 	
 	
+	this.openNote = function (itemID, options = {
+		parentKey: undefined,
+		openInWindow: undefined
+	}) {
+		let {
+			parentKey,
+			openInWindow,
+		} = options;
+		if (openInWindow === undefined) {
+			openInWindow = Zotero.Prefs.get('openNoteInNewWindow');
+		}
+
+		return Zotero.Notes.open(itemID, undefined, {
+			openInWindow,
+		});
+	};
+
+	/**
+	 * Opens a note in a new window
+	 * @deprecated - use openNote() with openInWindow option
+	 */
 	this.openNoteWindow = function (itemID, col, parentKey) {
-		var item = Zotero.Items.get(itemID);
-		var type = Zotero.Libraries.get(item.libraryID).libraryType;
-		if (!this.canEdit()) {
-			this.displayCannotEditLibraryMessage();
-			return;
-		}
-		
-		var name = null;
-		
-		if (itemID) {
-			let w = this.findNoteWindow(itemID);
-			if (w) {
-				w.focus();
-				return;
-			}
-			
-			// Create a name for this window so we can focus it later
-			//
-			// Collection is only used on new notes, so we don't need to
-			// include it in the name
-			name = 'zotero-note-' + itemID;
-		}
-		
-		var io = { itemID: itemID, collectionID: col, parentItemKey: parentKey };
-		window.openDialog('chrome://zotero/content/note.xhtml', name, 'chrome,resizable,centerscreen,dialog=false', io);
-	}
-	
+		return this.openNote(itemID, { col, parentKey, openInWindow: true });
+	};
 	
 	this.findNoteWindow = function (itemID) {
 		var name = 'zotero-note-' + itemID;
@@ -4490,7 +5216,7 @@ var ZoteroPane = new function()
 	};
 	
 	
-	this.addAttachmentFromURI = Zotero.Promise.method(function (link, itemID) {
+	this.addAttachmentFromURI = async function (link, itemID) {
 		if (!this.canEdit()) {
 			this.displayCannotEditLibraryMessage();
 			return;
@@ -4500,32 +5226,31 @@ var ZoteroPane = new function()
 		window.openDialog('chrome://zotero/content/attachLink.xhtml',
 			'zotero-attach-uri-dialog', 'centerscreen, modal', io);
 		if (!io.out) return;
-		return Zotero.Attachments.linkFromURL({
+		let item = await Zotero.Attachments.linkFromURL({
 			url: io.out.link,
 			parentItemID: itemID,
 			title: io.out.title
 		});
-	});
+		await this.selectItem(item.id);
+	};
 	
 	/**
 	 * @param {Boolean} [link]
 	 * @param {Number} [parentItemID]
-	 * @param {nsIFile[]} [files] Used instead of showing a file picker - for tests
+	 * @param {String[]} [files] Used instead of showing a file picker - for tests
 	 * @returns {Promise<Zotero.Item[] | null>}
 	 */
 	this.addAttachmentFromDialog = async function (link, parentItemID, files = null) {
-		if (!this.canEdit()) {
-			this.displayCannotEditLibraryMessage();
-			return null;
-		}
-		
-		var collectionTreeRow = this.getCollectionTreeRow();
-		if (link) {
-			if (collectionTreeRow.isWithinGroup()) {
-				Zotero.alert(null, "", "Linked files cannot be added to group libraries.");
+		var libraryID;
+		if (Zotero_Tabs.selectedType === 'library') {
+			// Shouldn't be reachable with multiple libraries selected (toolbar is disabled),
+			// but just in case
+			let rows = this.getCollectionTreeRows();
+			if (new Set(rows.map(r => r.ref.libraryID)).size > 1) {
 				return null;
 			}
-			else if (collectionTreeRow.isPublications()) {
+			let collectionTreeRow = rows[0];
+			if (link && collectionTreeRow.isPublications()) {
 				Zotero.alert(
 					null,
 					Zotero.getString('general.error'),
@@ -4533,96 +5258,136 @@ var ZoteroPane = new function()
 				);
 				return null;
 			}
+			libraryID = collectionTreeRow.ref.libraryID;
+		}
+		else {
+			libraryID = Zotero.Items.get(parentItemID).libraryID;
 		}
 		
+		if (!this.canEdit()) {
+			this.displayCannotEditLibraryMessage();
+			return null;
+		}
 		// TODO: disable in menu
 		if (!this.canEditFiles()) {
 			this.displayCannotEditLibraryFilesMessage();
-			return;
+			return null;
 		}
-		
-		var libraryID = collectionTreeRow.ref.libraryID;
+		if (link && Zotero.Libraries.get(libraryID).isGroup) {
+			Zotero.alert(null, "", "Linked files cannot be added to group libraries.");
+			return null;
+		}
 		
 		if (!files) {
 			var fp = new FilePicker();
 			fp.init(window, Zotero.getString('pane.item.attachments.select'), fp.modeOpenMultiple);
 			fp.appendFilters(fp.filterAll);
 
-			if (await fp.show() != fp.returnOK) {
+			if ((await fp.show()) != fp.returnOK) {
 				return null;
 			}
 
 			files = fp.files;
 		}
 		var addedItems = [];
-		var collection;
+		var notifierQueue = new Zotero.Notifier.Queue();
+		var collections;
 		var fileBaseName;
-		if (parentItemID) {
-			// If only one item is being added, automatic renaming is enabled, and the parent item
-			// doesn't have any other non-HTML file attachments, rename the file.
-			// This should be kept in sync with itemTreeView::drop().
-			if (files.length == 1 && Zotero.Attachments.shouldAutoRenameFile(link)) {
-				let parentItem = Zotero.Items.get(parentItemID);
-				if (!parentItem.numNonHTMLFileAttachments()) {
-					fileBaseName = await Zotero.Attachments.getRenamedFileBaseNameIfAllowedType(
-						parentItem, files[0]
-					);
-				}
-			}
-		}
-		// If not adding to an item, add to the current collection
-		else {
-			collection = this.getSelectedCollection(true);
-		}
-		
-		for (let file of files) {
-			let item;
-			
-			if (link) {
-				// Rename linked file, with unique suffix if necessary
-				try {
-					if (fileBaseName) {
-						let ext = Zotero.File.getExtension(file);
-						let newName = await Zotero.File.rename(
-							file,
-							fileBaseName + (ext ? '.' + ext : ''),
-							{
-								unique: true
-							}
+
+		try {
+			if (parentItemID) {
+				// If only one item is being added, automatic renaming is enabled, and the parent item
+				// doesn't have any other non-HTML file attachments, rename the file.
+				// This should be kept in sync with itemTreeView::drop().
+				if (files.length == 1 && Zotero.Attachments.shouldAutoRenameFile(link, libraryID)) {
+					let parentItem = Zotero.Items.get(parentItemID);
+					if (!parentItem.numNonHTMLFileAttachments()) {
+						fileBaseName = await Zotero.Attachments.getRenamedFileBaseNameIfAllowedType(
+							parentItem, files[0]
 						);
-						// Update path in case the name was changed to be unique
-						file = PathUtils.join(PathUtils.parent(file), newName);
 					}
 				}
-				catch (e) {
-					Zotero.logError(e);
-				}
-				
-				item = await Zotero.Attachments.linkFromFile({
-					file,
-					parentItemID,
-					collections: collection ? [collection] : undefined
-				});
 			}
+			// If not adding to an item, add to all selected collections
 			else {
-				if (file.endsWith(".lnk")) {
-					let win = Services.wm.getMostRecentWindow("navigator:browser");
-					win.ZoteroPane.displayCannotAddShortcutMessage(file);
-					continue;
-				}
-				
-				item = await Zotero.Attachments.importFromFile({
-					file,
-					libraryID,
-					fileBaseName,
-					parentItemID,
-					collections: collection ? [collection] : undefined
-				});
+				collections = this.getSelectedCollections(true);
 			}
-			
-			addedItems.push(item);
+
+			// If we have more than one file, we only want to call setAutoAttachmentTitle()
+			// at the end, once the attachments know whether they have siblings
+			let delaySetAutoAttachmentTitle = files.length > 1;
+
+			for (let file of files) {
+				let item;
+
+				if (link) {
+					// Rename linked file, with unique suffix if necessary
+					try {
+						if (fileBaseName) {
+							let ext = Zotero.File.getExtension(file);
+							let newName = await Zotero.File.rename(
+								file,
+								fileBaseName + (ext ? '.' + ext : ''),
+								{
+									unique: true
+								}
+							);
+							// Update path in case the name was changed to be unique
+							file = PathUtils.join(PathUtils.parent(file), newName);
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+
+					item = await Zotero.Attachments.linkFromFile({
+						file,
+						title: delaySetAutoAttachmentTitle ? '' : undefined,
+						parentItemID,
+						collections: collections && collections.length ? collections : undefined,
+						saveOptions: {
+							notifierQueue
+						},
+					});
+				}
+				else {
+					if (file.endsWith(".lnk")) {
+						let win = Services.wm.getMostRecentWindow("navigator:browser");
+						win.ZoteroPane.displayCannotAddShortcutMessage(file);
+						continue;
+					}
+
+					item = await Zotero.Attachments.importFromFile({
+						file,
+						libraryID,
+						fileBaseName,
+						title: delaySetAutoAttachmentTitle ? '' : undefined,
+						parentItemID,
+						collections: collections && collections.length ? collections : undefined,
+						saveOptions: {
+							notifierQueue
+						},
+					});
+				}
+
+				addedItems.push(item);
+			}
+
+			if (delaySetAutoAttachmentTitle) {
+				for (let item of addedItems) {
+					item.setAutoAttachmentTitle();
+					await item.saveTx({ notifierQueue });
+				}
+			}
+		}
+		finally {
+			await Zotero.Notifier.commit(notifierQueue);
 		}
 		
+		// Select added child attachments
+		if (parentItemID && addedItems.length) {
+			await this.selectItems(addedItems.map(item => item.id));
+		}
 		// Automatically retrieve metadata for top-level PDFs
 		if (!parentItemID) {
 			Zotero.RecognizeDocument.autoRecognizeItems(addedItems);
@@ -4660,87 +5425,11 @@ var ZoteroPane = new function()
 	 *														regardless of automaticSnapshots pref
 	 * @return {Promise<Zotero.Item>|false}
 	 */
-	this.addItemFromDocument = Zotero.Promise.coroutine(function* (doc, itemType, saveSnapshot, row) {
+	this.addItemFromDocument = async function (doc, itemType, saveSnapshot, row) {
 		_showPageSaveStatus(doc.title);
 		
 		// Save snapshot if explicitly enabled or automatically pref is set and not explicitly disabled
 		saveSnapshot = saveSnapshot || (saveSnapshot !== false && Zotero.Prefs.get('automaticSnapshots'));
-		
-		// TODO: this, needless to say, is a temporary hack
-		if (itemType == 'temporaryPDFHack') {
-			itemType = null;
-			var isPDF = false;
-			if (doc.title.indexOf('application/pdf') != -1 || Zotero.Attachments.isPDFJSDocument(doc)
-					|| doc.contentType == 'application/pdf') {
-				isPDF = true;
-			}
-			else {
-				var ios = Components.classes["@mozilla.org/network/io-service;1"].
-							getService(Components.interfaces.nsIIOService);
-				try {
-					var uri = ios.newURI(doc.location, null, null);
-					if (uri.fileName && uri.fileName.match(/pdf$/)) {
-						isPDF = true;
-					}
-				}
-				catch (e) {
-					Zotero.debug(e);
-					Components.utils.reportError(e);
-				}
-			}
-			
-			if (isPDF && saveSnapshot) {
-				//
-				// Duplicate newItem() checks here
-				//
-				if (Zotero.DB.inTransaction()) {
-					yield Zotero.DB.waitForTransaction();
-				}
-				
-				// Currently selected row
-				if (row === undefined && this.collectionsView && this.getCollectionTreeRow()) {
-					row = this.collectionsView.selection.focused;
-				}
-				
-				if (row && !this.canEdit(row)) {
-					this.displayCannotEditLibraryMessage();
-					return false;
-				}
-				
-				if (row !== undefined) {
-					var collectionTreeRow = this.collectionsView.getRow(row);
-					var libraryID = collectionTreeRow.ref.libraryID;
-				}
-				else {
-					var libraryID = Zotero.Libraries.userLibraryID;
-					var collectionTreeRow = null;
-				}
-				//
-				//
-				//
-				
-				if (row && !this.canEditFiles(row)) {
-					this.displayCannotEditLibraryFilesMessage();
-					return false;
-				}
-				
-				if (collectionTreeRow && collectionTreeRow.isCollection()) {
-					var collectionID = collectionTreeRow.ref.id;
-				}
-				else {
-					var collectionID = false;
-				}
-				
-				let item = yield Zotero.Attachments.importFromDocument({
-					libraryID: libraryID,
-					document: doc,
-					collections: collectionID ? [collectionID] : []
-				});
-				
-				yield this.selectItem(item.id);
-				return false;
-			}
-		}
 		
 		// Save web page item by default
 		if (!itemType) {
@@ -4752,20 +5441,20 @@ var ZoteroPane = new function()
 			accessDate: "CURRENT_TIMESTAMP"
 		}
 		itemType = Zotero.ItemTypes.getID(itemType);
-		var item = yield this.newItem(itemType, data, row);
+		var item = await this.newItem(itemType, data, row);
 		var filesEditable = Zotero.Libraries.get(item.libraryID).filesEditable;
 		
 		if (saveSnapshot) {
 			var link = false;
 			
 			if (link) {
-				yield Zotero.Attachments.linkFromDocument({
+				await Zotero.Attachments.linkFromDocument({
 					document: doc,
 					parentItemID: item.id
 				});
 			}
 			else if (filesEditable) {
-				yield Zotero.Attachments.importFromDocument({
+				await Zotero.Attachments.importFromDocument({
 					document: doc,
 					parentItemID: item.id
 				});
@@ -4773,16 +5462,16 @@ var ZoteroPane = new function()
 		}
 		
 		return item;
-	});
+	};
 	
 	
 	/**
 	 * @return {Zotero.Item|false} - The saved item, or false if item can't be saved
 	 */
-	this.addItemFromURL = Zotero.Promise.coroutine(function* (url, itemType, saveSnapshot, row) {
+	this.addItemFromURL = async function (url, itemType, saveSnapshot, row) {
 		url = Zotero.Utilities.Internal.resolveIntermediateURL(url);
 		
-		let [mimeType, hasNativeHandler] = yield Zotero.MIME.getMIMETypeFromURL(url);
+		let [mimeType, hasNativeHandler] = await Zotero.MIME.getMIMETypeFromURL(url);
 		
 		// If native type, save using a hidden browser
 		if (hasNativeHandler) {
@@ -4795,7 +5484,7 @@ var ZoteroPane = new function()
 				});
 			};
 			try {
-				yield Zotero.HTTP.processDocuments([url], processor);
+				await Zotero.HTTP.processDocuments([url], processor);
 			} catch (e) {
 				Zotero.debug(e, 1);
 				deferred.reject(e);
@@ -4805,68 +5494,11 @@ var ZoteroPane = new function()
 		}
 		// Otherwise create placeholder item, attach attachment, and update from that
 		else {
-			// TODO: this, needless to say, is a temporary hack
-			if (itemType == 'temporaryPDFHack') {
-				itemType = null;
-				
-				if (mimeType == 'application/pdf') {
-					//
-					// Duplicate newItem() checks here
-					//
-					if (Zotero.DB.inTransaction()) {
-						yield Zotero.DB.waitForTransaction();
-					}
-					
-					// Currently selected row
-					if (row === undefined) {
-						row = ZoteroPane_Local.collectionsView.selection.focused;
-					}
-					
-					if (!ZoteroPane_Local.canEdit(row)) {
-						ZoteroPane_Local.displayCannotEditLibraryMessage();
-						return false;
-					}
-					
-					if (row !== undefined) {
-						var collectionTreeRow = ZoteroPane_Local.collectionsView.getRow(row);
-						var libraryID = collectionTreeRow.ref.libraryID;
-					}
-					else {
-						var libraryID = Zotero.Libraries.userLibraryID;
-						var collectionTreeRow = null;
-					}
-					//
-					//
-					//
-					
-					if (!ZoteroPane_Local.canEditFiles(row)) {
-						ZoteroPane_Local.displayCannotEditLibraryFilesMessage();
-						return false;
-					}
-					
-					if (collectionTreeRow && collectionTreeRow.isCollection()) {
-						var collectionID = collectionTreeRow.ref.id;
-					}
-					else {
-						var collectionID = false;
-					}
-					
-					let attachmentItem = yield Zotero.Attachments.importFromURL({
-						libraryID,
-						url,
-						collections: collectionID ? [collectionID] : undefined,
-						contentType: mimeType
-					});
-					this.selectItem(attachmentItem.id)
-					return attachmentItem;
-				}
-			}
-			
 			if (!itemType) {
 				itemType = 'webpage';
 			}
 			
-			var item = yield ZoteroPane_Local.newItem(itemType, {}, row)
+			var item = await ZoteroPane_Local.newItem(itemType, {}, row)
 			var filesEditable = Zotero.Libraries.get(item.libraryID).filesEditable;
 			
 			// Save snapshot if explicitly enabled or automatically pref is set and not explicitly disabled
@@ -4877,7 +5509,7 @@ var ZoteroPane = new function()
 					//Zotero.Attachments.linkFromURL(doc, item.id);
 				}
 				else if (filesEditable) {
-					var attachmentItem = yield Zotero.Attachments.importFromURL({
+					var attachmentItem = await Zotero.Attachments.importFromURL({
 						url,
 						parentItemID: item.id,
 						contentType: mimeType
@@ -4886,24 +5518,25 @@ var ZoteroPane = new function()
 						item.setField('title', attachmentItem.getField('title'));
 						item.setField('url', attachmentItem.getField('url'));
 						item.setField('accessDate', attachmentItem.getField('accessDate'));
-						yield item.saveTx();
+						await item.saveTx();
 					}
 				}
 			}
 			
 			return item;
 		}
-	});
+	};
 	
 	
-	this.viewItems = Zotero.Promise.coroutine(function* (items, event) {
+	this.viewItems = async function (items, event, options = {}) {
+		let { noLocateOnMissing } = options;
 		for (let i = 0; i < items.length; i++) {
 			let item = items[i];
 			if (item.isRegularItem()) {
 				// Prefer local file attachments
-				let attachment = yield item.getBestAttachment();
+				let attachment = await item.getBestAttachment();
 				if (attachment) {
-					yield this.viewAttachment(attachment.id, event);
+					await this.viewAttachment(attachment.id, event, noLocateOnMissing, options);
 					continue;
 				}
 				
@@ -4924,7 +5557,7 @@ var ZoteroPane = new function()
 				if (!uri) {
 					let attachmentID = item.getAttachments()[0];
 					if (attachmentID) {
-						let attachment = yield Zotero.Items.getAsync(attachmentID);
+						let attachment = await Zotero.Items.getAsync(attachmentID);
 						if (attachment) uri = attachment.getField('url');
 					}
 				}
@@ -4937,13 +5570,20 @@ var ZoteroPane = new function()
 				if (!this.collectionsView.editable) {
 					continue;
 				}
-				ZoteroPane.openNoteWindow(item.id);
+				let openInWindow = event?.shiftKey || options.forceAlternateWindowBehavior;
+				ZoteroPane.openNote(item.id, { openInWindow });
 			}
 			else if (item.isAttachment()) {
-				yield this.viewAttachment(item.id, event);
+				await this.viewAttachment(item.id, event, noLocateOnMissing, options);
+			}
+			else if (item.isAnnotation()) {
+				this.viewAttachment(item.parentItemID, event, false,
+					Object.assign(
+						{ location: { annotationID: item.key } }, options
+					));
 			}
 		}
-	});
+	};
 	
 	
 	this.viewAttachment = Zotero.serial(async function (itemIDs, event, noLocateOnMissing, extraData) {
@@ -4968,7 +5608,7 @@ var ZoteroPane = new function()
 					contentType = sniffedType;
 				}
 			}
-			else if (contentType === 'application/epub' && await sniffType() === 'application/epub+zip') {
+			else if (contentType === 'application/epub' && (await sniffType()) === 'application/epub+zip') {
 				contentType = 'application/epub+zip';
 			}
 			if (item.attachmentContentType !== contentType) {
@@ -5016,12 +5656,15 @@ var ZoteroPane = new function()
 				return;
 			}
 			let fileExists;
+			let pathIsValid;
 			try {
 				fileExists = await IOUtils.exists(path);
+				pathIsValid = true;
 			}
 			catch (e) {
 				Zotero.logError(e);
 				fileExists = false;
+				pathIsValid = false;
 			}
 			
 			// If the file is an evicted iCloud Drive file, launch that to trigger a download.
@@ -5030,7 +5673,7 @@ var ZoteroPane = new function()
 			// for the original file to exist and then continue with regular file opening below.
 			//
 			// To trigger eviction for testing, use Cirrus from https://eclecticlight.co/downloads/
-			if (!fileExists && Zotero.isMac && isLinkedFile) {
+			if (!fileExists && pathIsValid && Zotero.isMac && isLinkedFile) {
 				// Get the path to the .icloud file
 				let iCloudPath = Zotero.File.getEvictedICloudPath(path);
 				if (await IOUtils.exists(iCloudPath)) {
@@ -5097,8 +5740,11 @@ var ZoteroPane = new function()
 			
 			if (fileExists && !redownload) {
 				Zotero.debug("Opening " + path);
-				Zotero.Notifier.trigger('open', 'file', item.id);
 				await launchFile(path, item);
+				// Trigger after launchFile(), which may save a content-type fix
+				// to the item -- 'open' observers save changes to the item
+				// (e.g., lastRead), which could discard an in-flight change
+				Zotero.Notifier.trigger('open', 'file', item.id);
 				continue;
 			}
 			
@@ -5128,7 +5774,7 @@ var ZoteroPane = new function()
 				return;
 			}
 			
-			if (!await item.getFilePathAsync()) {
+			if (!(await item.getFilePathAsync())) {
 				ZoteroPane_Local.showAttachmentNotFoundDialog(
 					item,
 					path,
@@ -5143,8 +5789,11 @@ var ZoteroPane = new function()
 			Zotero.Notifier.trigger('redraw', 'item', []);
 			
 			Zotero.debug("Opening " + path);
-			Zotero.Notifier.trigger('open', 'file', item.id);
 			await launchFile(path, item);
+			// Trigger after launchFile(), which may save a content-type fix
+			// to the item -- 'open' observers save changes to the item
+			// (e.g., lastRead), which could discard an in-flight change
+			Zotero.Notifier.trigger('open', 'file', item.id);
 		}
 	});
 	
@@ -5163,7 +5812,7 @@ var ZoteroPane = new function()
 		// Only applies when selected items are not top level items
 		if (selectedItems.some(item => item.isRegularItem())) return;
 
-		let libraryID = this.getSelectedLibraryID();
+		let libraryID = this.getSelectedLibraryIDs()[0];
 		let shouldConvertToStandaloneAttachment = false;
 		let extraButtons = [];
 		// Keep in sync with Zotero.RecognizeDocument.canRecognize()
@@ -5207,6 +5856,11 @@ var ZoteroPane = new function()
 		// If "Convert to Standalone Attachment" is selected, make all attachments top-level items
 		if (shouldConvertToStandaloneAttachment) {
 			await Zotero.DB.executeTransaction(async () => {
+				Zotero.UndoHistory.stageAction(
+					'undo-action-convert-to-standalone',
+					{ count: selectedItems.length }
+				);
+
 				for (let item of selectedItems) {
 					let parent = Zotero.Items.get(item.parentID);
 					if (parent) {
@@ -5229,6 +5883,11 @@ var ZoteroPane = new function()
 		if (!newParentItem.length) return;
 
 		await Zotero.DB.executeTransaction(async () => {
+			Zotero.UndoHistory.stageAction(
+				'undo-action-change-parent-item',
+				{ count: selectedItems.length }
+			);
+
 			for (let item of selectedItems) {
 				item.parentID = newParentItem[0].id;
 				await item.save({ skipSelect: true });
@@ -5251,6 +5910,30 @@ var ZoteroPane = new function()
 		Zotero.debug("ZoteroPane.launchURL() is deprecated -- use Zotero.launchURL()", 2);
 		return Zotero.launchURL(url);
 	}
+	
+	
+	this.showInLibrary = function () {
+		switch (Zotero_Tabs.selectedType) {
+			case 'reader': {
+				let reader = Zotero.Reader.getByTabID(Zotero_Tabs.selectedID);
+				if (reader) {
+					let item = Zotero.Items.get(reader.itemID);
+					let itemID = item.parentID || item.id;
+					return ZoteroPane.selectItems([itemID]);
+				}
+				return;
+			}
+			case 'note': {
+				let tab = Zotero_Tabs.getTabInfo(Zotero_Tabs.selectedID);
+				if (tab.data.itemID) {
+					return ZoteroPane.selectItems([tab.data.itemID]);
+				}
+				return;
+			}
+			default:
+				return;
+		}
+	};
 	
 	
 	function viewSelectedAttachment(event, noLocateOnMissing)
@@ -5291,10 +5974,21 @@ var ZoteroPane = new function()
 		if (attachment.attachmentLinkMode == Zotero.Attachments.LINK_MODE_LINKED_URL) return;
 		
 		var path = attachment.getFilePath();
-		var fileExists = await IOUtils.exists(path);
+		
+		let fileExists;
+		let pathIsValid;
+		try {
+			fileExists = await IOUtils.exists(path);
+			pathIsValid = true;
+		}
+		catch (e) {
+			Zotero.logError(e);
+			fileExists = false;
+			pathIsValid = false;
+		}
 		
 		// If file doesn't exist but an evicted iCloud Drive file does, reveal that instead
-		if (!fileExists && Zotero.isMac && !attachment.isStoredFileAttachment()) {
+		if (!fileExists && pathIsValid && Zotero.isMac && !attachment.isStoredFileAttachment()) {
 			let iCloudPath = Zotero.File.getEvictedICloudPath(path);
 			if (await IOUtils.exists(iCloudPath)) {
 				path = iCloudPath;
@@ -5325,7 +6019,7 @@ var ZoteroPane = new function()
 			// launch the parent directory
 			Zotero.launchFile(file.parent);
 		}
-		Zotero.Notifier.trigger('open', 'file', attachment.id);
+		Zotero.Notifier.trigger('reveal', 'file', attachment.id);
 	};
 	
 	
@@ -5369,36 +6063,50 @@ var ZoteroPane = new function()
 	/**
 	 * Test if the user can edit the currently selected view
 	 *
-	 * @param	{Integer}	[row]
-	 *
-	 * @return	{Boolean}		TRUE if user can edit, FALSE if not
+	 * @param {Integer} [row] Row index - ignored if not in library tab
+	 * @return {Boolean} TRUE if user can edit, FALSE if not
 	 */
 	this.canEdit = function (row) {
-		// Currently selected row
-		if (row === undefined) {
-			row = this.collectionsView.selection.focused;
+		switch (Zotero_Tabs.selectedType) {
+			case 'library':
+			{
+				// Currently selected row
+				if (row === undefined) {
+					row = this.collectionsView.selection.focused;
+				}
+				return this.collectionsView.getRow(row).editable;
+			}
+			default:
+			{
+				let tabInfo = Zotero_Tabs.getTabInfo();
+				let item = Zotero.Items.get(tabInfo.data?.itemID);
+				if (item) {
+					return item.isEditable();
+				}
+				return false;
+			}
 		}
-		
-		var collectionTreeRow = this.collectionsView.getRow(row);
-		return collectionTreeRow.editable;
-	}
+	};
 	
 	
 	/**
 	 * Test if the user can edit the parent library of the selected view
 	 *
-	 * @param	{Integer}	[row]
-	 * @return	{Boolean}		TRUE if user can edit, FALSE if not
+	 * @param {Integer} [row] Row index - ignored if not in library tab
+	 * @return {Boolean} TRUE if user can edit, FALSE if not
 	 */
 	this.canEditLibrary = function (row) {
-		// Currently selected row
-		if (row === undefined) {
-			row = this.collectionsView.selection.focused;
+		switch (Zotero_Tabs.selectedType) {
+			case 'library': // Currently selected row
+				if (row === undefined) {
+					row = this.collectionsView.selection.focused;
+				}
+				return Zotero.Libraries.get(this.collectionsView.getRow(row).ref.libraryID).editable;
+			default:
+				// All non-library tabs: canEditLibrary() == canEdit()
+				return this.canEdit(row);
 		}
-		
-		var collectionTreeRow = this.collectionsView.getRow(row);
-		return Zotero.Libraries.get(collectionTreeRow.ref.libraryID).editable;
-	}
+	};
 	
 	
 	/**
@@ -5409,14 +6117,24 @@ var ZoteroPane = new function()
 	 * @return	{Boolean}		TRUE if user can edit, FALSE if not
 	 */
 	this.canEditFiles = function (row) {
-		// Currently selected row
-		if (row === undefined) {
-			row = this.collectionsView.selection.focused;
+		switch (Zotero_Tabs.selectedType) {
+			case 'library':
+				// Currently selected row
+				if (row === undefined) {
+					row = this.collectionsView.selection.focused;
+				}
+				return this.collectionsView.getRow(row).filesEditable;
+			case 'reader': {
+				let itemID = Zotero.Reader.getByTabID(Zotero_Tabs.selectedID)?.itemID;
+				if (!itemID) {
+					throw new Error('Reader tab has no itemID');
+				}
+				return Zotero.Items.get(itemID).library.filesEditable;
+			}
+			default:
+				return false;
 		}
-		
-		var collectionTreeRow = this.collectionsView.getRow(row);
-		return collectionTreeRow.filesEditable;
-	}
+	};
 	
 	
 	this.displayCannotEditLibraryMessage = function () {
@@ -5447,7 +6165,7 @@ var ZoteroPane = new function()
 	this.showAttachmentNotFoundDialog = async function (item, path, options = {}) {
 		var { noLocate, notOnServer, linkedFile } = options;
 
-		if (item.isLinkedFileAttachment() && await this.checkForLinkedFilesToRelink(item)) {
+		if (item.isLinkedFileAttachment() && (await this.checkForLinkedFilesToRelink(item))) {
 			return;
 		}
 
@@ -5575,7 +6293,7 @@ var ZoteroPane = new function()
 	};
 	
 	
-	this.recognizeSelected = function() {
+	this.recognizeSelected = function () {
 		Zotero.RecognizeDocument.recognizeItems(ZoteroPane.getSelectedItems());
 		Zotero.ProgressQueues.get('recognize').getDialog().open();
 	};
@@ -5643,11 +6361,11 @@ var ZoteroPane = new function()
 				let fileBaseName = Zotero.Attachments.getFileBaseNameFromItem(item.parentItem, { attachmentTitle: item.getField('title') });
 				let ext = Zotero.Attachments.getCorrectFileExtension(item);
 				let newName = fileBaseName + (ext ? '.' + ext : '');
-				let result = await item.renameAttachmentFile(newName, false, true);
+				let result = await item.renameAttachmentFile(newName, { overwrite: false, unique: true });
 				if (result !== true) {
 					throw new Error('Error renaming ' + path);
 				}
-				item.setAutoAttachmentTitle({ ignoreAutoRenamePrefs: true });
+				item.setAutoAttachmentTitle();
 				await item.saveTx();
 			}
 		}
@@ -5706,6 +6424,7 @@ var ZoteroPane = new function()
 		}
 		
 		var attachments = [];
+		var annotations = [];
 		for (let item of items) {
 			if (item.isRegularItem()) {
 				// Find all child items with extractable annotations
@@ -5717,17 +6436,19 @@ var ZoteroPane = new function()
 			else if (isAttachmentWithExtractableAnnotations(item)) {
 				attachments.push(item);
 			}
+			else if (item.isAnnotation() && item.annotationType != 'ink') {
+				annotations.push(item);
+			}
 			else {
 				continue;
 			}
 		}
 		
-		if (!attachments.length) {
+		if (!attachments.length && !annotations.length) {
 			Zotero.debug("No attachments found", 2);
 			return;
 		}
 		
-		var annotations = [];
 		for (let attachment of attachments) {
 			if (attachment.isPDFAttachment()) {
 				try {
@@ -5823,6 +6544,9 @@ var ZoteroPane = new function()
 			else if (isAttachmentWithExtractableAnnotations(item)) {
 				attachments.push(item);
 			}
+			else if (item.isAnnotation()) {
+				annotations.push(item);
+			}
 			else {
 				continue;
 			}
@@ -5847,7 +6571,7 @@ var ZoteroPane = new function()
 		var note = await Zotero.EditorInstance.createNoteFromAnnotations(
 			annotations,
 			{
-				collectionID: this.getSelectedCollection(true)
+				collectionID: this.getSelectedCollections(true)[0]
 			}
 		);
 		await this.selectItem(note.id);
@@ -5947,59 +6671,6 @@ var ZoteroPane = new function()
 			}
 		}
 	};
-	
-	
-	this.renameSelectedAttachmentsFromParents = async function () {
-		// TEMP: fix
-		
-		if (!this.canEdit()) {
-			this.displayCannotEditLibraryMessage();
-			return;
-		}
-		
-		var items = this.getSelectedItems();
-		if (!items.length) return;
-		
-		var progressWin = new Zotero.ProgressWindow();
-		
-		for (var i=0; i<items.length; i++) {
-			var item = items[i];
-			
-			if (!item.isAttachment() || item.isTopLevelItem() || item.attachmentLinkMode == Zotero.Attachments.LINK_MODE_LINKED_URL) {
-				throw('Item ' + itemID + ' is not a child file attachment in ZoteroPane_Local.renameAttachmentFromParent()');
-			}
-			
-			var file = await item.getFilePathAsync();
-			if (!file) {
-				continue;
-			}
-			
-			let parentItemID = item.parentItemID;
-			let parentItem = await Zotero.Items.getAsync(parentItemID);
-			var oldBaseName = item.attachmentFilename.replace(/\.[^.]+$/, '');
-			var fileBaseName = Zotero.Attachments.getFileBaseNameFromItem(parentItem, { attachmentTitle: item.getField('title') });
-			let ext = Zotero.Attachments.getCorrectFileExtension(item);
-			let newName = fileBaseName + (ext ? '.' + ext : '');
-			
-			var renamed = await item.renameAttachmentFile(newName, false, true);
-			if (renamed !== true) {
-				Zotero.debug("Could not rename file (" + renamed + ")");
-				continue;
-			}
-			
-			if (item.getField('title') === oldBaseName) {
-				item.setAutoAttachmentTitle({ ignoreAutoRenamePrefs: true });
-				await item.saveTx();
-			}
-			
-			let str = await document.l10n.formatValue('file-renaming-file-renamed-to', { filename: newName });
-			progressWin.addLines(str, item.getItemTypeIconName());
-			progressWin.show();
-		}
-		
-		progressWin.startCloseTimer(4000);
-	};
-	
 	
 	this.convertLinkedFilesToStoredFiles = async function () {
 		if (!this.canEdit() || !this.canEditFiles()) {
@@ -6230,7 +6901,7 @@ var ZoteroPane = new function()
 			
 			fp.appendFilters(fp.filterAll);
 			
-			if (await fp.show() == fp.returnOK) {
+			if ((await fp.show()) == fp.returnOK) {
 				let file = Zotero.File.pathToFile(fp.file);
 				
 				// Disallow hidden files
@@ -6253,17 +6924,57 @@ var ZoteroPane = new function()
 		}
 	};
 	
-	var itemReadPromise;
+	this.normalizeAttachmentTitles = async function () {
+		let result = Zotero.Prompt.confirm({
+			title: Zotero.getString('normalize-attachment-titles-title'),
+			text: Zotero.getString('normalize-attachment-titles-text'),
+			button0: Zotero.getString('general-continue'),
+			button1: Zotero.Prompt.BUTTON_TITLE_CANCEL,
+			button2: Zotero.getString('general.moreInformation'),
+		});
+		if (result == 1) {
+			return;
+		}
+		if (result == 2) {
+			Zotero.launchURL('https://www.zotero.org/support/kb/attachment_title_vs_filename');
+			return;
+		}
+		let attachments = new Set(this.getSelectedItems().flatMap((item) => {
+			if (item.isRegularItem()) {
+				return Zotero.Items.get(item.getAttachments());
+			}
+			if (item.isAttachment()) {
+				return [item];
+			}
+			return [];
+		}));
+		await Zotero.DB.executeTransaction(async () => {
+			Zotero.UndoHistory.stageAction('undo-action-normalize-attachment-titles');
+			for (let attachment of attachments) {
+				if (attachment.getField('title').replace(/\.[^.]+$/, '') !== attachment.attachmentFilename.replace(/\.[^.]+$/, '')) {
+					Zotero.debug(`Skipping attachment with modified title: ${attachment.getField('title')}`);
+					continue;
+				}
+
+				let forceFirstOfType = !!attachment.parentItemID
+					&& await attachment.parentItem.getBestAttachment() === attachment;
+				attachment.setAutoAttachmentTitle({ forceFirstOfType });
+				await attachment.save();
+			}
+		});
+	};
+	
+	var itemReadTimeout = null;
 	this.startItemReadTimeout = function (feedItemID) {
-		if (itemReadPromise) {
-			itemReadPromise.cancel();
+		if (itemReadTimeout) {
+			clearTimeout(itemReadTimeout);
+			itemReadTimeout = null;
 		}
 		
 		const FEED_READ_TIMEOUT = 1000;
 		
-		itemReadPromise = Zotero.Promise.delay(FEED_READ_TIMEOUT)
-		.then(async function () {
-			itemReadPromise = null;
+		itemReadTimeout = setTimeout(async () => {
+			itemReadTimeout = null;
 			
 			// Check to make sure we're still on the same item
 			var items = this.getSelectedItems();
@@ -6280,15 +6991,8 @@ var ZoteroPane = new function()
 			
 			await feedItem.toggleRead(true);
 			this.itemPane.setReadLabel(true);
-		}.bind(this))
-		.catch(function (e) {
-			if (e instanceof Zotero.Promise.CancellationError) {
-				Zotero.debug(e.message);
-				return;
-			}
-			Zotero.logError(e);
-		});
-	}
+		}, FEED_READ_TIMEOUT);
+	};
 	
 	
 	function reportErrors() {
@@ -6309,7 +7013,7 @@ var ZoteroPane = new function()
 		Zotero.crash(popup);
 	}
 	
-	this.displayStartupError = function(asPaneMessage) {
+	this.displayStartupError = function (asPaneMessage) {
 		if (Zotero) {
 			var errMsg = Zotero.startupError;
 			var errFunc = Zotero.startupErrorHandler;
@@ -6339,10 +7043,27 @@ var ZoteroPane = new function()
 			//if(asPaneMessage) {
 			//	ZoteroPane_Local.setItemsPaneMessage(errMsg, true);
 			//} else {
-				Zotero.alert(null, title, errMsg);
+			if (Zotero.test) {
+				// During testing, throw an error so the actual error message is logged
+				throw new Error(`Startup error: ${errMsg}`);
+			}
+			Zotero.alert(null, title, errMsg);
 			//}
 		}
 	}
+	
+	
+	/**
+	 * Set descending z-index on banner containers so drop-shadow works when multiple are visible
+	 */
+	this.setBannerZIndexes = function () {
+		var containers = document.querySelectorAll('.banner-container');
+		var max = containers.length;
+		for (let container of containers) {
+			container.style.zIndex = max--;
+		}
+	};
+	
 	
 	/**
 	 * Show a retraction banner if there are retracted items that we haven't warned about
@@ -6382,7 +7103,7 @@ var ZoteroPane = new function()
 			}
 			// Otherwise select Retracted Items collection
 			else {
-				let libraryID = this.getSelectedLibraryID();
+				let libraryID = this.getSelectedLibraryIDs()[0];
 				await this.collectionsView.selectByID("R" + libraryID);
 			}
 		}.bind(this);
@@ -6427,12 +7148,19 @@ var ZoteroPane = new function()
 	 * before the installer displays the "scary" OS prompt to access other application data.
 	 * @returns {Promise<Object>} Object with either install, dismiss or remindLater set to true.
 	 */
-	this.showMacWordPluginInstallWarning = function () {
+	this.showMacWordPluginInstallWarning = function (options = {}) {
 		return new Promise((resolve) => {
-			const panel = document.getElementById('mac-word-plugin-install-warning');
+			const panel = document.getElementById('mac-word-plugin-install-container');
+			const message = document.querySelector('#mac-word-plugin-install-banner .message');
 			const action = document.getElementById('mac-word-plugin-install-action');
 			const remind = document.getElementById('mac-word-plugin-install-remind-later');
 			const dontAskAgain = document.getElementById('mac-word-plugin-install-dont-ask-again');
+
+			// On macOS 27 (Golden Gate) and later, the user allows the installation in a
+			// folder-selection dialog rather than approving an OS permission prompt
+			message.dataset.l10nId = options.folderAccess
+				? 'mac-word-plugin-install-folder-message'
+				: 'mac-word-plugin-install-message';
 			
 			// TODO: Replace with ftl string
 			dontAskAgain.label = Zotero.getString('general.dontAskAgain');
@@ -6454,7 +7182,7 @@ var ZoteroPane = new function()
 	};
 	
 	this.hideMacWordPluginInstallWarning = function () {
-		document.querySelector('#mac-word-plugin-install-warning').setAttribute('collapsed', true);
+		document.querySelector('#mac-word-plugin-install-container').setAttribute('collapsed', true);
 	};
 
 	this.showArchitectureWarning = async function () {
@@ -6466,9 +7194,9 @@ var ZoteroPane = new function()
 		}
 		
 		const isWow64 = (await Services.sysinfo.processInfo).isWow64;
-		const isX64OnArm = Zotero.isWin64EmulatedOnArm();
+		const isX64OnArm = Zotero.isWin64EmulatedOnArm() || Zotero.isLinux64EmulatedOnArm();
 		
-		if (Zotero.isWin && (isWow64 || isX64OnArm)) {
+		if ((Zotero.isWin && isWow64) || isX64OnArm) {
 			let panel = document.getElementById('architecture-warning-container');
 			let action = document.getElementById('architecture-warning-action');
 			let close = document.getElementById('architecture-warning-close');
@@ -6507,38 +7235,96 @@ var ZoteroPane = new function()
 
 	
 	this.showPostUpgradeBanner = function () {
-		if (Zotero.isBetaBuild || Zotero.Prefs.get('firstRunGuidanceShown.z7Banner')) {
+		// Don't show for non-release builds or if disabled
+		if (Zotero.isBetaBuild || Zotero.isDevBuild || Zotero.isSourceBuild
+				|| !Zotero.Prefs.get('showPostUpgradeBanner')) {
 			return;
 		}
+		// Don't show if we've already shown a banner for this or a higher major version
+		let versionShown = Zotero.Prefs.get('postUpgradeBannerVersionShown') || 0;
+		let majorVersion = parseInt(Zotero.version.split('.')[0]);
+		if (versionShown >= majorVersion) {
+			return;
+		}
+		
+		// Set message and link to current version
+		let div = document.getElementById('post-upgrade-message');
+		document.l10n.setArgs(div, { version: majorVersion });
+		let link = document.getElementById('post-upgrade-new-features-link');
+		link.href = ZOTERO_CONFIG.NEW_FEATURES_URL.replace('{version}', majorVersion);
 		document.getElementById('post-upgrade-container').removeAttribute('collapsed');
-		this.updatePostUpgradeBanner();
-	};
-	
-	
-	this.updatePostUpgradeBanner = function () {
-		document.getElementById('post-upgrade-density').value = Zotero.Prefs.get('uiDensity');
+
+		// Workaround for a Fluent issue (possibly triggered by plugin localizations) where
+		// $version isn't substituted, leaving "{$version}" visible in the banner. The same issue
+		// can cause other problems, and it would be good to figure out what's triggering it, but
+		// this one is visible enough that it's worth fixing manually.
+		document.l10n.translateElements([div]).then(() => {
+			let span = document.getElementById('post-upgrade-appver');
+			if (span.textContent.includes('$version')) {
+				span.textContent = span.textContent
+					.replace(/\{\s*\$version\s*\}/g, majorVersion);
+			}
+		});
 	};
 	
 	
 	this.hidePostUpgradeBanner = function (remindMeLater = false) {
 		document.getElementById('post-upgrade-container').setAttribute('collapsed', true);
 		if (remindMeLater) {
-			// The pref should already be false if the banner was showing, but just in case
-			Zotero.Prefs.set('firstRunGuidanceShown.z7Banner', false);
 			setTimeout(() => {
 				this.showPostUpgradeBanner();
 			}, 1000 * 60 * 60 * 24); // 24 hours
 		}
 		else {
-			Zotero.Prefs.set('firstRunGuidanceShown.z7Banner', true);
+			let majorVersion = parseInt(Zotero.version.split('.')[0]);
+			Zotero.Prefs.set('postUpgradeBannerVersionShown', majorVersion);
 		}
 	};
 
+	this.showFileRenamingBanner = function () {
+		if (Zotero.Prefs.get('autoRenameFiles.bannerShown')) {
+			return;
+		}
+		if (Zotero.Prefs.prefHasUserValue('autoRenameFiles.bannerDisplayTime')) {
+			const week = 7 * 24 * 60 * 60 * 1000;
+			if (Date.now() > parseInt(Zotero.Prefs.get('autoRenameFiles.bannerDisplayTime')) + week) {
+				Zotero.Prefs.clear('autoRenameFiles.bannerDisplayTime');
+				Zotero.Prefs.set('autoRenameFiles.bannerShown', true);
+				return;
+			}
+		}
+		else {
+			Zotero.Prefs.set('autoRenameFiles.bannerDisplayTime', Date.now().toString());
+		}
+		
+		document.getElementById('file-renaming-documentation-link').onclick = () => {
+			Zotero.launchURL("https://www.zotero.org/support/file_renaming");
+			// Do this in the next loop to avoid a visual glitch in Fx140.3 where the background
+			// color of the banner remains in part of the item pane header until switching to a
+			// different tab and back
+			setTimeout(() => {
+				this.hideFileRenamingBanner();
+			});
+		};
+		
+		this.document.getElementById('file-renaming-banner-close').onclick = () => {
+			this.hideFileRenamingBanner();
+		};
 
+		this.document.getElementById('file-renaming-banner-container').removeAttribute('collapsed');
+	};
+
+	this.hideFileRenamingBanner = function () {
+		document.getElementById('file-renaming-banner-container').setAttribute('collapsed', true);
+		Zotero.Prefs.clear('autoRenameFiles.bannerDisplayTime');
+		Zotero.Prefs.set('autoRenameFiles.bannerShown', true);
+	};
+
+	
 	/**
 	 * Sets the layout to either a three-vertical-pane layout and a layout where itemsPane is above itemPane
 	 */
-	this.updateLayout = function() {
+	this.updateLayout = function () {
 		var layoutSwitcher = document.getElementById("zotero-layout-switcher");
 		var itemsSplitter = document.getElementById("zotero-items-splitter");
 		var sidenav = document.getElementById("zotero-view-item-sidenav");
@@ -6559,13 +7345,9 @@ var ZoteroPane = new function()
 		}
 
 		this.updateLayoutConstraints();
-		if (ZoteroPane.itemsView) {
-			// Need to immediately rerender the items here without any debouncing
-			// since tree height will have changed
-			ZoteroPane.itemsView._updateHeight();
-		}
 		ZoteroContextPane.update();
-	}
+		Zotero_Tabs.updateSidebarLayout();
+	};
 	
 	
 	this.getState = function () {
@@ -6594,13 +7376,11 @@ var ZoteroPane = new function()
 			
 			var elValues = serializedValues[id];
 			for (var attr in elValues) {
-				// Ignore persisted collapsed state for collection and item pane splitters, since
-				// people close them by accident and don't know how to get them back
-				// TODO: Add a hidden pref to allow them to stay closed if people really want that?
-				if ((el.id == 'zotero-collections-splitter' || el.id == 'zotero-items-splitter')
-						&& attr == 'state'
-						&& Zotero.Prefs.get('reopenPanesOnRestart')) {
-					continue;
+				// For some reason, the persisted state of the splitter is empty. This will cause
+				// the splitter to behave unexpectedly. We set it to 'collapsed' here.
+				if (["zotero-context-splitter-stacked", "zotero-context-splitter"].includes(el.id)
+						&& attr === 'state' && elValues[attr] === '') {
+					elValues[attr] = 'collapsed';
 				}
 				// Ignore attributes that are no longer persisted for the element
 				if (!allowedAttributes.includes(attr)) {
@@ -6626,7 +7406,7 @@ var ZoteroPane = new function()
 	/**
 	 * Serializes zotero-persist attributes to preferences
 	 */
-	this.serializePersist = function() {
+	this.serializePersist = function () {
 		if (!_unserialized) return;
 		try {
 			var serializedValues = JSON.parse(Zotero.Prefs.get('pane.persist'));
@@ -6748,15 +7528,18 @@ var ZoteroPane = new function()
 
 		var collectionsPaneWidth = collectionsPane.getBoundingClientRect().width;
 		tagSelector.style.maxWidth = collectionsPaneWidth + 'px';
-		if (ZoteroPane.itemsView) {
-			ZoteroPane.itemsView.updateHeight();
-		}
 
 		this.handleTagSelectorResize();
 
 		this.itemPane.handleResize();
-	}
-
+	};
+	
+	
+	this.toggleItemPane = function () {
+		this.itemPane.collapsed = !this.itemPane.collapsed;
+		this.updateLayoutConstraints();
+	};
+	
 	
 	// Set the label of the dynamic tooltip. Can be used when we cannot set .tooltiptext
 	// property, e.g. if we don't want the tooltip to be announced by screenreaders.
@@ -6773,15 +7556,19 @@ var ZoteroPane = new function()
 	/**
 	 * Opens the about dialog
 	 */
-	this.openAboutDialog = function() {
-		window.openDialog('chrome://zotero/content/about.xhtml', 'about', 'chrome,centerscreen');
+	this.openAboutDialog = function () {
+		let flags = 'chrome,centerscreen';
+		if (Zotero.isMac) {
+			flags += ',dialog=yes';
+		}
+		window.openDialog('chrome://zotero/content/about.xhtml', 'about', flags);
 	}
 	
 	/**
 	 * Adds or removes a function to be called when Zotero is reloaded by switching into or out of
 	 * the connector
 	 */
-	this.addReloadListener = function(/** @param {Function} **/func) {
+	this.addReloadListener = function (/** @param {Function} **/func) {
 		if(_reloadFunctions.indexOf(func) === -1) _reloadFunctions.push(func);
 	}
 	
@@ -6789,7 +7576,7 @@ var ZoteroPane = new function()
 	 * Adds or removes a function to be called just before Zotero is reloaded by switching into or
 	 * out of the connector
 	 */
-	this.addBeforeReloadListener = function(/** @param {Function} **/func) {
+	this.addBeforeReloadListener = function (/** @param {Function} **/func) {
 		if(_beforeReloadFunctions.indexOf(func) === -1) _beforeReloadFunctions.push(func);
 	}
 	
@@ -6815,30 +7602,30 @@ var ZoteroPane = new function()
 
 	this.buildFieldTransformMenu = function ({ target, onTransform }) {
 		let doc = target.ownerDocument;
-		let value = target.value;
-		let valueTitleCased = Zotero.Utilities.capitalizeTitle(value.toLowerCase(), true);
-		let valueSentenceCased = Zotero.Utilities.sentenceCase(value);
+		let values = target.values;
+		let valuesTitleCased = values.map(v => Zotero.Utilities.capitalizeTitle(v, true));
+		let valuesSentenceCased = values.map(v => Zotero.Utilities.sentenceCase(v));
 
 		let menupopup = doc.createXULElement('menupopup');
 
 		let titleCase = doc.createXULElement('menuitem');
 		titleCase.setAttribute('label', Zotero.getString('zotero.item.textTransform.titlecase'));
 		titleCase.addEventListener('command', () => {
-			onTransform(valueTitleCased);
+			onTransform(valuesTitleCased);
 		});
-		titleCase.disabled = valueTitleCased == value;
+		titleCase.disabled = values.every((v, i) => valuesTitleCased[i] === v);
 		menupopup.append(titleCase);
 
 		let sentenceCase = doc.createXULElement('menuitem');
 		sentenceCase.setAttribute('label', Zotero.getString('zotero.item.textTransform.sentencecase'));
 		sentenceCase.addEventListener('command', () => {
-			onTransform(valueSentenceCased);
+			onTransform(valuesSentenceCased);
 		});
-		sentenceCase.disabled = valueSentenceCased == value;
+		sentenceCase.disabled = values.every((v, i) => valuesSentenceCased[i] === v);
 		menupopup.append(sentenceCase);
 
 		Zotero.Utilities.Internal.updateEditContextMenu(menupopup, target);
-
+	
 		return menupopup;
 	};
 };

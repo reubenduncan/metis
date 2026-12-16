@@ -28,6 +28,11 @@
 import { getCSSIcon } from 'components/icons';
 
 {
+	const { ItemPaneSectionElementBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneSectionElementBase.mjs",
+		{ global: "current" }
+	);
+
 	class LibrariesCollectionsBox extends ItemPaneSectionElementBase {
 		content = MozXULElement.parseXULToFragment(`
 			<collapsible-section data-l10n-id="section-libraries-collections" data-pane="libraries-collections" extra-buttons="add">
@@ -46,7 +51,10 @@ import { getCSSIcon } from 'components/icons';
 		}
 
 		set item(item) {
-			if (item?.isRegularItem() && !item?.isFeedItem) {
+			let isRegularItem = item?.isRegularItem() && !item?.isFeedItem;
+			let isStandaloneAttachment = item?.isAttachment() && !item.parentItemID;
+			let isStandaloneNote = item?.isNote() && !item.parentItemID;
+			if (isRegularItem || isStandaloneAttachment || isStandaloneNote) {
 				this.hidden = false;
 			}
 			else {
@@ -58,7 +66,7 @@ import { getCSSIcon } from 'components/icons';
 		}
 
 		get _renderDependencies() {
-			return [...super._renderDependencies, this.collectionTreeRow?.id];
+			return [...super._renderDependencies, this.collectionTreeRows?.map(o => o.id).join(',')];
 		}
 
 		init() {
@@ -66,15 +74,14 @@ import { getCSSIcon } from 'components/icons';
 			this._body = this.querySelector('.body');
 			this.initCollapsibleSection();
 			this._addPopup = this.querySelector('.add-popup');
-			this._addPopup.addEventListener('popupshowing', (event) => {
-				ZoteroPane.buildAddItemToCollectionMenu(event, [this._item]);
-			});
+			this._addPopup.addEventListener('popupshowing', this._handleAddPopupShowing);
 			this._section.addEventListener('add', this._handleAdd);
 		}
 
 		destroy() {
 			Zotero.Notifier.unregisterObserver(this._notifierID);
 			this._section?.removeEventListener('add', this._handleAdd);
+			this._addPopup?.removeEventListener('popupshowing', this._handleAddPopupShowing);
 		}
 
 		notify(action, type, ids) {
@@ -141,14 +148,17 @@ import { getCSSIcon } from 'components/icons';
 						Zotero.getString('pane.items.removeFromOther', [obj.name])
 					)) {
 						contextItem.removeFromCollection(obj.id);
-						contextItem.saveTx();
+						contextItem.saveTx({
+							undoAction: 'undo-action-remove-from-collection',
+							undoActionArgs: { count: 1 }
+						});
 					}
 				});
 				row.append(remove);
 			}
 			
 			let isCurrent = this.tabType === 'library'
-				&& this.collectionTreeRow?.id == obj.treeViewID;
+				&& this.collectionTreeRows.map(o => o.id).includes(obj.treeViewID);
 			box.classList.toggle('current', isCurrent);
 
 			// Disable clicky if this is a context row or we're already in the library/collection it points to
@@ -157,7 +167,12 @@ import { getCSSIcon } from 'components/icons';
 			if (!disableClicky) {
 				box.addEventListener('click', async () => {
 					await ZoteroPane.collectionsView.selectByID(obj.treeViewID);
-					await ZoteroPane.selectItem(contextItem.id);
+					// Do not try to view deleted items in a collection.
+					// They do not appear outside of trash, and selecting a deleted item
+					// will re-open trash in collectionTree.
+					if (!contextItem.deleted) {
+						await ZoteroPane.selectItem(contextItem.id);
+					}
 				});
 			}
 
@@ -273,6 +288,10 @@ import { getCSSIcon } from 'components/icons';
 				true
 			);
 			this._section.open = true;
+		};
+
+		_handleAddPopupShowing = (event) => {
+			ZoteroPane.buildAddItemToCollectionMenu(event, [this._item]);
 		};
 	}
 	customElements.define("libraries-collections-box", LibrariesCollectionsBox);

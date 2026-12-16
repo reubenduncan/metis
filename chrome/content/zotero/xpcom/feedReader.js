@@ -24,6 +24,8 @@
 */
 
 
+const { FeedProcessor } = ChromeUtils.importESModule("resource://zotero/feeds/FeedProcessor.mjs");
+
 /**
  * Sample feeds:
  * 
@@ -117,53 +119,19 @@ Zotero.FeedReader = function (url) {
 	}.bind(this)).catch(function (e) {
 		Zotero.debug("Feed processing failed " + e.message);
 		this._feedProcessed.reject(e);
-	// eslint-disable-next-line newline-per-chained-call
+	 
 	}.bind(this)).finally(function () {
 		// Make sure the last promise gets resolved to null
 		let lastItem = this._feedItems[this._feedItems.length - 1];
 		lastItem.resolve(null);
 	}.bind(this));
 	
-	// The feed processor and related modules assume a content window environment, so we'll simulate
-	// one via a sandbox in a parent window. You might think we could jump straight to
-	// `hiddenDOMWindow` as a parent window, since it does indeed exist on all platforms...
-	// However, when loading scripts into the `hiddenDOMWindow` on Windows and Linux, they get
-	// stuck in some lazily parsed state which bizarrely drops function prototypes. To avoid this,
-	// we prefer other parent windows first, which work fine on all platforms.
-	let parentWindow = Services.wm.getMostRecentWindow("navigator:browser");
-	if (!parentWindow) {
-		parentWindow = Services.ww.activeWindow;
-	}
-	// Use the hidden DOM window on macOS with the main window closed
-	if (!parentWindow) {
-		parentWindow = Services.appShell.hiddenDOMWindow;
-	}
-	if (!parentWindow) {
-		this.terminate("Parent window not available for feed reader");
-		return;
-	}
-	
-	const sandbox = new Cu.Sandbox(parentWindow, {
-		sandboxPrototype: parentWindow,
-		sandboxName: "Feed Processor",
-	});
-	sandbox.Zotero = {
-		debug: Components.utils.exportFunction(Zotero.debug, sandbox),
-	};
-
-	Services.scriptloader.loadSubScript("resource://zotero/feeds/FeedProcessor.js", sandbox);
-	Services.scriptloader.loadSubScript("resource://zotero/feeds/SAXXMLReader.js", sandbox);
-	
 	// Set up asynchronous feed processor
-	const { FeedProcessor } = sandbox;
 	const feedProcessor = new FeedProcessor();
 	if (!feedProcessor.parseAsync) {
 		this.terminate("Feed processor failed to load in parent window");
 		return;
 	}
-
-	// Borrow web utils to fetch feed content
-	const { fetch, URL } = parentWindow;
 	
 	// Pass along the URL
 	const feedUrl = new URL(url);
@@ -211,9 +179,9 @@ Zotero.FeedReader = function (url) {
  * The constructor initiates async feed processing, but _feedProcessed
  * needs to be resolved before proceeding.
  */
-Zotero.FeedReader.prototype.process = Zotero.Promise.coroutine(function* () {
+Zotero.FeedReader.prototype.process = async function () {
 	return this._feedProcessed.promise;
-});
+};
 
 /*
  * Terminate feed processing at any given time
@@ -223,22 +191,18 @@ Zotero.FeedReader.prototype.terminate = function (status) {
 	Zotero.debug("FeedReader: Terminating feed reader (" + status + ")");
 	
 	// Reject feed promise if not resolved yet
-	if (this._feedProcessed.promise.isPending()) {
-		this._feedProcessed.reject(new Error(status));
-	}
+	this._feedProcessed.reject(new Error(status));
 	
 	// Reject feed item promise if not resolved yet
 	let lastItem = this._feedItems[this._feedItems.length - 1];
-	if (lastItem.promise.isPending()) {
-		// It seemed like a good idea to reject the last item but
-		// it's not really been useful yet, aside from bluebird
-		// throwing errors about unhandled rejections in tests
-		// so we suppress them here. TODO: We should probably
-		// rethink whether this code makes sense and make it better.
-		let er = new Error(status);
-		er.handledRejection = true;
-		lastItem.reject(er);
-	}
+	// It seemed like a good idea to reject the last item but
+	// it's not really been useful yet, aside from bluebird
+	// throwing errors about unhandled rejections in tests
+	// so we suppress them here. TODO: We should probably
+	// rethink whether this code makes sense and make it better.
+	// FIXME: fx140: We can no longer "handle" the rejection here
+	let er = new Error(status);
+	lastItem.reject(er);
 };
 
 Zotero.defineProperty(Zotero.FeedReader.prototype, 'feedProperties', {
@@ -261,7 +225,7 @@ Zotero.defineProperty(Zotero.FeedReader.prototype, 'feedProperties', {
 Zotero.defineProperty(Zotero.FeedReader.prototype, 'ItemIterator', {
 	get: function () {
 		let items = this._feedItems;
-		// eslint-disable-next-line consistent-this
+		 
 		let feedReader = this;
 		
 		let iterator = function () {

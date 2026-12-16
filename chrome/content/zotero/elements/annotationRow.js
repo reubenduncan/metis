@@ -31,6 +31,7 @@
 			<html:div class="head">
 				<image class="icon"/>
 				<html:div class="title"/>
+				<html:div class="action"/>
 			</html:div>
 			<html:div class="body"/>
 			<html:div class="tags"/>
@@ -38,16 +39,17 @@
 
 		_annotation = null;
 
-		_listenerAdded = false;
-
 		static get observedAttributes() {
-			return ['annotation-id'];
+			return ['annotation-id', 'action'];
 		}
 
 		attributeChangedCallback(name, oldValue, newValue) {
 			switch (name) {
 				case 'annotation-id':
 					this._annotation = Zotero.Items.get(newValue);
+					break;
+				case 'action':
+					this.action = newValue;
 					break;
 			}
 			this.render();
@@ -62,6 +64,21 @@
 			this.setAttribute('annotation-id', annotation.id);
 		}
 
+		get action() {
+			return this._action;
+		}
+
+		set action(val) {
+			if (!val) {
+				this._action = null;
+				return;
+			}
+			if (val !== "plus") {
+				throw new Error("Invalid button value: " + val);
+			}
+			this._action = val;
+		}
+
 		init() {
 			this._head = this.querySelector('.head');
 			this._title = this.querySelector('.title');
@@ -71,7 +88,7 @@
 		}
 
 		render() {
-			if (!this.initialized) return;
+			if (!this.initialized || !this._annotation) return;
 
 			this._title.textContent = Zotero.getString('pdfReader.page') + ' '
 				+ (this._annotation.annotationPageLabel || '-');
@@ -81,6 +98,14 @@
 				type = 'area';
 			}
 			this.querySelector('.icon').src = 'chrome://zotero/skin/16/universal/annotate-' + type + '.svg';
+			this.querySelector('.action').replaceChildren();
+			if (this.action) {
+				let icon = document.createXULElement('toolbarbutton');
+				icon.classList.add('zotero-clicky');
+				icon.classList.add('zotero-clicky-' + this.action);
+				icon.setAttribute('action', this.action);
+				this.querySelector('.action').append(icon);
+			}
 			this._body.replaceChildren();
 			
 			if (['image', 'ink'].includes(this._annotation.annotationType)) {
@@ -90,20 +115,34 @@
 					img.src = Zotero.File.pathToFileURI(imagePath);
 					img.draggable = false;
 					this._body.append(img);
+					// if the image could not be loaded for some reason (e.g. file is not there),
+					// show a placeholder text
+					img.addEventListener('error', () => {
+						let placeholder = document.createElement('div');
+						placeholder.classList.add('comment');
+						document.l10n.setAttributes(placeholder, 'annotation-image-not-available');
+						this._body.replaceChildren(placeholder);
+					});
 				}
 			}
 			
+			// Strip all html tags from comment and text for now until the algorithm for safe
+			// rendering of relevant html tags is carried over from the reader
+			let parserUtils = Cc["@mozilla.org/parserutils;1"].getService(Ci.nsIParserUtils);
+
 			if (this._annotation.annotationText) {
 				let text = document.createElement('div');
 				text.classList.add('quote');
-				text.textContent = this._annotation.annotationText;
+				let plainQuote = parserUtils.convertToPlainText(this._annotation.annotationText, Ci.nsIDocumentEncoder.OutputRaw, 0);
+				text.textContent = plainQuote;
 				this._body.append(text);
 			}
 			
 			if (this._annotation.annotationComment) {
 				let comment = document.createElement('div');
 				comment.classList.add('comment');
-				comment.textContent = this._annotation.annotationComment;
+				let plainComment = parserUtils.convertToPlainText(this._annotation.annotationComment, Ci.nsIDocumentEncoder.OutputRaw, 0);
+				comment.textContent = plainComment;
 				this._body.append(comment);
 			}
 			
@@ -112,6 +151,15 @@
 			this._tags.textContent = tags.map(tag => tag.tag).sort(Zotero.localeCompare).join(Zotero.getString('punctuation.comma') + ' ');
 			
 			this.style.setProperty('--annotation-color', this._annotation.annotationColor);
+			// A11y - make focusable + add screen reader's labels
+			this.setAttribute("tabindex", 0);
+			let annotationTypeStr = Zotero.getString(`reader-${this.annotation.annotationType}-annotation`);
+			let a11yLabel = this._annotation.annotationText ? `${Zotero.getString('pdfReader.annotationText')}: ${this._annotation.annotationText}.` : annotationTypeStr;
+			let ariaComment = this._annotation.annotationComment ? `${Zotero.getString('pdfReader.annotationComment')}: ${this._annotation.annotationComment}.` : '';
+			let ariaTags = tags.length ? `${Zotero.getString('itemFields.tags')}: ${tags.map(tag => tag.tag).join(', ')}.` : '';
+			let a11yDescription = `${ariaComment} ${ariaTags}`;
+			this.setAttribute("aria-label", a11yLabel);
+			this.setAttribute("aria-description", a11yDescription);
 		}
 	}
 

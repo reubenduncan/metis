@@ -26,6 +26,11 @@
 "use strict";
 
 {
+	const { ItemPaneSectionElementBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneSectionElementBase.mjs",
+		{ global: "current" }
+	);
+
 	class TagsBox extends ItemPaneSectionElementBase {
 		content = MozXULElement.parseXULToFragment(`
 				<collapsible-section data-l10n-id="section-tags" data-pane="tags" extra-buttons="add">
@@ -47,7 +52,6 @@
 			this._tabDirection = null;
 			this._tagColors = [];
 			this._notifierID = null;
-			this._item = null;
 
 			this.initCollapsibleSection();
 			this._section.addEventListener('add', this._handleAddButtonClick);
@@ -57,11 +61,15 @@
 				}
 			});
 
+			let menupopup = this._id('tags-context-menu');
 			let removeAllItemTags = this._id('remove-all-item-tags');
-			this._id('remove-all-item-tags').addEventListener('command', this.removeAll);
+			removeAllItemTags.addEventListener('command', this.removeAll);
 			this.querySelector('.body').addEventListener('contextmenu', (event) => {
-				removeAllItemTags.disabled = !this.count;
-				this._id('tags-context-menu').openPopupAtScreen(event.screenX, event.screenY, true);
+				event.preventDefault();
+
+				Zotero.Utilities.Internal.updateEditContextMenu(menupopup, event.target.closest('editable-text'));
+				removeAllItemTags.disabled = !this.editable || !this.count;
+				menupopup.openPopupAtScreen(event.screenX, event.screenY, true);
 			});
 			// Register our observer with priority 101 (after Zotero.Tags) so we get updated tag colors
 			this._notifierID = Zotero.Notifier.registerObserver(this, ['item-tag', 'setting'], 'tagsBox', 101);
@@ -238,7 +246,12 @@
 						this.remove(tagName);
 						try {
 							item.removeTag(tagName);
-							await item.saveTx();
+							this._pendingRemovalCount++;
+							// Save item after a debounce to avoid triggering multiple
+							// save operations. If there are many tags in the library,
+							// db transaction may not keep up with UI changes, and cause
+							// some deleted rows to reappear.
+							this._saveItemDebounced(item);
 						}
 						catch (e) {
 							this._forceRenderAll();
@@ -365,6 +378,19 @@
 				});
 				event.preventDefault();
 			}
+			let delimiters = [',', ';'];
+			let interceptRegex = new RegExp(`[\\p{L}\\p{N}]+\\s*(${delimiters.join('|')})\\s*[\\p{L}\\p{N}]+`, 'iu');
+			// Combine existing field value with pasted text at cursor position
+			let existing = textbox.ref?.value || '';
+			let selStart = textbox.ref?.selectionStart ?? existing.length;
+			let selEnd = textbox.ref?.selectionEnd ?? existing.length;
+			let combined = existing.slice(0, selStart) + str + existing.slice(selEnd);
+			let match = combined.match(interceptRegex);
+			if (match) {
+				event.preventDefault();
+				textbox.value = combined.trim();
+				this.openTagSplitterWindow(combined, match[1], textbox);
+			}
 		};
 
 		makeMultiline(editable, value) {
@@ -378,6 +404,31 @@
 		makeSingleLine(editable) {
 			editable.noWrap = true;
 			editable.multiline = false;
+		}
+
+		openTagSplitterWindow(tagString, delimiter, textbox) {
+			const dataIn = {
+				oldTag: tagString,
+				isLongTag: false,
+				isTagsBox: true,
+				delimiter
+			};
+			const dataOut = { result: null };
+
+			window.openDialog(
+				'chrome://zotero/content/longTagFixer.xhtml',
+				'',
+				'chrome,modal,centerscreen',
+				dataIn, dataOut
+			);
+
+			if (!dataOut.result) {
+				textbox.value = '';
+			}
+
+			if (dataOut?.result?.op === 'split') {
+				textbox.value = dataOut.result.tags.join('\n');
+			}
 		}
 
 		saveTag = async (event) => {
@@ -416,7 +467,7 @@
 						this.add(value);
 						try {
 							this.item.replaceTag(oldValue, value);
-							await this.item.saveTx();
+							await this.item.saveTx({ undoAction: 'undo-action-change-tag' });
 						}
 						catch (e) {
 							this._forceRenderAll();
@@ -433,7 +484,10 @@
 							nextRowElem?.focus();
 						}
 						this.item.removeTag(oldValue);
-						await this.item.saveTx();
+						await this.item.saveTx({
+							undoAction: 'undo-action-remove-tag',
+							undoActionArgs: { count: 1 }
+						});
 					}
 					catch (e) {
 						this._forceRenderAll();
@@ -443,22 +497,20 @@
 			}
 			// Multiple tags
 			else if (tags.length > 1) {
-				if (!isNew) {
-					// If old tag isn't in array, remove it
-					if (tags.indexOf(oldValue) == -1) {
-						this.item.removeTag(oldValue);
-					}
-					// If old tag is staying, restore the textbox
-					// immediately. This isn't strictly necessary, but it
-					// makes the transition nicer.
-					else {
-						textbox.value = textbox.initialValue;
-						textbox.blur();
-					}
+				if (isNew) {
+					this.removeRow(row);
+				}
+				// Remove old tag
+				else {
+					this.item.removeTag(oldValue);
+					textbox.value = textbox.initialValue;
 				}
 
 				tags.forEach(tag => this.item.addTag(tag));
-				await this.item.saveTx();
+				await this.item.saveTx({
+					undoAction: 'undo-action-add-tag',
+					undoActionArgs: { count: 1 }
+				});
 			}
 			// Single tag at end
 			else {
@@ -473,7 +525,10 @@
 				this.add(value);
 				this.item.addTag(value);
 				try {
-					await this.item.saveTx();
+					await this.item.saveTx({
+						undoAction: 'undo-action-add-tag',
+						undoActionArgs: { count: 1 }
+					});
 				}
 				catch (e) {
 					this._forceRenderAll();
@@ -481,10 +536,7 @@
 				}
 			}
 			
-			// If we didn't remove the textbox, make it single-line
-			if (textbox.parentElement) {
-				this.makeSingleLine(textbox);
-			}
+			this.makeSingleLine(textbox);
 		};
 
 		newTag() {
@@ -551,15 +603,18 @@
 
 		// Remove the row and update tab indexes
 		removeRow(row) {
-			var origRow = row;
-			origRow.parentNode.removeChild(origRow);
-			this.updateCount(this.count - 1);
+			row.remove();
+			if (!row.hasAttribute('isNew')) {
+				this.updateCount(this.count - 1);
+			}
 		}
 
 		removeAll = () => {
 			if (Services.prompt.confirm(null, "", Zotero.getString('pane.item.tags.removeAll'))) {
 				this.item.setTags([]);
-				this.item.saveTx();
+				this.item.saveTx({
+					undoAction: 'undo-action-remove-all-tags'
+				});
 			}
 		};
 
@@ -608,6 +663,17 @@
 				});
 			}
 		}
+
+		_pendingRemovalCount = 0;
+
+		_saveItemDebounced = Zotero.Utilities.debounce(async (item) => {
+			let count = this._pendingRemovalCount;
+			this._pendingRemovalCount = 0;
+			await item.saveTx({
+				undoAction: 'undo-action-remove-tags-from-item',
+				undoActionArgs: { count }
+			});
+		});
 
 		_id(id) {
 			return this.querySelector(`[id=${id}]`);

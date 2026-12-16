@@ -54,7 +54,7 @@
 <!ENTITY zotero.collections.showRetractedItems "Geri Çekilmiş Eserleri Göster">
 
 <!ENTITY zotero.items.itemType "Eser Türü">
-<!ENTITY zotero.items.creator_column "Yaratan">
+<!ENTITY zotero.items.creator_column "Oluşturan">
 <!ENTITY zotero.items.year_column "Yıl">
 <!ENTITY zotero.items.dateModified_column "Değiştirildiği Tarih">
 <!ENTITY zotero.items.moreColumns.label "Diğer Sütunlar">
@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "Diğer türler">
 <!ENTITY zotero.toolbar.lookup.label "Eser(ler)i Tanımlayıcılarını Kullanarak Ekle">
 <!ENTITY zotero.toolbar.removeItem.label "Eseri Kaldır...">
-<!ENTITY zotero.toolbar.newLibrary.label "Yeni Kitaplık">
 <!ENTITY zotero.toolbar.newGroup "Yeni Grup...">
 <!ENTITY zotero.toolbar.newSubcollection.label "Yeni Alt Derme...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "Yeni Kaydedilen Arama...">
 <!ENTITY zotero.toolbar.emptyTrash.label "Çöp Sepetini Boşalt">
 <!ENTITY zotero.toolbar.tagSelector.label "Etiket Seçiciyi Göster/Gizle">
 <!ENTITY zotero.toolbar.actions.label "Eylemler">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "Panodan İçeri Aktar">
 <!ENTITY zotero.toolbar.export.label "Kitaplığı Dışarı Aktar...">
 <!ENTITY zotero.toolbar.rtfScan.label "RTF Tarama">
-<!ENTITY zotero.toolbar.timeline.label "Zaman Çizelgesi Oluştur">
 <!ENTITY zotero.toolbar.preferences.label "Tercihler...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "Destek ve Belgeleme">
 <!ENTITY zotero.toolbar.about.label "Zotero Hakkında">
-<!ENTITY zotero.toolbar.advancedSearch "Gelişmiş Arama">
 <!ENTITY zotero.toolbar.openURL.label "Yerini Bul">
 <!ENTITY zotero.toolbar.openURL.tooltip "Yerel Kitaplığınızda Bul">
 
@@ -135,7 +131,7 @@
 <!ENTITY zotero.tagSelector.assignColor "Etikete Renk Ata...">
 <!ENTITY zotero.tagSelector.renameTag "Etiketi Yeniden Adlandır...">
 <!ENTITY zotero.tagSelector.deleteTag "Etiketi Sil...">
-<!ENTITY zotero.tagSelector.splitTag "Ayır...">
+<!ENTITY zotero.tagSelector.splitTag "Böl...">
 
 <!ENTITY zotero.tagColorChooser.title "Etiket Rengi ve Konumunu Seç">
 <!ENTITY zotero.tagColorChooser.color "Renk:">
@@ -158,7 +154,7 @@
 <!ENTITY zotero.bibliography.style.label "Alıntı Stili:">
 <!ENTITY zotero.bibliography.manageStyles "Stilleri Yönet...">
 <!ENTITY zotero.bibliography.locale.label "Dil:">
-<!ENTITY zotero.bibliography.outputMode "Çıktı Biçimi">
+<!ENTITY zotero.bibliography.outputMode "Çıktı Modu:">
 <!ENTITY zotero.bibliography.bibliography "Kaynakça">
 <!ENTITY zotero.bibliography.outputMethod "Çıktı Metodu:">
 <!ENTITY zotero.bibliography.saveAsRTF.label "RTF Olarak Kaydet">
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "Belge Tercihleri">
 <!ENTITY zotero.integration.addEditCitation.title "Alıntı Ekle/Düzenle">
 <!ENTITY zotero.integration.editBibliography.title "Kaynakça Düzenle">
-<!ENTITY zotero.integration.quickFormatDialog.title "Çabuk Alıntı Biçimle">
 
 <!ENTITY zotero.progress.title "İşlem">
 

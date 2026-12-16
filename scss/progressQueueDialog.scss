@@ -1,4 +1,10 @@
-@import 'abstracts/mixins';
+@import "abstracts/variables";
+@import "abstracts/functions";
+@import "abstracts/mixins";
+@import "abstracts/placeholders";
+@import "abstracts/utilities";
+@import "abstracts/split-button";
+@import "abstracts/svgicon";
 
 @include macOS-normalize-controls;
 
@@ -9,11 +15,11 @@
 
 #progress-container {
 	padding-bottom: 6px;
+	gap: 6px;
 }
 
 #progress-indicator {
 	flex: 1;
-	margin-inline-end: 6px;
 }
 
 .virtualized-table-container {

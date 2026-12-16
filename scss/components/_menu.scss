@@ -27,7 +27,6 @@ $menu-icons: (
 	library-lookup: "library-lookup",
 	new-feed: "feed",
 	note: "note",
-	new-saved-search: "saved-search",
 	show-duplicates: "duplicate",
 	show-unfiled: "unfiled",
 	show-retracted: "retracted",
@@ -51,6 +50,9 @@ $menu-icons: (
 	retrieve-metadata: "retrieve-metadata",
 	unrecognize: "restore",
 	reindex: "reindex",
+	reorder-up: "up",
+	reorder-down: "down",
+	reorder-reset: "reset",
 	create-parent: "page",
 	rename-from-parent: "rename",
 	create-note-from-annotations: "light-dark:note-annotation",
@@ -61,6 +63,12 @@ $menu-icons: (
 	unpin: "pin-remove",
 	expand-all: "expand-all",
 	collapse-others: "collapse-others",
+	change-top-level-item: "change-top-level-item",
+	show-publications: 'publications',
+	duplicate-saved-search: 'duplicate',
+	copy-collection: 'copy-collection',
+	move-collection: 'move-collection',
+	relate-items: 'related',
 );
 
 @each $cls, $icon in $menu-icons {
@@ -87,5 +95,17 @@ menupopup image {
 	
 	@media (-moz-platform: macos) {
 		fill: currentColor;
+	}
+}
+
+menuitem,
+menu {
+	&.zotero-custom-menu-item {
+		@media (prefers-color-scheme: light) {
+			list-style-image: var(--custom-menu-icon-light, none);
+		}
+		@media (prefers-color-scheme: dark) {
+			list-style-image: var(--custom-menu-icon-dark, none);
+		}
 	}
 }

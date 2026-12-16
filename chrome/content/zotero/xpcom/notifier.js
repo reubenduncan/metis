@@ -116,9 +116,10 @@ Zotero.Notifier = new function () {
 	* Possible values:
 	*
 	* 	event: 'add', 'modify', 'delete', 'move' ('c', for changing parent),
-	*		'remove' (ci, it), 'refresh', 'redraw', 'trash', 'unreadCountUpdated', 'index'
+	*		'remove' (ci, it), 'refresh', 'redraw', 'trash', 'unreadCountUpdated', 'index',
+	 *		'pageChange' (file)
 	* 	type - 'collection', 'search', 'item', 'collection-item', 'item-tag', 'tag',
-	*		'group', 'relation', 'feed', 'feedItem'
+	*		'group', 'relation', 'feed', 'feedItem', 'file'
 	* 	ids - single id or array of ids
 	*
 	* Notes:
@@ -128,7 +129,7 @@ Zotero.Notifier = new function () {
 	*
 	* - New events and types should be added to the order arrays in commit()
 	**/
-	this.trigger = Zotero.Promise.coroutine(function* (event, type, ids, extraData, force) {
+	this.trigger = async function (event, type, ids, extraData, force) {
 		if (_transactionID && !force) {
 			return this.queue(event, type, ids, extraData);
 		}
@@ -153,11 +154,17 @@ Zotero.Notifier = new function () {
 				continue;
 			}
 			
+			let ref = _observers[id].ref;
+			
+			if (Zotero.Debug.enabled && Zotero.Utilities.Internal.isObjectLeakingWindow(ref)) {
+				Zotero.warn(`Notifier observer with id '${id}' belongs to leaked window`);
+			}
+			
 			// Catch exceptions so all observers get notified even if
 			// one throws an error
 			try {
 				let t = new Date;
-				yield Zotero.Promise.resolve(_observers[id].ref.notify(event, type, ids, extraData));
+				await Promise.resolve(ref.notify(event, type, ids, extraData));
 				t = new Date - t;
 				if (t > 5) {
 					//Zotero.debug(id + " observer finished in " + t + " ms", 5);
@@ -169,7 +176,7 @@ Zotero.Notifier = new function () {
 		}
 		
 		return true;
-	});
+	};
 	
 	
 	/**
@@ -235,13 +242,13 @@ Zotero.Notifier = new function () {
 			// If just a single id, extra data can be keyed by id or passed directly
 			if (ids.length == 1) {
 				let id = ids[0];
-				queue[type][event].data[id] = extraData[id] ? extraData[id] : extraData;
+				queue[type][event].data[id] = extraData[id] !== undefined ? extraData[id] : extraData;
 			}
 			// For multiple ids, check for data keyed by the id
 			else {
 				for (let i = 0; i < ids.length; i++) {
 					let id = ids[i];
-					if (extraData[id]) {
+					if (extraData[id] !== undefined) {
 						queue[type][event].data[id] = extraData[id];
 					}
 				}
@@ -324,7 +331,7 @@ Zotero.Notifier = new function () {
 	 *     instead of the internal queue
 	 * @param {String} [transactionID]
 	 */
-	this.commit = Zotero.Promise.coroutine(function* (queues, transactionID = true) {
+	this.commit = async function (queues, transactionID = true) {
 		let queue;
 		if (queues) {
 			if (!Array.isArray(queues)) {
@@ -399,10 +406,10 @@ Zotero.Notifier = new function () {
 					
 					// Don't send modify on nonexistent items or tags
 					if (event == 'modify') {
-						if (type == 'item' && !(yield Zotero.Items.getAsync(id))) {
+						if (type == 'item' && !((await Zotero.Items.getAsync(id)))) {
 							continue;
 						}
-						else if (type == 'tag' && !(yield Zotero.Tags.getAsync(id))) {
+						else if (type == 'tag' && !((await Zotero.Tags.getAsync(id)))) {
 							continue;
 						}
 					}
@@ -434,7 +441,7 @@ Zotero.Notifier = new function () {
 			for (let type in runQueue) {
 				for (let event in runQueue[type]) {
 					if (runQueue[type][event].ids.length || event == 'refresh') {
-						yield this.trigger(
+						await this.trigger(
 							event,
 							type,
 							runQueue[type][event].ids,
@@ -445,7 +452,7 @@ Zotero.Notifier = new function () {
 				}
 			}
 		}
-	});
+	};
 	
 	
 	/*

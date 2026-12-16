@@ -1,13 +1,13 @@
 "use strict";
 
 describe("ConcurrentCaller", function () {
-	Components.utils.import("resource://zotero/concurrentCaller.js");
+	const { ConcurrentCaller } = ChromeUtils.importESModule("resource://zotero/concurrentCaller.mjs");
 	var logger = null;
 	// Uncomment to get debug output
 	//logger = Zotero.debug;
 	
 	describe("#start()", function () {
-		it("should run functions as slots open and wait for them to complete", function* () {
+		it("should run functions as slots open and wait for them to complete", async function () {
 			var numConcurrent = 2;
 			var running = 0;
 			var finished = 0;
@@ -15,7 +15,7 @@ describe("ConcurrentCaller", function () {
 			
 			var ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 			var funcs = ids.map(function (id) {
-				return Zotero.Promise.coroutine(function* () {
+				return async function () {
 					if (logger) {
 						Zotero.debug("Running " + id);
 					}
@@ -26,7 +26,7 @@ describe("ConcurrentCaller", function () {
 					}
 					var min = 10;
 					var max = 25;
-					yield Zotero.Promise.delay(
+					await Zotero.Promise.delay(
 						Math.floor(Math.random() * (max - min + 1)) + min
 					);
 					if (running > numConcurrent) {
@@ -39,14 +39,14 @@ describe("ConcurrentCaller", function () {
 						Zotero.debug("Finished " + id);
 					}
 					return id;
-				});
+				};
 			})
 			
 			var caller = new ConcurrentCaller({
 				numConcurrent,
 				logger
 			});
-			var results = yield caller.start(funcs);
+			var results = await caller.start(funcs);
 			
 			assert.equal(results.length, ids.length);
 			assert.equal(running, 0);
@@ -54,7 +54,7 @@ describe("ConcurrentCaller", function () {
 			assert.isFalse(failed);
 		})
 		
-		it("should add functions to existing queue and resolve when all are complete (waiting for earlier set)", function* () {
+		it("should add functions to existing queue and resolve when all are complete (waiting for earlier set)", async function () {
 			var numConcurrent = 2;
 			var running = 0;
 			var finished = 0;
@@ -63,7 +63,7 @@ describe("ConcurrentCaller", function () {
 			var ids1 = {"1": 5, "2": 10, "3": 7};
 			var ids2 = {"4": 50, "5": 50};
 			var makeFunc = function (id, delay) {
-				return Zotero.Promise.coroutine(function* () {
+				return async function () {
 					if (logger) {
 						Zotero.debug("Running " + id);
 					}
@@ -72,7 +72,7 @@ describe("ConcurrentCaller", function () {
 						failed = true;
 						throw new Error("Too many concurrent tasks");
 					}
-					yield Zotero.Promise.delay(delay);
+					await Zotero.Promise.delay(delay);
 					if (running > numConcurrent) {
 						failed = true;
 						throw new Error("Too many concurrent tasks");
@@ -83,7 +83,7 @@ describe("ConcurrentCaller", function () {
 						Zotero.debug("Finished " + id);
 					}
 					return id;
-				});
+				};
 			};
 			var keys1 = Object.keys(ids1);
 			var keys2 = Object.keys(ids2);
@@ -95,21 +95,23 @@ describe("ConcurrentCaller", function () {
 				logger
 			});
 			var promise1 = caller.start(funcs1);
-			yield Zotero.Promise.delay(1);
+			await Zotero.Promise.delay(1);
 			var promise2 = caller.start(funcs2);
+			var promise2Fulfilled = false;
+			promise2.then(() => promise2Fulfilled = true);
 			
 			// Wait for first set
-			var results1 = yield promise1;
+			var results1 = await promise1;
 			
 			// Second set shouldn't be done yet
-			assert.isFalse(promise2.isFulfilled());
+			assert.isFalse(promise2Fulfilled);
 			assert.equal(finished, keys1.length);
 			assert.equal(results1.length, keys1.length);
-			assert.sameMembers(results1.map(p => p.value()), keys1);
+			assert.sameMembers(await Promise.all(results1), keys1);
 			assert.isFalse(failed);
 		})
 		
-		it("should add functions to existing queue and resolve when all are complete (waiting for later set)", function* () {
+		it("should add functions to existing queue and resolve when all are complete (waiting for later set)", async function () {
 			var numConcurrent = 2;
 			var running = 0;
 			var finished = 0;
@@ -118,7 +120,7 @@ describe("ConcurrentCaller", function () {
 			var ids1 = {"1": 100, "2": 45, "3": 200};
 			var ids2 = {"4": 1, "5": 1};
 			var makeFunc = function (id, delay) {
-				return Zotero.Promise.coroutine(function* () {
+				return async function () {
 					if (logger) {
 						Zotero.debug("Running " + id);
 					}
@@ -127,7 +129,7 @@ describe("ConcurrentCaller", function () {
 						failed = true;
 						throw new Error("Too many concurrent tasks");
 					}
-					yield Zotero.Promise.delay(delay);
+					await Zotero.Promise.delay(delay);
 					if (running > numConcurrent) {
 						failed = true;
 						throw new Error("Too many concurrent tasks");
@@ -138,7 +140,7 @@ describe("ConcurrentCaller", function () {
 						Zotero.debug("Finished " + id);
 					}
 					return id;
-				});
+				};
 			};
 			var keys1 = Object.keys(ids1);
 			var keys2 = Object.keys(ids2);
@@ -150,36 +152,38 @@ describe("ConcurrentCaller", function () {
 				logger
 			});
 			var promise1 = caller.start(funcs1);
-			yield Zotero.Promise.delay(10);
+			var promise1Fulfilled = false;
+			promise1.then(() => promise1Fulfilled = true);
+			await Zotero.Promise.delay(10);
 			var promise2 = caller.start(funcs2);
 			
 			// Wait for second set
-			var results2 = yield promise2;
+			var results2 = await promise2;
 			
 			// The second set should finish before the first
-			assert.isFalse(promise1.isFulfilled());
+			assert.isFalse(promise1Fulfilled);
 			assert.equal(running, 1); // 3 should still be running
 			assert.equal(finished, 4); // 1, 2, 4, 5
 			assert.equal(results2.length, keys2.length);
-			assert.equal(results2[0].value(), keys2[0]);
-			assert.equal(results2[1].value(), keys2[1]);
+			assert.equal(await results2[0], keys2[0]);
+			assert.equal(await results2[1], keys2[1]);
 			assert.isFalse(failed);
 		})
 		
-		it("should return a rejected promise if a single passed function fails", function* () {
+		it("should return a rejected promise if a single passed function fails", async function () {
 			var numConcurrent = 2;
 			
 			var caller = new ConcurrentCaller({
 				numConcurrent,
 				logger
 			});
-			var e = yield getPromiseError(caller.start(function () {
+			var e = await getPromiseError(caller.start(function () {
 				throw new Error("Fail");
 			}));
 			assert.ok(e);
 		})
 		
-		it("should stop on error if stopOnError is set", function* () {
+		it("should stop on error if stopOnError is set", async function () {
 			var numConcurrent = 2;
 			var running = 0;
 			var finished = 0;
@@ -188,7 +192,7 @@ describe("ConcurrentCaller", function () {
 			var ids1 = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
 			var ids2 = ['n', 'o', 'p', 'q'];
 			var makeFunc = function (id) {
-				return Zotero.Promise.coroutine(function* () {
+				return async function () {
 					if (logger) {
 						Zotero.debug("Running " + id);
 					}
@@ -199,7 +203,7 @@ describe("ConcurrentCaller", function () {
 					}
 					var min = 10;
 					var max = 25;
-					yield Zotero.Promise.delay(
+					await Zotero.Promise.delay(
 						Math.floor(Math.random() * (max - min + 1)) + min
 					);
 					if (id == 'g') {
@@ -223,7 +227,7 @@ describe("ConcurrentCaller", function () {
 						Zotero.debug("Finished " + id);
 					}
 					return id;
-				});
+				};
 			};
 			var funcs1 = ids1.map(makeFunc)
 			var funcs2 = ids2.map(makeFunc)
@@ -235,26 +239,31 @@ describe("ConcurrentCaller", function () {
 			});
 			var promise1 = caller.start(funcs1);
 			var promise2 = caller.start(funcs2);
+			var promise2Fulfilled = false;
+			promise2.then(() => promise2Fulfilled = true);
 			
-			var results1 = yield promise1;
+			var results1 = await promise1;
 			
-			assert.isTrue(promise2.isFulfilled());
+			assert.isTrue(promise2Fulfilled);
+			let promise2Value = await promise2;
 			assert.equal(running, 0);
 			assert.isBelow(finished, ids1.length);
+			
+			results1 = await Promise.allSettled(results1);
 			assert.equal(results1.length, ids1.length);
-			assert.equal(promise2.value().length, ids2.length);
+			assert.equal(promise2Value.length, ids2.length);
 			// 'a' should be fulfilled
-			assert.isTrue(results1[0].isFulfilled());
+			assert.isTrue(results1[0].status === 'fulfilled');
 			// 'g' should be rejected
-			assert.isTrue(results1[6].isRejected());
+			assert.isTrue(results1[6].status === 'rejected');
 			// 'm' should be rejected
-			assert.isTrue(results1[12].isRejected());
+			assert.isTrue(results1[12].status === 'rejected');
 			// All promises in second batch should be rejected
-			assert.isTrue(promise2.value().every(p => p.isRejected()));
+			assert.isTrue((await Promise.allSettled(promise2Value)).every(p => p.status === 'rejected'));
 		})
 		
 		
-		it("should not stop on error if stopOnError isn't set", function* () {
+		it("should not stop on error if stopOnError isn't set", async function () {
 			var numConcurrent = 2;
 			var running = 0;
 			var finished = 0;
@@ -263,7 +272,7 @@ describe("ConcurrentCaller", function () {
 			var ids1 = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
 			var ids2 = ['n', 'o', 'p', 'q'];
 			var makeFunc = function (id) {
-				return Zotero.Promise.coroutine(function* () {
+				return async function () {
 					if (logger) {
 						Zotero.debug("Running " + id);
 					}
@@ -274,7 +283,7 @@ describe("ConcurrentCaller", function () {
 					}
 					var min = 10;
 					var max = 25;
-					yield Zotero.Promise.delay(
+					await Zotero.Promise.delay(
 						Math.floor(Math.random() * (max - min + 1)) + min
 					);
 					if (id == 'g') {
@@ -298,7 +307,7 @@ describe("ConcurrentCaller", function () {
 						Zotero.debug("Finished " + id);
 					}
 					return id;
-				});
+				};
 			};
 			var funcs1 = ids1.map(makeFunc)
 			var funcs2 = ids2.map(makeFunc)
@@ -308,29 +317,34 @@ describe("ConcurrentCaller", function () {
 				logger
 			});
 			var promise1 = caller.start(funcs1);
+			var promise1Fulfilled = false;
+			promise1.then(() => promise1Fulfilled = true);
 			var promise2 = caller.start(funcs2);
+			var promise2Fulfilled = false;
+			promise2.then(() => promise2Fulfilled = true);
 			
-			var results2 = yield promise2;
+			var results2 = await Promise.allSettled(await promise2);
+			assert.isTrue(promise1Fulfilled);
+			assert.isTrue(promise2Fulfilled);
+			var results1 = await Promise.allSettled(await promise1);
 			
-			assert.isTrue(promise1.isFulfilled());
-			assert.isTrue(promise2.isFulfilled());
 			assert.equal(running, 0);
 			assert.equal(finished, ids1.length + ids2.length);
-			assert.equal(promise1.value().length, ids1.length);
+			assert.equal(results1.length, ids1.length);
 			assert.equal(results2.length, ids2.length);
 			// 'a' should be fulfilled
-			assert.isTrue(promise1.value()[0].isFulfilled());
+			assert.isTrue(results1[0].status === 'fulfilled');
 			// 'g' should be rejected
-			assert.isTrue(promise1.value()[6].isRejected());
+			assert.isTrue(results1[6].status === 'rejected');
 			// 'm' should be fulfilled
-			assert.isTrue(promise1.value()[12].isFulfilled());
+			assert.isTrue(results1[12].status === 'fulfilled');
 			// All promises in second batch should be fulfilled
-			assert.isTrue(results2.every(p => p.isFulfilled()));
+			assert.isTrue(results2.every(p => p.status === 'fulfilled'));
 		})
 	})
 	
 	describe("#wait()", function () {
-		it("should return when all tasks are done", function* () {
+		it("should return when all tasks are done", async function () {
 			var numConcurrent = 2;
 			var running = 0;
 			var finished = 0;
@@ -339,7 +353,7 @@ describe("ConcurrentCaller", function () {
 			var ids1 = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
 			var ids2 = ['n', 'o', 'p', 'q'];
 			var makeFunc = function (id) {
-				return Zotero.Promise.coroutine(function* () {
+				return async function () {
 					if (logger) {
 						Zotero.debug("Running " + id);
 					}
@@ -350,7 +364,7 @@ describe("ConcurrentCaller", function () {
 					}
 					var min = 10;
 					var max = 25;
-					yield Zotero.Promise.delay(
+					await Zotero.Promise.delay(
 						Math.floor(Math.random() * (max - min + 1)) + min
 					);
 					if (running > numConcurrent) {
@@ -363,7 +377,7 @@ describe("ConcurrentCaller", function () {
 						Zotero.debug("Finished " + id);
 					}
 					return id;
-				});
+				};
 			};
 			var funcs1 = ids1.map(makeFunc)
 			var funcs2 = ids2.map(makeFunc)
@@ -373,13 +387,18 @@ describe("ConcurrentCaller", function () {
 				logger
 			});
 			var promise1 = caller.start(funcs1);
-			yield Zotero.Promise.delay(10);
+			var promise1Fulfilled = false;
+			promise1.then(() => promise1Fulfilled = true);
+			await Zotero.Promise.delay(10);
 			var promise2 = caller.start(funcs2);
+			var promise2Fulfilled = false;
+			promise2.then(() => promise2Fulfilled = true);
 			
-			yield caller.wait();
+			await caller.wait();
+			await new Promise(resolve => setTimeout(resolve));
 			
-			assert.isTrue(promise1.isFulfilled());
-			assert.isTrue(promise2.isFulfilled());
+			assert.isTrue(promise1Fulfilled);
+			assert.isTrue(promise2Fulfilled);
 			assert.equal(running, 0);
 			assert.equal(finished, ids1.length + ids2.length);
 		})

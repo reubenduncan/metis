@@ -53,11 +53,169 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	},
 	
 	_parentURI: null,
-	_rootURI: null,	
-	_cachedCredentials: false,
-	
+	_rootURI: null,
+	_basicAuthHeader: null,
+	_digestParams: null,
+
+	/**
+	 * Get an Authorization header for the given request.
+	 *
+	 * Firefox no longer sends preemptive Authorization headers across separate XMLHttpRequest
+	 * instances, even to the same host. Every request starts unauthenticated, which triggers 401
+	 * round-trips and can cause failures with servers that close the connection on unauthenticated
+	 * PUT.
+	 *
+	 * To work around this, cacheCredentials() captures the auth type from the first authenticated
+	 * request:
+	 *
+	 * - Basic: the Authorization header is stored as-is and replayed on all requests
+	 * - Digest: the challenge parameters (realm, nonce, qop, etc.) are stored, and a fresh Digest
+	 *   Authorization header is computed per request
+	 *
+	 * @param {String} method - HTTP method
+	 * @param {nsIURI} uri - Request URI
+	 * @return {Object} - Headers object, e.g. { Authorization: "..." } or {}
+	 */
+	_getAuthorizationHeaders(method, uri) {
+		// Basic auth can be replayed directly
+		if (this._basicAuthHeader) {
+			return { Authorization: this._basicAuthHeader };
+		}
+		// Digest auth -- compute a fresh header for this method/URI
+		if (this._digestParams && method && uri) {
+			let auth = this._computeDigestAuth(method, uri.pathQueryRef);
+			if (auth) {
+				return { Authorization: auth };
+			}
+		}
+		return {};
+	},
+
+	/**
+	 * Parse Digest parameters from a captured Authorization header.
+	 *
+	 * A Digest Authorization header looks like:
+	 *   Digest username="user", realm="WebDAV", nonce="abc", uri="/path",
+	 *          qop=auth, nc=00000001, cnonce="xyz", response="...", opaque="..."
+	 *
+	 * We extract the challenge parameters (realm, nonce, qop, opaque,
+	 * algorithm) so we can compute fresh responses for different requests.
+	 *
+	 * @param {String} header - The Digest Authorization header string
+	 * @return {Object|null} - Parsed parameters or null
+	 */
+	_parseDigestParams(header) {
+		if (!header || !header.startsWith('Digest ')) return null;
+		let params = {};
+		let regex = /(\w+)=(?:"([^"]*)"|([\w]+))/g;
+		let match;
+		while ((match = regex.exec(header)) !== null) {
+			params[match[1]] = match[2] !== undefined ? match[2] : match[3];
+		}
+		if (!params.realm || !params.nonce) return null;
+		return params;
+	},
+
+	/**
+	 * Compute a Digest Authorization header for the given method and URI.
+	 *
+	 * @param {String} method - HTTP method
+	 * @param {String} path - Request URI path (e.g., "/zotero/file.zip")
+	 * @return {String|null} - Complete Digest Authorization header or null
+	 */
+	_computeDigestAuth(method, path) {
+		let p = this._digestParams;
+		if (!p) return null;
+
+		let md5 = Zotero.Utilities.Internal.md5;
+		let nc = (++p.nc).toString(16).padStart(8, '0');
+		let cnonce = Zotero.Utilities.randomString(16);
+
+		let ha1;
+		if (p.algorithm && p.algorithm.toLowerCase() === 'md5-sess') {
+			let base = md5(`${p.username}:${p.realm}:${p.password}`);
+			ha1 = md5(`${base}:${p.nonce}:${cnonce}`);
+		}
+		else {
+			ha1 = md5(`${p.username}:${p.realm}:${p.password}`);
+		}
+
+		let ha2 = md5(`${method}:${path}`);
+
+		let response;
+		if (p.qop) {
+			response = md5(
+				`${ha1}:${p.nonce}:${nc}:${cnonce}:${p.qop}:${ha2}`
+			);
+		}
+		else {
+			response = md5(`${ha1}:${p.nonce}:${ha2}`);
+		}
+
+		let header = `Digest username="${p.username}", realm="${p.realm}"`
+			+ `, nonce="${p.nonce}", uri="${path}"`
+			+ `, response="${response}"`;
+		if (p.algorithm) {
+			header += `, algorithm=${p.algorithm}`;
+		}
+		if (p.qop) {
+			header += `, qop=${p.qop}, nc=${nc}, cnonce="${cnonce}"`;
+		}
+		if (p.opaque) {
+			header += `, opaque="${p.opaque}"`;
+		}
+		return header;
+	},
+
+	/**
+	 * Callback for onAuthorizationHeader -- caches the auth type and
+	 * parameters from a completed request.
+	 *
+	 * @param {String} authorization - The Authorization header value
+	 */
+	_cacheAuthorization(authorization) {
+		this._basicAuthHeader = null;
+		this._digestParams = null;
+
+		if (!authorization) return;
+
+		if (authorization.startsWith('Basic ')) {
+			this._basicAuthHeader = authorization;
+			Zotero.debug("Cached Basic auth header");
+		}
+		else if (authorization.startsWith('Digest ')) {
+			let parsed = this._parseDigestParams(authorization);
+			if (parsed) {
+				let username = decodeURIComponent(this.rootURI.username);
+				let password = decodeURIComponent(this.rootURI.password);
+				this._digestParams = {
+					username,
+					password,
+					realm: parsed.realm,
+					nonce: parsed.nonce,
+					qop: parsed.qop || null,
+					opaque: parsed.opaque || null,
+					algorithm: parsed.algorithm || null,
+					nc: 0,
+				};
+				Zotero.debug("Cached Digest auth parameters");
+			}
+		}
+	},
+
+	/**
+	 * Clear cached credentials when auth fails (e.g., password changed on server)
+	 */
+	_onAuthError() {
+		Zotero.debug("Clearing cached WebDAV credentials due to auth error");
+		this._basicAuthHeader = false;
+		this._digestParams = null;
+		this.verified = false;
+	},
+
 	_loginManagerHost: 'chrome://zotero',
-	_loginManagerRealm: 'Zotero Storage Server',
+	_loginManagerRealm: 'Zotero Storage Server (encrypted)',
+	_loginManagerRealmLegacy: 'Zotero Storage Server',
 	
 	
 	get defaultError() {
@@ -81,14 +239,59 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		}
 		
 		Zotero.debug('Getting WebDAV password');
+		
+		// Prefer the legacy realm during the transition window: an older version
+		// may have written a fresh value there after we migrated. Mirror it to
+		// the encrypted realm but keep the legacy entry so a downgrade can still
+		// read it. The legacy realm will be cleared in a future version once
+		// downgrades are unlikely.
+		var legacyLogins = await Services.logins.searchLoginsAsync({
+			origin: this._loginManagerHost,
+			httpRealm: this._loginManagerRealmLegacy,
+		});
+		for (let i = 0; i < legacyLogins.length; i++) {
+			if (legacyLogins[i].username == username) {
+				let password = legacyLogins[i].password;
+				if (!this._mirroredPassword) {
+					try {
+						Zotero.debug("Mirroring plaintext WebDAV password to encrypted storage");
+						await this._writeEncryptedPassword(username, password);
+						this._mirroredPassword = true;
+					}
+					catch (e) {
+						Zotero.logError(e);
+						if (!Zotero.Sync.Runner.backgroundSync) {
+							Zotero.OSKeyStore.alertMigrateFailed();
+						}
+					}
+				}
+				return password;
+			}
+		}
+		
 		var logins = await Services.logins.searchLoginsAsync({
 			origin: this._loginManagerHost,
 			httpRealm: this._loginManagerRealm,
 		});
-		// Find user from returned array of nsILoginInfo objects
 		for (var i = 0; i < logins.length; i++) {
 			if (logins[i].username == username) {
-				return logins[i].password;
+				let password = logins[i].password;
+				if (Zotero.OSKeyStore.isEncrypted(password)) {
+					return Zotero.OSKeyStore.decrypt(password);
+				}
+				// Password stored without encryption after a failed write -- encrypt it now,
+				// in case the keystore has since become usable
+				if (!this._reencryptedPassword) {
+					this._reencryptedPassword = true;
+					try {
+						Zotero.debug("Encrypting unencrypted WebDAV password");
+						await this._writeEncryptedPassword(username, password);
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+				}
+				return password;
 			}
 		}
 		
@@ -113,21 +316,37 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			return;
 		}
 		
-		if (password == await this.getPassword()) {
-			Zotero.debug("WebDAV password hasn't changed");
-			return;
+		// Skip the write if the password hasn't changed. This is an optimization,
+		// not a correctness requirement -- if we can't read the existing value
+		// (e.g. keychain locked), proceed with the write anyway.
+		try {
+			if (password == (await this.getPassword())) {
+				Zotero.debug("WebDAV password hasn't changed");
+				return;
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
 		}
 		
-		_cachedCredentials = false;
+		this._basicAuthHeader = false;
+		this._digestParams = null;
+
+		await this._savePassword(username, password);
 		
+		// Drop any leftover plaintext entry from the legacy realm
 		var logins = await Services.logins.searchLoginsAsync({
 			origin: this._loginManagerHost,
-			httpRealm: this._loginManagerRealm
+			httpRealm: this._loginManagerRealmLegacy
 		});
-		for (var i = 0; i < logins.length; i++) {
-			Zotero.debug('Clearing WebDAV passwords');
-			if (logins[i].httpRealm == this._loginManagerRealm) {
-				Services.logins.removeLogin(logins[i]);
+		for (let i = 0; i < logins.length; i++) {
+			if (logins[i].httpRealm == this._loginManagerRealmLegacy) {
+				try {
+					Services.logins.removeLogin(logins[i]);
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
 			}
 			break;
 		}
@@ -148,13 +367,66 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			}
 			break;
 		}
+	},
+	
+	/**
+	 * Store the password, retrying after a login manager repair and, if the keystore still
+	 * can't be used, offering to store the password without it
+	 */
+	async _savePassword(username, password) {
+		var error;
+		try {
+			await this._writeEncryptedPassword(username, password);
+			return;
+		}
+		catch (e) {
+			Zotero.logError(e);
+			error = e;
+		}
+		// If the write failed because the key database was unusable, reset the login manager
+		// and retry
+		if (Zotero.Sync.Data.Local.repairLoginManager()) {
+			try {
+				await this._writeEncryptedPassword(username, password);
+				return;
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		}
+		// A password that would read back as ciphertext can't be stored unencrypted
+		if (Zotero.OSKeyStore.isEncrypted(password)) {
+			throw error;
+		}
+		if (!Zotero.OSKeyStore.confirmUnencryptedFallback()) {
+			throw error;
+		}
+		await this._writePassword(username, password);
+		// The keystore is unusable, so don't try to encrypt again on the next read
+		this._reencryptedPassword = true;
+	},
+	
+	async _writeEncryptedPassword(username, password) {
+		await this._writePassword(username, password && await Zotero.OSKeyStore.encrypt(password));
+	},
+	
+	async _writePassword(username, storedValue) {
+		// Remove any existing entries in the encrypted realm for this user
+		var logins = await Services.logins.searchLoginsAsync({
+			origin: this._loginManagerHost,
+			httpRealm: this._loginManagerRealm
+		});
+		for (let i = 0; i < logins.length; i++) {
+			if (logins[i].username == username) {
+				Services.logins.removeLogin(logins[i]);
+			}
+		}
 		
-		if (password) {
-			Zotero.debug('Setting WebDAV password');
-			var nsLoginInfo = new Components.Constructor("@mozilla.org/login-manager/loginInfo;1",
+		if (storedValue) {
+			let nsLoginInfo = new Components.Constructor("@mozilla.org/login-manager/loginInfo;1",
 				Components.interfaces.nsILoginInfo, "init");
-			var loginInfo = new nsLoginInfo(this._loginManagerHost, null,
-				this._loginManagerRealm, username, password, "", "");
+			let loginInfo = new nsLoginInfo(this._loginManagerHost, null,
+				this._loginManagerRealm, username, storedValue, "", "");
 			await Services.logins.addLoginAsync(loginInfo);
 		}
 	},
@@ -226,49 +498,64 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	},
 	
 	
-	cacheCredentials: Zotero.Promise.coroutine(function* () {
-		yield this._init();
+	cacheCredentials: async function () {
+		await this._init();
 		
-		if (this._cachedCredentials) {
+		if (this._basicAuthHeader || this._digestParams) {
 			Zotero.debug("WebDAV credentials are already cached");
 			return;
 		}
 		
 		Zotero.debug("Caching WebDAV credentials");
 		
+		let xmlstr = "<propfind xmlns='DAV:'><prop>"
+			+ "<getcontentlength/>"
+			+ "</prop></propfind>";
 		try {
-			var req = yield Zotero.HTTP.request(
-				"OPTIONS",
+			await Zotero.HTTP.request(
+				"PROPFIND",
 				this.rootURI,
 				{
-					successCodes: [200, 204, 404],
+					body: xmlstr,
+					headers: {
+						Depth: 0,
+						"Content-Type": "text/xml; charset=utf-8"
+					},
+					successCodes: [207, 404],
 					errorDelayIntervals: this.ERROR_DELAY_INTERVALS,
 					errorDelayMax: this.ERROR_DELAY_MAX,
+					onAuthorizationHeader: (authorization) => {
+						this._cacheAuthorization(authorization);
+					},
 				}
 			);
-			
-			Zotero.debug("WebDAV credentials cached");
-			this._cachedCredentials = true;
+			if (this._basicAuthHeader || this._digestParams) {
+				Zotero.debug("Authorization header cached");
+			}
+			else {
+				Zotero.debug("No Authorization header to cache");
+			}
 		}
 		catch (e) {
 			if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
 				let msg = "HTTP " + e.status + " error from WebDAV server "
-					+ "for OPTIONS request";
+					+ "for PROPFIND request";
 				Zotero.logError(msg);
 				throw new Error(this.defaultErrorRestart);
 			}
 			throw e;
 		}
-	}),
+	},
 	
 	
-	clearCachedCredentials: function() {
+	clearCachedCredentials: function () {
 		Zotero.debug("WebDAV: Clearing cached credentials");
 		if (this._rootURI) {
 			Zotero.HTTP.CookieBlocker.removeURL(this._rootURI.spec);
 		}
 		this._rootURI = this._parentURI = undefined;
-		this._cachedCredentials = false;
+		this._basicAuthHeader = false;
+		this._digestParams = null;
 	},
 	
 	
@@ -278,8 +565,8 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	 * @param {Zotero.Sync.Storage.Request} request
 	 * @return {Promise<Zotero.Sync.Storage.Result>}
 	 */
-	downloadFile: Zotero.Promise.coroutine(function* (request) {
-		yield this._init();
+	downloadFile: async function (request) {
+		await this._init();
 		
 		var item = Zotero.Sync.Storage.Utilities.getItemFromRequest(request);
 		if (!item) {
@@ -294,7 +581,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		}
 		
 		// Retrieve modification time from server
-		var metadata = yield this._getStorageFileMetadata(item, request);
+		var metadata = await this._getStorageFileMetadata(item, request);
 		
 		if (!request.isRunning()) {
 			Zotero.debug("Download request '" + request.name
@@ -304,10 +591,12 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		
 		if (!metadata) {
 			Zotero.debug("Remote file not found for item " + item.libraryKey);
+			item.attachmentSyncState = "in_sync";
+			await item.saveTx({ skipAll: true });
 			return new Zotero.Sync.Storage.Result;
 		}
 		
-		var fileModTime = yield item.attachmentModificationTime;
+		var fileModTime = await item.attachmentModificationTime;
 		if (metadata.mtime == fileModTime) {
 			Zotero.debug("File mod time matches remote file -- skipping download of "
 				+ item.libraryKey);
@@ -315,10 +604,10 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			var updateItem = item.attachmentSyncState != 1
 			item.attachmentSyncedModificationTime = metadata.mtime;
 			item.attachmentSyncState = "in_sync";
-			yield item.saveTx({ skipAll: true });
+			await item.saveTx({ skipAll: true });
 			// DEBUG: Necessary?
 			if (updateItem) {
-				yield item.updateSynced(false);
+				await item.updateSynced(false);
 			}
 			
 			return new Zotero.Sync.Storage.Result({
@@ -329,9 +618,8 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		var uri = this._getItemURI(item);
 		
 		var destPath = OS.Path.join(Zotero.getTempDirectory().path, item.key + '.tmp');
-		yield Zotero.File.removeIfExists(destPath);
+		await Zotero.File.removeIfExists(destPath);
 		
-		var deferred = Zotero.Promise.defer();
 		var requestData = {
 			item,
 			mtime: metadata.mtime,
@@ -339,100 +627,83 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			compressed: true
 		};
 		
-		var listener = new Zotero.Sync.Storage.StreamListener(
-			{
-				onStart: function (req) {
-					if (request.isFinished()) {
-						Zotero.debug("Download request " + request.name
-							+ " stopped before download started -- closing channel");
-						req.cancel(0x804b0002); // NS_BINDING_ABORTED
-						deferred.resolve(new Zotero.Sync.Storage.Result);
+		return new Promise(async (resolve, reject) => {
+			try {
+				let req = await Zotero.HTTP.download(
+					uri,
+					destPath,
+					{
+						successCodes: [200, 404],
+						noCache: true,
+						onProgress(progress, progressMax) {
+							request.onProgress(progress, progressMax);
+						},
+						errorDelayIntervals: this.ERROR_DELAY_INTERVALS,
+						errorDelayMax: this.ERROR_DELAY_MAX,
 					}
-				},
-				onProgress: function (a, b, c) {
-					request.onProgress(a, b, c)
-				},
-				onStop: Zotero.Promise.coroutine(function* (req, status, res) {
-					request.setChannel(false);
+				);
+				
+				if (req.status == 404) {
+					let msg = "Remote ZIP file not found for item " + item.libraryKey;
+					Zotero.debug(msg, 2);
+					Cu.reportError(msg);
 					
-					if (status == 404) {
-						let msg = "Remote ZIP file not found for item " + item.libraryKey;
-						Zotero.debug(msg, 2);
-						Components.utils.reportError(msg);
-						
-						// Delete the orphaned prop file
-						try {
-							yield this._deleteStorageFiles([item.key + ".prop"]);
-						}
-						catch (e) {
-							Zotero.logError(e);
-						}
-						
-						deferred.resolve(new Zotero.Sync.Storage.Result);
-						return;
-					}
-					else if (status != 200) {
-						try {
-							this._throwFriendlyError("GET", dispURL, status);
-						}
-						catch (e) {
-							deferred.reject(e);
-						}
-						return;
-					}
-					
-					// Don't try to process if the request has been cancelled
-					if (request.isFinished()) {
-						Zotero.debug("Download request " + request.name
-							+ " is no longer running after file download");
-						deferred.resolve(new Zotero.Sync.Storage.Result);
-						return;
-					}
-					
-					Zotero.debug("Finished download of " + destPath);
-					
+					// Delete the orphaned prop file
 					try {
-						deferred.resolve(
-							Zotero.Sync.Storage.Local.processDownload(requestData)
-						);
+						await this._deleteStorageFiles([item.key + ".prop"]);
 					}
 					catch (e) {
-						deferred.reject(e);
+						Zotero.logError(e);
 					}
-				}.bind(this)),
-				onCancel: function (req, status) {
-					Zotero.debug("Request cancelled");
-					if (deferred.promise.isPending()) {
-						deferred.resolve(new Zotero.Sync.Storage.Result);
-					}
+
+					item.attachmentSyncState = "in_sync";
+					await item.saveTx({ skipAll: true });
+					resolve(new Zotero.Sync.Storage.Result);
+					return;
 				}
+				
+				// Don't try to process if the request has been cancelled
+				if (request.isFinished()) {
+					Zotero.debug("Download request " + request.name
+						+ " is no longer running after file download");
+					resolve(new Zotero.Sync.Storage.Result);
+					return;
+				}
+				
+				Zotero.debug("Finished download of " + destPath);
+				
+				resolve(
+					Zotero.Sync.Storage.Local.processDownload(requestData)
+				);
 			}
-		);
-		
-		// Don't display password in console
-		var dispURL = Zotero.HTTP.getDisplayURI(uri).spec;
-		Zotero.debug('Saving ' + dispURL);
-		const nsIWBP = Components.interfaces.nsIWebBrowserPersist;
-		var wbp = Components.classes["@mozilla.org/embedding/browser/nsWebBrowserPersist;1"]
-			.createInstance(nsIWBP);
-		wbp.persistFlags = nsIWBP.PERSIST_FLAGS_BYPASS_CACHE;
-		wbp.progressListener = listener;
-		Zotero.Utilities.Internal.saveURI(wbp, uri, destPath);
-		
-		return deferred.promise;
-	}),
+			catch (e) {
+				if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
+					try {
+						let dispURL = Zotero.HTTP.getDisplayURI(uri).spec;
+						this._handleUnexpectedStatus("GET", dispURL, e.xmlhttp.status);
+					}
+					catch (e) {
+						reject(e);
+					}
+					return;
+				}
+				Zotero.logError(e);
+				reject(new Error(Zotero.Sync.Storage.defaultError));
+			}
+		});
+	},
 	
 	
-	uploadFile: Zotero.Promise.coroutine(function* (request) {
-		yield this._init();
+	uploadFile: async function (request) {
+		await this._init();
 		
 		var item = Zotero.Sync.Storage.Utilities.getItemFromRequest(request);
 		var params = {
-			mtime: yield item.attachmentModificationTime,
-			md5: yield item.attachmentHash
+			mtime: await item.attachmentModificationTime,
+			md5: await item.attachmentHash
 		};
 		
-		var metadata = yield this._getStorageFileMetadata(item, request);
+		var metadata = await this._getStorageFileMetadata(item, request);
 		
 		if (!request.isRunning()) {
 			Zotero.debug("Upload request '" + request.name
@@ -445,7 +716,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 				!= Zotero.Sync.Storage.Local.SYNC_STATE_FORCE_UPLOAD) {
 			if (metadata.mtime) {
 				// Local file time
-				let fmtime = yield item.attachmentModificationTime;
+				let fmtime = await item.attachmentModificationTime;
 				// Remote prop time
 				let mtime = metadata.mtime;
 				
@@ -455,7 +726,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 					let hash = metadata.md5;
 					if (hash) {
 						// Local file hash
-						let fhash = yield item.attachmentHash;
+						let fhash = await item.attachmentHash;
 						if (fhash != hash) {
 							changed = true;
 						}
@@ -468,9 +739,9 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 							item.attachmentSyncedHash = hash;
 						}
 						item.attachmentSyncState = "in_sync";
-						yield item.saveTx({ skipAll: true });
+						await item.saveTx({ skipAll: true });
 						// skipAll doesn't mark as unsynced, so do that separately
-						yield item.updateSynced(false);
+						await item.updateSynced(false);
 						return new Zotero.Sync.Storage.Result({
 							localChanges: true,
 							syncRequired: true
@@ -494,12 +765,12 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 						Zotero.debug(`Last synced mod time for item ${item.libraryKey} doesn't `
 							+ "match time on storage server but hash does -- using local file mtime");
 						
-						yield this._setStorageFileMetadata(item);
+						await this._setStorageFileMetadata(item);
 						item.attachmentSyncedModificationTime = fmtime;
 						item.attachmentSyncState = "in_sync";
-						yield item.saveTx({ skipAll: true });
+						await item.saveTx({ skipAll: true });
 						// skipAll doesn't mark as unsynced, so do that separately
-						yield item.updateSynced(false);
+						await item.updateSynced(false);
 						
 						return new Zotero.Sync.Storage.Result({
 							localChanges: true,
@@ -515,7 +786,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 					// that to the WebDAV value, since that's the one in conflict.
 					item.attachmentSyncedModificationTime = mtime;
 					item.attachmentSyncState = "in_conflict";
-					yield item.saveTx({ skipAll: true });
+					await item.saveTx({ skipAll: true });
 					
 					return new Zotero.Sync.Storage.Result({
 						fileSyncRequired: true
@@ -527,7 +798,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			}
 		}
 		
-		var created = yield Zotero.Sync.Storage.Utilities.createUploadFile(request);
+		var created = await Zotero.Sync.Storage.Utilities.createUploadFile(request);
 		if (!created) {
 			return new Zotero.Sync.Storage.Result;
 		}
@@ -542,10 +813,11 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		if (metadata) {
 			var propURI = this._getItemPropertyURI(item);
 			try {
-				yield Zotero.HTTP.request(
+				await Zotero.HTTP.request(
 					"DELETE",
 					propURI,
 					{
+						headers: this._getAuthorizationHeaders("DELETE", propURI),
 						successCodes: [200, 204, 404],
 						requestObserver: xmlhttp => request.setChannel(xmlhttp.channel),
 						errorDelayIntervals: this.ERROR_DELAY_INTERVALS,
@@ -556,7 +828,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			}
 			catch (e) {
 				if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
-					this._throwFriendlyError("DELETE", Zotero.HTTP.getDisplayURI(propURI).spec, e.status);
+					this._handleUnexpectedStatus("DELETE", Zotero.HTTP.getDisplayURI(propURI).spec, e.status);
 				}
 				throw e;
 			}
@@ -568,19 +840,22 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		file = File.createFromFileName ? File.createFromFileName(file.path) : new File(file);
 		// File.createFromFileName() returns a Promise in Fx54+
 		if (file.then) {
-			file = yield file;
+			file = await file;
 		}
 		
 		var uri = this._getItemURI(item);
 		
 		try {
-			var req = yield Zotero.HTTP.request(
+			var req = await Zotero.HTTP.request(
 				"PUT",
 				uri,
 				{
-					headers: {
-						"Content-Type": "application/zip"
-					},
+					headers: Object.assign(
+						this._getAuthorizationHeaders("PUT", uri),
+						{
+							"Content-Type": "application/zip"
+						},
+					),
 					body: file,
 					requestObserver: function (req) {
 						request.setChannel(req.channel);
@@ -605,7 +880,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 					);
 				}
 				
-				this._throwFriendlyError("PUT", Zotero.HTTP.getDisplayURI(uri).spec, e.status);
+				this._handleUnexpectedStatus("PUT", Zotero.HTTP.getDisplayURI(uri).spec, e.status);
 			}
 			throw e;
 			
@@ -616,16 +891,16 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		
 		request.setChannel(false);
 		return this._onUploadComplete(req, request, item, params);
-	}),
+	},
 	
 	
 	/**
 	 * @return {Promise}
 	 * @throws {Zotero.Sync.Storage.Mode.WebDAV.VerificationError|Error}
 	 */
-	checkServer: Zotero.Promise.coroutine(function* (options = {}) {
+	checkServer: async function (options = {}) {
 		// Clear URIs
-		yield this._init();
+		await this._init();
 		
 		var parentURI = this.parentURI;
 		var uri = this.rootURI;
@@ -635,7 +910,6 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			+ "<getcontentlength/>"
 			+ "</prop></propfind>";
 		
-		var channel;
 		var requestObserver = function (req) {
 			if (options.onRequest) {
 				options.onRequest(req);
@@ -643,59 +917,51 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		}
 		
 		// Test whether URL is WebDAV-enabled
-		var req = yield Zotero.HTTP.request(
+		var req = await Zotero.HTTP.request(
 			"OPTIONS",
 			uri,
 			{
 				successCodes: [200, 204, 404],
-				requestObserver: function (req) {
-					if (req.channel) {
-						channel = req.channel;
-					}
-					if (options.onRequest) {
-						options.onRequest(req);
-					}
-				},
+				requestObserver,
 				errorDelayMax: 0,
 				debug: true
 			}
 		);
-		
+
 		Zotero.debug(req.getAllResponseHeaders());
-		
+
 		var dav = req.getResponseHeader("DAV");
 		if (dav == null) {
 			throw new this.VerificationError("NOT_DAV", Zotero.HTTP.getDisplayURI(uri, true).spec);
 		}
-		
-		var headers = { Depth: 0 };
-		var contentTypeXML = { "Content-Type": "text/xml; charset=utf-8" };
-		
-		// Get the Authorization header used in case we need to do a request
-		// on the parent below
-		if (channel) {
-			var channelAuthorization = Zotero.HTTP.getChannelAuthorization(channel);
-			channel = null;
-		}
-		
+
+		var propfindHeaders = {
+			Depth: 0,
+			"Content-Type": "text/xml; charset=utf-8"
+		};
+
 		// Test whether Zotero directory exists
-		req = yield Zotero.HTTP.request("PROPFIND", uri, {
+		req = await Zotero.HTTP.request("PROPFIND", uri, {
 			body: xmlstr,
-			headers: Object.assign({}, headers, contentTypeXML),
+			headers: propfindHeaders,
 			successCodes: [207, 404],
 			requestObserver,
+			onAuthorizationHeader: (authorization) => {
+				this._cacheAuthorization(authorization);
+			},
 			errorDelayMax: 0,
 			debug: true
 		});
-		
+
 		if (req.status == 207) {
 			// Test if missing files return 404s
 			let missingFileURI = uri.mutate().setSpec(uri.spec + "nonexistent.prop").finalize();
 			try {
-				req = yield Zotero.HTTP.request(
+				req = await Zotero.HTTP.request(
 					"GET",
 					missingFileURI,
 					{
+						headers: this._getAuthorizationHeaders("GET", missingFileURI),
 						successCodes: [404],
 						responseType: 'text',
 						requestObserver,
@@ -715,21 +981,23 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 				}
 				throw e;
 			}
-			
+
 			// Test if Zotero directory is writable
 			let testFileURI = uri.mutate().setSpec(uri.spec + "zotero-test-file.prop").finalize();
-			req = yield Zotero.HTTP.request("PUT", testFileURI, {
+			req = await Zotero.HTTP.request("PUT", testFileURI, {
+				headers: this._getAuthorizationHeaders("PUT", testFileURI),
 				body: " ",
 				successCodes: [200, 201, 204],
 				requestObserver,
 				errorDelayMax: 0,
 				debug: true
 			});
-			
-			req = yield Zotero.HTTP.request(
+
+			req = await Zotero.HTTP.request(
 				"GET",
 				testFileURI,
 				{
+					headers: this._getAuthorizationHeaders("GET", testFileURI),
 					successCodes: [200, 404],
 					responseType: 'text',
 					requestObserver,
@@ -737,13 +1005,14 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 					debug: true
 				}
 			);
-			
+
 			if (req.status == 200) {
 				// Delete test file
-				yield Zotero.HTTP.request(
+				await Zotero.HTTP.request(
 					"DELETE",
 					testFileURI,
 					{
+						headers: this._getAuthorizationHeaders("DELETE", testFileURI),
 						successCodes: [200, 204],
 						requestObserver,
 						errorDelayMax: 0,
@@ -764,16 +1033,14 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			}
 		}
 		else if (req.status == 404) {
-			// Include Authorization header from /zotero request,
-			// since Firefox probably won't apply it to the parent request
-			if (channelAuthorization) {
-				headers.Authorization = channelAuthorization;
-			}
-			
 			// Zotero directory wasn't found, so see if at least
 			// the parent directory exists
-			req = yield Zotero.HTTP.request("PROPFIND", parentURI, {
-				headers: Object.assign({}, headers, contentTypeXML),
+			req = await Zotero.HTTP.request("PROPFIND", parentURI, {
+				headers: Object.assign(
+					{},
+					this._getAuthorizationHeaders("PROPFIND", parentURI),
+					propfindHeaders
+				),
 				body: xmlstr,
 				requestObserver,
 				successCodes: [207, 404],
@@ -796,7 +1063,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		
 		this.verified = true;
 		Zotero.debug(this.name + " file sync is successfully set up");
-	}),
+	},
 	
 	
 	/**
@@ -804,7 +1071,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	 *
 	 * @return bool True if the verification eventually succeeded, false otherwise
 	 */
-	handleVerificationError: Zotero.Promise.coroutine(function* (err, window, skipSuccessMessage) {
+	handleVerificationError: async function (err, window, skipSuccessMessage) {
 		var promptService = Services.prompt;
 		
 		var errorTitle, errorMsg;
@@ -816,6 +1083,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 				break;
 				
 			case 401:
+				this._onAuthError();
 				errorTitle = Zotero.getString('general.permissionDenied');
 				errorMsg = Zotero.getString('sync.storage.error.webdav.invalidLogin') + "\n\n"
 					+ Zotero.getString('sync.storage.error.checkFileSyncSettings');
@@ -884,7 +1152,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 					}
 					
 					try {
-						yield this._createServerDirectory();
+						await this._createServerDirectory();
 					}
 					catch (e) {
 						if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
@@ -903,7 +1171,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 					}
 					
 					try {
-						yield this.checkServer();
+						await this.checkServer();
 						return true;
 					}
 					catch (e) {
@@ -950,7 +1218,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			Zotero.Utilities.Internal.errorPrompt(errorTitle, e);
 		}
 		return false;
-	}),
+	},
 	
 	
 	/**
@@ -958,13 +1226,13 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	 *
 	 * @param {Integer} libraryID
 	 */
-	purgeDeletedStorageFiles: Zotero.Promise.coroutine(function* (libraryID) {
-		yield this._init();
+	purgeDeletedStorageFiles: async function (libraryID) {
+		await this._init();
 		
 		var d = new Date();
 		
 		Zotero.debug("Purging deleted storage files");
-		var files = yield Zotero.Sync.Storage.Local.getDeletedFiles(libraryID);
+		var files = await Zotero.Sync.Storage.Local.getDeletedFiles(libraryID);
 		if (!files.length) {
 			Zotero.debug("No files to delete remotely");
 			return false;
@@ -973,7 +1241,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		// Add .zip extension
 		var files = files.map(file => file + ".zip");
 		
-		var results = yield this._deleteStorageFiles(files)
+		var results = await this._deleteStorageFiles(files)
 		
 		// Remove deleted and nonexistent files from storage delete log
 		var toPurge = Zotero.Utilities.arrayUnique(
@@ -982,7 +1250,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			.map(val => val.replace(/\.(prop|zip)$/, ""))
 		);
 		if (toPurge.length > 0) {
-			yield Zotero.Utilities.Internal.forEachChunkAsync(
+			await Zotero.Utilities.Internal.forEachChunkAsync(
 				toPurge,
 				Zotero.DB.MAX_BOUND_PARAMETERS - 1,
 				function (chunk) {
@@ -999,14 +1267,14 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		Zotero.debug(results);
 		
 		return results;
-	}),
+	},
 	
 	
 	/**
 	 * Delete orphaned storage files older than a week before last sync time
 	 */
-	purgeOrphanedStorageFiles: Zotero.Promise.coroutine(function* () {
-		yield this._init();
+	purgeOrphanedStorageFiles: async function () {
+		await this._init();
 		
 		var d = new Date();
 		const libraryID = Zotero.Libraries.userLibraryID;
@@ -1029,6 +1297,8 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		
 		Zotero.debug("Purging orphaned storage files");
 		
+		await this.cacheCredentials();
+		
 		var uri = this.rootURI;
 		var path = uri.pathQueryRef;
 		
@@ -1043,12 +1313,16 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			return false;
 		}
 		
-		var req = yield Zotero.HTTP.request(
+		var req = await Zotero.HTTP.request(
 			"PROPFIND",
 			uri,
 			{
 				body: xmlstr,
-				headers: Object.assign({ Depth: 1 }, contentTypeXML),
+				headers: Object.assign(
+					this._getAuthorizationHeaders("PROPFIND", uri),
+					{ Depth: 1 },
+					contentTypeXML
+				),
 				successCodes: [207],
 				errorDelayIntervals: this.ERROR_DELAY_INTERVALS,
 				errorDelayMax: this.ERROR_DELAY_MAX,
@@ -1062,7 +1336,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		};
 		
 		var syncQueueKeys = new Set(
-			yield Zotero.Sync.Data.Local.getObjectsFromSyncQueue('item', libraryID)
+			await Zotero.Sync.Data.Local.getObjectsFromSyncQueue('item', libraryID)
 		);
 		var deleteFiles = [];
 		var trailingSlash = !!path.match(/\/$/);
@@ -1118,7 +1392,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 				}
 				
 				let key = file.replace(/\.(zip|prop)$/, '');
-				let item = yield Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+				let item = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
 				if (item) {
 					Zotero.debug("Skipping existing file " + file);
 					continue;
@@ -1148,14 +1422,14 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			}
 		}
 		
-		var results = yield this._deleteStorageFiles(deleteFiles);
+		var results = await this._deleteStorageFiles(deleteFiles);
 		Zotero.Prefs.set("lastWebDAVOrphanPurge", Math.round(new Date().getTime() / 1000));
 		
 		Zotero.debug(`Purged orphaned storage files in ${new Date() - d} ms`);
 		Zotero.debug(results);
 		
 		return results;
-	}),
+	},
 	
 	
 	//
@@ -1168,14 +1442,15 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	 * @param {Zotero.Sync.Storage.Request} request
 	 * @return {Object} - Object with 'mtime' and 'md5'
 	 */
-	_getStorageFileMetadata: Zotero.Promise.coroutine(function* (item, request) {
+	_getStorageFileMetadata: async function (item, request) {
 		var uri = this._getItemPropertyURI(item);
 		
 		try {
-			var req = yield Zotero.HTTP.request(
+			var req = await Zotero.HTTP.request(
 				"GET",
 				uri,
 				{
+					headers: this._getAuthorizationHeaders("GET", uri),
 					successCodes: [200, 300, 404],
 					responseType: 'text',
 					requestObserver: xmlhttp => request.setChannel(xmlhttp.channel),
@@ -1188,7 +1463,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		}
 		catch (e) {
 			if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
-				this._throwFriendlyError("GET", Zotero.HTTP.getDisplayURI(uri).spec, e.status);
+				this._handleUnexpectedStatus("GET", Zotero.HTTP.getDisplayURI(uri).spec, e.status);
 			}
 			throw e;
 		}
@@ -1253,7 +1528,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			let msg = "Invalid mod date '" + Zotero.Utilities.ellipsize(mtime, 20)
 				+ "' for item " + item.libraryKey;
 			Zotero.logError(msg);
-			yield this._deleteStorageFiles([item.key + ".prop"]).catch(function (e) {
+			await this._deleteStorageFiles([item.key + ".prop"]).catch(function (e) {
 				Zotero.logError(e);
 			});
 			throw new Error(Zotero.Sync.Storage.Mode.WebDAV.defaultError);
@@ -1263,7 +1538,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			mtime: parseInt(mtime),
 			md5
 		};
-	}),
+	},
 	
 	
 	/**
@@ -1271,11 +1546,11 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	 *
 	 * @param	{Zotero.Item}	item
 	 */
-	_setStorageFileMetadata: Zotero.Promise.coroutine(function* (item) {
+	_setStorageFileMetadata: async function (item) {
 		var uri = this._getItemPropertyURI(item);
 		
-		var mtime = yield item.attachmentModificationTime;
-		var md5 = yield item.attachmentHash;
+		var mtime = await item.attachmentModificationTime;
+		var md5 = await item.attachmentHash;
 		
 		var xmlstr = '<properties version="1">'
 			+ '<mtime>' + mtime + '</mtime>'
@@ -1283,13 +1558,16 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			+ '</properties>';
 		
 		try {
-			yield Zotero.HTTP.request(
+			await Zotero.HTTP.request(
 				"PUT",
 				uri,
 				{
-					headers: {
-						"Content-Type": "text/xml"
-					},
+					headers: Object.assign(
+						{
+							"Content-Type": "text/xml"
+						},
+						this._getAuthorizationHeaders("PUT", uri),
+					),
 					body: xmlstr,
 					successCodes: [200, 201, 204],
 					errorDelayIntervals: this.ERROR_DELAY_INTERVALS,
@@ -1300,29 +1578,29 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		}
 		catch (e) {
 			if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
-				this._throwFriendlyError("PUT", Zotero.HTTP.getDisplayURI(uri).spec, e.status);
+				this._handleUnexpectedStatus("PUT", Zotero.HTTP.getDisplayURI(uri).spec, e.status);
 			}
 			throw e;
 		}
-	}),
+	},
 	
 	
-	_onUploadComplete: Zotero.Promise.coroutine(function* (req, request, item, params) {
+	_onUploadComplete: async function (req, request, item, params) {
 		Zotero.debug("Upload of attachment " + item.key + " finished with status code " + req.status);
 		Zotero.debug(req.responseText);
 		
 		// Update .prop file on WebDAV server
-		yield this._setStorageFileMetadata(item);
+		await this._setStorageFileMetadata(item);
 		
 		item.attachmentSyncedModificationTime = params.mtime;
 		item.attachmentSyncedHash = params.md5;
 		item.attachmentSyncState = "in_sync";
-		yield item.saveTx({ skipAll: true });
+		await item.saveTx({ skipAll: true });
 		// skipAll doesn't mark as unsynced, so do that separately
-		yield item.updateSynced(false);
+		await item.updateSynced(false);
 		
 		try {
-			yield OS.File.remove(
+			await OS.File.remove(
 				OS.Path.join(Zotero.getTempDirectory().path, item.key + '.zip')
 			);
 		}
@@ -1335,7 +1613,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 			remoteChanges: true,
 			syncRequired: true
 		});
-	}),
+	},
 	
 	
 	_onUploadCancel: function (httpRequest, status, data) {
@@ -1415,7 +1693,7 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 	 * @return {Object} - Object with properties 'deleted', 'missing', and 'error', each
 	 *     each containing filenames
 	 */
-	_deleteStorageFiles: Zotero.Promise.coroutine(function* (files) {
+	_deleteStorageFiles: async function (files) {
 		var results = {
 			deleted: new Set(),
 			missing: new Set(),
@@ -1442,13 +1720,14 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 		var funcs = [];
 		for (let i = 0 ; i < files.length; i++) {
 			let fileName = files[i];
-			funcs.push(Zotero.Promise.coroutine(function* () {
+			funcs.push(async function () {
 				var deleteURI = this.rootURI.mutate().setSpec(this.rootURI.spec + fileName).finalize();
 				try {
-					var req = yield Zotero.HTTP.request(
+					var req = await Zotero.HTTP.request(
 						"DELETE",
 						deleteURI,
 						{
+							headers: this._getAuthorizationHeaders("DELETE", deleteURI),
 							successCodes: [200, 204, 404],
 							errorDelayIntervals: this.ERROR_DELAY_INTERVALS,
 							errorDelayMax: this.ERROR_DELAY_MAX,
@@ -1487,10 +1766,11 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 				}
 				
 				// Delete property file
-				var req = yield Zotero.HTTP.request(
+				var req = await Zotero.HTTP.request(
 					"DELETE",
 					deletePropURI,
 					{
+						headers: this._getAuthorizationHeaders("DELETE", deletePropURI),
 						successCodes: [200, 204, 404],
 						errorDelayIntervals: this.ERROR_DELAY_INTERVALS,
 						errorDelayMax: this.ERROR_DELAY_MAX,
@@ -1507,27 +1787,30 @@ Zotero.Sync.Storage.Mode.WebDAV.prototype = {
 						results.missing.add(fileName);
 						break;
 				}
-			}.bind(this)));
+			}.bind(this));
 		}
 		
-		Components.utils.import("resource://zotero/concurrentCaller.js");
+		const { ConcurrentCaller } = ChromeUtils.importESModule("resource://zotero/concurrentCaller.mjs");
 		var caller = new ConcurrentCaller({
 			numConcurrent: 4,
 			stopOnError: true,
 			logger: msg => Zotero.debug(msg),
 			onError: e => Zotero.logError(e)
 		});
-		yield caller.start(funcs);
+		await caller.start(funcs);
 		
 		// Convert sets back to arrays
 		for (let i in results) {
 			results[i] = Array.from(results[i]);
 		}
 		return results;
-	}),
+	},
 	
 	
-	_throwFriendlyError: function (method, url, status) {
+	_handleUnexpectedStatus: function (method, url, status) {
+		if (status == 401) {
+			this._onAuthError();
+		}
 		throw new Error(
 			Zotero.getString('sync.storage.error.webdav.requestError', [status, method])
 			+ "\n\n"

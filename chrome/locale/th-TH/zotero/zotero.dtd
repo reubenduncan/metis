@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "มากกว่า">
 <!ENTITY zotero.toolbar.lookup.label "เพิ่มรายการโดยตัวระบุ">
 <!ENTITY zotero.toolbar.removeItem.label "ลบรายการ...">
-<!ENTITY zotero.toolbar.newLibrary.label "New Library">
 <!ENTITY zotero.toolbar.newGroup "กลุ่มใหม่...">
 <!ENTITY zotero.toolbar.newSubcollection.label "คอลเล็กชั่นย่อยใหม่...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "บันทึกผลการค้นหาใหม่...">
 <!ENTITY zotero.toolbar.emptyTrash.label "ล้างถังขยะ">
 <!ENTITY zotero.toolbar.tagSelector.label "แสดง/ซ่อนตัวเลือกแท็ก">
 <!ENTITY zotero.toolbar.actions.label "ปฏิบัติการ">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "นำเข้าจากคลิปบอร์ด">
 <!ENTITY zotero.toolbar.export.label "ส่งออกไลบรารี่...">
 <!ENTITY zotero.toolbar.rtfScan.label "กราดตรวจ RTF">
-<!ENTITY zotero.toolbar.timeline.label "สร้างไทม์ไลน์">
 <!ENTITY zotero.toolbar.preferences.label "ค่าตั้งพึงใจ...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "การสนับสนุนและเอกสาร">
 <!ENTITY zotero.toolbar.about.label "เกี่ยวกับ Zotero">
-<!ENTITY zotero.toolbar.advancedSearch "ค้นหาแบบขั้นสูง">
 <!ENTITY zotero.toolbar.openURL.label "หาที่ตั้ง">
 <!ENTITY zotero.toolbar.openURL.tooltip "ค้นหาผ่านไลบรารี่ในเครื่องของคุณ">
 
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "ค่าตั้งพึงใจเกี่ยวกับแฟ้มเอกสาร">
 <!ENTITY zotero.integration.addEditCitation.title "เพิ่ม/แก้ไขการอ้างอิง">
 <!ENTITY zotero.integration.editBibliography.title "แก้ไขบรรณานุกรม">
-<!ENTITY zotero.integration.quickFormatDialog.title "Quick Format Citation">
 
 <!ENTITY zotero.progress.title "ความคืบหน้า">
 

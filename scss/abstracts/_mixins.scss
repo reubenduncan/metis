@@ -34,12 +34,43 @@
 	}
 }
 
+// State mixin
+@mixin state($states...) {
+
+	@each $state in $states {
+		$string: $state;
+
+		@each $token in ">", "+", "~" {
+			$string: str-replace($string, $token, " ");
+		}
+
+		$string: str-replace($string, "  ", " ");
+
+		$selectors: str-parse($string, " ");
+
+		@each $sel in $selectors {
+			@if str-index("#{&}", $sel) !=null {
+				@at-root #{selector-replace(&, $sel, $state)} {
+					@content;
+				}
+			}
+		}
+	}
+}
+
+// Variant mixin (alias)
+@mixin variant($args...) {
+	@include state($args...) {
+		@content;
+	}
+}
+
 // @NOTE: this mixin uses `state` mixin, therefore must be used in a selector nested
 //        underneath selectors listed in arguments, e.g., .virtualized-table .row 
 //        by default. See `state` mixin for more details.
 @mixin focus-states(
 	$selectedState: '.row.selected',
-	$focused: '.virtualized-table:focus-within'
+	$focused: '.focus-states-target:focus-within'
 	) {
 	@media (prefers-color-scheme: light) {
 		@content("light");
@@ -99,7 +130,13 @@
 	}
 
 	.icon {
-		height: calc(1.3333333333 * var(--zotero-font-size));
+		height: calc(1.3333333333*var(--zotero-font-size));
+		padding-top: 0.25em; 
+	}
+
+	.annotation-icon {
+		-moz-context-properties: fill;
+		padding-block: 2px;
 	}
 
 	.label {
@@ -109,9 +146,6 @@
 		width: 0; // Needed to allow the label to shrink for some reason
 		flex: 1;
 		overflow: hidden;
-	}
-	
-	.icon, .label {
 		padding-block: 2px;
 	}
 }
@@ -146,6 +180,7 @@
 			width: 0;
 			min-width: 100%;
 			display: flex;
+
 			toolbarbutton {
 				margin-inline-start: 4px;
 			}
@@ -181,20 +216,8 @@
 		.key {
 			width: 100%;
 		}
-	
-		toolbarbutton {
-			@include focus-ring;
-	
-			// needed to have the outline appear on all platforms
-			appearance: none;
-			-moz-appearance: none;
-			align-self: center;
-			// Make all buttons tigher to not stretch the rows
-			height: auto;
-			width: auto;
-			padding: 1px;
-			border-radius: 2px;
-		}
+		
+		@include contains-toolbarbutton-aligned-to-row;
 	}
 }
 
@@ -208,7 +231,7 @@
 			:is(:is(#{$selector}) .menuitem-iconic, :is(#{$selector}) .menu-iconic) {
 				list-style-image: none !important;
 
-				.menu-iconic-left {
+				.menu-icon {
 					display: none !important;
 				}
 			}
@@ -216,10 +239,10 @@
 	}
 }
 
-@mixin macOS-inactive-opacity {
+@mixin inactive-opacity {
 	$selector: &;
 	@at-root {
-		@media (-moz-platform: macos) {
+		@media (-moz-platform: macos) or (-moz-platform: linux) {
 			#{$selector} {
 				&:-moz-window-inactive {
 					opacity: 0.6;
@@ -231,30 +254,24 @@
 
 // Normalize margins/paddings for form controls on macOS
 @mixin macOS-normalize-controls {
-	:is(button, toolbarbutton) .button-text {
-		@media (-moz-platform: macos) {
+	@media (-moz-platform: macos) {
+		:is(button, toolbarbutton) .button-text {
 			margin-block: 1px 0;
 			margin-inline: 3px;
 		}
-	}
 
-	radiogroup {
-		@media (-moz-platform: macos) {
+		radiogroup {
 			margin: 0;
 			column-gap: 8px;
 		}
-	}
 
-	radio, checkbox {
-		@media (-moz-platform: macos) {
+		radio, checkbox {
 			margin: 0;
 			gap: 6px;
 		}
-	}
 
-	radio :is(.radio-check, .radio-check[checked], .radio-icon, .radio-label),
-	checkbox :is(.checkbox-check, .checkbox-check[checked], .checkbox-icon, .checkbox-label) {
-		@media (-moz-platform: macos) {
+		radio :is(.radio-check, .radio-check[checked], .radio-icon, .radio-label),
+		checkbox :is(.checkbox-check, .checkbox-check[checked], .checkbox-icon, .checkbox-label) {
 			margin: 0;
 
 			// Can't break these out into separate rules because of specificity:
@@ -276,22 +293,31 @@
 	Box-shadow is used to be able to set the radius.
 */
 @mixin focus-ring($thin: false, $selector: ":focus-visible") {
+	@media (-moz-platform: windows) {
+		@include windows-focus-ring($selector);
+	}
+	@media not (-moz-platform: windows) {
+		@include non-windows-focus-ring($thin, $selector);
+	}
+}
+
+@mixin windows-focus-ring($selector: ":focus-visible") {
 	&#{$selector} {
-		@media (-moz-platform: windows) {
-			outline: var(--color-focus-outer-border) solid var(--width-focus-outer-border);
-			outline-offset: var(--width-focus-border);
-			box-shadow: 0 0 0 var(--width-focus-border) var(--color-focus-border);
-		}
+		outline: var(--color-focus-outer-border) solid var(--width-focus-outer-border);
+		outline-offset: var(--width-focus-border);
+		box-shadow: 0 0 0 var(--width-focus-border) var(--color-focus-border);
+	}
+}
 
-		@media not (-moz-platform: windows) {
-			// fx115: Necessary to hide default focus ring
-			outline: none;
-			box-shadow: 0 0 0 var(--width-focus-border) var(--color-focus-border);
+@mixin non-windows-focus-ring($thin: false, $selector: ":focus-visible") {
+	&#{$selector} {
+		// fx115: Necessary to hide default focus ring
+		outline: none;
+		box-shadow: 0 0 0 var(--width-focus-border) var(--color-focus-border);
 
-			@if $thin {
-				--width-focus-border: 1px;
-				--color-focus-border: var(--color-accent);
-			}
+		@if $thin {
+			--width-focus-border: 1px;
+			--color-focus-border: var(--color-accent);
 		}
 	}
 }
@@ -323,6 +349,11 @@
 		#{color.alpha(map.get($colors, "color-menu")) * color.blue(map.get($colors, "color-menu"))}
 	);
 
+	// opaque tag colors for tag swatches
+	@each $tag in "blue", "gray", "green", "indigo", "magenta", "orange", "plum", "purple", "red", "teal", "yellow", {
+		--tag-#{$tag}-opaque: #{color.change(map.get($colors, "tag-#{$tag}"), $alpha: 1)};
+	}
+
 	// background materials
 	--material-background: var(--color-background);
 	--material-background50: var(--color-background50);
@@ -352,5 +383,63 @@
 	// richlistbox have a min-height: 0 set
 	vbox, hbox, box, groupbox, dialog {
 		min-height: 0;
+	}
+}
+
+@mixin contains-toolbarbutton-aligned-to-row {
+	toolbarbutton {
+		@include focus-ring;
+
+		// needed to have the outline appear on all platforms
+		appearance: none;
+		-moz-appearance: none;
+		// Make all buttons tighter to not stretch the rows
+		height: auto;
+		width: auto;
+		border-radius: 2px;
+		// Prevent the button from vertically stretching on multi-line fields (e.g., title)
+		align-self: baseline;
+		// Align the button to the center of the first line of text
+		padding: 0.25em 1px 1px;
+	}
+}
+
+@mixin contains-toolbarbutton-show-on-hover {
+	toolbarbutton {
+		margin-inline-start: auto;
+			& > image {
+				visibility: hidden;
+			}
+		}
+
+	&:is(:hover, :focus-within) toolbarbutton > image {
+		visibility: visible;
+	}
+}
+
+@mixin elements-custom-head {
+	.custom-head {
+		display: flex;
+		flex-direction: row;
+		align-self: stretch;
+		gap: 8px;
+		padding: 6px 8px;
+		background: var(--material-sidepane);
+		border-bottom: var(--material-panedivider);
+		height: 28px;
+		align-items: center;
+
+		&:empty {
+			display: none;
+		}
+
+		button {
+			height: 26px;
+			margin: 0;
+			@media (-moz-platform: macos) {
+				margin: 0px -2px;
+			}
+			flex-grow: 1;
+		}
 	}
 }

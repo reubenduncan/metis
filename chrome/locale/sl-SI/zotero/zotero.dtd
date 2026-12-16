@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "Dodatno">
 <!ENTITY zotero.toolbar.lookup.label "Dodaj vnos po identifikatorju">
 <!ENTITY zotero.toolbar.removeItem.label "Odstrani vnos ...">
-<!ENTITY zotero.toolbar.newLibrary.label "Nova knjižnica ">
 <!ENTITY zotero.toolbar.newGroup "Nova skupina ...">
 <!ENTITY zotero.toolbar.newSubcollection.label "Nova podzbirka ...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "Novo shranjeno iskanje ...">
 <!ENTITY zotero.toolbar.emptyTrash.label "Izprazni koš">
 <!ENTITY zotero.toolbar.tagSelector.label "Pokaži/skrij izbirnik značk">
 <!ENTITY zotero.toolbar.actions.label "Dejanja">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "Uvozi z odložišča">
 <!ENTITY zotero.toolbar.export.label "Izvozi knjižnico ...">
 <!ENTITY zotero.toolbar.rtfScan.label "Pregled RTF">
-<!ENTITY zotero.toolbar.timeline.label "Ustvari časovnico">
 <!ENTITY zotero.toolbar.preferences.label "Nastavitve ...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "Podpora in dokumentacija">
 <!ENTITY zotero.toolbar.about.label "O Zoteru">
-<!ENTITY zotero.toolbar.advancedSearch "Napredno izkanje">
 <!ENTITY zotero.toolbar.openURL.label "Najdi">
 <!ENTITY zotero.toolbar.openURL.tooltip "Poišči v krajevni knjižnici">
 
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "Lastnosti dokumenta">
 <!ENTITY zotero.integration.addEditCitation.title "Dodaj/uredi citat">
 <!ENTITY zotero.integration.editBibliography.title "Uredi bibliografijo">
-<!ENTITY zotero.integration.quickFormatDialog.title "Hitro oblikovanje citata">
 
 <!ENTITY zotero.progress.title "Napredek">
 

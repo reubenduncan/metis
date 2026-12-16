@@ -86,6 +86,7 @@
 
 			input[type="checkbox"] {
 				margin: 0 6px 0 0;
+				width: auto;
 			}
 		}
 
@@ -126,6 +127,13 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
+		margin-top: 0.5em;
+		
+		button {
+			@media (-moz-platform: macos) {
+				margin: unset; // restore space between buttons 
+			}
+		}
 	}
 
 	#zotero-new-tag-character-count {

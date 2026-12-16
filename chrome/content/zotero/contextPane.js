@@ -57,11 +57,9 @@ var ZoteroContextPane = new function () {
 			_contextPaneInner.setAttribute('collapsed', !!collapsed);
 			_contextPaneSplitter.setAttribute('state', collapsed ? 'collapsed' : 'open');
 			_contextPaneSplitterStacked.setAttribute('state', collapsed ? 'collapsed' : 'open');
-			_update();
+			this.update();
 		}
 	});
-
-	this.update = _update;
 
 	this.focus = () => {
 		return _contextPaneInner.handleFocus();
@@ -70,10 +68,6 @@ var ZoteroContextPane = new function () {
 	this.showLoadingMessage = (isShow) => {
 		_loadingMessageContainer.classList.toggle('hidden', !isShow);
 	};
-
-	this.updateAddToNote = _updateAddToNote;
-
-	this.togglePane = _togglePane;
 
 	this.init = function () {
 		if (!Zotero) {
@@ -88,23 +82,22 @@ var ZoteroContextPane = new function () {
 		_contextPaneSplitterStacked = document.getElementById('zotero-context-splitter-stacked');
 		_librarySidenav = document.querySelector("#zotero-view-item-sidenav");
 		_readerSidenav = document.getElementById('zotero-context-pane-sidenav');
+
+		// Never use default status for the reader sidenav
+		_readerSidenav.toggleDefaultStatus(false);
 		
 		_contextPaneInner.sidenav = _readerSidenav;
 
 		this.context = _contextPaneInner;
 
-		window.addEventListener('resize', _update);
-		Zotero.Reader.onChangeSidebarWidth = _updatePaneWidth;
-		Zotero.Reader.onToggleSidebar = _updatePaneWidth;
+		window.addEventListener('resize', this.update);
 	};
 
 	this.destroy = function () {
-		window.removeEventListener('resize', _update);
-		Zotero.Reader.onChangeSidebarWidth = () => {};
-		Zotero.Reader.onToggleSidebar = () => {};
+		window.removeEventListener('resize', this.update);
 	};
 
-	function _updateAddToNote() {
+	this.updateAddToNote = () => {
 		let reader = Zotero.Reader.getByTabID(Zotero_Tabs.selectedID);
 		if (reader) {
 			let editor = ZoteroContextPane.activeEditor;
@@ -113,34 +106,38 @@ var ZoteroContextPane = new function () {
 				&& (editor.item.deleted || editor.item.parentItem && editor.item.parentItem.deleted);
 			reader.enableAddToNote(!!editor && !libraryReadOnly && !noteReadOnly);
 		}
-	}
-	
-	function _updatePaneWidth() {
+	};
+
+	/**
+	 * Update the layout of the context pane
+	 */
+	this.updateLayout = ({ width } = {}) => {
 		let stacked = _isStacked();
-		let width = Zotero.Reader.getSidebarWidth() + 'px';
-		if (!Zotero.Reader.getSidebarOpen()) {
-			width = 0;
+		if (typeof width !== 'number') {
+			width = _contextPane.getAttribute("width");
 		}
-		let contextPaneWidth = _contextPane.getAttribute("width");
-		if (contextPaneWidth && !_contextPane.style.width) {
-			_contextPane.style.width = `${contextPaneWidth}px`;
+		if (width && !_contextPane.style.width) {
+			_contextPane.style.width = `${width}px`;
 		}
+		let { tabContentType: tabType } = Zotero_Tabs.parseTabType();
+		let sidebarState = Zotero_Tabs.getSidebarState(tabType);
+		let sidebarWidth = sidebarState?.width;
+		if (!sidebarState?.open) {
+			sidebarWidth = 0;
+		}
+		// Reserve space for sidebar
 		if (Zotero.rtl) {
 			_contextPane.style.left = 0;
-			_contextPane.style.right = stacked ? width : 'unset';
+			_contextPane.style.right = stacked ? `${sidebarWidth}px` : 'unset';
 		}
 		else {
-			_contextPane.style.left = stacked ? width : 'unset';
+			_contextPane.style.left = stacked ? `${sidebarWidth}px` : 'unset';
 			_contextPane.style.right = 0;
 		}
-	}
+	};
 
-	function _isStacked() {
-		return Zotero.Prefs.get('layout') == 'stacked';
-	}
-
-	function _update() {
-		if (Zotero_Tabs.selectedIndex == 0) {
+	this.update = () => {
+		if (Zotero_Tabs.selectedType === 'library') {
 			return;
 		}
 		if (_isStacked()) {
@@ -157,6 +154,9 @@ var ZoteroContextPane = new function () {
 			// needed for standard layout
 			_contextPane.style.width = 'auto';
 			_contextPaneInner.style.removeProperty("min-height");
+
+			// Propagate state to standard splitter
+			_contextPaneSplitter.setAttribute('state', this.collapsed ? 'collapsed' : 'open');
 		}
 		else {
 			_contextPaneSplitter.setAttribute('hidden', false);
@@ -172,30 +172,49 @@ var ZoteroContextPane = new function () {
 			// force it to occupy all height available
 			_contextPaneInner.style.minHeight = `100%`;
 			_contextPane.style.width = `${_contextPane.getAttribute("width")}px`;
+
+			// Propagate state to stacked splitter
+			_contextPaneSplitterStacked.setAttribute('state', this.collapsed ? 'collapsed' : 'open');
 		}
 		
-		if (Zotero_Tabs.selectedIndex > 0) {
-			var height = null;
-			if (_isStacked()) {
-				height = 0;
-				if (_contextPane.getAttribute('collapsed') != 'true') {
-					height = _contextPaneInner.getBoundingClientRect().height;
-				}
+		var height = null;
+		if (_isStacked()) {
+			height = 0;
+			if (_contextPane.getAttribute('collapsed') != 'true') {
+				height = _contextPaneInner.getBoundingClientRect().height;
 			}
-			Zotero.Reader.setBottomPlaceholderHeight(height);
 		}
-		
-		_updatePaneWidth();
-		_updateAddToNote();
+
+		_contextPaneInner.setAttribute('collapsed', this.collapsed ? 'true' : 'false');
+
+		let tabContent = _getTabContent();
+		if (tabContent) {
+			tabContent.setBottomPlaceholderHeight(height);
+			tabContent.setContextPaneOpen(!this.collapsed);
+		}
+
+		this.updateLayout();
+		this.updateAddToNote();
 
 		ZoteroPane.updateLayoutConstraints();
-	}
-	
-	function _isLibraryReadOnly(libraryID) {
-		return !Zotero.Libraries.get(libraryID).editable;
+	};
+
+	this.togglePane = () => {
+		this.collapsed = !this.collapsed;
+	};
+
+	function _getTabContent(tabID) {
+		if (!tabID) {
+			tabID = Zotero_Tabs.selectedID;
+		}
+		return document.querySelector(`#${tabID}`);
 	}
 
-	function _togglePane() {
-		this.collapsed = !this.collapsed;
+	function _isStacked() {
+		return Zotero.Prefs.get('layout') == 'stacked';
+	}
+
+	function _isLibraryReadOnly(libraryID) {
+		return !Zotero.Libraries.get(libraryID).editable;
 	}
 };

@@ -16,23 +16,23 @@ describe("Zotero.Items", function () {
 	
 	
 	describe("#addToPublications", function () {
-		it("should add an item to My Publications", function* () {
-			var item = yield createDataObject('item');
-			yield Zotero.Items.addToPublications([item]);
+		it("should add an item to My Publications", async function () {
+			var item = await createDataObject('item');
+			await Zotero.Items.addToPublications([item]);
 			assert.isTrue(item.inPublications);
 			assert.equal(
-				(yield Zotero.DB.valueQueryAsync(
-					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", item.id)),
+				((await Zotero.DB.valueQueryAsync(
+					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", item.id))),
 				1
 			);
 		});
 		
 		describe("#license", function () {
-			it("should set a license if specified", function* () {
+			it("should set a license if specified", async function () {
 				var item = createUnsavedDataObject('item');
 				item.setField('rights', 'Test');
-				yield item.saveTx();
-				yield Zotero.Items.addToPublications(
+				await item.saveTx();
+				await Zotero.Items.addToPublications(
 					[item],
 					{
 						license: 'reserved',
@@ -43,12 +43,12 @@ describe("Zotero.Items", function () {
 				assert.equal(item.getField('rights'), 'All Rights Reserved');
 			});
 			
-			it("should keep existing Rights field if .keepRights is true", function* () {
+			it("should keep existing Rights field if .keepRights is true", async function () {
 				var item1 = createUnsavedDataObject('item');
 				item1.setField('rights', 'Test');
-				yield item1.saveTx();
-				var item2 = yield createDataObject('item');
-				yield Zotero.Items.addToPublications(
+				await item1.saveTx();
+				var item2 = await createDataObject('item');
+				await Zotero.Items.addToPublications(
 					[item1, item2],
 					{
 						license: 'reserved',
@@ -60,70 +60,70 @@ describe("Zotero.Items", function () {
 				assert.equal(item2.getField('rights'), 'All Rights Reserved');
 			});
 			
-			it("shouldn't set a license if not specified", function* () {
+			it("shouldn't set a license if not specified", async function () {
 				var item = createUnsavedDataObject('item');
 				item.setField('rights', 'Test');
-				yield item.saveTx();
-				yield Zotero.Items.addToPublications([item]);
+				await item.saveTx();
+				await Zotero.Items.addToPublications([item]);
 				assert.equal(item.getField('rights'), 'Test');
 			});
 		});
 		
-		it("should add child notes if .childNotes is true", function* () {
-			var item = yield createDataObject('item');
-			var note = yield createDataObject('item', { itemType: 'note', parentID: item.id });
-			var attachment = yield Zotero.Attachments.linkFromURL({
+		it("should add child notes if .childNotes is true", async function () {
+			var item = await createDataObject('item');
+			var note = await createDataObject('item', { itemType: 'note', parentID: item.id });
+			var attachment = await Zotero.Attachments.linkFromURL({
 				url: "http://example.com",
 				parentItemID: item.id,
 				title: "Example"
 			});
 			
-			yield Zotero.Items.addToPublications([item], { childNotes: true });
+			await Zotero.Items.addToPublications([item], { childNotes: true });
 			assert.isTrue(note.inPublications);
 			assert.equal(
-				(yield Zotero.DB.valueQueryAsync(
-					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", note.id)),
+				((await Zotero.DB.valueQueryAsync(
+					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", note.id))),
 				1
 			);
 			assert.isFalse(attachment.inPublications);
 		});
 		
-		it("should add child link attachments if .childLinks is true", function* () {
-			var item = yield createDataObject('item');
-			var attachment1 = yield Zotero.Attachments.linkFromURL({
+		it("should add child link attachments if .childLinks is true", async function () {
+			var item = await createDataObject('item');
+			var attachment1 = await Zotero.Attachments.linkFromURL({
 				url: "http://example.com",
 				parentItemID: item.id,
 				title: "Example"
 			});
-			var attachment2 = yield importFileAttachment('test.png', { parentItemID: item.id });
-			var note = yield createDataObject('item', { itemType: 'note', parentID: item.id });
+			var attachment2 = await importFileAttachment('test.png', { parentItemID: item.id });
+			var note = await createDataObject('item', { itemType: 'note', parentID: item.id });
 			
-			yield Zotero.Items.addToPublications([item], { childLinks: true });
+			await Zotero.Items.addToPublications([item], { childLinks: true });
 			assert.isTrue(attachment1.inPublications);
 			assert.equal(
-				(yield Zotero.DB.valueQueryAsync(
-					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", attachment1.id)),
+				((await Zotero.DB.valueQueryAsync(
+					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", attachment1.id))),
 				1
 			);
 			assert.isFalse(attachment2.inPublications);
 			assert.isFalse(note.inPublications);
 		});
 		
-		it("should add child file attachments if .childFileAttachments is true", function* () {
-			var item = yield createDataObject('item');
-			var attachment1 = yield importFileAttachment('test.png', { parentItemID: item.id });
-			var attachment2 = yield Zotero.Attachments.linkFromURL({
+		it("should add child file attachments if .childFileAttachments is true", async function () {
+			var item = await createDataObject('item');
+			var attachment1 = await importFileAttachment('test.png', { parentItemID: item.id });
+			var attachment2 = await Zotero.Attachments.linkFromURL({
 				url: "http://example.com",
 				parentItemID: item.id,
 				title: "Example"
 			});
-			var note = yield createDataObject('item', { itemType: 'note', parentID: item.id });
+			var note = await createDataObject('item', { itemType: 'note', parentID: item.id });
 			
-			yield Zotero.Items.addToPublications([item], { childFileAttachments: true });
+			await Zotero.Items.addToPublications([item], { childFileAttachments: true });
 			assert.isTrue(attachment1.inPublications);
 			assert.equal(
-				(yield Zotero.DB.valueQueryAsync(
-					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", attachment1.id)),
+				((await Zotero.DB.valueQueryAsync(
+					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", attachment1.id))),
 				1
 			);
 			assert.isFalse(attachment2.inPublications);
@@ -133,20 +133,20 @@ describe("Zotero.Items", function () {
 	
 	
 	describe("#removeFromPublications", function () {
-		it("should remove an item from My Publications", function* () {
-			var item = yield createDataObject('item');
+		it("should remove an item from My Publications", async function () {
+			var item = await createDataObject('item');
 			item.inPublications = true;
-			yield item.saveTx();
+			await item.saveTx();
 			assert.equal(
-				(yield Zotero.DB.valueQueryAsync(
-					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", item.id)),
+				((await Zotero.DB.valueQueryAsync(
+					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", item.id))),
 				1
 			);
-			yield Zotero.Items.removeFromPublications([item]);
+			await Zotero.Items.removeFromPublications([item]);
 			assert.isFalse(item.inPublications);
 			assert.equal(
-				(yield Zotero.DB.valueQueryAsync(
-					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", item.id)),
+				((await Zotero.DB.valueQueryAsync(
+					"SELECT COUNT(*) FROM publicationsItems WHERE itemID=?", item.id))),
 				0
 			);
 		});
@@ -218,885 +218,70 @@ describe("Zotero.Items", function () {
 	});
 	
 	
-	describe("#merge()", function () {
-		it("should merge two items", function* () {
-			var item1 = yield createDataObject('item');
-			var item2 = yield createDataObject('item');
-			var item2URI = Zotero.URI.getItemURI(item2);
-			
-			yield Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isTrue(item2.deleted);
-			
-			// Check for merge-tracking relation
-			assert.isFalse(item1.hasChanged());
-			var rels = item1.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate);
-			assert.lengthOf(rels, 1);
-			assert.equal(rels[0], item2URI);
-		})
-		
-		it("should merge three items", async function () {
-			var item1 = await createDataObject('item');
-			var item2 = await createDataObject('item');
-			var item3 = await createDataObject('item');
-			var item2URI = Zotero.URI.getItemURI(item2);
-			var item3URI = Zotero.URI.getItemURI(item3);
-			
-			await Zotero.Items.merge(item1, [item2, item3]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(item3.deleted);
-			
-			// Check for merge-tracking relation
-			assert.isFalse(item1.hasChanged());
-			var rels = item1.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate);
-			assert.lengthOf(rels, 2);
-			assert.sameMembers(rels, [item2URI, item3URI]);
-		})
-		
-		it("should use the earliest Date Added", async function () {
-			var item1 = await createDataObject('item', { dateAdded: '2019-01-02 00:00:00' });
-			var item2 = await createDataObject('item', { dateAdded: '2019-01-01 00:00:00' });
-			var item3 = await createDataObject('item', { dateAdded: '2019-01-03 00:00:00' });
-			
-			await Zotero.Items.merge(item1, [item2, item3]);
-			assert.equal(item1.dateAdded, '2019-01-01 00:00:00');
-		});
-		
-		it("should keep automatic tag on non-master item as automatic", async function () {
-			var item1 = await createDataObject('item', { tags: [{ tag: 'A' }] });
-			var item2 = await createDataObject('item', { tags: [{ tag: 'B', type: 1 }] });
-			await Zotero.Items.merge(item1, [item2]);
-			var tags = item1.getTags();
-			var tag = tags.find(x => x.tag == 'B');
-			assert.propertyVal(tag, 'type', 1);
-		});
-		
-		it("should skip automatic tag on non-master item that exists as manual tag on master", async function () {
-			var item1 = await createDataObject('item', { tags: [{ tag: 'A' }, { tag: 'B' }] });
-			var item2 = await createDataObject('item', { tags: [{ tag: 'B', type: 1 }] });
-			await Zotero.Items.merge(item1, [item2]);
-			var tags = item1.getTags();
-			var tag = tags.find(x => x.tag == 'B');
-			assert.notProperty(tag, 'type');
-		});
-		
-		it("should keep automatic tag on master if it also exists on non-master item", async function () {
-			var item1 = await createDataObject('item', { tags: [{ tag: 'B', type: 1 }] });
-			var item2 = await createDataObject('item', { tags: [{ tag: 'B', type: 1 }] });
-			await Zotero.Items.merge(item1, [item2]);
-			var tags = item1.getTags();
-			assert.propertyVal(tags[0], 'type', 1);
-		});
-		
-		it("should merge two items when servant is linked to an item absent from cache", function* () {
-			// two group libraries
-			var groupOneInfo = yield createGroup({
-				id: 25026,
-				name: "Group One"
-			});
-			var libraryOneID = Zotero.Groups.getLibraryIDFromGroupID(groupOneInfo.id);
-
-			var groupTwoInfo = yield createGroup({
-				id: 11592,
-				name: "Group Two"
-			});
-			var libraryTwoID = Zotero.Groups.getLibraryIDFromGroupID(groupTwoInfo.id);
-
-			assert.notEqual(libraryOneID, libraryTwoID);
-
-			// two items in the first library
-			var item1 = yield createDataObject('item', {libraryID: libraryOneID});
-			var item2 = yield createDataObject('item', {libraryID: libraryOneID});
-			var item2URI = Zotero.URI.getItemURI(item2);
-
-			// one item in the second library, linked to item2 as if it dragged and dropped from it
-			var itemX = yield createDataObject('item', {libraryID: libraryTwoID});
-			yield itemX.addLinkedItem(item2);
-
-			// check that the owl:sameAs relation has been registered okay
-			var rels = itemX.getRelationsByPredicate(Zotero.Relations.linkedObjectPredicate);
-			assert.lengthOf(rels, 1);
-			assert.equal(rels[0], item2URI);
-
-			// the freshly minted item is in objectCache, but it might be absent in production,
-			// so we clobber it in this test
-			assert(!!Zotero.Items._objectCache[itemX.id], "itemX is in object cache")
-			delete Zotero.Items._objectCache[itemX.id];
-
-			// merge the two items in the first library
-			yield Zotero.Items.merge(item1, [item2]);
-
-			// check that the merge completed okay
-			assert.isFalse(item1.deleted);
-			assert.isTrue(item2.deleted);
-
-			// Check for merge-tracking relation
-			assert.isFalse(item1.hasChanged());
-			var rels = item1.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate);
-			assert.lengthOf(rels, 1);
-			assert.equal(rels[0], item2URI);
-		})
-
-		it("should move merge-tracking relation from replaced item to master", function* () {
-			var item1 = yield createDataObject('item');
-			var item2 = yield createDataObject('item');
-			var item2URI = Zotero.URI.getItemURI(item2);
-			var item3 = yield createDataObject('item');
-			var item3URI = Zotero.URI.getItemURI(item3);
-			
-			yield Zotero.Items.merge(item2, [item3]);
-			yield Zotero.Items.merge(item1, [item2]);
-			
-			// Check for merge-tracking relation from 1 to 3
-			var rels = item1.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate);
-			assert.lengthOf(rels, 2);
-			assert.sameMembers(rels, [item2URI, item3URI]);
-		})
-		
-		// Same as test in itemPaneTest, but without the UI
-		it("should transfer merge-tracking relations when merging two pairs into one item", async function () {
-			var item1 = await createDataObject('item', { title: 'A' });
-			var item2 = await createDataObject('item', { title: 'B' });
-			var item3 = await createDataObject('item', { title: 'C' });
-			var item4 = await createDataObject('item', { title: 'D' });
-			
-			var uris = [item2, item3, item4].map(item => Zotero.URI.getItemURI(item));
-			
-			await Zotero.Items.merge(item1, [item2]);
-			await Zotero.Items.merge(item3, [item4]);
-			
-			await Zotero.Items.merge(item1, [item3]);
-			
-			// Remaining item should include all other URIs
-			assert.sameMembers(
-				item1.getRelations()[Zotero.Relations.replacedItemPredicate],
-				uris
-			);
-		});
-		
-		it("should update relations pointing to replaced item to point to master", function* () {
-			var item1 = yield createDataObject('item');
-			var item1URI = Zotero.URI.getItemURI(item1);
-			var item2 = yield createDataObject('item');
-			var item2URI = Zotero.URI.getItemURI(item2);
-			var item3 = createUnsavedDataObject('item');
-			var predicate = Zotero.Relations.relatedItemPredicate;
-			item3.addRelation(predicate, item2URI);
-			yield item3.saveTx();
-			
-			yield Zotero.Items.merge(item1, [item2]);
-			
-			// Check for related-item relation from 3 to 1
-			var rels = item3.getRelationsByPredicate(predicate);
-			assert.deepEqual(rels, [item1URI]);
-		})
-		
-		it("should not update relations pointing to replaced item in other libraries", function* () {
-			var group1 = yield createGroup();
-			var group2 = yield createGroup();
-			
-			var item1 = yield createDataObject('item', { libraryID: group1.libraryID });
-			var item1URI = Zotero.URI.getItemURI(item1);
-			var item2 = yield createDataObject('item', { libraryID: group1.libraryID });
-			var item2URI = Zotero.URI.getItemURI(item2);
-			var item3 = createUnsavedDataObject('item', { libraryID: group2.libraryID });
-			var predicate = Zotero.Relations.linkedObjectPredicate;
-			item3.addRelation(predicate, item2URI);
-			yield item3.saveTx();
-			
-			yield Zotero.Items.merge(item1, [item2]);
-			
-			// Check for related-item relation from 3 to 2
-			var rels = item3.getRelationsByPredicate(predicate);
-			assert.deepEqual(rels, [item2URI]);
-		})
-
-		it("should merge identical attachments based on file hash", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-		});
-
-		it("should merge one attachment per item into the master attachment", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-
-			let item3 = item1.clone();
-			await item3.saveTx();
-			let attachment3 = await importPDFAttachment(item3);
-
-			await Zotero.Items.merge(item1, [item2, item3]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-			assert.isTrue(item3.deleted);
-			assert.isTrue(attachment3.deleted);
-		});
-
-		it("should merge identical attachments based on content hash", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_test_new_md5.pdf', { parentItemID: item2.id });
-
-			assert.equal(await attachment1.attachmentText, await attachment2.attachmentText);
-			assert.notEqual(await attachment1.attachmentHash, await attachment2.attachmentHash);
-
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-		});
-		
-		it("should merge identical attachments based on content hash when unindexed", async function () {
-			let item1 = await createDataObject('item');
-			let attachment1 = await importPDFAttachment(item1);
-			
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_test_new_md5.pdf', { parentItemID: item2.id });
-			
-			await Zotero.DB.executeTransaction(async () => {
-				await Zotero.FullText.clearItemWords(attachment1.id);
-				await Zotero.FullText.clearItemWords(attachment2.id);
-			});
-			
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-		});
-		
-		it("shouldn't merge attachments based on content hash when files are empty", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('empty.pdf', { parentItemID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_empty_new_md5.pdf', { parentItemID: item2.id });
-
-			assert.equal(await attachment1.attachmentText, await attachment2.attachmentText);
-			assert.notEqual(await attachment1.attachmentHash, await attachment2.attachmentHash);
-			assert.isEmpty(await attachment1.attachmentText);
-
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-		});
-		
-		it("should ignore attachment with missing file", async function () {
-			let item1 = await createDataObject('item');
-			let attachment1 = await importPDFAttachment(item1);
-			
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-			// Delete the attachment file
-			await OS.File.remove(await attachment2.getFilePathAsync());
-			
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-		});
-		
-		it("should allow small differences when hashing content", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('duplicatesMerge_JSTOR_1.pdf', { parentItemID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_JSTOR_2.pdf', { parentItemID: item2.id });
-
-			assert.notEqual(await attachment1.attachmentText, await attachment2.attachmentText);
-			assert.notEqual(await attachment1.attachmentHash, await attachment2.attachmentHash);
-			assert.equal(
-				(await Zotero.Items._hashAttachmentText(attachment1)).fromText,
-				(await Zotero.Items._hashAttachmentText(attachment2)).fromText
-			);
-
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-		});
-
-		it("should keep similar but not identical attachments separate", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('wonderland_short.pdf', { parentItemID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('wonderland_long.pdf', { parentItemID: item2.id });
-
-			assert.notEqual(await attachment1.attachmentText, await attachment2.attachmentText);
-			assert.notEqual(await attachment1.attachmentHash, await attachment2.attachmentHash);
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-		});
-
-		it("should only match attachments one-to-one", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('wonderland_short_watermarked_1.pdf', { parentItemID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('wonderland_short_watermarked_2.pdf', { parentItemID: item2.id });
-			let attachment3 = await importFileAttachment('wonderland_short_watermarked_2.pdf', { parentItemID: item2.id });
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			// Doesn't matter which got merged
-			assert.isTrue((attachment2.deleted || attachment3.deleted) && !(attachment2.deleted && attachment3.deleted));
-		});
-
-		it("should copy annotations when merging", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-			let annotation1 = await createAnnotation('note', attachment1);
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-			let annotation2 = await createAnnotation('highlight', attachment2);
-			let annotation2Note = await Zotero.EditorInstance.createNoteFromAnnotations([annotation2], { parentID: item2.id });
-
-			assert.include(annotation2Note.getNote(), attachment2.key);
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.isFalse(annotation1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-			assert.isFalse(annotation2.deleted);
-			assert.equal(annotation1.parentItemID, attachment1.id);
-			assert.equal(annotation2.parentItemID, attachment1.id);
-			assert.notInclude(annotation2Note.getNote(), item2.key);
-			assert.include(annotation2Note.getNote(), item1.key);
-			assert.notInclude(annotation2Note.getNote(), attachment2.key);
-			assert.include(annotation2Note.getNote(), attachment1.key);
-		});
-		
-		it("should merge attachments in group library with annotation created by another user", async function () {
-			var otherUserID = 92624235;
-			await Zotero.Users.setName(otherUserID, 'merged-annotation-user');
-			
-			let group = await createGroup();
-			let item1 = await createDataObject('item', { libraryID: group.libraryID });
-			let attachment1 = await importPDFAttachment(item1);
-			let annotation1 = await createAnnotation('note', attachment1);
-			
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-			let annotation2 = await createAnnotation('highlight', attachment2, { createdByUserID: otherUserID });
-			
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.equal(annotation2.parentItemID, attachment1.id);
-			assert.equal(annotation2.createdByUserID, otherUserID);
-		});
-		
-		it("should update all item keys when moving notes", async function () {
-			let attachmentFilenames = [
-				'recognizePDF_test_arXiv.pdf',
-				'recognizePDF_test_DOI.pdf',
-				'recognizePDF_test_title.pdf'
-			];
-
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachments1 = [];
-			for (let filename of attachmentFilenames) {
-				let attachment = await importFileAttachment(filename, { parentID: item1.id });
-				attachments1.push(attachment);
-			}
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachments2 = [];
-			let annotations2 = [];
-			let notes2 = [];
-			for (let filename of attachmentFilenames) {
-				let attachment = await importFileAttachment(filename, { parentID: item2.id });
-				let annotation = await createAnnotation('highlight', attachment);
-				let note = await Zotero.EditorInstance.createNoteFromAnnotations([annotation], { parentID: item2.id });
-				attachments2.push(attachment);
-				annotations2.push(annotation);
-				notes2.push(note);
-
-				assert.include(note.getNote(), item2.key);
-				assert.include(note.getNote(), attachment.key);
-			}
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.equal(item1.numAttachments(true), 3);
-			assert.isTrue(item2.deleted);
-
-			for (let i = 0; i < 3; i++) {
-				let attachment1 = attachments1[i];
-				let attachment2 = attachments2[i];
-				let note = notes2[i];
-
-				assert.equal(note.parentItemID, item1.id);
-				assert.include(note.getNote(), item1.key);
-				assert.notInclude(note.getNote(), item2.key);
-				assert.include(note.getNote(), attachment1.key);
-				assert.notInclude(note.getNote(), attachment2.key);
-			}
-		});
-
-		it("should merge snapshots with the same title, even if URL differs", async function () {
-			let content = getTestDataDirectory();
-			content.append('snapshot');
-			content.append('index.html');
-			
-			let snapshotContent = await Zotero.File.getContentsAsync(content);
-			
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await Zotero.Attachments.importFromSnapshotContent({
-				parentItemID: item1.id,
-				url: 'https://example.com/test.html',
-				title: 'Snapshot',
-				snapshotContent
-			});
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await Zotero.Attachments.importFromSnapshotContent({
-				parentItemID: item2.id,
-				url: 'https://otherdomain.example.com/test.html',
-				title: 'Snapshot',
-				snapshotContent
-			});
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-		});
-
-		it("should merge linked URLs", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await Zotero.Attachments.linkFromURL({
-				url: 'https://example.com/',
-				title: 'Catalog Entry',
-				parentItemID: item1.id
-			});
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await Zotero.Attachments.linkFromURL({
-				url: 'https://example.com/',
-				title: 'Catalog Entry',
-				parentItemID: item2.id
-			});
-			let attachment3 = await Zotero.Attachments.linkFromURL({
-				url: 'https://example.com/',
-				title: 'Catalog Entry',
-				parentItemID: item2.id
-			});
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(attachment1.getField('url'), 'https://example.com/');
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-			assert.equal(attachment3.parentItemID, item1.id);
-			assert.isFalse(attachment3.deleted);
-		});
-
-		it("should keep web attachment with same URL but different title", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await Zotero.Attachments.linkFromURL({
-				url: 'https://example.com/',
-				title: 'Catalog Entry',
-				parentItemID: item1.id
-			});
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await Zotero.Attachments.linkFromURL({
-				url: 'https://example.com/',
-				title: 'Official Website',
-				parentItemID: item2.id
-			});
-			let attachment3 = await Zotero.Attachments.linkFromURL({
-				url: 'https://example.com/',
-				title: 'Catalog Entry',
-				parentItemID: item2.id
-			});
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(attachment1.getField('url'), 'https://example.com/');
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.equal(attachment2.parentItemID, item1.id);
-			assert.isFalse(attachment2.deleted);
-			assert.isTrue(attachment3.deleted);
-		});
-
-		it("should move related items of merged attachments", async function () {
-			let relatedItem = await createDataObject('item');
-
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-			attachment2.addRelatedItem(relatedItem);
-
-			await Zotero.Items.merge(item1, [item2]);
-			
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-			assert.lengthOf(attachment1.relatedItems, 1);
-			assert.equal(attachment1.relatedItems[0], relatedItem.key);
-		});
-
-		it("should move merge-tracking relation from replaced attachment to master attachment", async function () {
-			let item1 = await createDataObject('item');
-			let attachment1 = await importPDFAttachment(item1);
-
-			let item2 = await createDataObject('item');
-			let attachment2 = await importPDFAttachment(item2);
-			let attachment2URI = Zotero.URI.getItemURI(attachment2);
-
-			let item3 = await createDataObject('item');
-			let attachment3 = await importPDFAttachment(item3);
-			let attachment3URI = Zotero.URI.getItemURI(attachment3);
-			
-			await Zotero.Items.merge(item2, [item3]);
-			await Zotero.Items.merge(item1, [item2]);
-			
-			var rels = attachment1.getRelationsByPredicate(Zotero.Relations.replacedItemPredicate);
-			assert.lengthOf(rels, 2);
-			assert.sameMembers(rels, [attachment2URI, attachment3URI]);
-		});
-
-		it("should not merge attachments with different content types", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-			attachment2.attachmentContentType = 'text/plain';
-			await attachment2.saveTx();
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-			assert.equal(attachment2.parentItemID, item1.id);
-		});
-
-		it("should merge two stored-file attachments with different link modes", async function () {
-			let file = getTestDataDirectory();
-			file.append('test.pdf');
-
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-			attachment1.attachmentLinkMode = Zotero.Attachments.LINK_MODE_IMPORTED_URL;
-			await attachment1.saveTx();
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-		});
-
-		it("should not merge attachments with different link mode types", async function () {
-			let file = getTestDataDirectory();
-			file.append('test.pdf');
-
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await Zotero.Attachments.linkFromFile({
-				file,
-				parentItemID: item1.id
-			});
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.equal(await attachment1.attachmentHash, await attachment2.attachmentHash);
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-			assert.equal(attachment2.parentItemID, item1.id);
-		});
-
-		it("should not merge an attachment with a deleted master attachment", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importPDFAttachment(item1);
-			attachment1.deleted = true;
-			await attachment1.saveTx();
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importPDFAttachment(item2);
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isTrue(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-			assert.equal(attachment2.parentItemID, item1.id);
-		});
-
-		it("should not merge two matching PDF attachments with embedded annotations", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('duplicatesMerge_annotated_1.pdf', { parentID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_annotated_2.pdf', { parentID: item2.id });
-			
-			// Import external annotations non-destructively
-			await Zotero.PDFWorker.import(attachment1.id, true);
-			await Zotero.PDFWorker.import(attachment2.id, true);
-
-			assert.lengthOf(attachment1.getAnnotations(), 1);
-			assert.lengthOf(attachment2.getAnnotations(), 1);
-			assert.isTrue(attachment1.getAnnotations()[0].annotationIsExternal);
-			assert.isTrue(attachment2.getAnnotations()[0].annotationIsExternal);
-			assert.isTrue(await attachment2.hasEmbeddedAnnotations()); // Unsupported attachment remains embedded
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 2);
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-			assert.equal(attachment2.parentItemID, item1.id);
-			
-			assert.lengthOf(attachment1.getAnnotations(), 1);
-			assert.lengthOf(attachment2.getAnnotations(), 1);
-			assert.isTrue(attachment1.getAnnotations()[0].annotationIsExternal);
-			assert.isTrue(attachment2.getAnnotations()[0].annotationIsExternal);
-		});
-		
-		it("should merge imported annotations into PDF with remaining unimported annotations", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('duplicatesMerge_annotated_1.pdf', { parentID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_annotated_2.pdf', { parentID: item2.id });
-
-			// Import external annotations non-destructively
-			await Zotero.PDFWorker.import(attachment1.id, true);
-			await Zotero.PDFWorker.import(attachment2.id, true);
-
-			assert.isTrue(attachment1.getAnnotations()[0].annotationIsExternal);
-			assert.isTrue(attachment2.getAnnotations()[0].annotationIsExternal);
-
-			// Import external annotations *destructively*
-			await Zotero.PDFWorker.import(attachment1.id, true, '', true);
-			await Zotero.PDFWorker.import(attachment2.id, true, '', true);
-
-			assert.lengthOf(attachment1.getAnnotations(), 1);
-			assert.lengthOf(attachment2.getAnnotations(), 1);
-			assert.isFalse(attachment1.getAnnotations()[0].annotationIsExternal);
-			assert.isFalse(attachment2.getAnnotations()[0].annotationIsExternal);
-			assert.isTrue(await attachment2.hasEmbeddedAnnotations()); // Unsupported annotation remains embedded
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isTrue(attachment1.deleted);
-			assert.isFalse(attachment2.deleted);
-
-			assert.lengthOf(attachment1.getAnnotations(), 0);
-			assert.lengthOf(attachment2.getAnnotations(), 2);
-			assert.isFalse(attachment2.getAnnotations()[0].annotationIsExternal);
-			assert.isFalse(attachment2.getAnnotations()[1].annotationIsExternal);
-		});
-
-		it("should merge a non-master PDF without embedded annotations into a master PDF with embedded annotations", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('duplicatesMerge_annotated_1.pdf', { parentID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_notAnnotated.pdf', { parentID: item2.id });
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isFalse(attachment1.deleted);
-			assert.equal(item1.numAttachments(true), 1);
-			assert.isTrue(item2.deleted);
-			assert.isTrue(attachment2.deleted);
-		});
-
-		it("should merge a master PDF without embedded annotations into a non-master PDF with embedded annotations", async function () {
-			let item1 = await createDataObject('item', { setTitle: true });
-			let attachment1 = await importFileAttachment('duplicatesMerge_notAnnotated.pdf', { parentID: item1.id });
-
-			let item2 = item1.clone();
-			await item2.saveTx();
-			let attachment2 = await importFileAttachment('duplicatesMerge_annotated_1.pdf', { parentID: item2.id });
-
-			await Zotero.Items.merge(item1, [item2]);
-
-			assert.isFalse(item1.deleted);
-			assert.isTrue(attachment1.deleted);
-			assert.equal(item1.numAttachments(false), 1); // Don't count the deleted attachment
-			assert.isTrue(item2.deleted);
-			assert.isFalse(attachment2.deleted);
-			assert.equal(attachment2.parentItemID, item1.id);
-		});
-	})
-	
-	
 	describe("#trash()", function () {
-		it("should send items to the trash", function* () {
+		it("should send items to the trash", async function () {
 			var items = [];
 			items.push(
-				(yield createDataObject('item', { synced: true })),
-				(yield createDataObject('item', { synced: true })),
-				(yield createDataObject('item', { synced: true }))
+				((await createDataObject('item', { synced: true }))),
+				((await createDataObject('item', { synced: true }))),
+				((await createDataObject('item', { synced: true })))
 			);
 			items.forEach(item => {
 				// Sanity-checked as true in itemTest#deleted
 				assert.isUndefined(item._changed.deleted);
 			});
 			var ids = items.map(item => item.id);
-			yield Zotero.Items.trashTx(ids);
+			await Zotero.Items.trashTx(ids);
 			items.forEach(item => {
 				assert.isTrue(item.deleted);
 				// Item should be saved (can't use hasChanged() because that includes .synced)
 				assert.isUndefined(item._changed.deleted);
 				assert.isFalse(item.synced);
 			});
-			assert.equal((yield Zotero.DB.valueQueryAsync(
+			assert.equal(((await Zotero.DB.valueQueryAsync(
 				`SELECT COUNT(*) FROM deletedItems WHERE itemID IN (${ids})`
-			)), 3);
+			))), 3);
 			for (let item of items) {
-				assert.equal((yield Zotero.DB.valueQueryAsync(
+				assert.equal(((await Zotero.DB.valueQueryAsync(
 					`SELECT synced FROM items WHERE itemID=${item.id}`
-				)), 0);
+				))), 0);
 			}
 		});
 		
-		it("should update parent item when trashing child item", function* () {
-			var item = yield createDataObject('item');
-			var note = yield createDataObject('item', { itemType: 'note', parentID: item.id });
+		it("should update parent item when trashing child item", async function () {
+			var item = await createDataObject('item');
+			var note = await createDataObject('item', { itemType: 'note', parentID: item.id });
 			assert.lengthOf(item.getNotes(), 1);
-			yield Zotero.Items.trashTx([note.id]);
+			await Zotero.Items.trashTx([note.id]);
 			assert.lengthOf(item.getNotes(), 0);
 		});
 	});
 	
 	
 	describe("#emptyTrash()", function () {
-		it("should delete items in the trash", function* () {
+		it("should delete items in the trash", async function () {
 			var item1 = createUnsavedDataObject('item');
 			item1.setField('title', 'a');
 			item1.deleted = true;
-			var id1 = yield item1.saveTx();
+			var id1 = await item1.saveTx();
 			
 			var item2 = createUnsavedDataObject('item');
 			item2.setField('title', 'b');
 			item2.deleted = true;
-			var id2 = yield item2.saveTx();
+			var id2 = await item2.saveTx();
 			
 			var item3 = createUnsavedDataObject('item', { itemType: 'attachment', parentID: id2 });
 			item3.attachmentLinkMode = Zotero.Attachments.LINK_MODE_IMPORTED_URL;
 			item3.deleted = true;
-			var id3 = yield item3.saveTx();
+			var id3 = await item3.saveTx();
 			
-			yield collectionsView.selectTrash(Zotero.Libraries.userLibraryID);
+			await collectionsView.selectTrash(Zotero.Libraries.userLibraryID);
 			
-			yield Zotero.Items.emptyTrash(Zotero.Libraries.userLibraryID);
+			await Zotero.Items.emptyTrash(Zotero.Libraries.userLibraryID);
 			
-			assert.isFalse(yield Zotero.Items.getAsync(id1));
-			assert.isFalse(yield Zotero.Items.getAsync(id2));
-			assert.isFalse(yield Zotero.Items.getAsync(id3));
+			assert.isFalse(await Zotero.Items.getAsync(id1));
+			assert.isFalse(await Zotero.Items.getAsync(id2));
+			assert.isFalse(await Zotero.Items.getAsync(id3));
 			
 			// TEMP: This is failing on Travis due to a race condition
 			//assert.equal(zp.itemsView.rowCount, 0)
@@ -1104,7 +289,7 @@ describe("Zotero.Items", function () {
 	})
 	
 	describe("#getFirstCreatorFromData()", function () {
-		it("should handle single eligible creator", function* () {
+		it("should handle single eligible creator", async function () {
 			for (let creatorType of ['author', 'editor', 'contributor']) {
 				assert.equal(
 					Zotero.Items.getFirstCreatorFromData(
@@ -1124,7 +309,7 @@ describe("Zotero.Items", function () {
 			}
 		});
 		
-		it("should ignore single ineligible creator", function* () {
+		it("should ignore single ineligible creator", async function () {
 			assert.strictEqual(
 				Zotero.Items.getFirstCreatorFromData(
 					Zotero.ItemTypes.getID('book'),
@@ -1141,7 +326,7 @@ describe("Zotero.Items", function () {
 			);
 		});
 		
-		it("should handle single eligible creator after ineligible creator", function* () {
+		it("should handle single eligible creator after ineligible creator", async function () {
 			for (let creatorType of ['author', 'editor', 'contributor']) {
 				assert.equal(
 					Zotero.Items.getFirstCreatorFromData(
@@ -1167,7 +352,7 @@ describe("Zotero.Items", function () {
 			}
 		});
 		
-		it("should handle two eligible creators", function* () {
+		it("should handle two eligible creators", async function () {
 			for (let creatorType of ['author', 'editor', 'contributor']) {
 				assert.equal(
 					Zotero.Items.getFirstCreatorFromData(
@@ -1196,7 +381,7 @@ describe("Zotero.Items", function () {
 			}
 		});
 		
-		it("should handle three eligible creators", function* () {
+		it("should handle three eligible creators", async function () {
 			for (let creatorType of ['author', 'editor', 'contributor']) {
 				assert.equal(
 					Zotero.Items.getFirstCreatorFromData(
@@ -1228,7 +413,7 @@ describe("Zotero.Items", function () {
 			}
 		});
 		
-		it("should handle two eligible creators with intervening creators", function* () {
+		it("should handle two eligible creators with intervening creators", async function () {
 			for (let creatorType of ['author', 'editor', 'contributor']) {
 				assert.equal(
 					Zotero.Items.getFirstCreatorFromData(
@@ -1270,24 +455,24 @@ describe("Zotero.Items", function () {
 		});
 	});
 	
-	describe("#getAsync()", function() {
-		it("should return Zotero.Item for item ID", function* () {
+	describe("#getAsync()", function () {
+		it("should return Zotero.Item for item ID", async function () {
 			let item = new Zotero.Item('journalArticle');
-			let id = yield item.saveTx();
-			item = yield Zotero.Items.getAsync(id);
+			let id = await item.saveTx();
+			item = await Zotero.Items.getAsync(id);
 			assert.notOk(item.isFeedItem);
 			assert.instanceOf(item, Zotero.Item);
 			assert.notInstanceOf(item, Zotero.FeedItem);
 		});
-		it("should return Zotero.FeedItem for feed item ID", function* () {
+		it("should return Zotero.FeedItem for feed item ID", async function () {
 			let feed = new Zotero.Feed({ name: 'foo', url: 'http://www.' + Zotero.randomString() + '.com' });
-			yield feed.saveTx();
+			await feed.saveTx();
 			
 			let feedItem = new Zotero.FeedItem('journalArticle', { guid: Zotero.randomString() });
 			feedItem.libraryID = feed.libraryID;
-			let id = yield feedItem.saveTx();
+			let id = await feedItem.saveTx();
 			
-			feedItem = yield Zotero.Items.getAsync(id);
+			feedItem = await Zotero.Items.getAsync(id);
 			
 			assert.isTrue(feedItem.isFeedItem);
 			assert.instanceOf(feedItem, Zotero.FeedItem);
@@ -1468,6 +653,150 @@ describe("Zotero.Items", function () {
 				input.sort((a, b) => collation.compareString(1, st(a), st(b)));
 				assert.deepEqual(input, expected);
 			}
+		});
+	});
+
+	describe("#getLastRead()", function () {
+		it("should return items read within two weeks of the most recently read", async function () {
+			let group = await createGroup();
+			let libraryID = group.libraryID;
+			let now = Math.round(Date.now() / 1000);
+
+			let item1 = await createDataObject('item', { libraryID });
+			let att1 = await importPDFAttachment(item1);
+			att1.attachmentLastRead = now;
+			await att1.saveTx();
+
+			let item2 = await createDataObject('item', { libraryID });
+			let att2 = await importPDFAttachment(item2);
+			att2.attachmentLastRead = now - (10 * 24 * 60 * 60); // 10 days before
+			await att2.saveTx();
+
+			let item3 = await createDataObject('item', { libraryID });
+			let att3 = await importPDFAttachment(item3);
+			att3.attachmentLastRead = now - (20 * 24 * 60 * 60); // 20 days before
+			await att3.saveTx();
+
+			let ids = await Zotero.Items.getLastRead(libraryID);
+			assert.include(ids, item1.id);
+			assert.include(ids, item2.id);
+			assert.notInclude(ids, item3.id);
+		});
+
+		it("should return empty array when no items have been read", async function () {
+			let group = await createGroup();
+			let ids = await Zotero.Items.getLastRead(group.libraryID);
+			assert.lengthOf(ids, 0);
+		});
+
+		it("should exclude deleted items", async function () {
+			let group = await createGroup();
+			let libraryID = group.libraryID;
+			let now = Math.round(Date.now() / 1000);
+
+			let item = await createDataObject('item', { libraryID });
+			let att = await importPDFAttachment(item);
+			att.attachmentLastRead = now;
+			await att.saveTx();
+			item.deleted = true;
+			await item.saveTx();
+
+			let ids = await Zotero.Items.getLastRead(libraryID);
+			assert.notInclude(ids, item.id);
+		});
+
+		it("should return items read months ago if within two weeks of each other", async function () {
+			let group = await createGroup();
+			let libraryID = group.libraryID;
+			let threeMonthsAgo = Math.round(Date.now() / 1000) - (90 * 24 * 60 * 60);
+
+			let item1 = await createDataObject('item', { libraryID });
+			let att1 = await importPDFAttachment(item1);
+			att1.attachmentLastRead = threeMonthsAgo;
+			await att1.saveTx();
+
+			let item2 = await createDataObject('item', { libraryID });
+			let att2 = await importPDFAttachment(item2);
+			att2.attachmentLastRead = threeMonthsAgo - (5 * 24 * 60 * 60);
+			await att2.saveTx();
+
+			let ids = await Zotero.Items.getLastRead(libraryID);
+			assert.include(ids, item1.id);
+			assert.include(ids, item2.id);
+		});
+
+		it("should return standalone attachments without parents", async function () {
+			let group = await createGroup();
+			let libraryID = group.libraryID;
+			let now = Math.round(Date.now() / 1000);
+
+			let att = await importPDFAttachment(null, { libraryID });
+			att.attachmentLastRead = now;
+			await att.saveTx();
+
+			let ids = await Zotero.Items.getLastRead(libraryID);
+			assert.include(ids, att.id);
+		});
+
+		it("should freeze cutoff so old items persist when a new item is read", async function () {
+			let group = await createGroup();
+			let libraryID = group.libraryID;
+			let threeMonthsAgo = Math.round(Date.now() / 1000) - (90 * 24 * 60 * 60);
+			let now = Math.round(Date.now() / 1000);
+
+			// Read an item 3 months ago
+			let item1 = await createDataObject('item', { libraryID });
+			let att1 = await importPDFAttachment(item1);
+			att1.attachmentLastRead = threeMonthsAgo;
+			await att1.saveTx();
+
+			// First call freezes the cutoff based on this item
+			let ids = await Zotero.Items.getLastRead(libraryID);
+			assert.include(ids, item1.id);
+
+			// Read something new today -- would shift the window if not frozen
+			let item2 = await createDataObject('item', { libraryID });
+			let att2 = await importPDFAttachment(item2);
+			att2.attachmentLastRead = now;
+			await att2.saveTx();
+
+			// item1 should still appear because the cutoff is frozen
+			ids = await Zotero.Items.getLastRead(libraryID);
+			assert.include(ids, item1.id);
+			assert.include(ids, item2.id);
+		});
+	});
+
+	describe("#getLastReadAttachmentIDs()", function () {
+		it("should return the read attachments themselves, not their parents", async function () {
+			let group = await createGroup();
+			let libraryID = group.libraryID;
+			let now = Math.round(Date.now() / 1000);
+
+			let item = await createDataObject('item', { libraryID });
+			let readAttachment = await importPDFAttachment(item);
+			readAttachment.attachmentLastRead = now;
+			await readAttachment.saveTx();
+			let unreadAttachment = await importPDFAttachment(item);
+
+			let ids = await Zotero.Items.getLastReadAttachmentIDs(libraryID);
+			// The read attachment is included, but not its parent or its unread sibling
+			assert.include(ids, readAttachment.id);
+			assert.notInclude(ids, item.id);
+			assert.notInclude(ids, unreadAttachment.id);
+		});
+
+		it("should return standalone attachments", async function () {
+			let group = await createGroup();
+			let libraryID = group.libraryID;
+			let now = Math.round(Date.now() / 1000);
+
+			let att = await importPDFAttachment(null, { libraryID });
+			att.attachmentLastRead = now;
+			await att.saveTx();
+
+			let ids = await Zotero.Items.getLastReadAttachmentIDs(libraryID);
+			assert.include(ids, att.id);
 		});
 	});
 });

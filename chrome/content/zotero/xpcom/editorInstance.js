@@ -23,9 +23,14 @@
     ***** END LICENSE BLOCK *****
 */
 
-Components.utils.import("resource://gre/modules/InlineSpellChecker.jsm");
-
+(function () {
+var { InlineSpellChecker } = ChromeUtils.importESModule("resource://gre/modules/InlineSpellChecker.sys.mjs");
 var { FilePicker } = ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
+
+let lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+	generateHTMLFromTemplate: "chrome://zotero/content/modules/templates.mjs",
+});
 
 // Note: TinyMCE is automatically doing some meaningless corrections to
 // note-editor produced HTML. Which might result to more
@@ -45,9 +50,30 @@ const DOWNLOADED_IMAGE_TYPE = [
 	'image/png'
 ];
 
+// Tries at saving a note when the database is busy, each waiting out the transaction timeout
+const MAX_SAVE_ATTEMPTS = 3;
+
 class EditorInstance {
 	constructor() {
 		this.instanceID = Zotero.Utilities.randomString();
+		this._undoRedoController = null;
+		this._lastSaveID = 0;
+	}
+
+	get itemID() {
+		return this._item.id;
+	}
+
+	get viewMode() {
+		return this._viewMode;
+	}
+
+	set viewMode(mode) {
+		this._viewMode = mode;
+	}
+
+	get tabID() {
+		return this._tabID;
 	}
 
 	async init(options) {
@@ -57,6 +83,7 @@ class EditorInstance {
 		this._item = options.item;
 		this._reloaded = options.reloaded;
 		this._viewMode = options.viewMode;
+		this._tabID = options.tabID;
 		this._readOnly = options.readOnly || this._isReadOnly();
 		this._filesReadOnly = !Zotero.Libraries.get(this._item.libraryID).filesEditable;
 		this._disableUI = options.disableUI;
@@ -66,7 +93,7 @@ class EditorInstance {
 		this._state = options.state;
 		this._disableSaving = false;
 		this._subscriptions = [];
-		this._quickFormatWindow = null;
+		this._citationDialogWindow = null;
 		this._citationItemsList = [];
 		this._initPromise = new Promise((resolve, reject) => {
 			this._resolveInitPromise = resolve;
@@ -74,6 +101,7 @@ class EditorInstance {
 		});
 		this._prefObserverIDs = [
 			Zotero.Prefs.registerObserver('note.fontSize', this._handleFontChange),
+			Zotero.Prefs.registerObserver('note.tabFontSize', this._handleFontChange),
 			Zotero.Prefs.registerObserver('note.fontFamily', this._handleFontChange),
 			Zotero.Prefs.registerObserver('note.css', this._handleStyleChange),
 			Zotero.Prefs.registerObserver('layout.spellcheckDefault', this._handleSpellCheckChange, true)
@@ -148,7 +176,7 @@ class EditorInstance {
 			}
 			let ext = Zotero.MIME.getPrimaryExtension(mime, '');
 			let fp = new FilePicker();
-			fp.init(this._iframeWindow, Zotero.getString('noteEditor.saveImageAs'), fp.modeSave);
+			fp.init(this._iframeWindow, Zotero.getString('note-editor-save-image-as'), fp.modeSave);
 			fp.appendFilters(fp.filterImages);
 			fp.defaultString = Zotero.getString('file-type-image').toLowerCase() + '.' + ext;
 			let rv = await fp.show();
@@ -175,6 +203,25 @@ class EditorInstance {
 			Zotero.debug(style);
 		}
 
+		let contentViewMode = this._getContentViewMode();
+
+		// Prepare Fluent data
+		let ftl = ['-app-name = ' + Zotero.appName];
+
+		try {
+			ftl.push(Zotero.File.getContentsFromURL(`chrome://zotero/locale/zotero.ftl`));
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+
+		try {
+			ftl.push(Zotero.File.getContentsFromURL(`chrome://zotero/locale/note-editor.ftl`));
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+
 		this._postMessage({
 			action: 'init',
 			value: this._state || this._item.note,
@@ -188,14 +235,10 @@ class EditorInstance {
 			placeholder: options.placeholder,
 			dir: Zotero.dir,
 			font: this._getFont(),
+			contentViewMode,
 			style,
 			smartQuotes: Zotero.Prefs.get('note.smartQuotes'),
-			localizedStrings: {
-				// Figure out a better way to pass this
-				'zotero.appName': Zotero.appName,
-				...Zotero.Intl.getPrefixedStrings('general.'),
-				...Zotero.Intl.getPrefixedStrings('noteEditor.')
-			}
+			ftl
 		});
 		
 		if (!this._item.isAttachment()) {
@@ -204,10 +247,11 @@ class EditorInstance {
 	}
 
 	async uninit() {
+		this._unregisterUndoRedoController();
 		this._prefObserverIDs.forEach(id => Zotero.Prefs.unregisterObserver(id));
-		if (this._quickFormatWindow) {
-			this._quickFormatWindow.close();
-			this._quickFormatWindow = null;
+		if (this._citationDialogWindow) {
+			this._citationDialogWindow.close();
+			this._citationDialogWindow = null;
 		}
 		this._iframeWindow.removeEventListener('message', this._messageHandler);
 		this.saveSync();
@@ -217,7 +261,90 @@ class EditorInstance {
 		}
 	}
 
+	_registerUndoRedoController() {
+		if (this._undoRedoController) {
+			return;
+		}
+
+		try {
+			let editorWindow = this._iframeWindow.wrappedJSObject;
+			let commands = new Map([
+				['cmd_undo', { can: 'canUndo', run: 'doUndo' }],
+				['cmd_redo', { can: 'canRedo', run: 'doRedo' }],
+			]);
+			let invoke = (command, operation) => {
+				let method = commands.get(command)?.[operation];
+				if (!method) {
+					return false;
+				}
+				try {
+					return typeof editorWindow[method] == 'function'
+						? editorWindow[method]()
+						: false;
+				}
+				catch (e) {
+					if (!Components.utils.isDeadWrapper(editorWindow)) {
+						Zotero.logError(e);
+					}
+					return false;
+				}
+			};
+			let controller = {
+				supportsCommand: command => commands.has(command),
+				isCommandEnabled: command => !!invoke(command, 'can'),
+				doCommand: command => invoke(command, 'run'),
+				onEvent() {},
+			};
+
+			this._iframeWindow.controllers.insertControllerAt(0, controller);
+			this._undoRedoController = controller;
+		}
+		catch (e) {
+			if (!Components.utils.isDeadWrapper(this._iframeWindow)) {
+				Zotero.logError(e);
+			}
+		}
+	}
+
+	_unregisterUndoRedoController() {
+		if (!this._undoRedoController) {
+			return;
+		}
+
+		try {
+			this._iframeWindow.controllers.removeController(this._undoRedoController);
+		}
+		catch (e) {
+			if (!Components.utils.isDeadWrapper(this._iframeWindow)) {
+				Zotero.logError(e);
+			}
+		}
+		finally {
+			this._undoRedoController = null;
+		}
+	}
+
+	async reinit(state = null) {
+		let currentOptions = {
+			state: state || this._state,
+			item: this._item,
+			reloaded: true,
+			iframeWindow: this._iframeWindow,
+			popup: this._popup,
+			onNavigate: this.onNavigate,
+			viewMode: this._viewMode,
+			readOnly: this._readOnly,
+			disableUI: this._disableUI,
+			onReturn: this._onReturn,
+			placeholder: this._placeholder
+		};
+
+		await this.uninit();
+		await this.init(currentOptions);
+	}
+
 	focus() {
+		this._iframeWindow.focus();
 		this._postMessage({ action: 'focus' });
 	}
 
@@ -225,7 +352,7 @@ class EditorInstance {
 		if (type === 'file' && event === 'download') {
 			let items = await Zotero.Items.getAsync(ids);
 			for (let item of items) {
-				if (item.isAttachment() && await item.getFilePathAsync()) {
+				if (item.isAttachment() && (await item.getFilePathAsync())) {
 					let subscription = this._subscriptions.find(x => x.data.attachmentKey === item.key);
 					if (subscription) {
 						await this._feedSubscription(subscription);
@@ -233,7 +360,13 @@ class EditorInstance {
 				}
 			}
 		}
-		
+
+		if (type === 'item' && ['delete', 'trash'].includes(event) && this._tabID) {
+			if (this._item && (ids.includes(this._item.id) || ids.includes(this._item.parentItemID))) {
+				Zotero.getMainWindow().Zotero_Tabs.close(this._tabID);
+			}
+		}
+
 		if (this._readOnly || !this._item) {
 			return;
 		}
@@ -264,6 +397,29 @@ class EditorInstance {
 			this._postMessage({ action: 'insertHTML', pos: null, html });
 		}
 	}
+
+	/**
+	 * Apply external changes incrementally instead of reinitializing the entire editor
+	 * @param {Object} noteData - The note data containing state and html
+	 * @param {Object} [noteData.state] - state object of editor
+	 * @param {String} noteData.html - html for fallback update
+	 * @param {boolean} preserveSelection - Whether to preserve the current selection
+	 */
+	applyIncrementalUpdate(noteData, preserveSelection = true) {
+		if (this._readOnly || !this._iframeWindow) {
+			this.reinit(noteData.state || null);
+			return;
+		}
+
+		this._postMessage({
+			action: 'updateIncrementally',
+			noteData,
+			preserveSelection
+		});
+	}
+
+	// TODO: implement navigating to note editor location
+	navigate(_location) {}
 	
 	_postMessage(message) {
 		this._iframeWindow.postMessage({ instanceID: this.instanceID, message }, '*');
@@ -277,7 +433,14 @@ class EditorInstance {
 	}
 
 	_getFont() {
-		let fontSize = Zotero.Prefs.get('note.fontSize');
+		let fontSizePrefKey;
+		if (this._tabID) {
+			fontSizePrefKey = `note.tabFontSize`;
+		}
+		else {
+			fontSizePrefKey = `note.fontSize`;
+		}
+		let fontSize = Zotero.Prefs.get(fontSizePrefKey);
 		// Fix empty old font prefs before a value was enforced
 		if (fontSize < 6) {
 			fontSize = 11;
@@ -285,9 +448,18 @@ class EditorInstance {
 		let fontFamily = Zotero.Prefs.get('note.fontFamily');
 		return { fontSize, fontFamily };
 	}
+
+	_getContentViewMode() {
+		// TODO: Use prefs
+		return this._tabID ? 'comfortable' : 'wide';
+	}
 	
 	_handleFontChange = () => {
 		this._postMessage({ action: 'setFont', font: this._getFont() });
+	};
+
+	_handleContentViewModeChange = () => {
+		this._postMessage({ action: 'setContentViewMode', contentViewMode: this._getContentViewMode() });
 	};
 
 	_handleStyleChange = () => {
@@ -306,7 +478,7 @@ class EditorInstance {
 		catch (e) {
 			Zotero.logError(e);
 		}
-	}
+	};
 	
 	_showInLibrary(ids) {
 		if (!Array.isArray(ids)) {
@@ -317,6 +489,15 @@ class EditorInstance {
 			win.ZoteroPane.selectItems(ids);
 			win.focus();
 		}
+	}
+
+	setToggleContextPaneButtonMode(mode) {
+		this._postMessage({ action: 'setToggleContextPaneButtonMode', mode });
+	}
+
+	focusToolbar() {
+		this._iframeWindow.focus();
+		this._postMessage({ action: 'focusToolbar' });
 	}
 
 	async importImages(annotations) {
@@ -333,7 +514,7 @@ class EditorInstance {
 		let items = await Zotero.Items.getAsync(ids);
 		for (let item of items) {
 			if (item.isNote()
-				&& !await Zotero.Notes.ensureEmbeddedImagesAreAvailable(item)
+				&& !(await Zotero.Notes.ensureEmbeddedImagesAreAvailable(item))
 				&& !Zotero.Notes.promptToIgnoreMissingImage()) {
 				return null;
 			}
@@ -419,7 +600,7 @@ class EditorInstance {
 				if (!this._filesReadOnly) {
 					let attachments = Zotero.Items.get(item.getAttachments());
 					for (let attachment of attachments) {
-						if (!await attachment.fileExists()) {
+						if (!(await attachment.fileExists())) {
 							continue;
 						}
 						await Zotero.DB.executeTransaction(async () => {
@@ -455,6 +636,7 @@ class EditorInstance {
 		try {
 			switch (message.action) {
 				case 'initialized': {
+					this._registerUndoRedoController();
 					this._resolveInitPromise();
 					return;
 				}
@@ -628,7 +810,7 @@ class EditorInstance {
 						}
 					}
 					let libraryID = this._item.libraryID;
-					this._openQuickFormatDialog(nodeID, citation, [libraryID], openedEmpty);
+					this._openCitationDialog(nodeID, citation, [libraryID], openedEmpty);
 					return;
 				}
 				case 'importImages': {
@@ -655,8 +837,40 @@ class EditorInstance {
 					this._openPopup(x, y, pos, itemGroups);
 					return;
 				}
+				case 'toggleContextPane': {
+					let win = Zotero.getMainWindow();
+					win.ZoteroContextPane.togglePane();
+					return;
+				}
+				case 'focusBack': {
+					// If editor is in a tab, let Zotero_Tabs handle the focus
+					if (this._tabID) {
+						let win = Zotero.getMainWindow();
+						win.Zotero_Tabs.focusBack();
+					}
+					// If the editor is in a standalone window, itemPane, or contextPane,
+					// move focus back from the iframe
+					else {
+						let iframe = this._iframeWindow.browsingContext.embedderElement;
+						// Forget the previously focused element within the iframe to avoid
+						// it receiving focus for a moment if you later tab back into the editor
+						iframe.ownerDocument.activeElement.blur();
+						Services.focus.moveFocus(iframe.ownerGlobal, iframe, Services.focus.MOVEFOCUS_BACKWARD, Services.focus.FLAG_SHOWRING);
+					};
+					return;
+				}
+				case 'focusForward': {
+					let win = Zotero.getMainWindow();
+					win.Zotero_Tabs.focusForward();
+					return;
+				}
 				case 'return': {
 					this._onReturn();
+					return;
+				}
+				case 'incrementalUpdateFailed': {
+					// Incremental update failed, do full reinitialize
+					this.reinit();
 					return;
 				}
 			}
@@ -930,7 +1144,9 @@ class EditorInstance {
 		}
 	}
 
-	async _save(noteData, skipDateModifiedUpdate) {
+	// saveID identifies this save among the editor's others, so that a retry can tell whether it
+	// still holds the newest content. Assigned below, once there's something to write.
+	async _save(noteData, skipDateModifiedUpdate, saveID, attempt = 1) {
 		if (!noteData) return;
 		let { state, html } = noteData;
 		if (html === undefined) return;
@@ -947,6 +1163,13 @@ class EditorInstance {
 			if (html === null) {
 				Zotero.debug('Note value not available -- not saving', 2);
 				return;
+			}
+			// Claim an ID now that there's something to write. saveSync() calls through with no
+			// data whenever the editor has no unsaved changes -- including once an update has been
+			// dispatched but not yet saved -- and such a save must not make a retry waiting below
+			// look superseded.
+			if (saveID === undefined) {
+				saveID = ++this._lastSaveID;
 			}
 			// Update note
 			if (this._item) {
@@ -989,6 +1212,20 @@ class EditorInstance {
 			}
 		}
 		catch (e) {
+			// A long-running operation elsewhere (e.g., full-text index maintenance) can hold the
+			// database past the transaction wait timeout. Nothing was written, so try again rather
+			// than telling the user to restart.
+			if (e instanceof Zotero.DBConnection.TimeoutError && attempt < MAX_SAVE_ATTEMPTS) {
+				// Unless the editor has handed us newer content in the meantime, in which case
+				// this save is superseded and retrying it would undo the newer one
+				if (saveID != this._lastSaveID) {
+					Zotero.debug("Timed out saving note, but a newer save is pending -- skipping", 2);
+					return;
+				}
+				Zotero.debug("Timed out waiting for the database to save note -- retrying", 2);
+				await this._save(noteData, skipDateModifiedUpdate, saveID, attempt + 1);
+				return;
+			}
 			Zotero.logError(e);
 			Zotero.crash(true);
 			throw e;
@@ -1016,7 +1253,7 @@ class EditorInstance {
 				u8arr[n] = bstr.charCodeAt(n);
 			}
 
-			return new (Zotero.getMainWindow()).Blob([u8arr], { type: mime });
+			return new ((Zotero.getMainWindow()).Blob)([u8arr], { type: mime });
 		}
 		return null;
 	}
@@ -1038,19 +1275,18 @@ class EditorInstance {
 		});
 	}
 
-	// TODO: Allow only one quickFormat dialog
-	async _openQuickFormatDialog(nodeID, citationData, filterLibraryIDs, openedEmpty) {
+	async _openCitationDialog(nodeID, citationData, filterLibraryIDs, openedEmpty) {
 		await Zotero.Styles.init();
 		let that = this;
 		let win;
 		
 		/**
-		 * Citation editing functions and properties accessible to quickFormat.js and addCitationDialog.js
+		 * Citation editing functions and properties accessible to citationDialog.js
 		 */
 		let CI = function (citation) {
 			this.citation = citation;
 			this.filterLibraryIDs = filterLibraryIDs;
-			this.disableClassicDialog = true;
+			this.disableDialogTypeSwitch = true;
 			
 			// Cited items updated in `getItems`
 			this.citedItems = [];
@@ -1059,10 +1295,10 @@ class EditorInstance {
 		CI.prototype = {
 		
 			/**
-			 * 1) Provide `quickFormat` dialog with items created from
+			 * 1) Provide citation dialog with items created from
 			 * `itemData`, without dealing with `Zotero.Integration.sessions`
 			 *
-			 * 2) Allow to pick already cited item from `quickFormat` dropdown
+			 * 2) Allow to pick already cited item from citation dialog
 			 *
 			 * @param citationItem
 			 * @returns {Zotero.Item|undefined}
@@ -1072,7 +1308,7 @@ class EditorInstance {
 				let citedItem = typeof citationItem.id === 'string'
 					&& this.citedItems[parseInt(citationItem.id.split('cited:')[1])];
 				
-				// Return cited item picked in `quickFormat` dropdown
+				// Return cited item picked in citation dialog
 				if (citedItem) {
 					return citedItem.item;
 				}
@@ -1080,19 +1316,15 @@ class EditorInstance {
 				else if (!citationItem.id && citationItem.itemData) {
 					let item = new Zotero.Item();
 					Zotero.Utilities.itemFromCSLJSON(item, citationItem.itemData);
+					// Add csl data in the same format as in Zotero.Integration.Citation.loadItemData
+					item.cslItemID = citationItem.id;
+					item.cslURIs = citationItem.uris;
+					item.cslItemData = citationItem.itemData;
 					return item;
 				}
 				// Otherwise returns `undefined` which makes this function to be
 			},
 			
-			/**
-			 * Execute a callback with a preview of the given citation
-			 * @return {Promise} A promise resolved with the previewed citation string
-			 */
-			preview: async function () {
-				// Zotero.debug('CI: preview');
-			},
-
 			/**
 			 * Sort the citationItems within citation (depends on this.citation.properties.unsorted)
 			 * @return {Promise} A promise resolved with the previewed citation string
@@ -1150,6 +1382,14 @@ class EditorInstance {
 			},
 
 			/**
+			 * Cancel changes to the citation
+			 */
+			cancel: function () {
+				this.citation.citationItems = [];
+				return this.accept();
+			},
+
+			/**
 			 * Get a list of items used in the current document
 			 * @return {Promise} A promise resolved by the items
 			 */
@@ -1171,7 +1411,7 @@ class EditorInstance {
 								let item = new Zotero.Item();
 								Zotero.Utilities.itemFromCSLJSON(item, citationItem.itemData);
 								// This is the only way to pass our custom id for already cited
-								// items, without modifying `quickFormat` dialog too much.
+								// items, without modifying citationDialog.js too much.
 								// Must not contain `/`
 								item.cslItemID = 'cited:' + items.length;
 								items.push({ item, citationItem });
@@ -1236,9 +1476,9 @@ class EditorInstance {
 			}
 		};
 
-		if (that._quickFormatWindow) {
-			that._quickFormatWindow.close();
-			that._quickFormatWindow = null;
+		if (that._citationDialogWindow) {
+			that._citationDialogWindow.close();
+			that._citationDialogWindow = null;
 		}
 
 		let citation = new Citation();
@@ -1251,12 +1491,17 @@ class EditorInstance {
 		if (Zotero.isLinux) allOptions += ',dialog=no';
 		// if(options) allOptions += ','+options;
 
-		var mode = (!Zotero.isMac && Zotero.Prefs.get('integration.keepAddCitationDialogRaised')
-			? 'popup' : 'alwaysRaised') + ',resizable=false,centerscreen';
+		var mode = 'chrome,centerscreen,resizable=true';
+		if (!Zotero.isMac && Zotero.Prefs.get('integration.keepAddCitationDialogRaised')) {
+			mode += ",popup";
+		}
+		else {
+			mode += ",alwaysRaised";
+		}
 
-		win = that._quickFormatWindow = Components.classes['@mozilla.org/embedcomp/window-watcher;1']
+		win = that._citationDialogWindow = Components.classes['@mozilla.org/embedcomp/window-watcher;1']
 		.getService(Components.interfaces.nsIWindowWatcher)
-		.openWindow(null, 'chrome://zotero/content/integration/quickFormat.xhtml', '', mode, {
+		.openWindow(null, 'chrome://zotero/content/integration/citationDialog.xhtml', '', mode, {
 			wrappedJSObject: io
 		});
 	}
@@ -1294,56 +1539,71 @@ class EditorInstance {
 	 * @param {Object} options
 	 * @param {Integer} options.parentID - Creates standalone note if not provided
 	 * @param {Integer} options.collectionID - Only valid if parentID not provided
+	 * @param {Boolean} options.noSave - If true, note item is not saved and ink/image annotations are
+	 *									embedded as "data:image/..." strings instead of via imageAttachmentKey.
+	 * @param {Boolean} options.noComments - If true, annotation comments are skipped
+	 * @param {Boolean} options.noHeader - If true, header is not added to the note
 	 * @returns {Promise<Zotero.Item>}
 	 */
-	static async createNoteFromAnnotations(annotations, { parentID, collectionID } = {}) {
+	static async createNoteFromAnnotations(annotations, { parentID, collectionID, noSave, noComments, noHeader } = {}) {
 		if (!annotations.length) {
 			throw new Error("No annotations provided");
 		}
 		
 		for (let annotation of annotations) {
 			if (annotation.annotationType === 'image'
-				&& !await Zotero.Annotations.hasCacheImage(annotation)) {
+				&& !(await Zotero.Annotations.hasCacheImage(annotation))) {
 				try {
 					await Zotero.PDFWorker.renderAttachmentAnnotations(annotation.parentID);
 				}
 				catch (e) {
 					Zotero.debug(e);
-					throw e;
 				}
 				break;
 			}
 		}
 
 		let note = new Zotero.Item('note');
-		note.libraryID = annotations[0].libraryID;
-		if (parentID) {
-			note.parentID = parentID;
+		if (!noSave) {
+			note.libraryID = annotations[0].libraryID;
+			if (parentID) {
+				note.parentID = parentID;
+			}
+			else if (collectionID) {
+				note.addToCollection(collectionID);
+			}
+			await note.saveTx();
 		}
-		else if (collectionID) {
-			note.addToCollection(collectionID);
-		}
-		await note.saveTx();
 		let editorInstance = new EditorInstance();
 		editorInstance._item = note;
 		let jsonAnnotations = [];
 		for (let annotation of annotations) {
 			let attachmentItem = Zotero.Items.get(annotation.parentID);
 			let jsonAnnotation = await Zotero.Annotations.toJSON(annotation);
+			if (noComments) {
+				jsonAnnotation.comment = null;
+			}
 			jsonAnnotation.attachmentItemID = attachmentItem.id;
 			jsonAnnotation.id = annotation.key;
 			jsonAnnotations.push(jsonAnnotation);
 		}
 
-		let vars = {
-			title: Zotero.getString('pdfReader.annotations'),
-			date: new Date().toLocaleString()
-		};
-		let html = Zotero.Utilities.Internal.generateHTMLFromTemplate(Zotero.Prefs.get('annotations.noteTemplates.title'), vars);
-		// New line is needed for note title parser
-		html += '\n';
+		let html = '';
+		if (!noHeader) {
+			let vars = {
+				title: Zotero.getString('reader-annotations'),
+				date: new Date().toLocaleString()
+			};
+			html = lazy.generateHTMLFromTemplate(Zotero.Prefs.get('annotations.noteTemplates.title'), vars);
+			// New line is needed for note title parser
+			html += '\n';
+		}
 
-		await editorInstance.importImages(jsonAnnotations);
+		// If there is no real note item saved, do not import images as annotations.
+		// Instead, serializeAnnotations below will embed images as "data:image/..." strings
+		if (!noSave) {
+			await editorInstance.importImages(jsonAnnotations);
+		}
 
 		let multipleParentParent = false;
 		let lastParentParentID;
@@ -1405,7 +1665,9 @@ class EditorInstance {
 		}
 		html = `<div data-citation-items="${citationItems}" data-schema-version="${schemaVersion}">${html}</div>`;
 		note.setNote(html);
-		await note.saveTx();
+		if (!noSave) {
+			await note.saveTx();
+		}
 		return note;
 	}
 }
@@ -1429,8 +1691,8 @@ class EditorInstanceUtilities {
 
 			if (!annotation.text
 				&& !annotation.comment
-				&& !annotation.imageAttachmentKey
-				|| annotation.type === 'ink') {
+				&& !annotation.image
+				&& annotation.type !== 'image') {
 				continue;
 			}
 
@@ -1482,12 +1744,31 @@ class EditorInstanceUtilities {
 			}
 
 			// Image
-			if (annotation.imageAttachmentKey) {
-				// // let imageAttachmentKey = await this._importImage(annotation.image);
-				// delete annotation.image;
-
+			if (annotation.imageAttachmentKey || annotation.image) {
+				// Find the bounding rectangle of the annotation
+				let rect;
+				if (annotation.type == "ink") {
+					let x = annotation.position.paths[0][0];
+					let y = annotation.position.paths[0][1];
+					rect = [x, y, x, y];
+					for (let path of annotation.position.paths) {
+						for (let i = 0; i < path.length - 1; i += 2) {
+							let x = path[i];
+							let y = path[i + 1];
+							rect[0] = Math.min(rect[0], x);
+							rect[1] = Math.min(rect[1], y);
+							rect[2] = Math.max(rect[2], x);
+							rect[3] = Math.max(rect[3], y);
+						}
+					}
+				}
+				else if (annotation.type == "image") {
+					rect = annotation.position.rects[0];
+				}
+				else {
+					throw new Error("Unexpected annotation type for image embedding: " + annotation.type);
+				}
 				// Normalize image dimensions to 1.25 of the print size
-				let rect = annotation.position.rects[0];
 				let rectWidth = rect[2] - rect[0];
 				let rectHeight = rect[3] - rect[1];
 				// Constants from pdf.js
@@ -1495,7 +1776,16 @@ class EditorInstanceUtilities {
 				const PDFJS_DEFAULT_SCALE = 1.25;
 				let width = Math.round(rectWidth * CSS_UNITS * PDFJS_DEFAULT_SCALE);
 				let height = Math.round(rectHeight * width / rectWidth);
-				imageHTML = `<img data-attachment-key="${annotation.imageAttachmentKey}" width="${width}" height="${height}" data-annotation="${encodeURIComponent(JSON.stringify(storedAnnotation))}"/>`;
+				// if imageAttachmentKey is provided, use it in the HTML, otherwise use data:image/... string as src
+				if (annotation.imageAttachmentKey) {
+					imageHTML = `<img data-attachment-key="${annotation.imageAttachmentKey}" width="${width}" height="${height}" data-annotation="${encodeURIComponent(JSON.stringify(storedAnnotation))}"/>`;
+				}
+				else {
+					imageHTML = `<img class="${annotation.type}" src="${annotation.image}" width="${width}" height="${height}" data-annotation="${encodeURIComponent(JSON.stringify(storedAnnotation))}"/>`;
+				}
+			}
+			else if (annotation.type === 'image') {
+				imageHTML = Zotero.getString('annotation-image-not-available');
 			}
 
 			// Text
@@ -1517,7 +1807,7 @@ class EditorInstanceUtilities {
 			else if (['note', 'text'].includes(annotation.type)) {
 				template = Zotero.Prefs.get('annotations.noteTemplates.note');
 			}
-			else if (annotation.type === 'image') {
+			else {
 				template = '<p>{{image}}<br/>{{citation}} {{comment}}</p>';
 			}
 
@@ -1539,7 +1829,7 @@ class EditorInstanceUtilities {
 				tags: (attrs) => (annotation.tags && annotation.tags.map(tag => tag.name) || []).join(attrs.join || ' ')
 			};
 
-			let templateHTML = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
+			let templateHTML = lazy.generateHTMLFromTemplate(template, vars);
 			// Remove some spaces at the end of paragraph
 			templateHTML = templateHTML.replace(/([\s]*)(<\/p)/g, '$2');
 			// Remove multiple spaces
@@ -1617,7 +1907,7 @@ class EditorInstanceUtilities {
 	}
 
 	/**
-	 * Build citation item preview string (based on _buildBubbleString in quickFormat.js)
+	 * Build citation item preview string (based on buildBubbleString in citationDialog/helpers.js)
 	 * TODO: Try to avoid duplicating this code here and inside note-editor
 	 */
 	_formatCitationItemPreview(citationItem) {
@@ -1699,3 +1989,4 @@ class EditorInstanceUtilities {
 
 Zotero.EditorInstance = EditorInstance;
 Zotero.EditorInstanceUtilities = new EditorInstanceUtilities();
+})();

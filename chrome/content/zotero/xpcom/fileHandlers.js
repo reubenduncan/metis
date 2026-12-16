@@ -23,7 +23,7 @@
     ***** END LICENSE BLOCK *****
 */
 
-/* eslint-disable array-element-newline */
+ 
 
 Zotero.FileHandlers = {
 	async open(item, params) {
@@ -81,10 +81,24 @@ Zotero.FileHandlers = {
 			handlers = this._handlersLinux[readerType];
 		}
 		
-		let page = location?.pageIndex ?? undefined;
-		// Add 1 to page index for external readers
-		if (page !== undefined && parseInt(page) == page) {
-			page = parseInt(page) + 1;
+		let page;
+		if (location) {
+			if (location.pageIndex) {
+				page = location.pageIndex;
+			}
+			// If caller didn't pass a pageIndex but passed an annotation,
+			// look up its pageIndex so we can pass that to external readers
+			else if (location.annotationID) {
+				let annotation = Zotero.Items.getByLibraryAndKey(item.libraryID, location.annotationID);
+				if (annotation && annotation.isAnnotation() && annotation.parentItemID === item.id) {
+					page = JSON.parse(annotation.annotationPosition).pageIndex;
+				}
+			}
+			
+			// Add 1 to page index for external readers
+			if (page !== undefined && parseInt(page) == page) {
+				page = parseInt(page) + 1;
+			}
 		}
 		
 		// If there are handlers for this platform and this reader type...
@@ -149,6 +163,7 @@ Zotero.FileHandlers = {
 		handler = handler || systemHandler;
 		if (handler) {
 			if (Zotero.isMac) {
+				Zotero.Utilities.Internal.Environment.clearMozillaVariables();
 				try {
 					await Zotero.Utilities.Internal.exec('/usr/bin/open', ['-a', handler, path]);
 					return true;
@@ -309,11 +324,13 @@ Zotero.FileHandlers = {
 						switch (appPath.toLowerCase()) {
 							case 'okular':
 								appPath = '/usr/bin/okular';
+								break;
 
 							// It's "Document Viewer" on stock Ubuntu
 							case 'document viewer':
 							case 'evince':
 								appPath = '/usr/bin/evince';
+								break;
 						}
 					}
 					else if (await IOUtils.exists('/usr/bin/okular')) {
@@ -364,86 +381,28 @@ Zotero.FileHandlers = {
 	},
 	
 	_getSystemHandlerWin(mimeType) {
-		// Based on getPDFReader() in ZotFile (GPL)
-		// https://github.com/jlegewie/zotfile/blob/a6c9e02e17b60cbc1f9bb4062486548d9ef583e3/chrome/content/zotfile/utils.js
-
-		var wrk = Components.classes["@mozilla.org/windows-registry-key;1"]
-			.createInstance(Components.interfaces.nsIWindowsRegKey);
-		// Get handler
-		var extension = Zotero.MIME.getPrimaryExtension(mimeType);
-		var tryKeys = [
-			{
-				root: wrk.ROOT_KEY_CURRENT_USER,
-				path: `Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${extension}\\UserChoice`,
-				value: 'Progid'
-			},
-			{
-				root: wrk.ROOT_KEY_CLASSES_ROOT,
-				path: `.${extension}`,
-				value: ''
-			}
-		];
-		var progId;
-		for (let key of tryKeys) {
-			try {
-				wrk.open(key.root, key.path, wrk.ACCESS_READ);
-				progId = wrk.readStringValue(key.value);
-				if (progId) {
-					break;
-				}
-			}
-			catch (e) {}
+		// Resolve the default handler via the OS shell, which reflects the
+		// user's effective choice regardless of where Windows stores it
+		var executable;
+		try {
+			let extension = Zotero.MIME.getPrimaryExtension(mimeType);
+			let mimeService = Cc["@mozilla.org/mime;1"].getService(Ci.nsIMIMEService);
+			let mimeInfo = mimeService.getFromTypeAndExtension(mimeType, extension);
+			executable = mimeInfo.defaultExecutable;
 		}
-
-		if (!progId) {
-			wrk.close();
+		catch (e) {
+			Zotero.debug("Couldn't get default executable for " + mimeType, 2);
+			Zotero.debug(e, 2);
 			return false;
 		}
-
-		// Get version specific handler, if it exists
-		try {
-			wrk.open(
-				wrk.ROOT_KEY_CLASSES_ROOT,
-				progId + '\\CurVer',
-				wrk.ACCESS_READ
-			);
-			progId = wrk.readStringValue('') || progId;
-		}
-		catch (e) {}
-
-		// Get command
-		var success = false;
-		tryKeys = [
-			progId + '\\shell\\Read\\command',
-			progId + '\\shell\\Open\\command'
-		];
-		for (let key of tryKeys) {
-			try {
-				wrk.open(
-					wrk.ROOT_KEY_CLASSES_ROOT,
-					key,
-					wrk.ACCESS_READ
-				);
-				success = true;
-				break;
-			}
-			catch (e) {}
-		}
-
-		if (!success) {
-			wrk.close();
+		// A Microsoft Store app resolves to its DelegateExecute COM server
+		// (a DLL), which can't be launched directly -- return false so that
+		// the file is opened with the system default via ShellExecute
+		if (!executable.path.toLowerCase().endsWith('.exe')) {
+			Zotero.debug(`Default handler ${executable.path} isn't directly launchable`);
 			return false;
 		}
-
-		try {
-			var command = wrk.readStringValue('').match(/^(?:".+?"|[^"]\S+)/);
-		}
-		catch (e) {}
-
-		wrk.close();
-
-		if (!command) return false;
-		return command[0].replace(/"/g, '');
+		return executable.path;
 	},
 	
 	_getSystemHandlerPOSIX(mimeType) {
@@ -492,12 +451,15 @@ Zotero.FileHandlers = {
 	async _checkAndExecWithoutBlocking(command, args) {
 		// Run the same checks that exec() runs so that we reject if the
 		// executable doesn't exist or isn't actually executable
-		if (!await OS.File.exists(command)) {
+		if (!(await OS.File.exists(command))) {
 			throw new Error(`${command} not found`);
 		}
 		if (!Zotero.File.pathToFile(command).isExecutable()) {
 			throw new Error(`${command} is not an executable`);
 		}
+		
+		Zotero.Utilities.Internal.Environment.clearMozillaVariables();
+		
 		// Do not await
 		Zotero.Utilities.Internal.exec(command, args);
 	},

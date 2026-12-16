@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "更多">
 <!ENTITY zotero.toolbar.lookup.label "通过标识符添加条目">
 <!ENTITY zotero.toolbar.removeItem.label "移除条目…">
-<!ENTITY zotero.toolbar.newLibrary.label "新建文献库">
 <!ENTITY zotero.toolbar.newGroup "新建群组…">
 <!ENTITY zotero.toolbar.newSubcollection.label "新建子分类…">
-<!ENTITY zotero.toolbar.newSavedSearch.label "新建搜索…">
 <!ENTITY zotero.toolbar.emptyTrash.label "清空回收站">
 <!ENTITY zotero.toolbar.tagSelector.label "显示/隐藏标签选择器">
 <!ENTITY zotero.toolbar.actions.label "操作">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "从剪贴板导入">
 <!ENTITY zotero.toolbar.export.label "导出文献库…">
 <!ENTITY zotero.toolbar.rtfScan.label "RTF 扫描">
-<!ENTITY zotero.toolbar.timeline.label "创建时间轴">
 <!ENTITY zotero.toolbar.preferences.label "首选项…">
 <!ENTITY zotero.toolbar.supportAndDocumentation "支持与文档">
 <!ENTITY zotero.toolbar.about.label "关于 Zotero">
-<!ENTITY zotero.toolbar.advancedSearch "高级搜索">
 <!ENTITY zotero.toolbar.openURL.label "检索">
 <!ENTITY zotero.toolbar.openURL.tooltip "在本地文献库里查找">
 
@@ -146,7 +142,7 @@
 <!ENTITY zotero.lookup.description "输入 ISBN、DOI、PMID、arXiv ID 或 ADS 条码来添加条目到您的文库：">
 <!ENTITY zotero.lookup.button.search "搜索">
 
-<!ENTITY zotero.createParent.title "创建父条目">
+<!ENTITY zotero.createParent.title "创建上级条目">
 <!ENTITY zotero.createParent.button.manual "手动录入">
 
 <!ENTITY zotero.selectitems.title "选择条目">
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "文档首选项">
 <!ENTITY zotero.integration.addEditCitation.title "添加/编辑引注">
 <!ENTITY zotero.integration.editBibliography.title "编辑参考文献表">
-<!ENTITY zotero.integration.quickFormatDialog.title "快速格式化引注">
 
 <!ENTITY zotero.progress.title "进度">
 
@@ -193,7 +188,7 @@
 <!ENTITY zotero.charset.label "字符编码">
 <!ENTITY zotero.moreEncodings.label "更多编码">
 
-<!ENTITY zotero.citation.keepSorted.label "保持源分类">
+<!ENTITY zotero.citation.keepSorted.label "保持文献自动排序">
 
 <!ENTITY zotero.citation.suppressAuthor.label "省略作者">
 <!ENTITY zotero.citation.prefix.label "前缀:">
@@ -314,9 +309,9 @@
 <!ENTITY zotero.pdfReader.verticalScrolling "垂直滚动">
 <!ENTITY zotero.pdfReader.horizontalScrolling "水平滚动">
 <!ENTITY zotero.pdfReader.wrappedScrolling "覆盖滚动">
-<!ENTITY zotero.pdfReader.noSpreads "无分布">
-<!ENTITY zotero.pdfReader.oddSpreads "奇数分布">
-<!ENTITY zotero.pdfReader.evenSpreads "偶数分布">
+<!ENTITY zotero.pdfReader.noSpreads "不平铺">
+<!ENTITY zotero.pdfReader.oddSpreads "奇数页起始（无封面）">
+<!ENTITY zotero.pdfReader.evenSpreads "偶数页起始（有封面）">
 <!ENTITY zotero.pdfReader.scrolled "卷轴">
 <!ENTITY zotero.pdfReader.paginated "分页">
 <!ENTITY zotero.pdfReader.zoomIn "放大">

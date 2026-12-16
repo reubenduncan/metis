@@ -2,22 +2,94 @@
 
 describe("Zotero.Tags", function () {
 	describe("#getID()", function () {
-		it("should return tag id", function* () {
+		it("should return tag id", async function () {
 			var tagName = Zotero.Utilities.randomString();
 			var item = createUnsavedDataObject('item');
 			item.addTag(tagName);
-			yield item.saveTx();
+			await item.saveTx();
 			
 			assert.typeOf(Zotero.Tags.getID(tagName), "number");
 		})
+
+		it("should find a tag stored in a non-normalized form", async function () {
+			// Random ASCII prefix + a combining acute accent, so the name is unique
+			// per run but stored in a non-normalized (NFD) form
+			var nfd = Zotero.Utilities.randomString() + 'e\u0301';
+			var nfc = nfd.normalize();
+			assert.notEqual(nfd, nfc);
+
+			var item = await createDataObject('item');
+
+			// Write the tag straight to the DB in non-normalized form, bypassing the
+			// normalization that Zotero.Tags.create() performs, and attach it to the item
+			var tagID = Zotero.ID.get('tags');
+			await Zotero.DB.executeTransaction(async function () {
+				await Zotero.DB.queryAsync(
+					"INSERT INTO tags (tagID, name) VALUES (?, ?)", [tagID, nfd]
+				);
+				await Zotero.DB.queryAsync(
+					"INSERT INTO itemTags (itemID, tagID, type) VALUES (?, ?, 0)",
+					[item.id, tagID]
+				);
+			});
+
+			// Rebuild the tag cache from the DB so it picks up the non-normalized name
+			await Zotero.Tags.init();
+
+			// getID() normalizes its lookup, so it should still match the stored tag
+			assert.equal(Zotero.Tags.getID(nfc), tagID);
+		})
 	})
-	
+
+	describe("non-normalized tags", function () {
+		// Tags loaded onto an item are normalized (NFC, trimmed), so removing a tag that's
+		// stored in a non-normalized form requires getID() to resolve the normalized name.
+		// Previously the id cache was keyed by the raw DB name, so getID() returned false,
+		// and the false was bound as the tagID parameter -- "Invalid boolean parameter 1
+		// 'false' [QUERY: DELETE FROM itemTags WHERE itemID=? AND tagID=? AND type=?]".
+		it("should remove a tag stored in a non-normalized form without throwing", async function () {
+			// Random ASCII prefix + a combining acute accent, so the name is unique
+			// per run but stored in a non-normalized (NFD) form
+			var nfd = Zotero.Utilities.randomString() + 'e\u0301';
+			var nfc = nfd.normalize();
+			assert.notEqual(nfd, nfc);
+
+			var item = await createDataObject('item');
+
+			var tagID = Zotero.ID.get('tags');
+			await Zotero.DB.executeTransaction(async function () {
+				await Zotero.DB.queryAsync(
+					"INSERT INTO tags (tagID, name) VALUES (?, ?)", [tagID, nfd]
+				);
+				await Zotero.DB.queryAsync(
+					"INSERT INTO itemTags (itemID, tagID, type) VALUES (?, ?, 0)",
+					[item.id, tagID]
+				);
+			});
+
+			await Zotero.Tags.init();
+			await item.loadDataType('tags', true);
+
+			// The loaded tag is normalized
+			assert.sameDeepMembers(item.getTags(), [{ tag: nfc }]);
+
+			item.removeTag(nfc);
+			await item.saveTx();
+
+			assert.lengthOf(item.getTags(), 0);
+			var count = await Zotero.DB.valueQueryAsync(
+				"SELECT COUNT(*) FROM itemTags WHERE itemID=?", item.id
+			);
+			assert.equal(count, 0);
+		})
+	})
+
 	describe("#getName()", function () {
-		it("should return tag id", function* () {
+		it("should return tag id", async function () {
 			var tagName = Zotero.Utilities.randomString();
 			var item = createUnsavedDataObject('item');
 			item.addTag(tagName);
-			yield item.saveTx();
+			await item.saveTx();
 			
 			var libraryID = Zotero.Libraries.userLibraryID;
 			var tagID = Zotero.Tags.getID(tagName);
@@ -26,12 +98,12 @@ describe("Zotero.Tags", function () {
 	})
 	
 	describe("#rename()", function () {
-		it("should mark items as changed", function* () {
-			var item1 = yield createDataObject('item', { tags: [{ tag: "A" }], synced: true });
-			var item2 = yield createDataObject('item', { tags: [{ tag: "A" }, { tag: "B" }], synced: true });
-			var item3 = yield createDataObject('item', { tags: [{ tag: "B" }, { tag: "C" }], synced: true });
+		it("should mark items as changed", async function () {
+			var item1 = await createDataObject('item', { tags: [{ tag: "A" }], synced: true });
+			var item2 = await createDataObject('item', { tags: [{ tag: "A" }, { tag: "B" }], synced: true });
+			var item3 = await createDataObject('item', { tags: [{ tag: "B" }, { tag: "C" }], synced: true });
 			
-			yield Zotero.Tags.rename(item1.libraryID, "A", "D");
+			await Zotero.Tags.rename(item1.libraryID, "A", "D");
 			assert.isFalse(item1.synced);
 			assert.isFalse(item2.synced);
 			assert.isTrue(item3.synced);
@@ -127,22 +199,22 @@ describe("Zotero.Tags", function () {
 	})
 	
 	describe("#purge()", function () {
-		it("should remove orphaned tags", function* () {
+		it("should remove orphaned tags", async function () {
 			var libraryID = Zotero.Libraries.userLibraryID;
 			
 			var tagName = Zotero.Utilities.randomString();
 			var item = createUnsavedDataObject('item');
 			item.addTag(tagName);
-			yield item.saveTx();
+			await item.saveTx();
 			
 			var tagID = Zotero.Tags.getID(tagName);
 			assert.typeOf(tagID, "number");
 			
-			yield item.eraseTx();
+			await item.eraseTx();
 			
 			assert.equal(Zotero.Tags.getName(tagID), tagName);
 			
-			yield Zotero.DB.executeTransaction(async function () {
+			await Zotero.DB.executeTransaction(async function () {
 				await Zotero.Tags.purge();
 			});
 			
@@ -164,11 +236,11 @@ describe("Zotero.Tags", function () {
 			}
 		});
 		
-		it("should set color for a tag", function* () {
+		it("should set color for a tag", async function () {
 			var aColor = '#ABCDEF';
 			var bColor = '#BCDEF0';
-			yield Zotero.Tags.setColor(libraryID, "A", aColor);
-			yield Zotero.Tags.setColor(libraryID, "B", bColor);
+			await Zotero.Tags.setColor(libraryID, "A", aColor);
+			await Zotero.Tags.setColor(libraryID, "B", bColor);
 			
 			var o = Zotero.Tags.getColor(libraryID, "A")
 			assert.equal(o.color, aColor);
@@ -183,14 +255,14 @@ describe("Zotero.Tags", function () {
 			assert.sameMembers(o.map(c => c.color), [aColor, bColor]);
 		});
 		
-		it("should clear color for a tag", function* () {
+		it("should clear color for a tag", async function () {
 			var aColor = '#ABCDEF';
-			yield Zotero.Tags.setColor(libraryID, "A", aColor);
+			await Zotero.Tags.setColor(libraryID, "A", aColor);
 			var o = Zotero.Tags.getColor(libraryID, "A")
 			assert.equal(o.color, aColor);
 			assert.equal(o.position, 0);
 			
-			yield Zotero.Tags.setColor(libraryID, "A", false);
+			await Zotero.Tags.setColor(libraryID, "A", false);
 			assert.equal(Zotero.Tags.getColors(libraryID).size, 0);
 			assert.isFalse(Zotero.Tags.getColor(libraryID, "A"));
 			
@@ -237,6 +309,30 @@ describe("Zotero.Tags", function () {
 		
 		it("should return first emoji span for text with an emoji made up of multiple characters with ZWJ", function () {
 			assert.equal(Zotero.Tags.extractEmojiForItemsList("We are 👨‍🌾👨‍🌾. And I am a 👨‍🏫."), "👨‍🌾👨‍🌾");
+		});
+		
+		it("should return first emoji span that contains RGI country flags", function () {
+			assert.equal(Zotero.Tags.extractEmojiForItemsList("Hello country flags 🇱🇺🇮🇪"), "🇱🇺🇮🇪");
+		});
+
+		it("should return first emoji span that contains regional flags", function () {
+			assert.equal(Zotero.Tags.extractEmojiForItemsList("Hello England and Scotland: 🏴󠁧󠁢󠁥󠁮󠁧󠁿🏴󠁧󠁢󠁳󠁣󠁴󠁿"), "🏴󠁧󠁢󠁥󠁮󠁧󠁿🏴󠁧󠁢󠁳󠁣󠁴󠁿");
+		});
+
+		it("should return first symbol span ", function () {
+			assert.equal(Zotero.Tags.extractEmojiForItemsList("Hello weather symbols ☼☁☂"), "☼☁☂");
+		});
+		it("should return first span of mixed symbols, emojis and flags ", function () {
+			assert.equal(Zotero.Tags.extractEmojiForItemsList("Hello weather, flags and cats ☼☁☂🇱🇺🏴󠁧󠁢󠁥󠁮󠁧󠁿🐈"), "☼☁☂🇱🇺🏴󠁧󠁢󠁥󠁮󠁧󠁿🐈");
+		});
+		it("should ignore ©, ®, and ™", function () {
+			assert.isNull(Zotero.Tags.extractEmojiForItemsList("Copyright © 2024"));
+			assert.isNull(Zotero.Tags.extractEmojiForItemsList("Brand®"));
+			assert.isNull(Zotero.Tags.extractEmojiForItemsList("Product™"));
+			assert.isNull(Zotero.Tags.extractEmojiForItemsList("All three ©®™ together"));
+		});
+		it("should still extract ©️, ®️, and ™️ with Variation Selector-16", function () {
+			assert.equal(Zotero.Tags.extractEmojiForItemsList("Legal ©️®️™️"), "©️®️™️");
 		});
 	});
 

@@ -23,7 +23,7 @@
     ***** END LICENSE BLOCK *****
 */
 
-Zotero.MIME = new function(){
+Zotero.MIME = new function () {
 	this.isTextType = isTextType;
 	this.getPrimaryExtension = getPrimaryExtension;
 	this.sniffForBinary = sniffForBinary;
@@ -31,7 +31,7 @@ Zotero.MIME = new function(){
 	
 	// Magic numbers -- see https://en.wikipedia.org/wiki/List_of_file_signatures
 	var _snifferEntries = [
-		["%PDF-", "application/pdf"],
+		["%PDF-", "application/pdf", 0],
 		["%!PS-Adobe-", 'application/postscript', 0],
 		["%! PS-Adobe-", 'application/postscript', 0],
 		["From", 'text/plain', 0],
@@ -137,7 +137,7 @@ Zotero.MIME = new function(){
 		return mimeType.substr(0, 5) == 'text/' || mimeType in _textTypes;
 	}
 	
-	this.isWebPageType = function(mimeType) {
+	this.isWebPageType = function (mimeType) {
 		return _webPageTypes.indexOf(mimeType) != -1;
 	}
 	
@@ -330,25 +330,23 @@ Zotero.MIME = new function(){
 	 * Try to determine the MIME type of the file, using a few different
 	 * techniques
 	 */
-	this.getMIMETypeFromFile = Zotero.Promise.coroutine(function* (file) {
-		var str = yield Zotero.File.getSample(file);
+	this.getMIMETypeFromFile = async function (file) {
+		var str = await Zotero.File.getSample(file);
 		var ext = Zotero.File.getExtension(file);
 		
 		return this.getMIMETypeFromData(str, ext);
-	});
+	};
 	
 	
 	/**
 	 * @param {String} url
-	 * @param {Zotero.CookieSandbox} [cookieSandbox]
 	 * @return {Promise}
 	 */
-	this.getMIMETypeFromURL = async function (url, cookieSandbox) {
+	this.getMIMETypeFromURL = async function (url) {
 		var xmlhttp = await Zotero.HTTP.request(
 			"HEAD",
 			url,
 			{
-				cookieSandbox,
 				successCodes: false
 			}
 		);

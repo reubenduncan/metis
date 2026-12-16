@@ -26,9 +26,8 @@
 var { FilePicker } = ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
 import { ImportCitaviAnnotatons } from 'zotero/import/citavi';
 
-var { XPCOMUtils } = ChromeUtils.import("resource://gre/modules/XPCOMUtils.jsm");
-XPCOMUtils.defineLazyModuleGetters(globalThis, {
-	HiddenBrowser: 'chrome://zotero/content/HiddenBrowser.jsm',
+ChromeUtils.defineESModuleGetters(globalThis, {
+	HiddenBrowser: 'chrome://zotero/content/HiddenBrowser.mjs',
 });
 
 /****Zotero_File_Exporter****
@@ -39,7 +38,7 @@ XPCOMUtils.defineLazyModuleGetters(globalThis, {
 /**
  * Constructs a new Zotero_File_Exporter with defaults
  **/
-var Zotero_File_Exporter = function() {
+var Zotero_File_Exporter = function () {
 	this.name = Zotero.getString("fileInterface.exportedItems");
 	this.collection = false;
 	this.items = false;
@@ -132,9 +131,10 @@ Zotero_File_Exporter.prototype.save = async function () {
 		return;
 	}
 	
-	if(this.collection) {
+	if (this.collection) {
 		translation.setCollection(this.collection);
-	} else if(this.items) {
+	}
+	else if (this.items) {
 		translation.setItems(this.items);
 	} else if(this.libraryID === undefined) {
 		throw new Error('No export configured');
@@ -176,7 +176,7 @@ Zotero_File_Exporter.prototype.save = async function () {
  * A singleton to interface with ZoteroPane to provide export/bibliography
  * capabilities
  **/
-var Zotero_File_Interface = new function() {
+var Zotero_File_Interface = new function () {
 	var _unlock;
 	
 	this.exportCollection = exportCollection;
@@ -191,8 +191,8 @@ var Zotero_File_Interface = new function() {
 	 */
 	this.exportFile = async function () {
 		var exporter = new Zotero_File_Exporter();
-		exporter.libraryID = ZoteroPane_Local.getSelectedLibraryID();
-		if (exporter.libraryID === false) {
+		exporter.libraryID = ZoteroPane_Local.getSelectedLibraryIDs()[0];
+		if (exporter.libraryID === undefined) {
 			throw new Error('No library selected');
 		}
 		exporter.name = Zotero.Libraries.getName(exporter.libraryID);
@@ -202,22 +202,28 @@ var Zotero_File_Interface = new function() {
 	/*
 	 * exports a collection or saved search
 	 */
-	function exportCollection() {
+	async function exportCollection() {
 		var exporter = new Zotero_File_Exporter();
 	
-		var collection = ZoteroPane_Local.getSelectedCollection();
-		if(collection) {
-			exporter.name = collection.getName();
-			exporter.collection = collection;
-		} else {
+		var collections = ZoteroPane_Local.getSelectedCollections();
+		if (collections.length == 1) {
+			exporter.name = collections[0].getName();
+			exporter.collection = collections[0];
+		}
+		else if (collections.length > 1) {
+			exporter.name = collections.map(c => c.getName()).join(', ');
+			exporter.items = await ZoteroPane.getUnfilteredItems();
+			if (!exporter.items.length) throw ("No items to save");
+		}
+		else {
 			// find sorted items
 			exporter.items = ZoteroPane_Local.getSortedItems();
-			if(!exporter.items) throw ("No items to save");
+			if (!exporter.items) throw ("No items to save");
 			
 			// find name
-			var search = ZoteroPane_Local.getSelectedSavedSearch();
-			if(search) {
-				exporter.name = search.name;
+			var searches = ZoteroPane_Local.getSelectedSavedSearches();
+			if (searches.length) {
+				exporter.name = searches.map(s => s.name).join(', ');
 			}
 		}
 		exporter.save();
@@ -342,7 +348,7 @@ var Zotero_File_Interface = new function() {
 		var dbs = [];
 		try {
 			var dir = this.getMendeleyDirectory();
-			if (!await OS.File.exists(dir)) {
+			if (!(await OS.File.exists(dir))) {
 				Zotero.debug(`${dir} does not exist`);
 				return dbs;
 			}
@@ -379,7 +385,7 @@ var Zotero_File_Interface = new function() {
 		var libraryID = Zotero.Libraries.userLibraryID;
 		try {
 			let zp = Zotero.getActiveZoteroPane();
-			libraryID = zp.getSelectedLibraryID();
+			libraryID = zp.getSelectedLibraryIDs()[0];
 		}
 		catch (e) {
 			Zotero.logError(e);
@@ -407,7 +413,7 @@ var Zotero_File_Interface = new function() {
 	 *     for displaying progress in a different way. This also causes an error to be throw
 	 *     instead of shown in the main window.
 	 */
-	this.importFile = Zotero.Promise.coroutine(function* (options = {}) {
+	this.importFile = async function (options = {}) {
 		if (!options) {
 			options = {};
 		}
@@ -432,7 +438,7 @@ var Zotero_File_Interface = new function() {
 			try {
 				let zp = Zotero.getActiveZoteroPane();
 				if (!zp.canEdit()) {
-					yield zp.collectionsView.selectLibrary(Zotero.Libraries.userLibraryID);
+					await zp.collectionsView.selectLibrary(Zotero.Libraries.userLibraryID);
 				}
 			}
 			catch (e) {
@@ -445,7 +451,7 @@ var Zotero_File_Interface = new function() {
 		var translation;
 		
 		if (options.mendeleyAuth || options.mendeleyCode) {
-			translation = yield _getMendeleyTranslation();
+			translation = await _getMendeleyTranslation();
 			translation.createNewCollection = createNewCollection;
 			translation.mendeleyAuth = options.mendeleyAuth;
 			translation.mendeleyCode = options.mendeleyCode;
@@ -453,7 +459,7 @@ var Zotero_File_Interface = new function() {
 			translation.relinkOnly = options.relinkOnly;
 		}
 		else if (options.folder) {
-			Components.utils.import("chrome://zotero/content/import/folderImport.js");
+			const { Zotero_Import_Folder } = ChromeUtils.importESModule("chrome://zotero/content/import/folderImport.mjs");
 			translation = new Zotero_Import_Folder({
 				folder: options.folder,
 				recreateStructure: options.recreateStructure,
@@ -463,14 +469,14 @@ var Zotero_File_Interface = new function() {
 		}
 		else {
 			// Check if the file is an SQLite database
-			var sample = yield Zotero.File.getSample(file.path);
+			var sample = await Zotero.File.getSample(file.path);
 			if (file.path == Zotero.DataDirectory.getDatabase()) {
 				// Blacklist the current Zotero database, which would cause a hang
 			}
 			else if (Zotero.MIME.sniffForMIMEType(sample) == 'application/x-sqlite3') {
 				// Mendeley import doesn't use the real translation architecture, but we create a
 				// translation object with the same interface
-				translation = yield _getMendeleyTranslation();
+				translation = await _getMendeleyTranslation();
 				translation.createNewCollection = createNewCollection;
 				defaultNewCollectionPrefix = Zotero.getString(
 					'fileInterface.appImportCollection', 'Mendeley'
@@ -496,13 +502,13 @@ var Zotero_File_Interface = new function() {
 			defaultNewCollectionPrefix,
 			onBeforeImport
 		});
-	});
+	};
 	
 	
 	/**
 	 * Imports from clipboard
 	 */
-	this.importFromClipboard = Zotero.Promise.coroutine(function* () {
+	this.importFromClipboard = async function () {
 		var str = Zotero.Utilities.Internal.getClipboard("text/plain");
 		if(!str) {
 			var ps = Services.prompt;
@@ -518,11 +524,11 @@ var Zotero_File_Interface = new function() {
 	
 		try {
 			if (!ZoteroPane.collectionsView.editable) {
-				yield ZoteroPane.collectionsView.selectLibrary();
+				await ZoteroPane.collectionsView.selectLibrary();
 			}
 		} catch(e) {}
 		
-		yield _finishImport({
+		await _finishImport({
 			translation,
 			createNewCollection: false
 		});
@@ -536,10 +542,10 @@ var Zotero_File_Interface = new function() {
 		catch (e) {
 			Zotero.logError(e, 2);
 		}
-	});
+	};
 	
 	
-	var _finishImport = Zotero.Promise.coroutine(function* (options) {
+	var _finishImport = async function (options) {
 		var t = performance.now();
 		
 		var translation = options.translation;
@@ -555,12 +561,12 @@ var Zotero_File_Interface = new function() {
 		
 		var showProgressWindow = !onBeforeImport;
 		
-		let translators = yield translation.getTranslators();
+		let translators = await translation.getTranslators();
 		
 		// Unrecognized file
 		if (!translators.length) {
 			if (onBeforeImport) {
-				yield onBeforeImport(false);
+				await onBeforeImport(false);
 			}
 			
 			let ps = Services.prompt;
@@ -582,15 +588,15 @@ var Zotero_File_Interface = new function() {
 		}
 		
 		var libraryID = Zotero.Libraries.userLibraryID;
-		var importCollection = null;
+		var importCollections = [];
 		try {
 			let zp = Zotero.getActiveZoteroPane();
-			libraryID = zp.getSelectedLibraryID();
+			libraryID = zp.getSelectedLibraryIDs()[0];
 			if (addToLibraryRoot) {
-				yield zp.collectionsView.selectLibrary(libraryID);
+				await zp.collectionsView.selectLibrary(libraryID);
 			}
 			else if (!createNewCollection) {
-				importCollection = zp.getSelectedCollection();
+				importCollections = zp.getSelectedCollections();
 			}
 		}
 		catch (e) {
@@ -615,10 +621,11 @@ var Zotero_File_Interface = new function() {
 			else {
 				collectionName = defaultNewCollectionPrefix + " " + (new Date()).toLocaleString();
 			}
-			importCollection = new Zotero.Collection;
+			let importCollection = new Zotero.Collection;
 			importCollection.libraryID = libraryID;
 			importCollection.name = collectionName;
-			yield importCollection.saveTx();
+			await importCollection.saveTx();
+			importCollections = [importCollection];
 		}
 
 		translation.setTranslator(translators[0]);
@@ -641,17 +648,17 @@ var Zotero_File_Interface = new function() {
 				progress.setProgress(translation.getProgress());
 			});
 			
-			yield Zotero.Promise.delay(0);
+			await Zotero.Promise.delay(0);
 		}
 		else {
-			yield onBeforeImport(translation);
+			await onBeforeImport(translation);
 		}
 		
 		var notifierQueue = new Zotero.Notifier.Queue;
 		try {
-			yield translation.translate({
+			await translation.translate({
 				libraryID,
-				collections: importCollection ? [importCollection.id] : null,
+				collections: importCollections.length ? importCollections.map(c => c.id) : null,
 				linkFiles,
 				saveOptions: {
 					notifierQueue
@@ -672,11 +679,11 @@ var Zotero_File_Interface = new function() {
 			return false;
 		}
 		finally {
-			yield Zotero.Notifier.commit(notifierQueue);
+			await Zotero.Notifier.commit(notifierQueue);
 		}
 
 		if (translators[0].label.match(/^Citavi (?:[56]) XML/i)) {
-			yield ImportCitaviAnnotatons(translation);
+			await ImportCitaviAnnotatons(translation);
 		}
 		
 		var numItems = translation.newItems.length;
@@ -700,31 +707,24 @@ var Zotero_File_Interface = new function() {
 		Zotero.debug(`Imported ${numItems} item(s) in ${performance.now() - t} ms`);
 		
 		return true;
-	});
+	};
 	
 	
 	var _getMendeleyTranslation = async function () {
+		let Zotero_Import_Mendeley;
 		if (true) {
-			Components.utils.import("chrome://zotero/content/import/mendeley/mendeleyImport.js");
+			({ Zotero_Import_Mendeley } = ChromeUtils.importESModule("chrome://zotero/content/import/mendeley/mendeleyImport.mjs"));
 		}
 		// TEMP: Load uncached from ~/zotero-client for development
 		else {
-			Components.utils.import("resource://gre/modules/FileUtils.jsm");
+			const { FileUtils } = ChromeUtils.importESModule("resource://gre/modules/FileUtils.sys.mjs");
 			let file = FileUtils.getDir("Home", []);
 			file = OS.Path.join(
 				file.path,
-				'zotero-client', 'chrome', 'content', 'zotero', 'import', 'mendeley', 'mendeleyImport.js'
+				'zotero-client', 'chrome', 'content', 'zotero', 'import', 'mendeley', 'mendeleyImport.mjs'
 			);
 			let fileURI = OS.Path.toFileURI(file);
-			let xmlhttp = await Zotero.HTTP.request(
-				'GET',
-				fileURI,
-				{
-					noCache: true,
-					responseType: 'text'
-				}
-			);
-			eval(xmlhttp.response);
+			({ Zotero_Import_Mendeley } = ChromeUtils.importESModule(fileURI));
 		}
 		return new Zotero_Import_Mendeley();
 	};
@@ -734,18 +734,18 @@ var Zotero_File_Interface = new function() {
 	 * Creates a bibliography from a collection or saved search
 	 */
 	this.bibliographyFromCollection = async function () {
-		var items = ZoteroPane.getSortedItems();
+		var items = await ZoteroPane.getUnfilteredItems();
 		
 		// Find collection name
 		var name = false;
-		var collection = ZoteroPane.getSelectedCollection();
-		if (collection) {
-			name = collection.name;
+		var collections = ZoteroPane.getSelectedCollections();
+		if (collections.length) {
+			name = collections.map(c => c.name).join(', ');
 		}
 		else {
-			let search = ZoteroPane.getSelectedSavedSearch();
-			if (search) {
-				name = search.name;
+			let searches = ZoteroPane.getSelectedSavedSearches();
+			if (searches.length) {
+				name = searches.map(s => s.name).join(', ');
 			}
 		}
 		
@@ -783,7 +783,7 @@ var Zotero_File_Interface = new function() {
 		var clipboardService = Components.classes["@mozilla.org/widget/clipboard;1"].
 							   getService(Components.interfaces.nsIClipboard);
 		style = Zotero.Styles.get(style);
-		var cslEngine = style.getCiteProc(locale, 'html');
+		var cslEngine = style.getCiteProc(locale, 'html', { cache: true });
 		
 		if (asCitations) {
 			cslEngine.updateItems(items.map(item => item.id));
@@ -810,10 +810,6 @@ var Zotero_File_Interface = new function() {
 				output = cslEngine.previewCitationCluster(citation, [], [], "text");
 			}
 			else {
-				// Generate engine again to work around citeproc-js problem:
-				// https://github.com/zotero/zotero/commit/4a475ff3
-				cslEngine.free();
-				cslEngine = style.getCiteProc(locale, 'text');
 				output = Zotero.Cite.makeFormattedBibliographyOrCitationList(cslEngine, items, 'text');
 			}
 		}
@@ -827,7 +823,7 @@ var Zotero_File_Interface = new function() {
 		
 		clipboardService.setData(transferable, null, Components.interfaces.nsIClipboard.kGlobalClipboard);
 		
-		Zotero.debug(`Copied bibliography to clipboard in ${new Date() - d} ms}`);
+		Zotero.debug(`Copied bibliography to clipboard in ${new Date() - d} ms`);
 	}
 	
 	
@@ -868,7 +864,7 @@ var Zotero_File_Interface = new function() {
 			}
 			else {
 				var style = Zotero.Styles.get(io.style);
-				var cslEngine = style.getCiteProc(locale, format);
+				var cslEngine = style.getCiteProc(locale, format, { cache: true });
 				var bibliography = Zotero.Cite.makeFormattedBibliographyOrCitationList(cslEngine,
 					items, format, io.mode === "citations");
 			}
@@ -984,7 +980,7 @@ var Zotero_File_Interface = new function() {
 };
 
 // Handles the display of a progress indicator
-Zotero_File_Interface.Progress = new function() {
+Zotero_File_Interface.Progress = new function () {
 	this.show = show;
 	this.close = close;
 	

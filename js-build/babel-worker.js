@@ -59,6 +59,43 @@ async function babelWorker(ev) {
 			transformed = contents.replace('globalThis.Set', 'Set')
 				.replace('globalThis.Map', 'Map');
 		}
+		// Patch Monaco's embedded TypeScript compiler
+		else if (sourcefile === 'resource/vs/language/typescript/tsWorker.js') {
+			// Infer types based on standard translator variable/parameter names
+			transformed = contents.replace('function getTypeOfSymbol(symbol) {', `function getTypeOfSymbol(symbol) {
+				  switch (symbol.escapedName) {
+					  case "doc":
+						  return getGlobalType("Document", 0, true);
+					  case "url":
+						  return stringType;
+					  case "checkOnly":
+						  return booleanType;
+				  }
+			`);
+			if (transformed.length === contents.length) {
+				return postError('Failed to patch tsWorker.js');
+			}
+		}
+		// Patch monacopilot imports
+		else if (sourcefile === 'resource/monacopilot.mjs') {
+			transformed = contents.replace('from\'@monacopilot/core\'', 'from\'./monacopilot-core.mjs\'');
+			if (transformed.length === contents.length) {
+				return postError('Failed to patch monacopilot.mjs');
+			}
+			transformed = `
+				import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+			` + transformed;
+		}
+		// Patch monacopilot-core imports and API endpoint
+		else if (sourcefile === 'resource/monacopilot-core.mjs') {
+			transformed = contents.replace('api.mistral.ai', 'codestral.mistral.ai');
+			if (transformed.length === contents.length) {
+				return postError('Failed to patch monacopilot-core.mjs');
+			}
+			transformed = `
+				import { setTimeout, clearTimeout } from "resource://gre/modules/Timer.sys.mjs";
+			` + transformed;
+		}
 
 		else if ('ignore' in options && options.ignore.some(ignoreGlob => multimatch(sourcefile, ignoreGlob).length)) {
 			transformed = contents;

@@ -9,7 +9,7 @@
 
 <!ENTITY zotero.preferences.prefpane.general "Allmänt">
 
-<!ENTITY zotero.preferences.interface "Interface">
+<!ENTITY zotero.preferences.interface "Gränssnitt">
 <!ENTITY zotero.preferences.fileHandling "Filhantering">
 <!ENTITY zotero.preferences.automaticSnapshots "Ta automatiskt lokala kopior när källor skapas av hemsidor">
 <!ENTITY zotero.preferences.downloadAssociatedFiles "Bifoga automatiskt associerade PDF:er och andra filer när källor sparas">
@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Synkronisera">
 <!ENTITY zotero.preferences.sync.username "Användarnamn:">
 <!ENTITY zotero.preferences.sync.password "Lösenord:">
-<!ENTITY zotero.preferences.sync.syncServer "Datasynkronisering">
-<!ENTITY zotero.preferences.sync.setUpSync "Ställ in synkronisering">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Koppla från konto...">
 <!ENTITY zotero.preferences.sync.createAccount "Skapa konto">
 <!ENTITY zotero.preferences.sync.lostPassword "Glömt lösenord?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Synkronisera automatiskt">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Filsynkronisering">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Synkronisera bifogade filer i mitt bibliotek med:">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Synkronisera bifogade filer i gruppens bibliotek med Zotero Storage">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Ladda ner filer">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "vid synkronisering">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "efter behov">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Verifiera Server">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Genom att använda Zotero Storage godtar du tjänstens">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "avtalsvillkor">
 <!ENTITY zotero.preferences.sync.librariesToSync "Bibliotek att synkronisera">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Välj bibliotek...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Synkronisera">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Källhänvisa">
 <!ENTITY zotero.preferences.cite.wordProcessors "Ordbehandlare">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Använd äldre dialogruta för att lägga till nya källor">
 <!ENTITY zotero.preferences.styleEditor "Stilredigerare">
 <!ENTITY zotero.preferences.stylePreview "Förhandsvisa stil">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Titel">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Uppdaterad">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Få ytterligare stilar...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Spara till Zotero (adressradsikon)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Ruta för fokusbibliotek">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Undersök om databasen är oskadd">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Återställ översättare och stilar...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Återställ översättare...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Återställ stilar...">
 
 <!ENTITY zotero.preferences.configEditor "Konfigurationsredigerare">

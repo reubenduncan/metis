@@ -9,7 +9,7 @@
 
 <!ENTITY zotero.preferences.prefpane.general "Általános">
 
-<!ENTITY zotero.preferences.interface "Interface">
+<!ENTITY zotero.preferences.interface "Felhasználói felület">
 <!ENTITY zotero.preferences.fileHandling "Fájlkezelés">
 <!ENTITY zotero.preferences.automaticSnapshots "Weboldalon alapuló elem létrehozásakor automatikus pillanatfelvétel készítése">
 <!ENTITY zotero.preferences.downloadAssociatedFiles "A kapcsolódó PDF és más fájlok automatikus csatolása">
@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Szinkronizálás">
 <!ENTITY zotero.preferences.sync.username "Felhasználónév:">
 <!ENTITY zotero.preferences.sync.password "Jelszó:">
-<!ENTITY zotero.preferences.sync.syncServer "Adatok szinkronizálása">
-<!ENTITY zotero.preferences.sync.setUpSync "Szinkronizálás beállítása">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Fiók leválasztása…">
 <!ENTITY zotero.preferences.sync.createAccount "Új felhasználói fiók">
 <!ENTITY zotero.preferences.sync.lostPassword "Elveszett jelszó?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Automatikus szinkronizálás">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Fájlok szinkronizálása">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "A könyvtáramban található fájlok szinkronizálása">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "A csoport könyvtárához tartozó fájlok szinkronizálása a Zotero tárhely használatával">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Fájlok letöltése">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "szinkronizáláskor">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "szükség szerint">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Szerver ellenőrzése">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "A Zotero tárhely használata esetén elfogadom a">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "felhasználási feltételeket">
 <!ENTITY zotero.preferences.sync.librariesToSync "Könyvtárak szinkronizálása">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Könyvtárak kiválasztása...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Szinkronizálás">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Hivatkozás">
 <!ENTITY zotero.preferences.cite.wordProcessors "Szövegszerkesztők">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "A klasszikus Add Citation ablak használata">
 <!ENTITY zotero.preferences.styleEditor "Stílus szerkesztő">
 <!ENTITY zotero.preferences.stylePreview "Stílus előnézet">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Cím">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Frissítve">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles " További stílusok telepítése...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Mentés Zotero-ba (adress bar icon)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Focus Libraries Pane">
@@ -168,7 +161,7 @@
 
 <!ENTITY zotero.preferences.advanced.advancedConfiguration " Haladó beállítások">
 
-<!ENTITY zotero.preferences.prefpane.locate "Elhelyezni">
+<!ENTITY zotero.preferences.prefpane.locate "Hely megadása">
 <!ENTITY zotero.preferences.locate.locateEngineManager "Article Lookup Engine Manager">
 <!ENTITY zotero.preferences.locate.description "Leírás">
 <!ENTITY zotero.preferences.locate.name "Név">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Az adatbázis integritásának ellenőrzése">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Fordítók és stílusok visszaállítása…">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Fordítók visszaállítása">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Stílusok visszaálllítása">
 
 <!ENTITY zotero.preferences.configEditor "Konfiguráció szerkesztése">

@@ -35,7 +35,7 @@
 <!ENTITY zotero.preferences.groups.whenCopyingInclude "Al copiar elementos entre bibliotecas, incluir:">
 <!ENTITY zotero.preferences.groups.childNotes "Notas subordinadas">
 <!ENTITY zotero.preferences.groups.childFiles "Instantáneas subordinadas y archivos importados">
-<!ENTITY zotero.preferences.groups.annotations "anotaciones">
+<!ENTITY zotero.preferences.groups.annotations "Anotaciones">
 <!ENTITY zotero.preferences.groups.childLinks "Enlaces subordinados">
 <!ENTITY zotero.preferences.groups.tags "Etiquetas">
 
@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Sincronizar">
 <!ENTITY zotero.preferences.sync.username "Nombre de usuario:">
 <!ENTITY zotero.preferences.sync.password "Contraseña:">
-<!ENTITY zotero.preferences.sync.syncServer "Sincronizando datos">
-<!ENTITY zotero.preferences.sync.setUpSync "Configurar sincronización">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Desvincular cuenta...">
 <!ENTITY zotero.preferences.sync.createAccount "Crear cuenta">
 <!ENTITY zotero.preferences.sync.lostPassword "¿Contraseña perdida?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Sincronizar automáticamente">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Sincronización de archivos">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Sincronizar los archivos adjuntos en Mi biblioteca usando">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Sincronizar archivos adjuntos en bibliotecas de grupo usando el almacenamiento de Zotero">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Descargar archivos">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "en el momento de sincronizar">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "según sea necesario">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Verificar servidor">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Al utilizar el almacenamiento de Zotero, acepta estar obligado por sus">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "términos y condiciones">
 <!ENTITY zotero.preferences.sync.librariesToSync "Bibliotecas a sincronizar">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Escoger bibliotecas...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Sincronizar">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Citar">
 <!ENTITY zotero.preferences.cite.wordProcessors "Procesadores de texto">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Usar el cuadro de diálogo clásico Añadir cita">
 <!ENTITY zotero.preferences.styleEditor "Editor de estilos">
 <!ENTITY zotero.preferences.stylePreview "Vista previa de estilos">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Título">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Actualizado">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Obtener estilos adicionales...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Guardar en Zotero (icono de la barra de direcciones)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Enfocar el panel de bibliotecas">
@@ -168,7 +161,7 @@
 
 <!ENTITY zotero.preferences.advanced.advancedConfiguration "Configuración avanzada">
 
-<!ENTITY zotero.preferences.prefpane.locate "Localizar">
+<!ENTITY zotero.preferences.prefpane.locate "Buscar">
 <!ENTITY zotero.preferences.locate.locateEngineManager "Gestor de motores de búsqueda de artículos">
 <!ENTITY zotero.preferences.locate.description "Descripción">
 <!ENTITY zotero.preferences.locate.name "Nombre">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Comprobar la integridad de la base de datos">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Reiniciar traductores y estilos...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Reiniciar traductores...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Reiniciar estilos...">
 
 <!ENTITY zotero.preferences.configEditor "Editor de configuración">

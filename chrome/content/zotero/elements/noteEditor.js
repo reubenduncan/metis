@@ -36,8 +36,14 @@
 			this._parentItem = null;
 			this._iframe = null;
 			this._initialized = false;
+			this._initPromise = new Promise((resolve, reject) => {
+				this._resolveInitPromise = resolve;
+				this._rejectInitPromise = reject;
+			});
 			this._editorInstance = null;
 			this._destroyed = false;
+			this._bottomPlaceholder = null;
+			this._contextPaneOpen = null;
 
 			this.content = MozXULElement.parseXULToFragment(`
 				<html:div class="custom-head empty"></html:div>
@@ -83,6 +89,7 @@
 						'zotero/item': event.dataTransfer.getData('zotero/item')
 					}, this._iframe.contentWindow);
 				}, true);
+				this._iframe.docShell.windowDraggingAllowed = true;
 				this._initialized = true;
 			});
 			this.append(content);
@@ -97,6 +104,7 @@
 				return;
 			}
 			this._destroyed = true;
+			this._editorInstance?.uninit();
 			
 			Zotero.Notifier.unregisterObserver(this._notifierID);
 		}
@@ -140,6 +148,7 @@
 				popup: this._id('editor-menu'),
 				onNavigate: this._navigateHandler,
 				viewMode: this.viewMode,
+				tabID: this.tabID,
 				readOnly: this._mode != 'edit',
 				disableUI: this._mode == 'merge',
 				onReturn: this._returnHandler,
@@ -148,6 +157,10 @@
 			if (this._onInitCallback) {
 				this._onInitCallback();
 			}
+			requestIdleCallback(() => this.setToggleContextPaneButtonMode());
+
+			await this._editorInstance._initPromise;
+			this._resolveInitPromise();
 		};
 
 		onInit = (callback) => {
@@ -178,13 +191,15 @@
 					let state = extraData && extraData[id] && extraData[id].state;
 					if (state) {
 						if (extraData[id].noteEditorID !== this._editorInstance.instanceID) {
-							this.initEditor(state, true);
+							let noteData = { state, html: this._item.note };
+							this._editorInstance.applyIncrementalUpdate(noteData, true);
 						}
 					}
 					else {
 						let curValue = this._item.note;
 						if (curValue !== this._lastHtmlValue) {
-							this.initEditor(null, true);
+							let noteData = { html: curValue };
+							this._editorInstance.applyIncrementalUpdate(noteData, true);
 						}
 					}
 					this._lastHtmlValue = this._item.note;
@@ -192,13 +207,16 @@
 			}
 
 			if (ids.includes(id) || this._parentItem && ids.includes(this._parentItem.id)) {
-				this._id('links-box').refresh();
+				this._id('links-box')?.refresh();
 			}
 		};
 
 		set notitle(val) {
 			this._notitle = !!val;
-			this._id('links-box').notitle = val;
+			let linksBox = this._id('links-box');
+			if (linksBox) {
+				linksBox.notitle = val;
+			}
 		}
 
 		set navigateHandler(val) {
@@ -298,6 +316,9 @@
 			this._id('links-box').parentItem = val;
 		}
 
+		// TODO: implement this
+		async navigate(_location) {}
+
 		async focus() {
 			let n = 0;
 			while (!this._editorInstance && n++ < 100) {
@@ -318,9 +339,11 @@
 				this._iframe.focus();
 				this._editorInstance._iframeWindow.document.querySelector('.toolbar-button-return').focus();
 			}
-			catch (e) {
+			catch {
 			}
 		}
+
+		refresh() {}
 
 		renderCustomHead(callback) {
 			let customHead = this.querySelector(".custom-head");
@@ -332,6 +355,34 @@
 				doc: document,
 				append,
 			});
+		};
+
+		setBottomPlaceholderHeight(height) {
+			// Store raw value as null/number for toggle contextPane button update
+			this._bottomPlaceholder = height;
+			if (typeof height !== 'number') {
+				height = 0;
+			}
+			this.style.height = `calc(100% - ${height}px)`;
+			this.setToggleContextPaneButtonMode();
+		};
+
+		setContextPaneOpen(open) {
+			this._contextPaneOpen = open;
+			this.setToggleContextPaneButtonMode();
+		}
+
+		setToggleContextPaneButtonMode() {
+			if (!this._editorInstance) return;
+			if (this._bottomPlaceholder === null && this._contextPaneOpen === null) return;
+			let mode = null;
+			if (this._bottomPlaceholder !== null) {
+				mode = "stacked";
+			}
+			else if (!this._contextPaneOpen) {
+				mode = "standard";
+			}
+			this._editorInstance.setToggleContextPaneButtonMode(mode);
 		}
 
 		_id(id) {
@@ -358,6 +409,7 @@
 				<html:div id="parent-value" class="value zotero-clicky" hidden="true"/>
 -->
 				<tags-box id="tags"/>
+				<libraries-collections-box id="libraries-collections"/>
 				<related-box id="related"/>
 			`, ['chrome://zotero/locale/zotero.dtd']);
 		}
@@ -385,6 +437,12 @@
 			this._item = val;
 			this._id('related').item = this._item;
 			this._id('tags').item = this._item;
+			if (this._item.parentItem) {
+				this._id('libraries-collections').hidden = true;
+			}
+			else {
+				this._id('libraries-collections').item = this._item;
+			}
 
 			this.refresh();
 		}
@@ -393,6 +451,7 @@
 			this._mode = val;
 			this._id('related').editable = val == "edit";
 			this._id('tags').editable = val == "edit";
+			this._id('libraries-collections').editable = val == "edit";
 			this.refresh();
 		}
 
@@ -407,8 +466,9 @@
 		}
 
 		refresh() {
-			this._id('related').render();
-			this._id('tags').render();
+			this._id('related')?.render();
+			this._id('tags')?.render();
+			this._id('libraries-collections')?.render();
 		}
 
 		_id(id) {

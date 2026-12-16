@@ -27,7 +27,7 @@
 /*
  * Same structure as Zotero.Creators -- make changes in both places if possible
  */
-Zotero.Tags = new function() {
+Zotero.Tags = new function () {
 	this.MAX_COLORED_TAGS = 9;
 	this.MAX_SYNC_LENGTH = 255;
 	
@@ -39,21 +39,26 @@ Zotero.Tags = new function() {
 	var _itemsListImagePromises = {};
 	
 	
-	this.init = Zotero.Promise.coroutine(function* () {
-		yield Zotero.DB.queryAsync(
+	this.init = async function () {
+		_tagsByID.clear();
+		_idsByTag.clear();
+		await Zotero.DB.queryAsync(
 			"SELECT tagID, name FROM tags",
 			false,
 			{
 				onRow: function (row) {
 					var tagID = row.getResultByIndex(0);
-					var name = row.getResultByIndex(1);
+					// Normalize the name to match getID() and Items._loadTags(), which clean
+					// tags on lookup and load -- otherwise a tag stored in a non-normalized
+					// form (e.g., non-NFC or with surrounding whitespace) can never be matched
+					var name = this.cleanData({ tag: row.getResultByIndex(1) }).tag;
 					_tagsByID.set(tagID, name);
 					_idsByTag.set(name, tagID);
-				}
+				}.bind(this)
 			}
 		);
 		_initialized = true;
-	});
+	};
 	
 	
 	/**
@@ -102,7 +107,7 @@ Zotero.Tags = new function() {
 	 * @param {String} name - Tag name
 	 * @return {Promise<Integer>} tagID
 	 */
-	this.create = Zotero.Promise.coroutine(function* (name) {
+	this.create = async function (name) {
 		if (!_initialized) {
 			throw new Zotero.Exception.UnloadedDataException("Tags not yet loaded");
 		}
@@ -114,22 +119,23 @@ Zotero.Tags = new function() {
 		var id = this.getID(data.tag);
 		if (!id) {
 			id = Zotero.ID.get('tags');
-			let sql = "INSERT INTO tags (tagID, name) VALUES (?, ?)";
-			yield Zotero.DB.queryAsync(sql, [id, data.tag]);
+			let sql = "INSERT INTO tags (tagID, name, nameNormalized) VALUES (?, ?, ?)";
+			let nameNormalized = Zotero.Utilities.Internal.normalizeForSearchStorage(data.tag);
+			await Zotero.DB.queryAsync(sql, [id, data.tag, nameNormalized]);
 			_tagsByID.set(id, data.tag);
 			_idsByTag.set(data.tag, id);
 		}
 		return id;
-	});
+	};
 	
 	
-	this.getLongTagsInLibrary = Zotero.Promise.coroutine(function* (libraryID) {
+	this.getLongTagsInLibrary = async function (libraryID) {
 		var sql = "SELECT DISTINCT tagID FROM tags "
 			+ "JOIN itemTags USING (tagID) "
 			+ "JOIN items USING (itemID) "
 			+ "WHERE libraryID=? AND LENGTH(name)>?"
-		return yield Zotero.DB.columnQueryAsync(sql, [libraryID, this.MAX_SYNC_LENGTH]);
-	});
+		return await Zotero.DB.columnQueryAsync(sql, [libraryID, this.MAX_SYNC_LENGTH]);
+	};
 	
 	
 	/**
@@ -211,14 +217,14 @@ Zotero.Tags = new function() {
 	}
 	
 	
-	this.search = Zotero.Promise.coroutine(function* (str) {
+	this.search = async function (str) {
 		var sql = 'SELECT name AS tag, type FROM tags';
 		if (str) {
 			sql += ' WHERE name LIKE ?';
 		}
-		var rows = yield Zotero.DB.queryAsync(sql, str ? '%' + str + '%' : undefined);
+		var rows = await Zotero.DB.queryAsync(sql, str ? '%' + str + '%' : undefined);
 		return rows.map((row) => this.cleanData(row));
-	});
+	};
 
 
 	/**
@@ -274,7 +280,7 @@ Zotero.Tags = new function() {
 	 * @param {String} newName
 	 * @return {Promise}
 	 */
-	this.rename = Zotero.Promise.coroutine(function* (libraryID, oldName, newName) {
+	this.rename = async function (libraryID, oldName, newName) {
 		Zotero.debug("Renaming tag '" + oldName + "' to '" + newName + "' in library " + libraryID);
 		
 		oldName = oldName.trim();
@@ -294,31 +300,31 @@ Zotero.Tags = new function() {
 		// we can assign it to the new name
 		var oldColorData = this.getColor(libraryID, oldName);
 		
-		yield Zotero.DB.executeTransaction(async function () {
+		await Zotero.DB.executeTransaction(async function () {
 			var oldItemIDs = await this.getTagItems(libraryID, oldTagID);
 			var newTagID = await this.create(newName);
 			
 			await Zotero.Utilities.Internal.forEachChunkAsync(
 				oldItemIDs,
 				Zotero.DB.MAX_BOUND_PARAMETERS - 2,
-				Zotero.Promise.coroutine(function* (chunk) {
+				async function (chunk) {
 					let placeholders = chunk.map(() => '?').join(',');
 					
 					// This is ugly, but it's much faster than doing replaceTag() for each item
 					let sql = 'UPDATE OR REPLACE itemTags SET tagID=?, type=0 '
 						+ 'WHERE tagID=? AND itemID IN (' + placeholders + ')';
-					yield Zotero.DB.queryAsync(
+					await Zotero.DB.queryAsync(
 						sql, [newTagID, oldTagID].concat(chunk), { noCache: true }
 					);
 					
 					sql = 'UPDATE items SET synced=0, clientDateModified=? '
 						+ 'WHERE itemID IN (' + placeholders + ')'
-					yield Zotero.DB.queryAsync(
+					await Zotero.DB.queryAsync(
 						sql, [Zotero.DB.transactionDateTime].concat(chunk), { noCache: true }
 					);
 					
-					yield Zotero.Items.reload(oldItemIDs, ['primaryData', 'tags'], true);
-				})
+					await Zotero.Items.reload(oldItemIDs, ['primaryData', 'tags'], true);
+				}
 			);
 			
 			var notifierData = {};
@@ -342,7 +348,7 @@ Zotero.Tags = new function() {
 		}.bind(this));
 		
 		if (oldColorData) {
-			yield Zotero.DB.executeTransaction(async function () {
+			await Zotero.DB.executeTransaction(async function () {
 				// Remove color from old tag
 				await this.setColor(libraryID, oldName);
 				
@@ -355,7 +361,7 @@ Zotero.Tags = new function() {
 				);
 			}.bind(this));
 		}
-	});
+	};
 	
 	
 	/**
@@ -365,7 +371,7 @@ Zotero.Tags = new function() {
 	 * @param {Integer[]} [types]
 	 * @return {Promise}
 	 */
-	this.removeFromLibrary = Zotero.Promise.coroutine(function* (libraryID, tagIDs, onProgress, types) {
+	this.removeFromLibrary = async function (libraryID, tagIDs, onProgress, types) {
 		var d = new Date();
 		
 		if (!Array.isArray(tagIDs)) {
@@ -378,7 +384,7 @@ Zotero.Tags = new function() {
 		var colors = this.getColors(libraryID);
 		var done = 0;
 		
-		yield Zotero.Utilities.Internal.forEachChunkAsync(
+		await Zotero.Utilities.Internal.forEachChunkAsync(
 			tagIDs,
 			100,
 			async function (chunk) {
@@ -433,15 +439,19 @@ Zotero.Tags = new function() {
 					
 					await this.purge(chunk);
 					
-					// Update internal timestamps on all items that had these tags
+					// Update internal timestamps and versions on all items that had these tags
+					var clientVersion;
+					if (itemIDs.length) {
+						clientVersion = await Zotero.Libraries.get(libraryID).incrementClientVersion();
+					}
 					await Zotero.Utilities.Internal.forEachChunkAsync(
 						Zotero.Utilities.arrayUnique(itemIDs),
-						Zotero.DB.MAX_BOUND_PARAMETERS - 1,
+						Zotero.DB.MAX_BOUND_PARAMETERS - 2,
 						async function (chunk) {
-							var sql = 'UPDATE items SET synced=0, clientDateModified=? '
+							var sql = 'UPDATE items SET synced=0, clientDateModified=?, clientVersion=? '
 								+ 'WHERE itemID IN (' + Array(chunk.length).fill('?').join(',') + ')';
 							await Zotero.DB.queryAsync(
-								sql, [Zotero.DB.transactionDateTime].concat(chunk), { noCache: true }
+								sql, [Zotero.DB.transactionDateTime, clientVersion].concat(chunk), { noCache: true }
 							);
 							
 							await Zotero.Items.reload(itemIDs, ['primaryData', 'tags'], true);
@@ -458,7 +468,7 @@ Zotero.Tags = new function() {
 		
 		Zotero.debug(`Removed ${tagIDs.length} ${Zotero.Utilities.pluralize(tagIDs.length, 'tag')} `
 			+ `in ${new Date() - d} ms`);
-	});
+	};
 	
 	
 	/**
@@ -491,7 +501,7 @@ Zotero.Tags = new function() {
 	 * @param {Number|Number[]} [tagIDs] - tagID or array of tagIDs to purge
 	 * @return {Promise}
 	 */
-	this.purge = Zotero.Promise.coroutine(function* (tagIDs) {
+	this.purge = async function (tagIDs) {
 		var d = new Date();
 		
 		if (!_initialized) {
@@ -517,8 +527,8 @@ Zotero.Tags = new function() {
 		// Use given tags, as long as they're orphaned
 		if (tagIDs) {
 			sql = "CREATE TEMPORARY TABLE tagDelete (tagID INT PRIMARY KEY)";
-			yield Zotero.DB.queryAsync(sql);
-			yield Zotero.Utilities.Internal.forEachChunkAsync(
+			await Zotero.DB.queryAsync(sql);
+			await Zotero.Utilities.Internal.forEachChunkAsync(
 				tagIDs,
 				Zotero.DB.MAX_BOUND_PARAMETERS,
 				function (chunk) {
@@ -535,22 +545,22 @@ Zotero.Tags = new function() {
 			
 			// Skip tags that are still linked to items
 			sql = "DELETE FROM tagDelete WHERE tagID IN (SELECT tagID FROM itemTags)";
-			yield Zotero.DB.queryAsync(sql);
+			await Zotero.DB.queryAsync(sql);
 			
 			sql = "SELECT tagID AS id, name FROM tagDelete JOIN tags USING (tagID)";
-			var toDelete = yield Zotero.DB.queryAsync(sql);
+			var toDelete = await Zotero.DB.queryAsync(sql);
 		}
 		// Look for orphaned tags
 		else {
 			sql = "CREATE TEMPORARY TABLE tagDelete AS "
 				+ "SELECT tagID FROM tags WHERE tagID NOT IN (SELECT tagID FROM itemTags)";
-			yield Zotero.DB.queryAsync(sql);
+			await Zotero.DB.queryAsync(sql);
 			
 			sql = "CREATE INDEX tagDelete_tagID ON tagDelete(tagID)";
-			yield Zotero.DB.queryAsync(sql);
+			await Zotero.DB.queryAsync(sql);
 			
 			sql = "SELECT tagID AS id, name FROM tagDelete JOIN tags USING (tagID)";
-			var toDelete = yield Zotero.DB.queryAsync(sql);
+			var toDelete = await Zotero.DB.queryAsync(sql);
 		}
 		
 		if (!toDelete.length) {
@@ -576,10 +586,10 @@ Zotero.Tags = new function() {
 		}
 		
 		sql = "DELETE FROM tags WHERE tagID IN (SELECT tagID FROM tagDelete);";
-		yield Zotero.DB.queryAsync(sql);
+		await Zotero.DB.queryAsync(sql);
 		
 		sql = "DROP TABLE tagDelete";
-		yield Zotero.DB.queryAsync(sql);
+		await Zotero.DB.queryAsync(sql);
 		
 		Zotero.Notifier.queue('delete', 'tag', ids, notifierData);
 		
@@ -587,7 +597,7 @@ Zotero.Tags = new function() {
 		
 		Zotero.debug(`Purged ${toDelete.length} ${Zotero.Utilities.pluralize(toDelete.length, 'tag')} `
 			+ `in ${new Date() - d} ms`);
-	});
+	};
 	
 	
 	//
@@ -660,7 +670,7 @@ Zotero.Tags = new function() {
 	 *
 	 * @return {Promise}
 	 */
-	this.setColor = Zotero.Promise.coroutine(function* (libraryID, name, color, position) {
+	this.setColor = async function (libraryID, name, color, position) {
 		if (!Number.isInteger(libraryID)) {
 			throw new Error("libraryID must be an integer");
 		}
@@ -722,14 +732,14 @@ Zotero.Tags = new function() {
 		else {
 			return Zotero.SyncedSettings.clear(libraryID, 'tagColors');
 		}
-	});
+	};
 	
 	
 	/**
 	 * Update caches and trigger redrawing of items in the items list
 	 * when a 'tagColors' setting is modified
 	 */
-	this.notify = Zotero.Promise.coroutine(function* (event, type, ids, extraData) {
+	this.notify = async function (event, type, ids, extraData) {
 		if (type != 'setting') {
 			return;
 		}
@@ -771,17 +781,17 @@ Zotero.Tags = new function() {
 					// Colored tags may not exist
 					if (tagID) {
 						affectedItems = affectedItems.concat(
-							yield this.getTagItems(libraryID, tagID)
+							await this.getTagItems(libraryID, tagID)
 						);
 					}
 				};
 			}
 			
 			if (affectedItems.length) {
-				yield Zotero.Notifier.trigger('redraw', 'item', affectedItems, { column: 'title' });
+				await Zotero.Notifier.trigger('redraw', 'item', affectedItems, { column: 'title' });
 			}
 		}
-	});
+	};
 	
 	
 	this.toggleItemsListTags = async function (items, tagName) {
@@ -795,6 +805,10 @@ Zotero.Tags = new function() {
 		return Zotero.DB.executeTransaction(async function () {
 			// If all items already have the tag, remove it from all items
 			if (tagID && items.every(x => x.hasTag(tagName))) {
+				Zotero.UndoHistory.stageAction(
+					'undo-action-remove-tag',
+					{ count: items.length }
+				);
 				for (let item of items) {
 					if (item.removeTag(tagName)) {
 						await item.save();
@@ -804,6 +818,10 @@ Zotero.Tags = new function() {
 			}
 			// Otherwise add to all items
 			else {
+				Zotero.UndoHistory.stageAction(
+					'undo-action-add-tag',
+					{ count: items.length }
+				);
 				for (let item of items) {
 					if (item.addTag(tagName)) {
 						await item.save();
@@ -820,6 +838,10 @@ Zotero.Tags = new function() {
 	 */
 	this.removeColoredTagsFromItems = async function (items) {
 		return Zotero.DB.executeTransaction(async function () {
+			Zotero.UndoHistory.stageAction(
+				'undo-action-remove-tag',
+				{ count: items.length }
+			);
 			for (let item of items) {
 				let colors = this.getColors(item.libraryID);
 				let tags = item.getTags();
@@ -840,168 +862,13 @@ Zotero.Tags = new function() {
 	};
 	
 	
-	/**
-	 * A tree cell can show only one image, and (as of Fx19) it can't be an SVG,
-	 * so we need to generate a composite image containing the existing item type
-	 * icon and one or more tag color swatches.
-	 *
-	 * @params {String[]} colors - Array of swatch colors
-	 * @params {String} extraImage - chrome:// URL of image to add to final image
-	 * @params {Boolean} [retracted = false] - If true, show an icon indicating the item was retracted
-	 * @return {Promise<String>} - A promise for a data: URL for a PNG
-	 */
-	this.generateItemsListImage = async function (colors, extraImage, retracted) {
-		var multiplier = Zotero.hiDPI ? 2 : 1;
-		
-		var canvasHeight = 16 * multiplier;
-		var extraImageWidth = 16 * multiplier;
-		var extraImageHeight = 16 * multiplier;
-		var retractionImage = `chrome://zotero/skin/cross${Zotero.hiDPI ? '@1.5x' : ''}.png`;
-		var retractionImageLeftPadding = 1 * multiplier;
-		var retractionImageWidth = 16 * multiplier;
-		var retractionImageHeight = 16 * multiplier;
-		var retractionImageScaledWidth = 12 * multiplier;
-		var retractionImageScaledHeight = 12 * multiplier;
-		var tagsLeftPadding = 3 * multiplier;
-		var swatchSeparator = 3 * multiplier;
-		var swatchWidth = 8 * multiplier;
-		var swatchHeight = 8 * multiplier;
-		
-		var hash = colors.join("") + (extraImage ? extraImage : "") + (retracted ? "retracted" : "");
-		
-		if (_itemsListImagePromises[hash]) {
-			return _itemsListImagePromises[hash];
-		}
-		
-		var win = Components.classes["@mozilla.org/appshell/appShellService;1"]
-			.getService(Components.interfaces.nsIAppShellService)
-			.hiddenDOMWindow;
-		var doc = win.document;
-		var canvas = doc.createElement('canvas');
-		
-		var width = extraImageWidth
-			+ (retracted
-				? (retractionImageLeftPadding
-					+ ((retractionImageWidth - retractionImageScaledWidth) / 2)
-					+ retractionImageScaledWidth)
-				: 0)
-			+ (colors.length ? tagsLeftPadding : 0)
-			+ (colors.length * (swatchWidth + swatchSeparator));
-		
-		canvas.width = width;
-		canvas.height = canvasHeight;
-		var swatchTop = Math.floor((canvasHeight - swatchHeight) / 2);
-		var ctx = canvas.getContext('2d');
-		
-		// If extra image hasn't started loading, start now
-		if (_itemsListImagePromises[extraImage] === undefined) {
-			let ios = Services.io;
-			let uri = ios.newURI(extraImage, null, null);
-			let img = new win.Image();
-			img.src = uri.spec;
-			_itemsListImagePromises[extraImage] = new Zotero.Promise((resolve) => {
-				img.onload = function () {
-					resolve(img);
-				};
-			});
-		}
-		
-		// If retraction image hasn't started loading, start now
-		if (_itemsListImagePromises[retractionImage] === undefined) {
-			let ios = Services.io;
-			let uri = ios.newURI(retractionImage, null, null);
-			let img = new win.Image();
-			img.src = uri.spec;
-			_itemsListImagePromises[retractionImage] = new Zotero.Promise((resolve) => {
-				img.onload = function () {
-					resolve(img);
-				};
-			});
-		}
-		
-		var x = extraImageWidth
-			+ (retracted ? retractionImageLeftPadding + retractionImageWidth: 0)
-			+ tagsLeftPadding;
-		for (let i = 0, len = colors.length; i < len; i++) {
-			ctx.fillStyle = colors[i];
-			_canvasRoundRect(ctx, x, swatchTop + 1, swatchWidth, swatchHeight, 2, true, false);
-			x += swatchWidth + swatchSeparator;
-		}
-		
-		if (retracted) {
-			let [img1, img2] = await Zotero.Promise.all([
-				_itemsListImagePromises[extraImage],
-				_itemsListImagePromises[retractionImage]
-			]);
-			ctx.drawImage(img1, 0, 0, extraImageWidth, extraImageHeight);
-			ctx.drawImage(
-				img2,
-				extraImageWidth + retractionImageLeftPadding
-					+ ((retractionImageWidth - retractionImageScaledWidth) / 2),
-				(retractionImageHeight - retractionImageScaledHeight) / 2 + 1, // Lower by 1
-				retractionImageScaledWidth,
-				retractionImageScaledHeight
-			);
-		}
-		else {
-			let img = await _itemsListImagePromises[extraImage];
-			ctx.drawImage(img, 0, 0, extraImageWidth, extraImageHeight);
-		}
-		
-		var dataURI = canvas.toDataURL("image/png");
-		_itemsListImagePromises[hash] = Zotero.Promise.resolve(dataURI);
-		return dataURI;
-	};
-	
-	
-	/**
-	 * From http://js-bits.blogspot.com/2010/07/canvas-rounded-corner-rectangles.html
-	 *
-	 * Draws a rounded rectangle using the current state of the canvas.
-	 * If you omit the last three params, it will draw a rectangle
-	 * outline with a 5 pixel border radius
-	 *
-	 * @param {CanvasRenderingContext2D} ctx
-	 * @param {Number} x The top left x coordinate
-	 * @param {Number} y The top left y coordinate
-	 * @param {Number} width The width of the rectangle
-	 * @param {Number} height The height of the rectangle
-	 * @param {Number} radius The corner radius. Defaults to 5;
-	 * @param {Boolean} fill Whether to fill the rectangle. Defaults to false.
-	 * @param {Boolean} stroke Whether to stroke the rectangle. Defaults to true.
-	 */
-	function _canvasRoundRect(ctx, x, y, width, height, radius, fill, stroke) {
-		if (typeof stroke == "undefined" ) {
-			stroke = true;
-		}
-		if (typeof radius === "undefined") {
-			radius = 5;
-		}
-		ctx.beginPath();
-		ctx.moveTo(x + radius, y);
-		ctx.lineTo(x + width - radius, y);
-		ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
-		ctx.lineTo(x + width, y + height - radius);
-		ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
-		ctx.lineTo(x + radius, y + height);
-		ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
-		ctx.lineTo(x, y + radius);
-		ctx.quadraticCurveTo(x, y, x + radius, y);
-		ctx.closePath();
-		if (stroke) {
-			ctx.stroke();
-		}
-		if (fill) {
-			ctx.fill();
-		}
-	}
-
 	// Return the first sequence of emojis from a string
 	this.extractEmojiForItemsList = function (str) {
-		// Split by anything that is not an emoji, Zero Width Joiner, or Variation Selector-16
-		// And return first continuous span of emojis
-		let re = /[^\p{Extended_Pictographic}\u200D\uFE0F]+/gu;
-		return str.split(re).filter(Boolean)[0] || null;
+		// Either match RGI_Emoji (which includes country flags), a pictographic symbol (see
+		// Zotero.Utilities.Internal.containsEmoji()), or any character followed by the Variation
+		// Selector-16
+		let re = /(?:(?:\p{RGI_Emoji}|[[\p{Extended_Pictographic}[\p{So}&&[☀-➿\u{1F000}-\u{1FAFF}]]]--[©®™\u{1F1E6}-\u{1F1FF}]])(?!\uFE0F)|.\uFE0F)+/gv;
+		return str.match(re)?.[0] || null;
 	};
 
 	// Used as parameter for .sort() method on an array of tags

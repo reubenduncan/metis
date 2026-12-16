@@ -25,11 +25,18 @@ APP_ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 . "$SCRIPT_DIR/utils.sh"
 cd "$APP_ROOT_DIR"
 
-function usage {
-	cat >&2 <<DONE
-Usage: $0 -p platforms [-s]
-Options
- -p PLATFORMS        Platforms to build (m=Mac, w=Windows, l=Linux)
+usage() {
+	cat >&2 <<'DONE'
+Usage: fetch_xulrunner.sh -p <m|w|l> [-a ARCH]
+
+Required
+ -p PLATFORM   m (Mac), w (Windows), l (Linux)
+
+Optional / Conditional
+ -a ARCH       - Mac:      disallowed (builds are universal)
+               - Windows:  x64 | arm64 | win32
+               - Linux:    x64 (or x86_64) | arm64 | i686
+               If omitted on Windows/Linux, all standard archs are fetched.
 DONE
 	exit 1
 }
@@ -37,22 +44,20 @@ DONE
 BUILD_MAC=0
 BUILD_WIN=0
 BUILD_LINUX=0
-while getopts "p:s" opt; do
+arch=""
+while getopts 'p:a:' opt; do
 	case $opt in
 		p)
-			for i in `seq 0 1 $((${#OPTARG}-1))`
-			do
+			for (( i=0; i<${#OPTARG}; i++ )); do
 				case ${OPTARG:i:1} in
 					m) BUILD_MAC=1;;
 					w) BUILD_WIN=1;;
 					l) BUILD_LINUX=1;;
-					*)
-						echo "$0: Invalid platform option ${OPTARG:i:1}"
-						usage
-						;;
+					*) echo "Invalid platform: ${OPTARG:i:1}"; echo; usage;;
 				esac
-			done
-			;;
+			done;;
+		a) arch="$OPTARG";;
+		*) usage;;
 	esac
 	shift $((OPTIND-1)); OPTIND=1
 done
@@ -60,6 +65,31 @@ done
 # Require at least one platform
 if [[ $BUILD_MAC == 0 ]] && [[ $BUILD_WIN == 0 ]] && [[ $BUILD_LINUX == 0 ]]; then
 	usage
+fi
+
+# Sanity‑check arch flag vs platform selections
+if [[ $BUILD_MAC == 1 ]]; then
+	[[ -n $arch ]] && { echo "-a is not allowed for Mac" >&2; echo; usage; }
+fi
+if [[ $BUILD_WIN == 1 || $BUILD_LINUX == 1 ]]; then
+	# arch optional; if provided validate & map aliases now
+	if [[ -n $arch ]]; then
+		if [[ $BUILD_WIN == 1 && $BUILD_LINUX == 1 ]]; then
+			echo "-a cannot be used when building both Windows and Linux simultaneously" >&2; echo; usage
+		fi
+		if [[ $BUILD_WIN == 1 ]]; then
+			case $arch in
+				x64)   arch="win-x64" ;;
+				arm64) arch="win-arm64" ;;
+				win32|win-x64|win-arm64) ;;
+				*) echo "Invalid Windows arch: $arch" >&2; echo; usage;;
+			esac
+		fi
+		if [[ $BUILD_LINUX == 1 ]]; then
+			[[ $arch == x64 ]] && arch="x86_64"
+			case $arch in x86_64|i686|arm64) ;; *) echo "Invalid Linux arch: $arch" >&2; echo; usage;; esac
+		fi
+	fi
 fi
 
 function get_utf16_chars {
@@ -90,16 +120,32 @@ function modify_omni {
 	unzip omni.ja
 	rm omni.ja
 	
+	rm -r chrome/pdfjs
+	
+	rm -r modules/narrate
+	#rm -r modules/translation
+	
+	rm actors/AboutTranslations{Parent,Child}.sys.mjs
+	rm actors/CookieBanner{Parent,Child}.sys.mjs
+	rm actors/PictureInPictureChild.sys.mjs
+	rm actors/ThumbnailsChild.sys.mjs
+	rm actors/Translations{Engine,}{Parent,Child}.sys.mjs
+	rm actors/AudioPlayback{Parent,Child}.sys.mjs
+	
 	replace_line 'BROWSER_CHROME_URL:.+' 'BROWSER_CHROME_URL: "chrome:\/\/zotero\/content\/zoteroPane.xhtml",' modules/AppConstants.sys.mjs
+	# Used by OSKeyStore as the master-key label, visible in macOS Keychain Access.
+	# Verify that OSKeyStore still derives the label from MOZ_APP_BASENAME, so a
+	# future Mozilla change to a hardcoded string doesn't silently rebrand the
+	# keychain entry back to "Firefox Encrypted Storage".
+	replace_line 'MOZ_APP_BASENAME: "Firefox"' 'MOZ_APP_BASENAME: "Zotero"' modules/AppConstants.sys.mjs
+	check_line 'STORE_LABEL: AppConstants\.MOZ_APP_BASENAME \+ " Encrypted Storage"' modules/OSKeyStore.sys.mjs
 	
 	# https://firefox-source-docs.mozilla.org/toolkit/components/telemetry/internals/preferences.html
 	#
 	# It's not clear that most of these do anything anymore when not compiled in, but just in case
 	replace_line 'MOZ_REQUIRE_SIGNING:' 'MOZ_REQUIRE_SIGNING: false \&\&' modules/AppConstants.sys.mjs
 	replace_line 'MOZ_DATA_REPORTING:' 'MOZ_DATA_REPORTING: false \&\&' modules/AppConstants.sys.mjs
-	replace_line 'MOZ_SERVICES_HEALTHREPORT:' 'MOZ_SERVICES_HEALTHREPORT: false \&\&' modules/AppConstants.sys.mjs
 	replace_line 'MOZ_TELEMETRY_REPORTING:' 'MOZ_TELEMETRY_REPORTING: false \&\&' modules/AppConstants.sys.mjs
-	replace_line 'MOZ_TELEMETRY_ON_BY_DEFAULT:' 'MOZ_TELEMETRY_ON_BY_DEFAULT: false \&\&' modules/AppConstants.sys.mjs
 	replace_line 'MOZ_CRASHREPORTER:' 'MOZ_CRASHREPORTER: false \&\&' modules/AppConstants.sys.mjs
 	replace_line 'MOZ_UPDATE_CHANNEL:.+' 'MOZ_UPDATE_CHANNEL: "none",' modules/AppConstants.sys.mjs
 	replace_line '"https:\/\/[^\/]+mozilla.com.+"' '""' modules/AppConstants.sys.mjs
@@ -123,6 +169,20 @@ function modify_omni {
 	
 	# Prevent error during network requests
 	replace_line 'async lazyInit\(\) \{' 'async lazyInit() { if (this.features) return false;' modules/UrlClassifierExceptionListService.sys.mjs
+
+	# Silence CrashManager "Could not get children of [...]/Crash Reports/events" spam
+	replace_line '\/\/ Missing events folders are allowed' '\/\/ Missing events folders are allowed (silence warning)
+        if (ex) return entries;' modules/CrashManager.sys.mjs
+
+	# Several services pull in services-settings (which we strip) and throw
+	# at profile-after-change. Remove their #init() methods to prevent errors.
+	replace_line 'async #init\(\) \{' 'async #init() {} async _unused_init() {' modules/EssentialDomainsRemoteSettings.sys.mjs
+	replace_line 'async #init\(\) \{' 'async #init() {} async _unused_init() {' modules/SimpleURIUnknownSchemesRemoteObserver.sys.mjs
+	# RemotePermissionService uses a top-level import, so even loading the
+	# module throws
+	replace_line 'import \{ RemoteSettings \} from "resource:\/\/services-settings\/remote-settings.sys.mjs";' \
+		'const RemoteSettings = () => ({ on() {}, get: async () => [] });' \
+		modules/RemotePermissionService.sys.mjs
 	
 	replace_line 'pref\("network.captive-portal-service.enabled".+' 'pref("network.captive-portal-service.enabled", false);' greprefs.js
 	replace_line 'pref\("network.connectivity-service.enabled".+' 'pref("network.connectivity-service.enabled", false);' greprefs.js
@@ -139,8 +199,19 @@ function modify_omni {
 	# Disable unwanted components
 	remove_line '(RemoteSettings|services-|telemetry|Telemetry|URLDecorationAnnotationsService)' components/components.manifest
 	
+	file="modules/ActorManagerParent.sys.mjs"
+	# Remove deleted actors
+	remove_between 'AboutTranslations: \{' '^  },' $file
+	remove_between 'CookieBanner: \{' '^  },' $file
+	remove_between 'PictureInPictureLauncher: \{' '^  },' $file
+	remove_between 'PictureInPictureToggle: \{' '^  },' $file
+	remove_between 'PictureInPicture: \{' '^  },' $file
+	remove_between 'Thumbnails: \{' '^  },' $file
+	remove_between 'Translations: \{' '^  },' $file
+	remove_between 'TranslationsEngine: \{' '^  },' $file
+	remove_between 'AudioPlayback: \{' '^  },' $file
 	# Do not trigger LoginManager event that logs an error on autocomplete submission
-	remove_line 'DOMInputPasswordAdded: \{\},' modules/ActorManagerParent.sys.mjs
+	remove_line 'DOMInputPasswordAdded: \{\},' $file
 	
 	# On Mac/Linux, ignore relative paths in PATH in Subprocess.pathSearch(), used when a bare command is passed to Utilities.Internal.subprocess()
 	if [[ $platform != win* ]]; then
@@ -196,6 +267,20 @@ function modify_omni {
 	# When installing addon, use app version instead of toolkit version for targetApplication
 	replace_line "id: TOOLKIT_ID," "id: '$APP_ID'," modules/addons/XPIInstall.sys.mjs
 	
+	# Set strictCompatibility to false in beta/dev/source builds to skip strict_max_version check
+	replace_line 'addon.strictCompatibility = true;' \
+		'let version = Services.appinfo.version;
+		addon.strictCompatibility = !version.includes("-beta") && !version.includes("-dev") && !version.includes("SOURCE");' modules/addons/XPIInstall.sys.mjs
+	
+	# In beta/dev/source builds, ignore the persisted strictCompatibility flag for already-installed
+	# plugins, so plugins installed on a stable build (where the flag was set to true) aren't marked
+	# incompatible after upgrading. The manifest isn't re-parsed on app upgrade, so the flag set at
+	# install time sticks around.
+	replace_line '!this\.addon\.strictCompatibility' \
+		'(!this.addon.strictCompatibility || Services.appinfo.version.includes("-beta") || Services.appinfo.version.includes("-dev") || Services.appinfo.version.includes("SOURCE"))' modules/addons/XPIInstall.sys.mjs
+	replace_line '!this\.strictCompatibility &&' \
+		'(!this.strictCompatibility || Services.appinfo.version.includes("-beta") || Services.appinfo.version.includes("-dev") || Services.appinfo.version.includes("SOURCE")) &&' modules/addons/XPIDatabase.sys.mjs
+	
 	# Accept zotero@chnm.gmu.edu for target application to allow Zotero 6 plugins to remain
 	# installed in Zotero 7
 	replace_line "if \(targetApp.id == Services.appinfo.ID\) \{" "if (targetApp.id == 'zotero\@chnm.gmu.edu') targetApp.id = '$APP_ID'; if (targetApp.id == Services.appinfo.ID) {" modules/addons/XPIDatabase.sys.mjs
@@ -213,6 +298,15 @@ function modify_omni {
 	replace_line "id: TOOLKIT_ID," "id: '$APP_ID'," modules/addons/AddonUpdateChecker.sys.mjs
 	replace_line 'lazy.AddonManagerPrivate.webExtensionsMinPlatformVersion' '"7.0"' modules/addons/AddonUpdateChecker.sys.mjs
 	replace_line 'result.targetApplications.push' 'false && result.targetApplications.push' modules/addons/AddonUpdateChecker.sys.mjs
+	# In beta/dev/source builds, don't set strictCompatibility on parsed update entries so that
+	# AddonUpdateChecker doesn't reject an available update whose maxVersion is lower than the
+	# current (non-stable) app version.
+	replace_line 'result\.strictCompatibility = appEntry\.maxVersion != "\*";' \
+		'let appVer = Services.appinfo.version; result.strictCompatibility = appEntry.maxVersion != "*" && !appVer.includes("-beta") && !appVer.includes("-dev") && !appVer.includes("SOURCE");' modules/addons/AddonUpdateChecker.sys.mjs
+	# Set uninstall flag to true if the update config has it set
+	replace_line 'targetApplications: \[appEntry\],' \
+		'targetApplications: \[appEntry\],
+		uninstall: getProperty(update, "uninstall", "boolean"),' modules/addons/AddonUpdateChecker.sys.mjs
 	
 	# Prevent automatic installation of default theme
 	# (chrome/toolkit/content/mozapps/extensions/default-theme, removed above)
@@ -245,6 +339,29 @@ function modify_omni {
 	replace_line 'AddonManagerPrivate.callAddonListeners' 'await AddonManagerPrivate.callAddonListeners' modules/addons/XPIInstall.sys.mjs
 	replace_line 'let uninstall = \(\) => \{' 'let uninstall = async () => {' modules/addons/XPIInstall.sys.mjs
 	replace_line 'cancelUninstallAddon\(aAddon\)' 'async cancelUninstallAddon(aAddon)' modules/addons/XPIInstall.sys.mjs
+	# Check for `uninstall` flag in update config and uninstall the addon if set
+	replace_line 'if \(update && !this.addon.location.locked\) \{' \
+		'if (update && !this.addon.location.locked) {
+			if (update.uninstall) {
+				let aId = this.addon.id;
+				logger.debug(`AddonUpdateChecker: uninstall addon \${aId} with uninstall flag`);
+				let addon = await AddonManager.getAddonByID(aId);
+				if (addon && (addon.permissions & AddonManager.PERM_CAN_UNINSTALL)) {
+					try {
+						addon.uninstall();
+					} catch (err) {
+						logger.error(`AddonUpdateChecker: error uninstalling addon \${aId} with uninstall flag`, err);
+					}
+					sendUpdateAvailableMessages(this, null);
+					return;
+				}
+				else {
+					logger.error(`AddonUpdateChecker: addon \${aId} with uninstall flag not found or cannot be uninstalled`);
+					sendUpdateAvailableMessages(this, null);
+					return;
+				}
+			}
+			' modules/addons/XPIInstall.sys.mjs
 	
 	# Prevent login manager from trying to load FxAccountsCommon.sys.mjs
 	replace_line 'return login.hostname == lazy.FXA_PWDMGR_HOST;' 'return false;' modules/storage-json.sys.mjs
@@ -317,10 +434,19 @@ function modify_omni {
 		'<label target="_blank" class="text-link" dir="ltr"><\/label>' \
 		chrome/toolkit/content/mozapps/extensions/aboutaddons.html
 	
+	# Add zotero.ftl to the addons page for our own localized strings
+	replace_line 'href="toolkit\/about\/aboutAddons.ftl"' 'href="toolkit\/about\/aboutAddons.ftl" \/>\n    <link rel="localization" href="zotero.ftl"' \
+		chrome/toolkit/content/mozapps/extensions/aboutaddons.html
+	# Use our own localized string for blocked plugin notification
+	file="chrome/toolkit/content/mozapps/extensions/aboutaddons.js"
+	replace_line 'details-notification-hard-blocked-\$\{typeSuffix\}' 'plugins-blocked-plugin' $file
+
 	# TODO: Use our own strings, but for now fix the bundled English ones
 	replace_line 'Manage Your Extensions' 'Manage Your Plugins' localization/en-US/toolkit/about/aboutAddons.ftl
 	replace_line '= Extensions' '= Plugins' localization/en-US/toolkit/about/aboutAddons.ftl
 	replace_line 'Add-on' 'Plugin' localization/en-US/toolkit/about/aboutAddons.ftl
+	replace_line 'add-ons' 'plugins' localization/en-US/toolkit/about/aboutAddons.ftl
+	replace_line 'Select add-on to install' 'Select plugin to install' localization/en-US/toolkit/about/aboutAddons.ftl
 	
 	# Hide Recommendations tab in sidebar and recommendations in main pane
 	replace_line 'function isDiscoverEnabled\(\) \{' 'function isDiscoverEnabled() {return false;' chrome/toolkit/content/mozapps/extensions/aboutaddonsCommon.js
@@ -340,21 +466,21 @@ function modify_omni {
 		chrome/toolkit/content/global/commonDialog.xhtml
 	# commonDialog.css link is split across multiple lines, so we have to do a weird substitution,
 	# so check the one-line global.css to make sure the format hasn't changed
-	check_line '<html:link rel="stylesheet" href="chrome:\/\/global\/skin\/global.css" \/>'
+	check_line '<html:link rel="stylesheet" href="chrome:\/\/global\/skin\/global.css" \/>' chrome/toolkit/content/global/commonDialog.xhtml
 	replace_line 'chrome:\/\/global\/skin\/commonDialog.css"' \
 		'chrome:\/\/global\/skin\/commonDialog.css"\/>
 		<html:link rel="stylesheet" href="chrome:\/\/zotero-platform\/content\/zotero.css"' \
 		chrome/toolkit/content/global/commonDialog.xhtml
 	# commonDialog.xhtml can be opened via Services.prompt in the Profile Manager, so check for a profile first
-	replace_line '<script>' \
-		'<script>
+	replace_line 'function commonDialogOnLoad\(\) \{' \
+		'function commonDialogOnLoad() {
 		try {
 			Services.dirsvc.get(\"ProfD\", Ci.nsIFile);
 			Services.scriptloader.loadSubScript(\"chrome:\/\/zotero\/content\/include.js\", this);
 			Services.scriptloader.loadSubScript(\"chrome:\/\/zotero\/content\/titlebar.js\", this);
 			Services.scriptloader.loadSubScript(\"chrome:\/\/zotero\/content\/customElements.js\", this);
 		} catch (e) {}' \
-		chrome/toolkit/content/global/commonDialog.xhtml
+		chrome/toolkit/content/global/commonDialog.js
 	
 	# Use native checkbox instead of Firefox-themed version in prompt dialogs
 	replace_line '<xul:checkbox' '<xul:checkbox native=\"true\"' chrome/toolkit/content/global/commonDialog.xhtml
@@ -368,13 +494,28 @@ function modify_omni {
          popupset = document.createXULElement("popupset");
          document.documentElement.appendChild(popupset);
        }
-       popupset.appendChild(this._autoScrollPopup);' chrome/toolkit/content/global/elements/browser-custom-element.js
+       popupset.appendChild(this._autoScrollPopup);' chrome/toolkit/content/global/elements/browser-custom-element.mjs
 	
 	# Remove aria-autocomplete unnecessarily added to search-textbox to not confuse screen readers
 	remove_line 'this.inputField.setAttribute\("aria-autocomplete' chrome/toolkit/content/global/elements/search-textbox.js
 
 	# Remove non-native text input styles
 	remove_between 'html\|input\:where\(' '^}' chrome/toolkit/skin/classic/global/global-shared.css
+	
+	# Prevent window dragging on scrollbars
+	echo 'scrollbar { -moz-window-dragging: no-drag; }' >> chrome/toolkit/res/scrollbars.css
+	
+	# Provide a mechanism for non-UA stylesheets to override the overflow property
+	# of a text control's anonymous text node child
+	echo '::placeholder, ::-moz-text-control-editing-root, ::-moz-text-control-preview {
+		overflow: var(--moz-text-control-overflow);
+	}' >> chrome/toolkit/res/forms.css
+	
+	# By default, an autocomplete popup's width is calculated based on the input that opened it.
+	# Allow an ancestor to designate itself as the width container instead. (For creator inputs.)
+	replace_line 'aElement.getBoundingClientRect\(\).width' \
+		'(aElement.closest(".autocomplete-popup-width-container") || aElement).getBoundingClientRect().width' \
+		chrome/toolkit/content/global/elements/autocomplete-popup.js
 	
 	zip -qr9XD omni.ja *
 	mv omni.ja ..
@@ -447,7 +588,7 @@ if [ $BUILD_MAC == 1 ]; then
 			
 			# Verify hash
 			if [[ "`uname`" = "Darwin" ]]; then
-				shasum=shasum
+				shasum="shasum -a 256"
 			else
 				shasum=sha256sum
 			fi
@@ -484,7 +625,12 @@ if [ $BUILD_WIN == 1 ]; then
 	GECKO_VERSION="$GECKO_VERSION_WIN"
 	DOWNLOAD_URL="https://ftp.mozilla.org/pub/firefox/releases/$GECKO_VERSION"
 	
-	for arch in win32 win-x64 win-arm64; do
+	if [[ -n $arch ]]; then
+		arch_list=("$(get_canonical_arch w $arch)")
+	else
+		arch_list=(win-x64 win-arm64 win32)
+	fi
+	for arch in "${arch_list[@]}"; do
 		xdir=firefox-$arch
 		
 		rm -rf $xdir
@@ -512,7 +658,61 @@ if [ $BUILD_WIN == 1 ]; then
 		rm -rf $xdir
 		mv $xdir-core $xdir
 		
+		# Download custom components, as an architecture-specific ZIP containing xul.dll, etc.
+		echo
+		hash_arch_name="${arch/-/_}"
+		arch_var_name="custom_components_hash_${hash_arch_name}"
+		hash=${!arch_var_name:-}
+		if [ -n "$hash" ]; then
+			zipfile="Firefox $GECKO_VERSION-$arch Components.zip"
+			# ZIP filename doesn't include "esr" or "win-"
+			url="${custom_components_url}win/${GECKO_VERSION//esr}-${arch#win-}-$hash.zip"
+			
+			if [[ "$(uname)" = "Darwin" ]]; then
+				shasum="shasum -a 256"
+			else
+				shasum=sha256sum
+			fi
+			
+			download_zip() {
+				echo "Downloading custom Firefox components"
+				echo
+				echo $url
+				curl -fo "$zipfile" "$url"
+			}
+			
+			verify_hash() {
+				echo "$hash  $zipfile" | $shasum -c -
+			}
+			
+			# Download if file doesn't exist
+			if [ ! -e "$zipfile" ]; then
+				download_zip
+			fi
+			
+			echo
+			if ! verify_hash; then
+				echo "SHA hash mismatch. Redownloading ZIP…"
+				rm -f "$zipfile"
+				download_zip
+				echo
+				if ! verify_hash; then
+					echo "Hash still doesn't match. Aborting."
+					exit 1
+				fi
+			fi
+			echo
+			
+			unzip -o "$zipfile" -d "$xdir"
+			echo
+		fi
+		
 		pushd $xdir
+		
+		#
+		# NOTE: Below is disabled, since the full UTF-16 string no longer appears directly in the DLL
+		# -- it's now truncated after "e594e8d1" for x64/win32 and doesn't appear at all for ARM64
+		#
 		
 		# Replace "Mozilla-1de4eec8-1241-4177-a864-e594e8d1fb38" with "Zotero" for C:\ProgramData directory
 		#
@@ -520,24 +720,26 @@ if [ $BUILD_WIN == 1 ]; then
 		# recreate the folder with correct permissions for security reasons, but we never had a folder in
 		# ProgramData, so we can just create it as "Zotero". Instead of using a custom xul.dll, just
 		# replace the hard-coded string with "Zotero" and add a bunch of NULs.
-		from=$(get_utf16_chars "Mozilla-1de4eec8-1241-4177-a864-e594e8d1fb38")
-		to=$(get_utf16_chars "Zotero" 38)
-		perl -pe "s/$from/$to/" < xul.dll > xul.dll.new
-		mv xul.dll.new xul.dll
-		# We re-sign DLL in build.sh, but presumably this file, which is for the Widevine CDM,
-		# isn't vaid anymore
-		rm xul.dll.sig
+		#
+		#from=$(get_utf16_chars "Mozilla-1de4eec8-1241-4177-a864-e594e8d1fb38")
+		#to=$(get_utf16_chars "Zotero" 38)
+		#perl -pe "s/$from/$to/" < xul.dll > xul.dll.new
+		#mv xul.dll.new xul.dll
 		
 		# Check for UTF-16 "Zotero" in DLL
 		#
-		# (The macOS strings command doesn't have an encoding option, so skip on macOS. We could
-		# require binutils, which has GNU strings, but you need to build on Windows to make an
-		# installer, so a Windows build from macOS likely isn't being deployed, and there's no
-		# reason the Perl command above should fail anyway.)
-		if [[ "`uname`" != "Darwin" ]] && [[ -z "$(strings -e l xul.dll | grep -m 1 Zotero)" ]]; then
-			echo '"Zotero" not found in xul.dll after replacement'
-			exit 1
-		fi
+		# (The macOS strings command doesn't have an encoding option, so skip on macOS. You need to
+		# build on Windows to make an installer, so a Windows build from macOS likely isn't being
+		# deployed.)
+		#
+		#if [[ "`uname`" != "Darwin" ]] && [[ -z "$(strings -e l xul.dll | grep -m 1 Zotero)" ]]; then
+		#	echo '"Zotero" not found in xul.dll after replacement'
+		#	exit 1
+		#fi
+		
+		# We re-sign DLL in build.sh, but presumably this file, which is for the Widevine CDM,
+		# isn't vaid anymore
+		rm xul.dll.sig
 		
 		modify_omni $arch
 		# Disable skeleton UI window
@@ -550,43 +752,49 @@ if [ $BUILD_WIN == 1 ]; then
 		rm "Firefox%20Setup%20$GECKO_VERSION.exe"
 		echo
 		echo
+		
+		echo "$( "$SCRIPT_DIR/xulrunner_hash" -p w -a "$arch" )" > "hash-$arch"
 	done
-	echo $("$SCRIPT_DIR/xulrunner_hash" -p w) > hash-win
 fi
 
 if [ $BUILD_LINUX == 1 ]; then
 	GECKO_VERSION="$GECKO_VERSION_LINUX"
 	DOWNLOAD_URL="https://ftp.mozilla.org/pub/firefox/releases/$GECKO_VERSION"
-
-
-	# Include 32-bit build if not in CI
-	if [[ "${CI:-}" = "1" ]] || [[ "${SKIP_32:-}" = "1" ]]; then
-		arches="x86_64"
+	
+	if [[ -n $arch ]]; then
+		arch_list=("$arch")
 	else
-		arches="i686 x86_64"
+		arch_list=(x86_64 arm64 i686)
 	fi
-	for arch in $arches; do
-		xdir="firefox-$arch"
+	for arch in "${arch_list[@]}"; do
+		xdir="firefox-linux-$arch"
 		rm -rf $xdir
 		
-		archived_file="firefox-$GECKO_VERSION-$arch.tar.bz2"
+		archived_file="firefox-$GECKO_VERSION-$arch.tar.xz"
 		if [ -e "$archived_file" ]; then
 			echo "Using $archived_file"
-			cp "$archived_file" "firefox-$GECKO_VERSION.tar.bz2"
+			cp "$archived_file" "firefox-$GECKO_VERSION.tar.xz"
 		else
-			curl -O "$DOWNLOAD_URL/linux-$arch/en-US/firefox-$GECKO_VERSION.tar.bz2"
+			if [ $arch = "arm64" ]; then
+				moz_arch=aarch64
+			else
+				moz_arch=$arch
+			fi
+			curl -O "$DOWNLOAD_URL/linux-$moz_arch/en-US/firefox-$GECKO_VERSION.tar.xz"
 			# Store local copy of unmodified app
-			cp "firefox-$GECKO_VERSION.tar.bz2" "$archived_file"
+			cp "firefox-$GECKO_VERSION.tar.xz" "$archived_file"
 		fi
 
-		tar xvf firefox-$GECKO_VERSION.tar.bz2
-		mv firefox firefox-$arch
+		tar xvf firefox-$GECKO_VERSION.tar.xz
+		mv firefox $xdir
 
-		pushd firefox-$arch
+		pushd $xdir
 		modify_omni $arch
 		popd
-		echo $($SCRIPT_DIR/xulrunner_hash -p l) > hash-linux
-		rm "firefox-$GECKO_VERSION.tar.bz2"
+		
+		rm "firefox-$GECKO_VERSION.tar.xz"
+		
+		echo "$( $SCRIPT_DIR/xulrunner_hash -p l -a "$arch" )" > "hash-linux-${arch}"
 	done
 fi
 

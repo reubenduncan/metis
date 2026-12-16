@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Đồng bộ">
 <!ENTITY zotero.preferences.sync.username "Tên người dùng:">
 <!ENTITY zotero.preferences.sync.password "Mật khẩu:">
-<!ENTITY zotero.preferences.sync.syncServer "Đồng bộ dữ liệu">
-<!ENTITY zotero.preferences.sync.setUpSync "Thiết lập đồng bộ">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Ngắt liên kết với tài khoản...">
 <!ENTITY zotero.preferences.sync.createAccount "Tạo tài khoản">
 <!ENTITY zotero.preferences.sync.lostPassword "Quên mật khẩu?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Tự động đồng bộ">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Đồng bộ tập tin">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Đồng bộ các tập tin đính kèm trong Thư viện của tôi bằng">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Đồng bộ các tập tin đính kèm trong thư viện nhóm bằng vùng lưu trữ của Zotero">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Tải các tập tin xuống">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "vào lúc đồng bộ">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "khi cần thiết">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Kiểm tra máy chủ">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Bằng cách dùng vùng lưu trữ của Zotero, bạn chấp nhận ràng buộc bởi">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "các điều khoản và điều kiện">
 <!ENTITY zotero.preferences.sync.librariesToSync "Đồng bộ các thư viện">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Chọn các thư viện">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Đồng bộ">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Trích dẫn">
 <!ENTITY zotero.preferences.cite.wordProcessors "Các phần mềm soạn thảo">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Dùng màn hình Thêm trích dẫn kiểu cũ">
 <!ENTITY zotero.preferences.styleEditor "Bộ soạn thảo style">
 <!ENTITY zotero.preferences.stylePreview "Xem trước style">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Tiêu đề">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Đã cập nhật">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Lấy các style khác...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Lưu vào Zotero (biểu tượng thanh địa chỉ)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Khung thư viện quan tâm">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Kiểm tra Tính toàn vẹn của Cơ sở dữ liệu">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Thiết lập lại các bộ chuyển đổi và style">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Thiết lập lại bộ chuyển đổi">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Thiết lập lại style">
 
 <!ENTITY zotero.preferences.configEditor "Bộ soạn thảo cấu hình">

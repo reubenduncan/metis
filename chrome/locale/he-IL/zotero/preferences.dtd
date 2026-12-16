@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "סנכרון">
 <!ENTITY zotero.preferences.sync.username "שם משתמש:">
 <!ENTITY zotero.preferences.sync.password "סיסמה:">
-<!ENTITY zotero.preferences.sync.syncServer "סנכרון נתונים">
-<!ENTITY zotero.preferences.sync.setUpSync "הקמת סנכרון">
-<!ENTITY zotero.preferences.sync.unlinkAccount "ניתוק חשבון…">
 <!ENTITY zotero.preferences.sync.createAccount "יצירת חשבון">
 <!ENTITY zotero.preferences.sync.lostPassword "איבדת סיסמה?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "סנכרון אוטומטית">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "סנכרון קבצים">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "כתובת:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "סנכרון קובצי הצרופות בספרייה שלי עם">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "סנכרון קובצי הצרופות בספריות הקבוצה עם האחסון של Zotero">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "להוריד קבצים">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "בזמן הסנכרון">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "לפי הצורך">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "אימות השרת">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "השימוש באחסון של Zotero דורש את הסכמתך לעמוד">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "בתנאים">
 <!ENTITY zotero.preferences.sync.librariesToSync "ספריות לסנכרון">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "בחירת ספריות…">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "סנכרון">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "ציטוט">
 <!ENTITY zotero.preferences.cite.wordProcessors "מעבדי תמלילים">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "להשתמש בחלונית הוספת הציטוט הקלסית">
 <!ENTITY zotero.preferences.styleEditor "עורך סגנונות">
 <!ENTITY zotero.preferences.stylePreview "תצוגה מקדימה של סגנון">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "כותרת">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "עודכן">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL (שפת סגנון ציטוטים)">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "משיכת סגנונות נוספים…">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "שמירה ל־Zotero (סמל שורת כתובת)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "התמקדות על חלונית הספריות">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "בדיקת שלמות מסד נתונים">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "איפוס מתרגמים וסגנונות…">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "איפוס מתרגמים…">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "איפוס סגנונות…">
 
 <!ENTITY zotero.preferences.configEditor "עורך הגדרות">

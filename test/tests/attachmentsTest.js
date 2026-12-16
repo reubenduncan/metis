@@ -1,9 +1,9 @@
-describe("Zotero.Attachments", function() {
+describe("Zotero.Attachments", function () {
 	var HiddenBrowser;
 	var browser;
 	
 	before(function () {
-		HiddenBrowser = ChromeUtils.import("chrome://zotero/content/HiddenBrowser.jsm").HiddenBrowser;
+		HiddenBrowser = ChromeUtils.importESModule("chrome://zotero/content/HiddenBrowser.mjs").HiddenBrowser;
 	});
 	
 	afterEach(function () {
@@ -14,83 +14,83 @@ describe("Zotero.Attachments", function() {
 	});
 	
 	describe("#importFromFile()", function () {
-		it("should create a child attachment from a text file", function* () {
+		it("should create a child attachment from a text file", async function () {
 			// Create test file
 			var contents = "Test";
 			var tmpFile = Zotero.getTempDirectory();
 			tmpFile.append('test.txt');
-			yield Zotero.File.putContentsAsync(tmpFile, contents);
+			await Zotero.File.putContentsAsync(tmpFile, contents);
 			
 			// Create parent item
 			var item = new Zotero.Item('book');
-			var parentItemID = yield item.saveTx();
+			var parentItemID = await item.saveTx();
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: tmpFile,
 				parentItemID: parentItemID
 			});
 			var storedFile = item.getFile();
-			assert.equal((yield Zotero.File.getContentsAsync(storedFile)), contents);
+			assert.equal(((await Zotero.File.getContentsAsync(storedFile))), contents);
 			
 			// Clean up
-			yield Zotero.Items.erase(item.id);
+			await Zotero.Items.erase(item.id);
 		});
 		
-		it("should create a top-level attachment from a PNG file", function* () {
+		it("should create a top-level attachment from a PNG file", async function () {
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var contents = yield Zotero.File.getBinaryContentsAsync(file);
+			var contents = await Zotero.File.getBinaryContentsAsync(file);
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: file
 			});
 			var storedFile = item.getFile();
-			assert.equal((yield Zotero.File.getBinaryContentsAsync(storedFile)), contents);
+			assert.equal(((await Zotero.File.getBinaryContentsAsync(storedFile))), contents);
 			
 			// Clean up
-			yield Zotero.Items.erase(item.id);
+			await Zotero.Items.erase(item.id);
 		});
 		
-		it("should create a top-level attachment from a PNG file in a collection", function* () {
+		it("should create a top-level attachment from a PNG file in a collection", async function () {
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var contents = yield Zotero.File.getBinaryContentsAsync(file);
+			var contents = await Zotero.File.getBinaryContentsAsync(file);
 			
-			var collection = yield createDataObject('collection');
+			var collection = await createDataObject('collection');
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: file,
 				collections: [collection.id]
 			});
 			var storedFile = item.getFile();
-			assert.equal((yield Zotero.File.getBinaryContentsAsync(storedFile)), contents);
+			assert.equal(((await Zotero.File.getBinaryContentsAsync(storedFile))), contents);
 			
 			// Clean up
-			yield Zotero.Items.erase(item.id);
+			await Zotero.Items.erase(item.id);
 		});
 		
-		it("should create a child attachment from a PNG file", function* () {
+		it("should create a child attachment from a PNG file", async function () {
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var contents = yield Zotero.File.getBinaryContentsAsync(file);
+			var contents = await Zotero.File.getBinaryContentsAsync(file);
 			
 			// Create parent item
 			var item = new Zotero.Item('book');
-			var parentItemID = yield item.saveTx();
+			var parentItemID = await item.saveTx();
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: file,
 				parentItemID: parentItemID
 			});
 			var storedFile = item.getFile();
-			assert.equal((yield Zotero.File.getBinaryContentsAsync(storedFile)), contents);
+			assert.equal(((await Zotero.File.getBinaryContentsAsync(storedFile))), contents);
 			
 			// Clean up
-			yield Zotero.Items.erase(item.id);
+			await Zotero.Items.erase(item.id);
 		});
 
 		it("should set a top-level item's title to the filename, minus its extension", async function () {
@@ -103,7 +103,7 @@ describe("Zotero.Attachments", function() {
 			await attachment.eraseTx();
 		});
 
-		it("should set a child item's title to the filename, minus its extension", async function () {
+		it("should set a child item's title based on its type", async function () {
 			let file = getTestDataDirectory();
 			file.append('test.pdf');
 			let parent = await createDataObject('item');
@@ -117,12 +117,12 @@ describe("Zotero.Attachments", function() {
 	})
 	
 	describe("#linkFromFile()", function () {
-		it("should link to a file in My Library", function* () {
-			var item = yield createDataObject('item');
+		it("should link to a file in My Library", async function () {
+			var item = await createDataObject('item');
 			
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var attachment = yield Zotero.Attachments.linkFromFile({
+			var attachment = await Zotero.Attachments.linkFromFile({
 				file: file,
 				parentItemID: item.id
 			});
@@ -144,7 +144,7 @@ describe("Zotero.Attachments", function() {
 			await attachment.eraseTx();
 		});
 
-		it("should set a child item's title to the filename, minus its extension", async function () {
+		it("should set a child item's title based on its type", async function () {
 			let file = getTestDataDirectory();
 			file.append('test.pdf');
 			let parent = await createDataObject('item');
@@ -152,7 +152,7 @@ describe("Zotero.Attachments", function() {
 				file: file,
 				parentItemID: parent.id,
 			});
-			assert.equal(attachment.getField('title'), 'test');
+			assert.equal(attachment.getField('title'), Zotero.getString('file-type-pdf'));
 			await parent.eraseTx();
 		});
 	})
@@ -267,11 +267,11 @@ describe("Zotero.Attachments", function() {
 	
 	
 	describe("#importSnapshotFromFile()", function () {
-		it("should import an HTML file", function* () {
-			var item = yield createDataObject('item');
+		it("should import an HTML file", async function () {
+			var item = await createDataObject('item');
 			var file = getTestDataDirectory();
 			file.append('test.html');
-			var attachment = yield Zotero.Attachments.importSnapshotFromFile({
+			var attachment = await Zotero.Attachments.importSnapshotFromFile({
 				title: 'Snapshot',
 				url: 'http://example.com',
 				file,
@@ -280,34 +280,15 @@ describe("Zotero.Attachments", function() {
 				charset: 'utf-8'
 			});
 			
-			var matches = yield Zotero.Fulltext.findTextInItems([attachment.id], 'test');
+			var matches = await Zotero.Fulltext.findTextInItems([attachment.id], 'test');
 			assert.lengthOf(matches, 1);
 			assert.propertyVal(matches[0], 'id', attachment.id);
 		});
 		
-		it("should detect charset for an HTML file", function* () {
-			var item = yield createDataObject('item');
-			var file = getTestDataDirectory();
-			file.append('test.html');
-			var attachment = yield Zotero.Attachments.importSnapshotFromFile({
-				title: 'Snapshot',
-				url: 'http://example.com',
-				file,
-				parentItemID: item.id,
-				contentType: 'text/html'
-			});
-			
-			assert.equal(attachment.attachmentCharset, 'utf-8');
-			
-			var matches = yield Zotero.Fulltext.findTextInItems([attachment.id], 'test');
-			assert.lengthOf(matches, 1);
-			assert.propertyVal(matches[0], 'id', attachment.id);
-		});
-		
-		it("should index JavaScript-created text in an HTML file", async function () {
+		it("should detect charset for an HTML file", async function () {
 			var item = await createDataObject('item');
 			var file = getTestDataDirectory();
-			file.append('test-js.html');
+			file.append('test.html');
 			var attachment = await Zotero.Attachments.importSnapshotFromFile({
 				title: 'Snapshot',
 				url: 'http://example.com',
@@ -322,12 +303,36 @@ describe("Zotero.Attachments", function() {
 			assert.lengthOf(matches, 1);
 			assert.propertyVal(matches[0], 'id', attachment.id);
 		});
+		
+		it("shouldn't execute JavaScript when indexing an HTML file", async function () {
+			var item = await createDataObject('item');
+			var file = getTestDataDirectory();
+			file.append('test-js.html');
+			var attachment = await Zotero.Attachments.importSnapshotFromFile({
+				title: 'Snapshot',
+				url: 'http://example.com',
+				file,
+				parentItemID: item.id,
+				contentType: 'text/html'
+			});
+			
+			assert.equal(attachment.attachmentCharset, 'utf-8');
+			
+			// Static content should be indexed
+			var matches = await Zotero.Fulltext.findTextInItems([attachment.id], 'static');
+			assert.lengthOf(matches, 1);
+			assert.propertyVal(matches[0], 'id', attachment.id);
+			
+			// JavaScript-created content shouldn't be
+			matches = await Zotero.Fulltext.findTextInItems([attachment.id], 'test');
+			assert.lengthOf(matches, 0);
+		});
 	});
 	
 	
 	describe("#importFromURL()", function () {
-		it("should use BrowserDownload for a JS redirect page", async function () {
-			let downloadPDFStub = sinon.stub(Zotero.BrowserDownload, "downloadPDF");
+		it("should use BrowserRequest for a JS redirect page", async function () {
+			let downloadPDFStub = sinon.stub(Zotero.BrowserRequest, "downloadPDF");
 			downloadPDFStub.callsFake(async (_url, path) => {
 				await OS.File.copy(OS.Path.join(getTestDataDirectory().path, 'test.pdf'), path);
 			});
@@ -350,31 +355,31 @@ describe("Zotero.Attachments", function() {
 	
 	
 	describe("#linkFromDocument", function () {
-		it("should add a link attachment for the current webpage", function* () {
-			var item = yield createDataObject('item');
+		it("should add a link attachment for the current webpage", async function () {
+			var item = await createDataObject('item');
 			
 			var uri = OS.Path.join(getTestDataDirectory().path, "snapshot", "index.html");
 			browser = new HiddenBrowser(uri);
-			yield browser.load(uri);
+			await browser.load(uri);
 			
 			var file = getTestDataDirectory();
 			file.append('test.png');
-			var attachment = yield Zotero.Attachments.linkFromDocument({
-				document: yield browser.getDocument(),
+			var attachment = await Zotero.Attachments.linkFromDocument({
+				document: await browser.getDocument(),
 				parentItemID: item.id
 			});
 			
 			assert.equal(attachment.getField('url'), "file://" + uri);
 			
 			// Check indexing
-			var matches = yield Zotero.Fulltext.findTextInItems([attachment.id], 'share your research');
+			var matches = await Zotero.Fulltext.findTextInItems([attachment.id], 'share your research');
 			assert.lengthOf(matches, 1);
 			assert.propertyVal(matches[0], 'id', attachment.id);
 		})
 	})
 	
 	describe("#importFromDocument()", function () {
-		Components.utils.import("resource://gre/modules/FileUtils.jsm");
+		const { FileUtils } = ChromeUtils.importESModule("resource://gre/modules/FileUtils.sys.mjs");
 		
 		var testServerPath, httpd, prefix;
 		var testServerPort;
@@ -391,7 +396,7 @@ describe("Zotero.Attachments", function() {
 		});
 
 		afterEach(async function () {
-			var defer = new Zotero.Promise.defer();
+			var defer = Zotero.Promise.defer();
 			httpd.stop(() => defer.resolve());
 			await defer.promise;
 		});
@@ -608,6 +613,58 @@ describe("Zotero.Attachments", function() {
 		});
 	});
 	
+	describe("#downloadFile()", function () {
+		var httpd;
+		var testServerPort;
+		
+		before(async () => {
+			({ httpd, port: testServerPort } = await startHTTPServer());
+		});
+		
+		
+		after(async () => {
+			await new Promise((resolve) => {
+				httpd.stop(() => resolve());
+			});
+		});
+		
+		it("should use BrowserRequest for 403 when enforcing file type", async function () {
+			let prefix = Zotero.Utilities.randomString();
+			let testServerPath = 'http://127.0.0.1:' + testServerPort + '/' + prefix;
+			let pdfURL = testServerPath + '/test.pdf';
+			httpd.registerPathHandler(
+				"/" + prefix + '/test.pdf',
+				{
+					handle: function (request, response) {
+						response.setStatusLine(null, 403, "Forbidden");
+						response.write("Forbidden");
+					}
+				}
+			);
+			
+			let path = OS.Path.join(Zotero.getTempDirectory().path, 'test.pdf');
+			let getEntryStub = sinon.stub(Zotero.BrowserRequest, "getEntryForURL");
+			let downloadPDFStub = sinon.stub(Zotero.BrowserRequest, "downloadPDF");
+			getEntryStub.returns({ match: 'test' });
+			downloadPDFStub.callsFake(async (_url, path) => {
+				await OS.File.copy(OS.Path.join(getTestDataDirectory().path, 'test.pdf'), path);
+			});
+			var item;
+			try {
+				item = await Zotero.Attachments.downloadFile(pdfURL, path, { enforceFileType: true });
+				
+				assert.isTrue(getEntryStub.calledOnce);
+				assert.isTrue(downloadPDFStub.calledOnce);
+			}
+			finally {
+				// Clean up
+				if (item) await Zotero.Items.erase(item.id);
+				downloadPDFStub.restore();
+				getEntryStub.restore();
+			}
+		});
+	});
+	
 	describe("Find Full Text", function () {
 		var doiPrefix = 'https://doi.org/';
 		var doi1 = '10.1111/abcd';
@@ -638,6 +695,7 @@ describe("Zotero.Attachments", function() {
 		var epubURL = `${baseURL}article11/epub`;
 		var epubSize;
 		var requestStub;
+		var downloadSpy;
 		var requestStubCallTimes = [];
 		var return429 = true;
 		
@@ -859,7 +917,9 @@ describe("Zotero.Attachments", function() {
 				}
 				return origFunc(...arguments);
 			});
-			
+
+			downloadSpy = sinon.spy(Zotero.HTTP, 'download');
+
 			pdfSize = await OS.File.stat(pdfPath).size;
 			epubSize = await OS.File.stat(epubPath).size;
 			
@@ -900,6 +960,7 @@ describe("Zotero.Attachments", function() {
 		
 		afterEach(async function () {
 			requestStub.resetHistory();
+			downloadSpy.resetHistory();
 			await new Promise((resolve) => {
 				httpd.stop(() => resolve());
 			});
@@ -914,6 +975,7 @@ describe("Zotero.Attachments", function() {
 		
 		after(() => {
 			Zotero.HTTP.request.restore();
+			Zotero.HTTP.download.restore();
 		});
 		
 		it("should add a PDF from a resolved DOI webpage", async function () {
@@ -923,8 +985,10 @@ describe("Zotero.Attachments", function() {
 			item.setField('DOI', doi);
 			await item.saveTx();
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
-			
+
+			// doi.org, publisher, download
 			assert.equal(requestStub.callCount, 2);
+			assert.equal(downloadSpy.callCount, 1);
 			assert.isTrue(requestStub.getCall(0).calledWith('GET', 'https://doi.org/' + doi));
 			assert.ok(attachment);
 			var json = attachment.toJSON();
@@ -933,7 +997,7 @@ describe("Zotero.Attachments", function() {
 			assert.equal(json.filename, 'Test.pdf');
 			assert.equal(await OS.File.stat(attachment.getFilePath()).size, pdfSize);
 		});
-		
+
 		it("should add a PDF from a DOI that resolves directly to the file", async function () {
 			var doi = doi5;
 			var item = createUnsavedDataObject('item', { itemType: 'journalArticle' });
@@ -960,7 +1024,9 @@ describe("Zotero.Attachments", function() {
 			await item.saveTx();
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
+			// doi.org, publisher, download
 			assert.equal(requestStub.callCount, 2);
+			assert.equal(downloadSpy.callCount, 1);
 			assert.isTrue(requestStub.getCall(0).calledWith('GET', 'https://doi.org/' + doi));
 			assert.ok(attachment);
 			var json = attachment.toJSON();
@@ -969,7 +1035,49 @@ describe("Zotero.Attachments", function() {
 			assert.equal(json.filename, 'Test.pdf');
 			assert.equal(await OS.File.stat(attachment.getFilePath()).size, pdfSize);
 		});
-		
+
+		it("should include a PubMed Central resolver from a PMCID", async function () {
+			var item = createUnsavedDataObject('item', { itemType: 'journalArticle' });
+			item.setField('title', 'Test');
+			item.setField('PMCID', 'PMC9262588');
+			await item.saveTx();
+
+			var resolvers = Zotero.Attachments.getFileResolvers(item, ['oa']);
+
+			assert.deepEqual(resolvers, [
+				{
+					pageURL: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC9262588/',
+					accessMethod: 'oa'
+				}
+			]);
+		});
+
+		it("should include a PubMed Central resolver after DOI OA resolvers", async function () {
+			var item = createUnsavedDataObject('item', { itemType: 'journalArticle' });
+			item.setField('title', 'Test');
+			item.setField('DOI', '10.1093/nar/gkac173');
+			item.setField('PMCID', 'PMC9262588');
+			await item.saveTx();
+
+			var resolvers = Zotero.Attachments.getFileResolvers(item, ['oa']);
+
+			assert.lengthOf(resolvers, 2);
+			assert.isFunction(resolvers[0]);
+			assert.deepEqual(resolvers[1], {
+				pageURL: 'https://pmc.ncbi.nlm.nih.gov/articles/PMC9262588/',
+				accessMethod: 'oa'
+			});
+		});
+
+		it("should allow finding files for an item with a PMCID", async function () {
+			var item = createUnsavedDataObject('item', { itemType: 'journalArticle' });
+			item.setField('title', 'Test');
+			item.setField('PMCID', 'PMC9262588');
+			await item.saveTx();
+
+			assert.isTrue(Zotero.Attachments.canFindFileForItem(item));
+		});
+
 		it("should add a PDF from a URL", async function () {
 			var url = pageURL1;
 			var item = createUnsavedDataObject('item', { itemType: 'journalArticle' });
@@ -978,7 +1086,9 @@ describe("Zotero.Attachments", function() {
 			await item.saveTx();
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
+			// URL, download
 			assert.equal(requestStub.callCount, 1);
+			assert.equal(downloadSpy.callCount, 1);
 			assert.isTrue(requestStub.calledWith('GET', url));
 			assert.ok(attachment);
 			var json = attachment.toJSON();
@@ -995,6 +1105,7 @@ describe("Zotero.Attachments", function() {
 			item.setField('url', url);
 			await item.saveTx();
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
+			// URL, redirect target URL
 			assert.equal(requestStub.callCount, 2);
 			var call = requestStub.getCall(0);
 			assert.isTrue(call.calledWith('GET', url));
@@ -1017,6 +1128,7 @@ describe("Zotero.Attachments", function() {
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
 			assert.equal(requestStub.callCount, 3);
+			assert.equal(downloadSpy.callCount, 1);
 			var call1 = requestStub.getCall(0);
 			assert.isTrue(call1.calledWith('GET', 'https://doi.org/' + doi));
 			var call2 = requestStub.getCall(1);
@@ -1041,6 +1153,7 @@ describe("Zotero.Attachments", function() {
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
 			assert.equal(requestStub.callCount, 4);
+			assert.equal(downloadSpy.callCount, 1);
 			// Check the DOI (and get nothing)
 			var call = requestStub.getCall(0);
 			assert.isTrue(call.calledWith('GET', 'https://doi.org/' + doi));
@@ -1096,7 +1209,9 @@ describe("Zotero.Attachments", function() {
 			
 			var attachments = await Zotero.Attachments.addAvailableFiles([item1, item2]);
 			
+			// 2 URLs and 2 downloads
 			assert.equal(requestStub.callCount, 2);
+			assert.equal(downloadSpy.callCount, 2);
 			assert.isAbove(requestStubCallTimes[1] - requestStubCallTimes[0], 998);
 			// Make sure both items have attachments
 			assert.equal(item1.numAttachments(), 1);
@@ -1118,7 +1233,7 @@ describe("Zotero.Attachments", function() {
 			item2.setField('url', url2);
 			await item2.saveTx();
 			
-			// DOI URL resolves to 'website2' domain without PDF
+			// DOI URL resolves to 'website2' domain with PDF
 			var url3 = doiPrefix + doi6;
 			var item3 = createUnsavedDataObject('item', { itemType: 'journalArticle' });
 			item3.setField('title', 'Test');
@@ -1128,16 +1243,20 @@ describe("Zotero.Attachments", function() {
 			var attachments = await Zotero.Attachments.addAvailableFiles([item1, item2, item3]);
 			
 			assert.equal(requestStub.callCount, 6);
+			assert.equal(downloadSpy.callCount, 2);
 			assert.equal(requestStub.getCall(0).args[1], doiPrefix + doi1);
 			assert.equal(requestStub.getCall(1).args[1], pageURL1);
+			assert.equal(downloadSpy.getCall(0).args[0], pdfURL);
+
 			assert.equal(requestStub.getCall(2).args[1], doiPrefix + doi4);
 			// Should skip ahead to the next DOI
 			assert.equal(requestStub.getCall(3).args[1], doiPrefix + doi6);
 			// which is on a new domain
 			assert.equal(requestStub.getCall(4).args[1], pageURL8);
+			assert.equal(downloadSpy.getCall(1).args[0], pdfURL);
 			// and then return to make 'website' request for DOI 4
 			assert.equal(requestStub.getCall(5).args[1], pageURL4);
-			
+
 			// 'website' requests should be a second apart
 			assert.isAbove(requestStubCallTimes[5] - requestStubCallTimes[1], 995);
 			
@@ -1161,10 +1280,14 @@ describe("Zotero.Attachments", function() {
 			
 			var attachments = await Zotero.Attachments.addAvailableFiles([item1, item2]);
 			
+			// 429, URL9, download, URL3, download
 			assert.equal(requestStub.callCount, 3);
+			assert.equal(downloadSpy.callCount, 2);
 			assert.equal(requestStub.getCall(0).args[1], pageURL9);
 			assert.equal(requestStub.getCall(1).args[1], pageURL9);
+			assert.equal(downloadSpy.getCall(0).args[0], pdfURL);
 			assert.equal(requestStub.getCall(2).args[1], pageURL3);
+			assert.equal(downloadSpy.getCall(1).args[0], pdfURL);
 			assert.isAbove(requestStubCallTimes[1] - requestStubCallTimes[0], 1999);
 			// Make sure both items have attachments
 			assert.equal(item1.numAttachments(), 1);
@@ -1180,8 +1303,10 @@ describe("Zotero.Attachments", function() {
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
 			assert.equal(requestStub.callCount, 2);
+			assert.equal(downloadSpy.callCount, 1);
 			assert.equal(requestStub.getCall(0).args[1], pageURL10)
 			assert.equal(requestStub.getCall(1).args[1], pageURL1)
+			assert.equal(downloadSpy.getCall(0).args[0], pdfURL);
 			assert.ok(attachment);
 			var json = attachment.toJSON();
 			assert.equal(json.url, pdfURL);
@@ -1226,8 +1351,9 @@ describe("Zotero.Attachments", function() {
 			Zotero.Prefs.set('findPDFs.resolvers', JSON.stringify(resolvers));
 			
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
-			
+
 			assert.equal(requestStub.callCount, 4);
+			assert.equal(downloadSpy.callCount, 1);
 			var call = requestStub.getCall(0);
 			assert.isTrue(call.calledWith('GET', 'https://doi.org/' + doi));
 			var call = requestStub.getCall(1);
@@ -1266,6 +1392,7 @@ describe("Zotero.Attachments", function() {
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
 			assert.equal(requestStub.callCount, 4);
+			assert.equal(downloadSpy.callCount, 1);
 			var call = requestStub.getCall(0);
 			assert.isTrue(call.calledWith('GET', 'https://doi.org/' + doi));
 			var call = requestStub.getCall(1);
@@ -1302,6 +1429,7 @@ describe("Zotero.Attachments", function() {
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
 			assert.equal(requestStub.callCount, 4);
+			assert.equal(downloadSpy.callCount, 1);
 			var call = requestStub.getCall(0);
 			assert.isTrue(call.calledWith('GET', 'https://doi.org/' + doi));
 			call = requestStub.getCall(1);
@@ -1342,6 +1470,7 @@ describe("Zotero.Attachments", function() {
 			var attachment = await Zotero.Attachments.addAvailableFile(item);
 			
 			assert.equal(requestStub.callCount, 5);
+			assert.equal(downloadSpy.callCount, 1);
 			var call = requestStub.getCall(0);
 			assert.isTrue(call.calledWith('GET', 'https://doi.org/' + doi));
 			call = requestStub.getCall(1);
@@ -1364,10 +1493,10 @@ describe("Zotero.Attachments", function() {
 	
 	describe("#getFileBaseNameFromItem()", function () {
 		var item, itemManyAuthors, itemPatent, itemIncomplete, itemBookSection, itemSpaces, itemSuffixes, itemKeepHyphens,
-			itemNoRepeatedHyphens, itemNoRepeatedUnderscores;
+			itemNoRepeatedHyphens, itemNoRepeatedUnderscores, itemLowerCase, itemMixedCase, itemUnicode;
 
 		before(() => {
-			item = createUnsavedDataObject('item', { title: 'Lorem Ipsum', itemType: 'journalArticle' });
+			item = createUnsavedDataObject('item', { title: 'Lorem Ipsum', itemType: 'journalArticle', libraryID: 1 });
 			item.setCreators([
 				{ firstName: 'Foocius', lastName: 'Barius', creatorType: 'author' },
 				{ firstName: 'Bazius', lastName: 'Pixelus', creatorType: 'author' }
@@ -1377,11 +1506,12 @@ describe("Zotero.Attachments", function() {
 			item.setField('journalAbbreviation', 'BPP');
 			item.setField('issue', '42');
 			item.setField('pages', '321');
+			item.setField('accessDate', '2009-02-07T06:15:10Z');
 
-			itemBookSection = createUnsavedDataObject('item', { title: 'Book Section', itemType: 'bookSection' });
+			itemBookSection = createUnsavedDataObject('item', { title: 'Book Section', itemType: 'bookSection', libraryID: 1 });
 			itemBookSection.setField('bookTitle', 'Book Title');
 
-			itemManyAuthors = createUnsavedDataObject('item', { title: 'Has Many Authors', itemType: 'book' });
+			itemManyAuthors = createUnsavedDataObject('item', { title: 'Has Many Authors', itemType: 'book', libraryID: 1 });
 			itemManyAuthors.setCreators([
 				{ firstName: 'First', lastName: 'Author', creatorType: 'author' },
 				{ firstName: 'Second', lastName: 'Creator', creatorType: 'author' },
@@ -1395,7 +1525,7 @@ describe("Zotero.Attachments", function() {
 			itemManyAuthors.setField('publisher', 'Awesome House');
 			itemManyAuthors.setField('volume', '3');
 
-			itemPatent = createUnsavedDataObject('item', { title: 'Retroencabulator', itemType: 'patent' });
+			itemPatent = createUnsavedDataObject('item', { title: 'Retroencabulator', itemType: 'patent', libraryID: 1 });
 			itemPatent.setCreators([
 				{ name: 'AcmeCorp', creatorType: 'inventor' },
 				{ firstName: 'Wile', lastName: 'E', creatorType: 'contributor' },
@@ -1404,23 +1534,27 @@ describe("Zotero.Attachments", function() {
 			itemPatent.setField('date', '1952-05-10');
 			itemPatent.setField('number', 'HBK-8539b');
 			itemPatent.setField('assignee', 'Fast FooBar');
-			itemIncomplete = createUnsavedDataObject('item', { title: 'Incomplete', itemType: 'preprint' });
+			itemIncomplete = createUnsavedDataObject('item', { title: 'Incomplete', itemType: 'preprint', libraryID: 1 });
 			
-			itemSpaces = createUnsavedDataObject('item', { title: ' Spaces! ', itemType: 'book' });
-			itemSuffixes = createUnsavedDataObject('item', { title: '-Suffixes-', itemType: 'book' });
+			itemSpaces = createUnsavedDataObject('item', { title: ' Spaces! ', itemType: 'book', libraryID: 1 });
+			itemSuffixes = createUnsavedDataObject('item', { title: '-Suffixes-', itemType: 'book', libraryID: 1 });
 			itemSuffixes.setField('date', "1999-07-15");
-			itemKeepHyphens = createUnsavedDataObject('item', { title: 'keep--hyphens', itemType: 'journalArticle' });
+			itemKeepHyphens = createUnsavedDataObject('item', { title: 'keep--hyphens', itemType: 'journalArticle', libraryID: 1 });
 			itemKeepHyphens.setField('publicationTitle', "keep");
 			itemKeepHyphens.setField('issue', 'hyphens');
 			itemKeepHyphens.setField('date', "1999-07-15");
-			itemNoRepeatedHyphens = createUnsavedDataObject('item', { title: 'no - repeated - hyphens', itemType: 'journalArticle' });
+			itemNoRepeatedHyphens = createUnsavedDataObject('item', { title: 'no - repeated - hyphens', itemType: 'journalArticle', libraryID: 1 });
 			itemNoRepeatedHyphens.setField('publicationTitle', "no- repeated- hyphens");
-			itemNoRepeatedUnderscores = createUnsavedDataObject('item', { title: 'no _ repeated _ underscores', itemType: 'journalArticle' });
+			itemNoRepeatedUnderscores = createUnsavedDataObject('item', { title: 'no _ repeated _ underscores', itemType: 'journalArticle', libraryID: 1 });
 			itemNoRepeatedUnderscores.setField('publicationTitle', "no_ repeated_ underscores");
+			itemLowerCase = createUnsavedDataObject('item', { title: 'lower case title', itemType: 'journalArticle', libraryID: 1 });
+			itemMixedCase = createUnsavedDataObject('item', { title: 'Old MacDonald Had a Farm', itemType: 'journalArticle', libraryID: 1 });
+			itemUnicode = createUnsavedDataObject('item', { title: '金毛猎犬 - Golden Retriever', itemType: 'journalArticle', libraryID: 1 });
 		});
 		
 		it('should strip HTML tags from title', function () {
 			var htmlItem = createUnsavedDataObject('item', { title: 'Foo <i>Bar</i> Foo<br><br/><br />Bar' });
+			htmlItem.libraryID = 1;
 			var str = Zotero.Attachments.getFileBaseNameFromItem(htmlItem, { formatString: '{{ title }}' });
 			assert.equal(str, 'Foo Bar Foo Bar');
 		});
@@ -1584,6 +1718,51 @@ describe("Zotero.Attachments", function() {
 				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ publicationTitle case="snake" }}' }),
 				'best_publications_place'
 			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ publicationTitle case="pascal" }}' }),
+				'BestPublicationsPlace'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemLowerCase, { formatString: '{{ title case="pascal" }}' }),
+				'LowerCaseTitle'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemMixedCase, { formatString: '{{ title case="pascal" }}' }),
+				'OldMacdonaldHadAFarm'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemNoRepeatedHyphens, { formatString: '{{ title case="camel" }}' }),
+				'noRepeatedHyphens'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemNoRepeatedHyphens, { formatString: '{{ title case="pascal" }}' }),
+				'NoRepeatedHyphens'
+			);
+		});
+
+		it('should work with unicode characters', async function () {
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemUnicode, { formatString: '{{ title case="camel" }}' }),
+				'金毛猎犬GoldenRetriever'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemUnicode, { formatString: '{{ title case="pascal" }}' }),
+				'金毛猎犬GoldenRetriever'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemUnicode, { formatString: '{{ title case="hyphen" }}' }),
+				'金毛猎犬-golden-retriever'
+			);
+			// By default we include `v flag` to support unicode features
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemUnicode, { formatString: '{{ title replaceFrom="(\\p{L}+)" replaceTo="Dog" }}' }),
+				'Dog - Golden Retriever'
+			);
+			// But it's possible to override regexOpts and disable unicode features
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemUnicode, { formatString: '{{ title replaceFrom="(\\p{L}+)" replaceTo="Dog" regexOpts="i" }}' }),
+				'金毛猎犬 - Golden Retriever'
+			);
 		});
 
 		it('should not create repeated characters when converting case to hyphen or snake', async function () {
@@ -1743,6 +1922,73 @@ describe("Zotero.Attachments", function() {
 			);
 		});
 
+		it("should be possible to count authors", function () {
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: '{{ authorsCount }}' }),
+				'4'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: '{{ editorsCount }}' }),
+				'3'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: '{{ creatorsCount }}' }),
+				'7'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: 'test{{ if authorsCount > 4 }}{{ authorsCount prefix="-" }}{{ endif }}' }),
+				'test'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: 'test{{ if authorsCount >= 4 }}{{ authorsCount prefix="-" }}{{ endif }}' }),
+				'test-4'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: 'test{{ if editorsCount <= 4 }}{{ editorsCount prefix="-" }}{{ endif }}' }),
+				'test-3'
+			);
+		});
+
+		it("should be possible to test number of authors using equality operator", function () {
+			const template = `{{ if {{ authorsCount == "2" }} }}two{{ else }}not two{{ endif }}`;
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: template }),
+				'not two'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: template }),
+				'two'
+			);
+		});
+
+		it("should be possible to test number of authors using relational operators", function () {
+			const template = `{{ if {{ authorsCount > "2" }} }}
+{{ authors max="1" suffix=" et al" }}
+{{ else }}
+{{ authors join=" & " }}
+{{ endif }}`;
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemManyAuthors, { formatString: template }),
+				'Author et al'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: template }),
+				'Barius & Pixelus'
+			);
+		});
+
+		it("should handle zero in relational operators", function () {
+			const template = '{{ if {{ authorsCount > 0 }} }}more than zero{{ elseif {{ authorsCount <= 0 }} }}zero{{ endif }}';
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: template }),
+				'more than zero'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(itemIncomplete, { formatString: template }),
+				'zero'
+			);
+		});
+
 		it("should perform regex in a case-insensitive way, unless configured otherwise", function () {
 			assert.equal(
 				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ title match="lorem" }}' }),
@@ -1759,6 +2005,26 @@ describe("Zotero.Attachments", function() {
 			assert.equal(
 				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ title replaceFrom="lorem" replaceTo="foobar" regexOpts="" }}' }),
 				'Lorem Ipsum'
+			);
+		});
+
+		it('should output the accessDate according to the declared timezone', async function () {
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ accessDate timeZone="America/New_York" replaceFrom=":" replaceTo="-" regexOpts="g" }}' }),
+				'2009-02-07 01-15-10'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ accessDate timeZone="Europe/Berlin" replaceFrom=":" replaceTo="-" regexOpts="g" }}' }),
+				'2009-02-07 07-15-10'
+			);
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ accessDate timeZone="America/Los_Angeles" truncate="10" }}' }),
+				'2009-02-06'
+			);
+			// timeZone is optional; UTC date, as stored, is returned if not specified
+			assert.equal(
+				Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: '{{ accessDate replaceFrom=":" replaceTo="-" regexOpts="g" }}' }),
+				'2009-02-07 06-15-10'
 			);
 		});
 
@@ -1799,9 +2065,56 @@ describe("Zotero.Attachments", function() {
 
 		it("should strip bidi isolates from firstCreator", async function () {
 			var item = createUnsavedDataObject('item',
-				{ creators: [{ name: 'Foo', creatorType: 'author' }, { name: 'Bar', creatorType: 'author' }] });
+				{ creators: [{ name: 'Foo', creatorType: 'author' }, { name: 'Bar', creatorType: 'author' }], libraryID: 1 });
 			var str = Zotero.Attachments.getFileBaseNameFromItem(item);
 			assert.equal(str, Zotero.getString('general.andJoiner', ['Foo', 'Bar']) + ' - ');
+		});
+
+		it("should fall back to the default template when the synced template is invalid", async function () {
+			const { DEFAULT_ATTACHMENT_RENAME_TEMPLATE } = ChromeUtils.importESModule("chrome://zotero/content/renameFiles.mjs");
+			let libraryID = Zotero.Libraries.userLibraryID;
+			let expected = Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: DEFAULT_ATTACHMENT_RENAME_TEMPLATE });
+			await Zotero.SyncedSettings.set(libraryID, 'attachmentRenameTemplate', '{{ title');
+			try {
+				assert.equal(Zotero.Attachments.getFileBaseNameFromItem(item), expected);
+			}
+			finally {
+				await Zotero.SyncedSettings.clear(libraryID, 'attachmentRenameTemplate');
+			}
+		});
+
+		it("should fall back to the default template when the synced template is empty", async function () {
+			const { DEFAULT_ATTACHMENT_RENAME_TEMPLATE } = ChromeUtils.importESModule("chrome://zotero/content/renameFiles.mjs");
+			let libraryID = Zotero.Libraries.userLibraryID;
+			let expected = Zotero.Attachments.getFileBaseNameFromItem(item, { formatString: DEFAULT_ATTACHMENT_RENAME_TEMPLATE });
+			for (let empty of ['', '   ', '\n\t']) {
+				await Zotero.SyncedSettings.set(libraryID, 'attachmentRenameTemplate', empty);
+				try {
+					assert.equal(
+						Zotero.Attachments.getAttachmentRenameTemplate(libraryID),
+						DEFAULT_ATTACHMENT_RENAME_TEMPLATE,
+						`empty synced template ${JSON.stringify(empty)} must resolve to the default`
+					);
+					// A non-empty basename proves the empty template never reached the engine
+					assert.equal(Zotero.Attachments.getFileBaseNameFromItem(item), expected);
+				}
+				finally {
+					await Zotero.SyncedSettings.clear(libraryID, 'attachmentRenameTemplate');
+				}
+			}
+		});
+
+		it("should validate the synced template as the engine renders it, ignoring newlines inside a tag", async function () {
+			// The engine strips newlines before rendering, so a newline inside a tag (here splitting
+			// `endif`) must be validated against the stripped form and not force the default template
+			let libraryID = Zotero.Libraries.userLibraryID;
+			await Zotero.SyncedSettings.set(libraryID, 'attachmentRenameTemplate', '{{if title}}a{{end\nif}}');
+			try {
+				assert.equal(Zotero.Attachments.getFileBaseNameFromItem(item), 'a');
+			}
+			finally {
+				await Zotero.SyncedSettings.clear(libraryID, 'attachmentRenameTemplate');
+			}
 		});
 	});
 	
@@ -1820,92 +2133,92 @@ describe("Zotero.Attachments", function() {
 	});
 	
 	describe("#getTotalFileSize", function () {
-		it("should return the size for a single-file attachment", function* () {
+		it("should return the size for a single-file attachment", async function () {
 			var file = getTestDataDirectory();
 			file.append('test.png');
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: file
 			});
 			
-			assert.equal((yield Zotero.Attachments.getTotalFileSize(item)), file.fileSize);
+			assert.equal(((await Zotero.Attachments.getTotalFileSize(item))), file.fileSize);
 		})
 	})
 	
 	describe("#hasMultipleFiles and #getNumFiles()", function () {
-		it("should return false and 1 for a single file", function* () {
+		it("should return false and 1 for a single file", async function () {
 			var file = getTestDataDirectory();
 			file.append('test.png');
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: file
 			});
 			
-			assert.isFalse(yield Zotero.Attachments.hasMultipleFiles(item));
-			assert.equal((yield Zotero.Attachments.getNumFiles(item)), 1);
+			assert.isFalse(await Zotero.Attachments.hasMultipleFiles(item));
+			assert.equal(((await Zotero.Attachments.getNumFiles(item))), 1);
 		})
 		
-		it("should return false and 1 for single HTML file with hidden file", function* () {
+		it("should return false and 1 for single HTML file with hidden file", async function () {
 			var file = getTestDataDirectory();
 			file.append('test.html');
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: file
 			});
 			var path = OS.Path.join(OS.Path.dirname(item.getFilePath()), '.zotero-ft-cache');
-			yield Zotero.File.putContentsAsync(path, "");
+			await Zotero.File.putContentsAsync(path, "");
 			
-			assert.isFalse(yield Zotero.Attachments.hasMultipleFiles(item));
-			assert.equal((yield Zotero.Attachments.getNumFiles(item)), 1);
+			assert.isFalse(await Zotero.Attachments.hasMultipleFiles(item));
+			assert.equal(((await Zotero.Attachments.getNumFiles(item))), 1);
 		})
 		
-		it("should return true and 2 for multiple files", function* () {
+		it("should return true and 2 for multiple files", async function () {
 			var file = getTestDataDirectory();
 			file.append('test.html');
 			
 			// Create attachment and compare content
-			var item = yield Zotero.Attachments.importFromFile({
+			var item = await Zotero.Attachments.importFromFile({
 				file: file
 			});
 			var path = OS.Path.join(OS.Path.dirname(item.getFilePath()), 'test.png');
-			yield Zotero.File.putContentsAsync(path, "");
+			await Zotero.File.putContentsAsync(path, "");
 			
-			assert.isTrue(yield Zotero.Attachments.hasMultipleFiles(item));
-			assert.equal((yield Zotero.Attachments.getNumFiles(item)), 2);
+			assert.isTrue(await Zotero.Attachments.hasMultipleFiles(item));
+			assert.equal(((await Zotero.Attachments.getNumFiles(item))), 2);
 		})
 	});
 	
 	describe("#createDirectoryForItem()", function () {
-		it("should create missing directory", function* () {
-			var item = yield importFileAttachment('test.png');
+		it("should create missing directory", async function () {
+			var item = await importFileAttachment('test.png');
 			var path = OS.Path.dirname(item.getFilePath());
-			yield OS.File.removeDir(path);
-			yield Zotero.Attachments.createDirectoryForItem(item);
-			assert.isTrue(yield OS.File.exists(path));
+			await OS.File.removeDir(path);
+			await Zotero.Attachments.createDirectoryForItem(item);
+			assert.isTrue(await OS.File.exists(path));
 		});
 		
-		it("should delete all existing files", function* () {
-			var item = yield importFileAttachment('test.html');
+		it("should delete all existing files", async function () {
+			var item = await importFileAttachment('test.html');
 			var path = OS.Path.dirname(item.getFilePath());
 			var files = ['a', 'b', 'c', 'd'];
 			for (let file of files) {
-				yield Zotero.File.putContentsAsync(OS.Path.join(path, file), file);
+				await Zotero.File.putContentsAsync(OS.Path.join(path, file), file);
 			}
-			yield Zotero.Attachments.createDirectoryForItem(item);
-			assert.isTrue(yield Zotero.File.directoryIsEmpty(path));
-			assert.isTrue(yield OS.File.exists(path));
+			await Zotero.Attachments.createDirectoryForItem(item);
+			assert.isTrue(await Zotero.File.directoryIsEmpty(path));
+			assert.isTrue(await OS.File.exists(path));
 		});
 		
-		it("should handle empty directory", function* () {
-			var item = yield importFileAttachment('test.png');
+		it("should handle empty directory", async function () {
+			var item = await importFileAttachment('test.png');
 			var file = item.getFilePath();
 			var dir = OS.Path.dirname(item.getFilePath());
-			yield OS.File.remove(file);
-			yield Zotero.Attachments.createDirectoryForItem(item);
-			assert.isTrue(yield OS.File.exists(dir));
+			await OS.File.remove(file);
+			await Zotero.Attachments.createDirectoryForItem(item);
+			assert.isTrue(await OS.File.exists(dir));
 		});
 	});
 	
@@ -1997,6 +2310,490 @@ describe("Zotero.Attachments", function() {
 			assert.isFalse(await OS.File.exists(originalFile));
 			assert.equal(newAttachment.attachmentLinkMode, Zotero.Attachments.LINK_MODE_IMPORTED_FILE);
 			assert.isTrue(await newAttachment.fileExists());
+		});
+	});
+
+	describe("#renameFile()", function () {
+		let { renameFileFromParent } = ChromeUtils.importESModule("chrome://zotero/content/renameFiles.mjs");
+
+		it("should rename a linked file", async function () {
+			var oldFilename = 'old.png';
+			var newFilename = 'Test.png';
+			var file = getTestDataDirectory();
+			file.append('test.png');
+			var tmpDir = await getTempDirectory();
+			var oldFile = OS.Path.join(tmpDir, oldFilename);
+			await OS.File.copy(file.path, oldFile);
+
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Test');
+			await item.saveTx();
+
+			var attachment = await Zotero.Attachments.linkFromFile({
+				file: oldFile,
+				parentItemID: item.id
+			});
+
+			await renameFileFromParent(attachment);
+
+			assert.equal(attachment.attachmentFilename, newFilename);
+			var path = await attachment.getFilePathAsync();
+			assert.equal(OS.Path.basename(path), newFilename);
+			await OS.File.exists(path);
+		});
+
+		it("should use unique name for linked file if target name is taken", async function () {
+			var oldFilename = 'old.png';
+			var newFilename = 'Test.png';
+			var uniqueFilename = 'Test 2.png';
+			var file = getTestDataDirectory();
+			file.append('test.png');
+			var tmpDir = await getTempDirectory();
+			var oldFile = OS.Path.join(tmpDir, oldFilename);
+			await OS.File.copy(file.path, oldFile);
+			// Create file with target filename
+			await Zotero.File.putContentsAsync(OS.Path.join(tmpDir, newFilename), '');
+
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Test');
+			await item.saveTx();
+
+			var attachment = await Zotero.Attachments.linkFromFile({
+				file: oldFile,
+				parentItemID: item.id
+			});
+			await renameFileFromParent(attachment);
+
+			assert.equal(attachment.attachmentFilename, uniqueFilename);
+			var path = await attachment.getFilePathAsync();
+			assert.equal(OS.Path.basename(path), uniqueFilename)
+			await OS.File.exists(path);
+		});
+
+		it("should use unique name for linked file without extension if target name is taken", async function () {
+			var oldFilename = 'old';
+			var newFilename = 'Test.png';
+			var uniqueFilename = 'Test 2.png';
+			var file = getTestDataDirectory();
+			file.append('test.png');
+			var tmpDir = await getTempDirectory();
+			var oldFile = OS.Path.join(tmpDir, oldFilename);
+			await OS.File.copy(file.path, oldFile);
+			// Create file with target filename
+			await Zotero.File.putContentsAsync(OS.Path.join(tmpDir, newFilename), '');
+
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Test');
+			await item.saveTx();
+
+			var attachment = await Zotero.Attachments.linkFromFile({
+				file: oldFile,
+				parentItemID: item.id
+			});
+
+			await renameFileFromParent(attachment);
+
+			assert.equal(attachment.attachmentFilename, uniqueFilename);
+			var path = await attachment.getFilePathAsync();
+			assert.equal(OS.Path.basename(path), uniqueFilename);
+			await OS.File.exists(path);
+		});
+
+		it("shouldn't change attachment title if different from filename", async function () {
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Title');
+			await item.saveTx();
+
+			var attachment = await importFileAttachment('test.png', { parentItemID: item.id });
+			attachment.setField('title', 'Title');
+
+			await attachment.saveTx();
+			await renameFileFromParent(attachment);
+
+			assert.equal(attachment.attachmentFilename, 'Title.png');
+			assert.equal(attachment.getField('title'), 'Title');
+		});
+
+		it("should change attachment title if previously set to the file basename by setAutoAttachmentTitle()", async function () {
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Title');
+			await item.saveTx();
+
+			var attachment = await importFileAttachment('test.png', {
+				parentItemID: item.id,
+				// Pretend this was, e.g., a secondary attachment before, and it got titled
+				// after the file basename
+				title: 'test'
+			});
+			assert.equal(attachment.getField('title'), 'test');
+			await renameFileFromParent(attachment);
+			assert.equal(attachment.attachmentFilename, 'Title.png');
+			// After a manual rename, the title becomes the default for this type
+			assert.equal(attachment.getField('title'), Zotero.getString('file-type-image'));
+		});
+
+		it("should change attachment title if file basename matches the title", async function () {
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Title');
+			await item.saveTx();
+
+			var attachment = await importFileAttachment('test.pdf', {
+				parentItemID: item.id,
+				title: "test"
+			});
+			assert.equal(attachment.attachmentFilename, 'test.pdf');
+			assert.equal(attachment.getField('title'), 'test');
+			await renameFileFromParent(attachment);
+			assert.equal(attachment.attachmentFilename, 'Title.pdf');
+			assert.equal(attachment.getField('title'), Zotero.getString('file-type-pdf'));
+		});
+
+		it("should change attachment title if file matches the title exactly", async function () {
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Title');
+			await item.saveTx();
+
+			var attachment = await importFileAttachment('test.pdf', {
+				parentItemID: item.id,
+				title: "test.pdf"
+			});
+			assert.equal(attachment.attachmentFilename, 'test.pdf');
+			assert.equal(attachment.getField('title'), 'test.pdf');
+			await renameFileFromParent(attachment);
+			assert.equal(attachment.attachmentFilename, 'Title.pdf');
+			assert.equal(attachment.getField('title'), Zotero.getString('file-type-pdf'));
+		});
+
+		it("should change attachment title if file matches the title, case-insensitive", async function () {
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Title');
+			await item.saveTx();
+
+			var attachment = await importFileAttachment('test.pdf', {
+				parentItemID: item.id,
+				title: "tESt.PDF"
+			});
+			assert.equal(attachment.attachmentFilename, 'test.pdf');
+			assert.equal(attachment.getField('title'), 'tESt.PDF');
+			await renameFileFromParent(attachment);
+			assert.equal(attachment.attachmentFilename, 'Title.pdf');
+			assert.equal(attachment.getField('title'), Zotero.getString('file-type-pdf'));
+		});
+
+		it("should restore an extension when renaming a misnamed file", async function () {
+			let pdfFile = getTestDataDirectory();
+			pdfFile.append('test.pdf');
+			let tmpDir = await getTempDirectory();
+			let tmpFileToImport = OS.Path.join(tmpDir, 'bad name . not an extension');
+			await OS.File.copy(pdfFile.path, tmpFileToImport);
+
+			var item = createUnsavedDataObject('item');
+			item.setField('title', 'Title');
+			await item.saveTx();
+
+			let attachment = await Zotero.Attachments.importFromFile({
+				file: tmpFileToImport,
+				parentItemID: item.id
+			});
+
+			await renameFileFromParent(attachment);
+			assert.equal(attachment.attachmentFilename, 'Title.pdf');
+		});
+	});
+	describe("#renameFilesFromParent", function () {
+		let { renameFilesFromParent } = ChromeUtils.importESModule("chrome://zotero/content/renameFiles.mjs");
+
+		before(async () => {
+			await resetDB({
+				thisArg: this,
+				skipBundledFiles: true
+			});
+		});
+
+		beforeEach((() => {
+			Zotero.Prefs.clear('autoRenameFiles.onMetadataChange');
+			Zotero.Prefs.set('autoRenameFiles.done', false);
+		}));
+
+		after((() => {
+			Zotero.Prefs.clear('autoRenameFiles.onMetadataChange');
+			Zotero.Prefs.clear('autoRenameFiles.done');
+		}));
+
+		it("should rename primary attachment to match parent item title", async function () {
+			let item = createUnsavedDataObject('item');
+			item.setField('title', 'Lorem');
+			await item.saveTx();
+
+			let attachment1 = await importFileAttachment('test.png', { parentItemID: item.id });
+			let attachment2 = await importFileAttachment('test.pdf', { parentItemID: item.id });
+
+			// Pretend run first
+			let summary = await renameFilesFromParent({ pretend: true });
+			assert.equal(summary.length, 1);
+			assert.equal(summary[0].oldName, attachment2.attachmentFilename);
+			assert.equal(summary[0].newName, 'Lorem.pdf');
+
+			// No files should be renamed yet
+			assert.equal(attachment1.attachmentFilename, 'test.png');
+			let path1pretend = await attachment1.getFilePathAsync();
+			assert.equal(OS.Path.basename(path1pretend), 'test.png');
+			assert.isTrue(await OS.File.exists(path1pretend));
+
+			assert.equal(attachment2.attachmentFilename, 'test.pdf');
+			let path2pretend = await attachment2.getFilePathAsync();
+			assert.equal(OS.Path.basename(path2pretend), 'test.pdf');
+			assert.isTrue(await OS.File.exists(path2pretend));
+
+			// autoRenameFiles.done should still be false
+			assert.isFalse(Zotero.Prefs.get('autoRenameFiles.done'));
+
+			// Actual run
+			await renameFilesFromParent();
+
+			// png is a secondary attachment, so not renamed
+			assert.equal(attachment1.attachmentFilename, 'test.png');
+			let path1 = await attachment1.getFilePathAsync();
+			assert.equal(OS.Path.basename(path1), 'test.png');
+			assert.isTrue(await OS.File.exists(path1));
+
+			// PDF is the primary attachment, so renamed
+			assert.equal(attachment2.attachmentFilename, 'Lorem.pdf');
+			let path2 = await attachment2.getFilePathAsync();
+			assert.equal(OS.Path.basename(path2), 'Lorem.pdf');
+			assert.isTrue(await OS.File.exists(path2));
+
+			assert.isTrue(Zotero.Prefs.get('autoRenameFiles.done'));
+			await attachment1.eraseTx();
+			await attachment2.eraseTx();
+			await item.eraseTx();
+		});
+
+		it("should validate the rename template only once for the whole batch", async function () {
+			let item1 = createUnsavedDataObject('item');
+			item1.setField('title', 'Lorem');
+			await item1.saveTx();
+			let attachment1 = await importFileAttachment('test.pdf', { parentItemID: item1.id });
+
+			let item2 = createUnsavedDataObject('item');
+			item2.setField('title', 'Ipsum');
+			await item2.saveTx();
+			let attachment2 = await importFileAttachment('test.pdf', { parentItemID: item2.id });
+
+			let spy = sinon.spy(Zotero.Attachments, 'getAttachmentRenameTemplate');
+			try {
+				await renameFilesFromParent({ pretend: true });
+				assert.isAtMost(spy.callCount, 1, 'template should be resolved and validated once for the batch, not per item');
+			}
+			finally {
+				spy.restore();
+				await attachment1.eraseTx();
+				await attachment2.eraseTx();
+				await item1.eraseTx();
+				await item2.eraseTx();
+			}
+		});
+
+		it('should restore missing extension when renaming a primary attachment with a file present locally', async function () {
+			let item = createUnsavedDataObject('item');
+			item.setField('title', 'Lorem');
+			await item.saveTx();
+
+			let attachment1 = await importFileAttachment('empty', { parentItemID: item.id, contentType: 'application/pdf' });
+
+			// Pretend run first
+			let summary = await renameFilesFromParent({ pretend: true });
+			assert.equal(summary.length, 1);
+			assert.equal(summary[0].oldName, attachment1.attachmentFilename);
+			assert.equal(summary[0].newName, 'Lorem.pdf');
+
+			// No files should be renamed yet
+			assert.equal(attachment1.attachmentFilename, 'empty');
+			let path1 = await attachment1.getFilePathAsync();
+			assert.isTrue(await OS.File.exists(path1));
+			assert.isTrue(Zotero.Prefs.get('autoRenameFiles.done') === false);
+
+			// Actual run
+			await renameFilesFromParent();
+
+			// pdf is the primary attachment, so renamed and extension restored
+			assert.equal(attachment1.attachmentFilename, 'Lorem.pdf');
+			let path2 = await attachment1.getFilePathAsync();
+			assert.equal(OS.Path.basename(path2), 'Lorem.pdf');
+			assert.isTrue(await OS.File.exists(path2));
+			assert.isTrue(Zotero.Prefs.get('autoRenameFiles.done'));
+
+			await attachment1.eraseTx();
+			await item.eraseTx();
+		});
+
+		it("should change file names even if the actual files are missing locally", async function () {
+			let item = createUnsavedDataObject('item');
+			item.setField('title', 'Lorem');
+			await item.saveTx();
+
+			// no extension specifically to test #5562
+			let attachment1 = await importFileAttachment('empty', { parentItemID: item.id, contentType: 'application/pdf' });
+			let path1 = await attachment1.getFilePathAsync();
+			await OS.File.remove(path1);
+			assert.isFalse(await OS.File.exists(path1));
+
+			// Pretend run first
+			let summary = await renameFilesFromParent({ pretend: true });
+			assert.equal(summary.length, 1);
+			assert.equal(summary[0].oldName, attachment1.attachmentFilename);
+			assert.equal(summary[0].newName, 'Lorem');
+
+			// No files should be renamed yet
+			assert.equal(attachment1.attachmentFilename, 'empty');
+			assert.isFalse(Zotero.Prefs.get('autoRenameFiles.done'));
+
+			// Actual run
+			await renameFilesFromParent();
+			
+			// pdf is the primary attachment, so renamed
+			assert.equal(attachment1.attachmentFilename, 'Lorem');
+			assert.isTrue(Zotero.Prefs.get('autoRenameFiles.done'));
+			
+			await item.eraseTx();
+			await attachment1.eraseTx();
+			await item.eraseTx();
+		});
+
+		it("should keep the extension when renaming a file that is missing locally", async function () {
+			let item = createUnsavedDataObject('item');
+			item.setField('title', 'Lorem');
+			await item.saveTx();
+
+			// no extension specifically to test #5562
+			let attachment1 = await importFileAttachment('test.pdf', { parentItemID: item.id });
+			let path1 = await attachment1.getFilePathAsync();
+			await OS.File.remove(path1);
+			assert.isFalse(await OS.File.exists(path1));
+
+			// Pretend run first
+			let summary = await renameFilesFromParent({ pretend: true });
+			assert.equal(summary.length, 1);
+			assert.equal(summary[0].oldName, attachment1.attachmentFilename);
+			assert.equal(summary[0].newName, 'Lorem.pdf');
+
+			// No files should be renamed yet
+			assert.equal(attachment1.attachmentFilename, 'test.pdf');
+			assert.isFalse(Zotero.Prefs.get('autoRenameFiles.done'));
+
+			// Actual run
+			await renameFilesFromParent();
+
+			// pdf is the primary attachment, so renamed
+			assert.equal(attachment1.attachmentFilename, 'Lorem.pdf');
+			assert.isTrue(Zotero.Prefs.get('autoRenameFiles.done'));
+
+			await item.eraseTx();
+			await attachment1.eraseTx();
+			await item.eraseTx();
+		});
+
+		it("should auto-rename a file when parent creators change", async function () {
+			let item = createUnsavedDataObject('item');
+			item.setField('title', 'Lorem');
+			item.setCreators([{ firstName: 'Foo', lastName: 'Bar', creatorType: 'author' }]);
+			await item.saveTx();
+			let attachment1 = await importFileAttachment('test.pdf', { parentItemID: item.id });
+			await renameFilesFromParent();
+			assert.equal(attachment1.attachmentFilename, 'Bar - Lorem.pdf');
+
+			item.setCreators([{ firstName: 'Baz', lastName: 'Bazinga', creatorType: 'author' }]);
+			item.saveTx();
+			assert.include(await waitForItemEvent("modify"), item.id);
+			assert.include(await waitForItemEvent("modify"), attachment1.id);
+
+			assert.equal(attachment1.attachmentFilename, 'Bazinga - Lorem.pdf');
+			await attachment1.eraseTx();
+			await item.eraseTx();
+		});
+
+		it("should auto-rename a file when parent title changes", async function () {
+			let item = createUnsavedDataObject('item');
+			item.setField('title', 'Lorem');
+			await item.saveTx();
+			let attachment1 = await importFileAttachment('test.pdf', { parentItemID: item.id });
+			await renameFilesFromParent();
+			assert.equal(attachment1.attachmentFilename, 'Lorem.pdf');
+
+			item.setField('title', 'Ipsum');
+			item.saveTx();
+			assert.include(await waitForItemEvent("modify"), item.id);
+			assert.include(await waitForItemEvent("modify"), attachment1.id);
+
+			assert.equal(attachment1.attachmentFilename, 'Ipsum.pdf');
+			await attachment1.eraseTx();
+			await item.eraseTx();
+		});
+
+		it("should auto-rename a file when parent item type changes", async function () {
+			let libraryID = Zotero.Libraries.userLibraryID;
+			// Use a template that depends on the item type so that changing the
+			// type alone is enough to change the derived file name
+			await Zotero.SyncedSettings.set(
+				libraryID, 'attachmentRenameTemplate', '{{ itemType suffix=" - " }}{{ title truncate="100" }}'
+			);
+			let item, attachment1;
+			try {
+				item = createUnsavedDataObject('item', { itemType: 'book' });
+				item.setField('title', 'Lorem');
+				await item.saveTx();
+				attachment1 = await importFileAttachment('test.pdf', { parentItemID: item.id });
+				await renameFilesFromParent();
+				assert.equal(attachment1.attachmentFilename, 'book - Lorem.pdf');
+
+				item.setType(Zotero.ItemTypes.getID('journalArticle'));
+				item.saveTx();
+				assert.include(await waitForItemEvent("modify"), item.id);
+				// Renaming the attachment fires a second `modify` event
+				await waitNoLongerThan(waitForItemEvent("modify"), 1000);
+
+				assert.equal(attachment1.attachmentFilename, 'journalArticle - Lorem.pdf');
+			}
+			finally {
+				await Zotero.SyncedSettings.clear(libraryID, 'attachmentRenameTemplate');
+				if (attachment1) {
+					await attachment1.eraseTx();
+				}
+				if (item) {
+					await item.eraseTx();
+				}
+			}
+		});
+
+		it("should auto-rename a file when parent item type and a type-mapped field change together", async function () {
+			let item, attachment1;
+			try {
+				item = createUnsavedDataObject('item', { itemType: 'email' });
+				item.setField('title', 'Lorem');
+				await item.saveTx();
+				attachment1 = await importFileAttachment('test.pdf', { parentItemID: item.id });
+				await renameFilesFromParent();
+				assert.equal(attachment1.attachmentFilename, 'Lorem.pdf');
+
+				// Use the type-specific field name ('caseName'), as the item box
+				// does, so the changed key matches a field of the new type
+				item.setType(Zotero.ItemTypes.getID('case'));
+				item.setField('caseName', 'Ipsum');
+				item.saveTx();
+				assert.include(await waitForItemEvent("modify"), item.id);
+				// Renaming the attachment fires a second `modify` event
+				await waitNoLongerThan(waitForItemEvent("modify"), 1000);
+
+				assert.equal(attachment1.attachmentFilename, 'Ipsum.pdf');
+			}
+			finally {
+				if (attachment1) {
+					await attachment1.eraseTx();
+				}
+				if (item) {
+					await item.eraseTx();
+				}
+			}
 		});
 	});
 })

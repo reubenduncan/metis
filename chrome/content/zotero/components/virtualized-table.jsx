@@ -31,9 +31,9 @@ const cx = require('classnames');
 const WindowedList = require('./windowed-list');
 const Draggable = require('./draggable');
 const { CSSIcon, getCSSIcon } = require('components/icons');
-const { Zotero_Tooltip } = require('./tooltip');
 
 const TYPING_TIMEOUT = 1000;
+// TODO: Move these to CSS variables
 const MINIMUM_ROW_HEIGHT = 20; // px
 const RESIZER_WIDTH = 5; // px
 const COLUMN_MIN_WIDTH = 20;
@@ -144,9 +144,10 @@ class TreeSelection {
 	 * @returns {boolean} False if nothing to select and select handlers won't be called
 	 */
 	select(index, shouldDebounce) {
-		if (!this._tree.props.isSelectable(index)) return;
 		index = Math.max(0, index);
+		if (!this._tree.props.isSelectable(index)) return;
 		if (this.selected.size == 1 && this.isSelected(index)) {
+			this._updateTree(shouldDebounce);
 			return false;
 		}
 
@@ -162,7 +163,12 @@ class TreeSelection {
 		this._tree.scrollToRow(index);
 		this._updateTree(shouldDebounce);
 		if (this._tree.invalidate) {
-			toInvalidate.forEach(this._tree.invalidateRow.bind(this._tree));
+			const rowCount = this._tree.props.getRowCount();
+			toInvalidate.forEach((idx) => {
+				// this._updateTree() may change row count
+				if (idx >= rowCount) return;
+				this._tree.invalidateRow(idx);
+			});
 		}
 		return true;
 	}
@@ -194,6 +200,10 @@ class TreeSelection {
 			}
 		}
 		this._updateTree();
+	}
+	
+	selectAll() {
+		this.rangedSelect(0, this._tree.props.getRowCount() - 1, false, true);
 	}
 
 	/**
@@ -249,6 +259,63 @@ class TreeSelection {
 	}
 
 	/**
+	 * Adjusts selection indexes after a row is removed. A removed selected row is
+	 * dropped from the selection, or remapped to the previous row when remapToPrevious
+	 * is true (e.g., when collapsing a container remaps removed descendants to the
+	 * container row, which precedes them). If the removal leaves nothing selected, the
+	 * previous row is selected. If the focused or pivot row is removed, it moves to
+	 * the previous row.
+	 *
+	 * @param {Number} index Removed row index
+	 * @param {Boolean} [remapToPrevious=false] Select the previous row in place of a
+	 * 		removed selected row instead of dropping it from the selection
+	 */
+	adjustForRowRemoval(index, remapToPrevious = false) {
+		let previousIndex = Math.max(index - 1, 0);
+		let selected = new Set();
+		for (let selectedIndex of this.selected) {
+			if (selectedIndex == index) {
+				if (remapToPrevious) {
+					selected.add(previousIndex);
+				}
+			}
+			else {
+				selected.add(selectedIndex > index ? selectedIndex - 1 : selectedIndex);
+			}
+		}
+		if (this.selected.size && !selected.size) {
+			selected.add(previousIndex);
+		}
+		this.selected = selected;
+		this.focused = this.focused == index
+			? previousIndex
+			: this.focused > index ? this.focused - 1 : this.focused;
+		this.pivot = this.pivot == index
+			? previousIndex
+			: this.pivot > index ? this.pivot - 1 : this.pivot;
+	}
+
+	/**
+	 * Adjusts selection indexes after rows are inserted after a given row.
+	 *
+	 * @param {Number} index Row after which rows were inserted
+	 * @param {Number} count Number of inserted rows
+	 */
+	adjustForRowInsertion(index, count) {
+		let selected = new Set();
+		for (let selectedIndex of this.selected) {
+			selected.add(selectedIndex > index ? selectedIndex + count : selectedIndex);
+		}
+		this.selected = selected;
+		if (this.focused > index) {
+			this.focused += count;
+		}
+		if (this.pivot > index) {
+			this.pivot += count;
+		}
+	}
+
+	/**
 	 * Calls the onSelectionChange prop on the tree
 	 * @param shouldDebounce {Boolean} Whether the update to the tree should be debounced
 	 * @private
@@ -269,8 +336,9 @@ class TreeSelection {
 	}
 
 	set selectEventsSuppressed(val) {
+		let valChanged = val !== this._selectEventsSuppressed;
 		this._selectEventsSuppressed = val;
-		if (!val) {
+		if (!val && valChanged) {
 			this._updateTree();
 			if (this._tree.invalidate) {
 				this._tree.invalidate();
@@ -320,6 +388,8 @@ class VirtualizedTable extends React.Component {
 		this._typingString = "";
 		this._jsWindowID = `virtualized-table-list-${Zotero.Utilities.randomString(5)}`;
 		this._containerWidth = props.containerWidth || window.innerWidth;
+		this.className = props.className || "";
+		this.firstColumnExtraWidth = (props.firstColumnExtraWidth) - (COLUMN_PADDING / 2); // missing left-padding of the content cell
 		
 		this._columns = new Columns(this);
 		
@@ -337,12 +407,11 @@ class VirtualizedTable extends React.Component {
 		
 		this._isMouseDrag = false;
 
-		this.preventScrollKeys = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", " "]);
-		if (!Zotero.isMac) {
-			['PageUp', 'PageDown'].forEach(key => this.preventScrollKeys.add(key));
-		}
-		
+		this.preventScrollKeys = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", " ", "PageUp", "PageDown"]);
 		this.onSelection = oncePerAnimationFrame(this._onSelection);
+
+		// Create a map of custom row heights (if provided) so `this._renderItem` can apply the correct per-row height
+		this._customRowHeightMap = Object.fromEntries(props.customRowHeights ?? []);
 	}
 
 	static defaultProps = {
@@ -360,10 +429,23 @@ class VirtualizedTable extends React.Component {
 		staticColumns: false,
 		alternatingRowColors: Zotero.isMac ? ['-moz-OddTreeRow', '-moz-EvenTreeRow'] : null,
 
+		firstColumnExtraWidth: 0,
+
 		// Render with display: none
 		hide: false,
 
 		multiSelect: false,
+
+		// When true, the last selected row can't be toggled off, so the selection
+		// never becomes empty through user action
+		requireSelection: false,
+
+		// When true, the header row of the section currently at the top of the view is
+		// pinned to the top while scrolling (see isSectionHeader)
+		stickySectionHeaders: false,
+		// Returns whether the row at the given index begins a section, i.e., should be
+		// pinned to the top while its section is scrolled through
+		isSectionHeader: () => false,
 
 		onSelectionChange: noop,
 
@@ -394,7 +476,7 @@ class VirtualizedTable extends React.Component {
 
 		getRowCount: PropTypes.func.isRequired,
 		
-		renderItem: PropTypes.func,
+		renderItem: PropTypes.func.isRequired,
 		// Row height specified as lines of text per row. Defaults to 1
 		linesPerRow: PropTypes.number,
 		// Do not adjust for Zotero-defined font scaling
@@ -417,6 +499,8 @@ class VirtualizedTable extends React.Component {
 		staticColumns: PropTypes.bool,
 		// Used for initial column widths calculation
 		containerWidth: PropTypes.number,
+		// If first column is injected with extra stuff, like an item icon
+		// and we need to reserve extra min-width for it, set this prop
 		firstColumnExtraWidth: PropTypes.number,
 
 		// Internal windowed-list ref
@@ -426,6 +510,11 @@ class VirtualizedTable extends React.Component {
 		hide: PropTypes.bool,
 
 		multiSelect: PropTypes.bool,
+
+		requireSelection: PropTypes.bool,
+
+		stickySectionHeaders: PropTypes.bool,
+		isSectionHeader: PropTypes.func,
 
 		onSelectionChange: PropTypes.func,
 
@@ -455,6 +544,8 @@ class VirtualizedTable extends React.Component {
 		onFocus: PropTypes.func,
 
 		onItemContextMenu: PropTypes.func,
+		customRowHeights: PropTypes.array,
+		getRowHeight: PropTypes.func,
 	};
 
 	// ------------------------ Selection Methods ------------------------- //
@@ -535,7 +626,7 @@ class VirtualizedTable extends React.Component {
 	 *
 	 * @param {Event} e
 	 */
-	_onKeyDown = (e) => {
+	_onKeyDown = async (e) => {
 		if (this.props.onKeyDown && this.props.onKeyDown(e) === false) return;
 
 		this._preventKeyboardScrolling(e);
@@ -597,7 +688,7 @@ class VirtualizedTable extends React.Component {
 			if (this.props.multiSelect
 					&& !e.shiftKey
 					&& (Zotero.isMac ? (e.metaKey && !e.ctrlKey) : e.ctrlKey)) {
-				this.selection.rangedSelect(0, this.props.getRowCount()-1, false, true);
+				this.selection.selectAll();
 			}
 			break;
 			
@@ -629,6 +720,25 @@ class VirtualizedTable extends React.Component {
 		}
 		
 		if (shiftSelect || moveFocused) return;
+
+		// If selection count is greater than 1 and the focused row wasn't
+		// moved out of the selection - toggle open/closed all rows in that selection
+		// Otherwise if the focused row has moved out of the selection, toggle state
+		// of the focused row (handled below)
+		if (this.selection.count > 1
+				&& this.selection.isSelected(this.selection.focused)
+				&& [Zotero.arrowPreviousKey, Zotero.arrowNextKey].includes(e.key)) {
+			let open = e.key == Zotero.arrowNextKey;
+			let rows = Array.from(this.selection.selected)
+				.filter(index => this.props.isContainer(index)
+					&& !this.props.isContainerEmpty(index)
+					&& (open ? !this.props.isContainerOpen(index) : this.props.isContainerOpen(index)))
+				.sort((a, b) => b - a);
+			for (let index of rows) {
+				await this.toggleOpenState(index);
+			}
+			return;
+		}
 		
 		switch (e.key) {
 		case Zotero.arrowPreviousKey:
@@ -636,7 +746,7 @@ class VirtualizedTable extends React.Component {
 			if (this.props.isContainer(this.selection.focused)
 					&& !this.props.isContainerEmpty(this.selection.focused)
 					&& this.props.isContainerOpen(this.selection.focused)) {
-				this.props.toggleOpenState(this.selection.focused);
+				this.toggleOpenState(this.selection.focused);
 			}
 			else if (parentIndex != -1) {
 				this.onSelection(parentIndex);
@@ -647,7 +757,7 @@ class VirtualizedTable extends React.Component {
 			if (this.props.isContainer(this.selection.focused)
 					&& !this.props.isContainerEmpty(this.selection.focused)) {
 				if (!this.props.isContainerOpen(this.selection.focused)) {
-					this.props.toggleOpenState(this.selection.focused);
+					this.toggleOpenState(this.selection.focused);
 				}
 				else {
 					this.onSelection(this.selection.focused + 1);
@@ -672,7 +782,7 @@ class VirtualizedTable extends React.Component {
 			for (let i = this.selection.focused + 1, checked = 0; checked < rowCount; i++, checked++) {
 				i %= rowCount;
 				let rowString = this.props.getRowString(i);
-				if (rowString.toLowerCase().indexOf(char) == 0) {
+				if (rowString && rowString.toLowerCase().indexOf(char) == 0) {
 					if (i != this.selection.focused) {
 						this.scrollToRow(i);
 						this.onSelection(i);
@@ -726,7 +836,19 @@ class VirtualizedTable extends React.Component {
 		this.focus();
 	}
 
+	// Prevent clicks on buttons in cells from selecting the row
+	_captureMouseUpDown = (event) => {
+		let clickableCell = event.target.closest('.cell.clickable');
+		if (clickableCell) {
+			event.stopPropagation();
+		}
+	};
+
 	_handleContextMenu = async (e, index) => {
+		if (e.target.localName === 'input') {
+			// Do not hijack context menu on inputs, fixes #5374
+			return;
+		}
 		if (!this.selection.isSelected(index)) {
 			this._onSelection(index, false, false);
 		}
@@ -742,6 +864,12 @@ class VirtualizedTable extends React.Component {
 			this._isMouseDrag = false;
 			return;
 		}
+
+		// Double-click with shift does not trigger dblclick event, so we handle it here
+		if (shiftSelect && e.detail === 2) {
+			this._activateNode(e, [index]);
+		}
+
 		this._onSelection(index, shiftSelect, augment);
 		this.focus();
 	}
@@ -761,7 +889,16 @@ class VirtualizedTable extends React.Component {
 	 * @param index {Number}
 	 */
 	scrollToRow(index) {
-		this._jsWindow && this._jsWindow.scrollToRow(index);
+		if (!this._jsWindow) return;
+		// When a sticky section header is pinned at the top of the view, it overlays the rows
+		// below it. Reserve a row's worth of space so a row scrolled up into view lands below the
+		// pinned header rather than behind it.
+		let topOffset = 0;
+		if (this.props.stickySectionHeaders && !this.props.isSectionHeader(index)
+				&& this._getSectionHeaderIndices().some(i => i < index)) {
+			topOffset = this._rowHeight;
+		}
+		this._jsWindow.scrollToRow(index, false, topOffset);
 	}
 
 	/**
@@ -787,6 +924,11 @@ class VirtualizedTable extends React.Component {
 			this.selection.shiftSelect(index, toggleSelection, shouldDebounce);
 		}
 		else if (toggleSelection) {
+			// Don't allow toggling off the last selected row when a selection is required
+			if (this.props.requireSelection
+					&& this.selection.count === 1 && this.selection.isSelected(index)) {
+				return;
+			}
 			this.selection.toggleSelect(index, shouldDebounce);
 		}
 		else if (moveFocused) {
@@ -799,7 +941,9 @@ class VirtualizedTable extends React.Component {
 		}
 		// Normal selection
 		else if (!toggleSelection) {
-			if (index > 0 && !this.props.isSelectable(index)) {
+			// Non-selectable rows (e.g. a sticky library header) are a no-op, including no
+			// scroll-to-row below -- otherwise clicking the header at index 0 jumps to the top
+			if (!this.props.isSelectable(index)) {
 				return;
 			}
 			this.selection.select(index, shouldDebounce);
@@ -843,9 +987,9 @@ class VirtualizedTable extends React.Component {
 		const result = this._getResizeColumns();
 		if (!result) return;
 		const [aColumn, bColumn, resizingColumn] = result;
-		const a = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${aColumn.dataKey}`);
-		const b = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${bColumn.dataKey}`);
-		const resizing = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${resizingColumn.dataKey}`);
+		const a = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${window.CSS.escape(aColumn.dataKey)}`);
+		const b = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${window.CSS.escape(bColumn.dataKey)}`);
+		const resizing = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${window.CSS.escape(resizingColumn.dataKey)}`);
 		const aRect = a.getBoundingClientRect();
 		const bRect = b.getBoundingClientRect();
 		const resizingRect = resizing.getBoundingClientRect();
@@ -854,15 +998,20 @@ class VirtualizedTable extends React.Component {
 			offset += resizingRect.width;
 		}
 		const widthSum = aRect.width + bRect.width;
-		const aSpacingOffset = (aColumn.minWidth ? aColumn.minWidth : COLUMN_MIN_WIDTH) + (aColumn.noPadding ? 0 : COLUMN_PADDING);
-		const bSpacingOffset = (bColumn.minWidth ? bColumn.minWidth : COLUMN_MIN_WIDTH) + (bColumn.noPadding ? 0 : COLUMN_PADDING);
-		const aColumnWidth = Math.min(widthSum - bSpacingOffset, Math.max(aSpacingOffset, event.clientX - (RESIZER_WIDTH / 2) - offset));
+		const aColumnPadding = aColumn.iconLabel ? 0 : COLUMN_PADDING;
+		const bColumnPadding = bColumn.iconLabel ? 0 : COLUMN_PADDING;
+		const aMinWidth = (aColumn.minWidth ? aColumn.minWidth : COLUMN_MIN_WIDTH) + aColumnPadding;
+		const bMinWidth = (bColumn.minWidth ? bColumn.minWidth : COLUMN_MIN_WIDTH) + bColumnPadding;
+		const aMaxWidth = widthSum - bMinWidth;
+		const aDragWidth = event.clientX - (RESIZER_WIDTH / 2) - offset;
+		// Constrain the drag position to the min and max widths
+		const aColumnWidth = Math.min(aMaxWidth, Math.max(aMinWidth, aDragWidth));
 		const bColumnWidth = widthSum - aColumnWidth;
 		let onResizeData = {};
 		onResizeData[aColumn.dataKey] = aColumnWidth;
 		onResizeData[bColumn.dataKey] = bColumnWidth;
 		this._columns.onResize(onResizeData);
-	}
+	};
 	
 	/**
 	 * Get all columns including hidden ones
@@ -913,11 +1062,9 @@ class VirtualizedTable extends React.Component {
 	 * @param event
 	 */
 	_handleMouseOver = (event) => {
-		// On scroll, mouse position does not change, so _handleMouseMove does not fire
-		// to close the fake tooltip. Make sure it is closed here.
-		Zotero_Tooltip.stop();
 		let elem = event.target;
-		if (!elem.classList.contains('cell') || elem.classList.contains('cell-icon')) return;
+		let cell = elem.closest('.cell');
+		if (!cell || elem.classList.contains('cell-icon')) return;
 		let textElem = elem.querySelector('.label, .cell-text');
 		// .label is used in the header, .cell-text on primary cells,
 		// otherwise the .cell element if its immediate child is a text node
@@ -936,66 +1083,13 @@ class VirtualizedTable extends React.Component {
 		}
 	}
 
-	/**
-	 * Manually handle tooltip setting for table cells with overflowing values.
-	 * Temporary, after
-	 * https://github.com/zotero/zotero/commit/8e2790e2d2a1d8b15efbf84935f0a80d58db4e44.
-	 * @param event
-	 */
-	_handleMouseMove = (event) => {
-		let tgt = event.target;
-		// Mouse left the previous cell - close the tooltip
-		if (!tgt.classList.contains("row")
-			|| event.clientX < parseInt(tgt.dataset.mouseLeft)
-			|| event.clientX > parseInt(tgt.dataset.mouseRight)) {
-			delete tgt.dataset.mouseLeft;
-			delete tgt.dataset.mouseRight;
-			Zotero_Tooltip.stop();
-		}
-
-		if (!tgt.classList.contains("row")) return;
-		let cells = tgt.querySelectorAll(".cell");
-		let targetCell;
-		// Find the cell the mouse is over
-		for (let cell of cells) {
-			let rect = cell.getBoundingClientRect();
-			if (event.clientX >= rect.left && event.clientX <= rect.right) {
-				targetCell = cell;
-				tgt.dataset.mouseLeft = rect.left;
-				tgt.dataset.mouseRight = rect.right;
-				break;
-			}
-		}
-		if (!targetCell) return;
-		// Primary cell will .cell-text child node
-		let textCell = targetCell.querySelector(".cell-text") || targetCell;
-		// If the cell has overflowing content, display the fake tooltip
-		if (textCell.offsetWidth < textCell.scrollWidth) {
-			Zotero_Tooltip.stop();
-			Zotero_Tooltip.start(textCell.textContent);
-		}
-	};
-
-	/**
-	 * Remove manually added fake tooltip from _handleMouseMove when the
-	 * mouse leaves the row completely.
-	 */
-	_handleMouseLeave = (_) => {
-		Zotero_Tooltip.stop();
-		let lastRow = document.querySelector("[mouseLeft][mouseRight]");
-		if (lastRow) {
-			delete lastRow.dataset.mouseLeft;
-			delete lastRow.dataset.mouseRight;
-		}
-	};
-
 	_handleResizerDragStop = (event) => {
 		event.stopPropagation();
 		const result = this._getResizeColumns();
 		if (!result) return;
 		let resizeData = {};
 		for (const column of result) {
-			const elem = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${column.dataKey}`)
+			const elem = document.querySelector(`#${this.props.id} .virtualized-table-header .cell.${window.CSS.escape(column.dataKey)}`)
 			resizeData[column.dataKey] = elem.getBoundingClientRect().width;
 		}
 		this._columns.onResize(resizeData, true);
@@ -1003,7 +1097,7 @@ class VirtualizedTable extends React.Component {
 	}
 		
 	_handleColumnDragStart = (index, event) => {
-		if (event.button !== 0) return false;
+		if (event.button !== 0 || this.props.staticColumns) return false;
 		// Remember for sorting
 		this._headerMouseDownIndex = index;
 		this.setState({ draggingColumn: index });
@@ -1083,17 +1177,31 @@ class VirtualizedTable extends React.Component {
 	
 		this._setXulTooltip();
 
-		window.addEventListener("resize", () => {
-			this._debouncedRerender();
-		});
+		this._topDiv.style.setProperty("--first-column-extra-width", `${this.firstColumnExtraWidth}px`);
+		this._resizeObserver = new ResizeObserver(() => this.rerender());
+		this._resizeObserver.observe(this._jsWindow.targetElement);
+
+		if (this.props.stickySectionHeaders) {
+			this._jsWindow.targetElement.addEventListener('scroll', this._updateStickySectionHeader, { passive: true });
+			// The pinned header overlays the rows, so reject drops on it rather than letting
+			// them reach the body's drop handler (which would treat them as a list drop)
+			this._stickyHeader.addEventListener('dragover', this._rejectStickyHeaderDrop);
+			this._stickyHeader.addEventListener('drop', this._rejectStickyHeaderDrop);
+			this._updateStickySectionHeader();
+		}
 	}
-	
+
 	componentWillUnmount() {
+		this._resizeObserver?.disconnect();
+		if (this.props.stickySectionHeaders && this._jsWindow) {
+			this._jsWindow.targetElement.removeEventListener('scroll', this._updateStickySectionHeader);
+		}
 		this._jsWindow.destroy();
 	}
 	
 	componentDidUpdate(prevProps) {
-		if (this.props.id !== prevProps.id) {
+		if (this.props.id !== prevProps.id
+				|| this.props.columns !== prevProps.columns) {
 			this._columns = new Columns(this);
 			this.forceUpdate();
 		}
@@ -1139,26 +1247,33 @@ class VirtualizedTable extends React.Component {
 		return {
 			getItemCount: this.props.getRowCount,
 			itemHeight: this._rowHeight,
-			renderItem: this._renderItem,
+			renderItem: this._renderItem.bind(this),
 			targetElement: document.getElementById(this._jsWindowID),
+			customRowHeights: this.props.customRowHeights ?? []
 		};
 	}
-	
-	_renderItem = (index, oldElem = null) => {
+
+	_renderItem(index, oldElem = null) {
 		let node = this.props.renderItem(index, this.selection, oldElem, this._getColumns());
 		if (!node.dataset.eventHandlersAttached) {
 			node.dataset.eventHandlersAttached = true;
 			node.addEventListener('dragstart', e => this._onDragStart(e, index), { passive: true });
 			node.addEventListener('dragend', e => this._onDragEnd(e, index), { passive: true });
 			node.addEventListener('mousedown', e => this._handleMouseDown(e, index), { passive: true });
+			node.addEventListener('mouseup', this._captureMouseUpDown, { capture: true });
+			node.addEventListener('mousedown', this._captureMouseUpDown, { capture: true });
 			node.addEventListener('contextmenu', e => this._handleContextMenu(e, index), { passive: true });
 			node.addEventListener('mouseup', e => this._handleMouseUp(e, index), { passive: true });
 			node.addEventListener('dblclick', e => this._activateNode(e, [index]), { passive: true });
 		}
-		node.style.height = this._rowHeight + 'px';
+		node.style.height = (index in this._customRowHeightMap ? this._customRowHeightMap[index] : this._rowHeight) + 'px';
 		node.id = this.props.id + "-row-" + index;
-		node.classList.toggle('odd', index % 2 == 1);
-		node.classList.toggle('even', index % 2 == 0);
+		// Row striping restarts at each section header, so every section's first row is
+		// the same shade (see _sectionRelativeIndex); without section headers this is just
+		// the row index
+		let stripeIndex = this._sectionRelativeIndex(index);
+		node.classList.toggle('odd', stripeIndex % 2 == 1);
+		node.classList.toggle('even', stripeIndex % 2 == 0);
 		if (!node.hasAttribute('role')) {
 			node.setAttribute('role', 'row');
 		}
@@ -1207,7 +1322,7 @@ class VirtualizedTable extends React.Component {
 			if (!column.iconLabel && column.sortDirection) {
 				sortIndicator = <CSSIcon name="sort-indicator" className={"icon-8 sort-indicator " + (column.sortDirection === 1 ? "ascending" : "descending")} />;
 			}
-			const className = cx("cell", column.className, { 'first-column': index === 0, dragging: this.state.draggingColumn == index },
+			const className = cx("cell", column.className, { dragging: this.state.draggingColumn == index },
 				{ "cell-icon": !!column.iconLabel });
 			return (<Draggable
 				onDragStart={this._handleColumnDragStart.bind(this, index)}
@@ -1223,7 +1338,8 @@ class VirtualizedTable extends React.Component {
 					<span
 						key={columnName + '-label'}
 						className={`label ${column.dataKey}`}
-						title={column.iconLabel ? columnName : ""}>
+						{...(column.iconLabel ? { title: columnName } : {})}
+						>
 						{label}
 					</span>
 					{sortIndicator}
@@ -1254,12 +1370,15 @@ class VirtualizedTable extends React.Component {
 			onDrop: e => this.props.onDrop && this.props.onDrop(e),
 			onFocus: e => this.props.onFocus && this.props.onFocus(e),
 			onMouseOver: e => this._handleMouseOver(e),
-			onMouseMove: e => this._handleMouseMove(e),
-			onMouseLeave: e => this._handleMouseLeave(e),
-			className: cx(["virtualized-table", {
+			className: cx(["virtualized-table",
+				// For selected items icon color, see scss mixin svgicon and focus-states
+				"focus-states-target",
+				{
 				resizing: this.state.resizing,
 				'multi-select': this.props.multiSelect
-			}]),
+			},
+				this.className
+			]),
 			id: this.props.id,
 			ref: ref => this._topDiv = ref,
 			tabIndex: 0,
@@ -1284,7 +1403,12 @@ class VirtualizedTable extends React.Component {
 		}
 		let jsWindowProps = {
 			id: this._jsWindowID,
-			className: "virtualized-table-body",
+			// Reserve a scrollbar gutter when there are sticky section headers (see CSS), so the
+			// scrollbar doesn't float over the content. Without it a macOS overlay scrollbar
+			// overlaps the rows, and the opaque pinned header -- which must paint above the rows
+			// to occlude them, and so above the scrollbar -- covers the scrollbar's edge.
+			className: "virtualized-table-body"
+				+ (this.props.stickySectionHeaders ? " has-sticky-section-headers" : ""),
 			onFocus: (e) => {
 				if (e.target.id == this._jsWindowID) {
 					// Focus should always remain on the list itself.
@@ -1297,7 +1421,23 @@ class VirtualizedTable extends React.Component {
 			<div {...props}>
 				{columnDragMarker}
 				{header}
-				<div {...jsWindowProps} />
+				<div {...jsWindowProps}>
+					{/* Pinned copy of the current section's header. Lives inside the scrolling
+					    body (as its first child, before the windowed-list) and pins with
+					    position: sticky, so its width tracks the body's content box automatically
+					    and it lines up with the rows without any JS geometry. */}
+					{this.props.stickySectionHeaders
+						&& <div
+							className="virtualized-table-sticky-section-header"
+							ref={ref => this._stickyHeader = ref}
+							aria-hidden="true"
+						>
+							<div
+								className="virtualized-table-sticky-section-header-content"
+								ref={ref => this._stickyHeaderContent = ref}
+							/>
+						</div>}
+				</div>
 			</div>
 		);
 	}
@@ -1309,6 +1449,7 @@ class VirtualizedTable extends React.Component {
 		if (!this._jsWindow) return;
 		this._jsWindow.invalidate();
 		this._updateWidth();
+		this._refreshStickySectionHeader();
 	}
 
 	/**
@@ -1319,6 +1460,149 @@ class VirtualizedTable extends React.Component {
 		if (!this._jsWindow) return;
 		this._jsWindow.render();
 		this._updateWidth();
+		this._refreshStickySectionHeader();
+	}
+
+	// ------------------------ Sticky Section Headers ------------------------ //
+
+	/**
+	 * Make a drop on the pinned header a no-op. Not preventing the default on dragover leaves
+	 * it an invalid drop target (so no drop fires), and stopping propagation keeps the event
+	 * from the body's handlers, which would otherwise allow the drop and treat it as a drop on
+	 * the list. The header occludes a row, but dropping on it shouldn't act on that row.
+	 */
+	_rejectStickyHeaderDrop = (e) => {
+		e.stopPropagation();
+		if (e.type == 'dragover' && e.dataTransfer) {
+			e.dataTransfer.dropEffect = 'none';
+		}
+	}
+
+	/**
+	 * The set of section-header rows can change whenever the row model changes, so drop
+	 * the cached indices and repin. Called after the list is invalidated/rerendered.
+	 */
+	_refreshStickySectionHeader() {
+		if (!this.props.stickySectionHeaders) return;
+		this._sectionHeaderIndices = null;
+		this._stickyHeaderIndex = null;
+		this._updateStickySectionHeader();
+	}
+
+	/**
+	 * The stripe index of a row, so striping restarts at each section header. The header
+	 * counts as the section's first (unstriped) row, so the data row right below it is
+	 * striped; subsequent rows alternate. Without section headers this is just the row
+	 * index, preserving the normal whole-list striping (first row unstriped).
+	 */
+	_sectionRelativeIndex(index) {
+		let base = -1;
+		for (let headerIndex of this._getSectionHeaderIndices()) {
+			if (headerIndex <= index) {
+				base = headerIndex;
+			}
+			else {
+				break;
+			}
+		}
+		// No header above: stripe from the top (first row unstriped). With a header above,
+		// the header is the unstriped row 0, so the row below it (index - base == 1) is striped.
+		return base === -1 ? index : index - base;
+	}
+
+	/**
+	 * Indices of all section-header rows, ascending. Cached until the row model changes.
+	 */
+	_getSectionHeaderIndices() {
+		// Only trees that opt into section headers have them
+		if (!this.props.stickySectionHeaders) {
+			return [];
+		}
+		if (this._sectionHeaderIndices) {
+			return this._sectionHeaderIndices;
+		}
+		let indices = [];
+		let count = this.props.getRowCount();
+		for (let i = 0; i < count; i++) {
+			if (this.props.isSectionHeader(i)) {
+				indices.push(i);
+			}
+		}
+		this._sectionHeaderIndices = indices;
+		return indices;
+	}
+
+	/**
+	 * Pin the header of the section currently at the top of the view, pushing it up as
+	 * the next section's header scrolls into it, and reuse the consumer's renderItem so the
+	 * pinned copy matches the real header row's appearance.
+	 *
+	 * The pinned header is the first child of the scrolling body and stays put via position:
+	 * sticky, taking its width from the body's content box so it lines up with the rows. The
+	 * outer element has zero height (so it adds no space to the flow); the inner (opaque)
+	 * element holds the rendered header, overflows downward over the rows, and is the part that
+	 * translates, so a header pushed up by the next section is clipped at the top of the body
+	 * (by the body's own overflow) rather than spilling over the column header.
+	 */
+	_updateStickySectionHeader = () => {
+		if (!this.props.stickySectionHeaders || !this._stickyHeader || !this._jsWindow) {
+			return;
+		}
+		let clip = this._stickyHeader;
+		let content = this._stickyHeaderContent;
+		let headerIndices = this._getSectionHeaderIndices();
+		let scrollTop = this._jsWindow.targetElement.scrollTop;
+		// The section in view is the last header at or above the top of the view; the
+		// next header (if any) is what pushes it up
+		let currentIndex = -1;
+		let nextIndex = -1;
+		for (let index of headerIndices) {
+			if (this._jsWindow._getItemPosition(index) <= scrollTop) {
+				currentIndex = index;
+			}
+			else {
+				nextIndex = index;
+				break;
+			}
+		}
+		// Show the pinned copy only once the header row has scrolled up past the top edge of
+		// the view
+		let stuck = currentIndex != -1
+			&& scrollTop > this._jsWindow._getItemPosition(currentIndex);
+		if (!stuck) {
+			clip.style.display = 'none';
+			this._stickyHeaderIndex = null;
+			return;
+		}
+		clip.style.display = '';
+		clip.classList.add('stuck');
+		// Re-render only when the pinned section changes. Use _renderItem (not the raw
+		// renderItem prop) so the pinned copy gets the same post-processing as a real row
+		// (e.g. the tree's indent/twisty spacer), then drop its id to avoid duplicating the
+		// real row's.
+		if (this._stickyHeaderIndex !== currentIndex) {
+			this._stickyHeaderIndex = currentIndex;
+			let node = this._renderItem(currentIndex);
+			node.removeAttribute('id');
+			// Strip the focus ring: focus defaults to row 0, which can be a header, but a
+			// pinned header shouldn't show focus
+			node.classList.remove('focused');
+			content.textContent = '';
+			content.appendChild(node);
+		}
+		// Geometry is all CSS now: the clip is the first child of the scrolling body, has zero
+		// height (so it takes no space in the flow and the rows below aren't shifted down), and
+		// pins itself with position: sticky. Its content overflows downward over the rows and
+		// gets its width from the body's content box, so it lines up with the real rows.
+		// Push the pinned header up as the next section's header approaches the top
+		let translateY = 0;
+		if (nextIndex != -1) {
+			let nextTop = this._jsWindow._getItemPosition(nextIndex) - scrollTop;
+			if (nextTop < this._rowHeight) {
+				translateY = nextTop - this._rowHeight;
+			}
+		}
+		content.style.transform = `translateY(${translateY}px)`;
 	}
 	
 	updateFontSize = () => {
@@ -1338,14 +1622,19 @@ class VirtualizedTable extends React.Component {
 	 * @param customRowHeights an array of tuples specifying row index and row height: e.g. [[1, 10], [5, 10]]
 	 */
 	updateCustomRowHeights = (customRowHeights=[]) => {
+		this._customRowHeightMap = Object.fromEntries(customRowHeights);
 		return this._jsWindow.update({customRowHeights});
 	};
 	
 	_getRowHeight() {
+		if (this.props.getRowHeight) {
+			return this.props.getRowHeight(this);
+		}
 		let rowHeight = this.props.linesPerRow * this._renderedTextHeight;
 		if (!this.props.disableFontSizeScaling) {
 			rowHeight *= Zotero.Prefs.get('fontSize');
 		}
+		
 		rowHeight += Zotero.Prefs.get('uiDensity') === 'comfortable' ? 11 : 5;
 
 		// @TODO: Check row height across platforms and remove commented code below
@@ -1375,8 +1664,6 @@ class VirtualizedTable extends React.Component {
 		document.documentElement.removeChild(div);
 		return parseFloat(height.split('px')[0]);
 	}
-	
-	_debouncedRerender = Zotero.Utilities.debounce(this.rerender, 200);
 	
 	_updateWidth() {
 		if (!this.props.showHeader) return;
@@ -1424,10 +1711,19 @@ class VirtualizedTable extends React.Component {
 			&& row <= this._jsWindow.getLastVisibleRow();
 	}
 
+	toggleOpenState(index, ...args) {
+		let onToggleOpenState = this.props.toggleOpenState;
+		if (typeof onToggleOpenState == 'function') return onToggleOpenState(index, ...args);
+	}
+
 	async _resetColumns() {
-		this.invalidate();
 		this._columns = new Columns(this);
-		await new Promise((resolve) => {this.forceUpdate(resolve)});
+		return new Promise((resolve) => {
+			this.forceUpdate(() => {
+				this._jsWindow.invalidate();
+				resolve();
+			});
+		})
 	}
 	
 	// Set aria-activedescendant on table container
@@ -1439,6 +1735,143 @@ class VirtualizedTable extends React.Component {
 		}
 	}
 }
+
+/**
+ * VirtualizedTree wraps VirtualizedTable to provide common tree affordances:
+ * - Adds an indent spacer based on depth to the first visible cell
+ * - Adds a twisty for non-empty containers
+ * - Sets tree-specific ARIA attributes on rows and the container
+ * - Wires twisty mouse handlers to toggle container open state
+ *
+ * Consumers should provide isContainer/isContainerEmpty/isContainerOpen/onToggleOpenState
+ * and getParentIndex(index) to compute ancestry.
+ */
+class VirtualizedTree extends VirtualizedTable {
+	static propTypes = { ...VirtualizedTable.propTypes,
+		getParentIndex: PropTypes.func.isRequired,
+		isContainer: PropTypes.func.isRequired,
+		isContainerEmpty: PropTypes.func.isRequired,
+		isContainerOpen: PropTypes.func.isRequired,
+		onToggleOpenState: PropTypes.func.isRequired,
+	}
+
+	_toggledOpenStateIndex = null;
+
+	constructor(props) {
+		super(props);
+		this.className += " virtualized-tree";
+		this.firstColumnExtraWidth += 16; // 16px for twisty
+	}
+
+	toggleOpenState(index, ...args) {
+		this._toggledOpenStateIndex = index;
+		return this.props.onToggleOpenState(index, ...args);
+	}
+
+	_renderItem(index, oldElem=null) {
+		let node = super._renderItem(index, oldElem);
+		if (!(node instanceof (node?.ownerDocument?.defaultView || window).Element)) {
+			return node;
+		}
+		node = this._addIndentAndTwisty(node, index);
+		this._setRowAria(node, index);
+		return node;
+	}
+
+	_getDepth(index) {
+		let depth = 0;
+		try {
+			let parent = typeof this.props.getParentIndex == 'function' ? this.props.getParentIndex(index) : -1;
+			while (parent != -1 && typeof parent == 'number') {
+				depth++;
+				parent = this.props.getParentIndex(parent);
+			}
+		}
+		catch (e) {}
+		return depth;
+	}
+	
+	/**
+	 * Adds an indent spacer and twisty to the first cell of the node
+	 * 
+	 * We add it to the first cell instead of as a separate pseudo-cell or just elements before
+	 * the first cell because otherwise it messes with column spacing.
+	 * 
+	 * @param node {HTMLElement} The rendered item row
+	 * @param index {number} The index of the node being rendered
+	 * @returns {HTMLElement}
+	 */
+	_addIndentAndTwisty(node, index) {
+		let firstCell = node.querySelector('.cell');
+		if (!firstCell) return node;
+
+		let twisty;
+		if (this.props.isContainerEmpty(index)) {
+			twisty = firstCell.querySelector('.spacer-twisty');
+			if (!twisty) {
+				twisty = node.ownerDocument.createElement('span');
+				firstCell.prepend(twisty);
+				twisty.classList.add('spacer-twisty');
+			}
+			firstCell.querySelector(`:scope > .twisty`)?.remove();
+		}
+		else {
+			twisty = firstCell.querySelector('.twisty');
+			if (!twisty) {
+				twisty = getCSSIcon('twisty');
+				twisty.classList.add('twisty');
+				twisty.style.pointerEvents = 'auto';
+				twisty.addEventListener('mousedown', (event) => event.stopPropagation());
+				twisty.addEventListener('mouseup', (event) => {
+					this.toggleOpenState(index);
+					event.stopPropagation();
+				}, { passive: true });
+				twisty.addEventListener('dblclick', (event) => event.stopImmediatePropagation(), { passive: true });
+				firstCell.prepend(twisty);
+			}
+			firstCell.querySelector(`:scope > .spacer-twisty`)?.remove();
+
+			// Apply the twisty animation
+			if (this._toggledOpenStateIndex == index) {
+				twisty.classList.toggle('open', !this.props.isContainerOpen(index));
+				requestAnimationFrame(() => {
+					twisty.classList.toggle('open', this.props.isContainerOpen(index));
+					this._toggledOpenStateIndex = null;
+				});
+			}
+			else {
+				twisty.classList.toggle('open', this.props.isContainerOpen(index));
+			}
+		}
+
+		let indentSpan = firstCell.querySelector('.cell-indent');
+		if (!indentSpan) {
+			indentSpan = node.ownerDocument.createElement('span');
+			indentSpan.className = 'cell-indent';
+			firstCell.prepend(indentSpan);
+		}
+		// Use padding for indent similar to ItemTree
+		const CHILD_INDENT = 16;
+		indentSpan.style.paddingInlineStart = (CHILD_INDENT * this._getDepth(index)) + 'px';
+
+		return node;
+	}
+
+	_setRowAria(node, index) {
+		const depth = this._getDepth(index);
+		node.setAttribute('role', 'treeitem');
+		node.setAttribute('aria-level', depth + 1);
+		if (!this.props.isContainerEmpty(index)) {
+			node.setAttribute('aria-expanded', !!this.props.isContainerOpen(index));
+		}
+		else {
+			node.removeAttribute('aria-expanded');
+		}
+	}
+}
+
+VirtualizedTree.propTypes = Object.assign({}, VirtualizedTable.propTypes);
+VirtualizedTree.defaultProps = Object.assign({}, VirtualizedTable.defaultProps, { role: 'tree' });
 
 /**
  * Create a function that calls the given function `fn` only once per animation
@@ -1485,9 +1918,10 @@ var Columns = class {
 			// Fixed width columns can sometimes somehow obtain a width property
 			// this fixes it for users that may have run into the bug
 			if (column.fixedWidth && typeof columnsSettings[column.dataKey] == "object") {
-				delete columnsSettings[column.dataKey].width;;
+				delete columnsSettings[column.dataKey].width;
 			}
-			column = Object.assign({}, column, columnsSettings[column.dataKey]);
+			// Don't load column settings for disabled columns (they are overriden to be hidden)
+			column = Object.assign({}, column, column.disabled ? {} : columnsSettings[column.dataKey]);
 			column.className = cx(column.className, column.dataKey, column.dataKey + this._cssSuffix,
 				{ 'fixed-width': column.fixedWidth });
 			if (column.type) {
@@ -1507,33 +1941,22 @@ var Columns = class {
 		// if new columns got added recently
 		columns.forEach((column, index) => column.ordinal = index);
 
-		// Setting column widths
-		const visibleColumns =
-			columns.reduce((accumulator, column) => accumulator += column.hidden ? 0 : 1, 0);
-		const containerWidth = this._virtualizedTable._containerWidth;
+		// Compute initial CSS widths for visible columns. Widths are not persisted
+		// from here — they flow to disk only when the user resizes (see onResize).
 		let columnWidths = {};
-		for (let i = 0; i < columns.length; i++) {
-			let column = columns[i];
-
-			if (!column.hidden) {
-				if (column.width) {
-					columnWidths[column.dataKey] = column.width;
-				}
-				else {
-					column.flex = column.flex || 1;
-					columnWidths[column.dataKey] = column.width = containerWidth / visibleColumns * (column.flex || 1);
-				}
+		for (let column of columns) {
+			if (column.disabled || column.hidden) continue;
+			if (column.width) {
+				columnWidths[column.dataKey] = column.width;
 			}
-			// Serializing back column settings for storage
-			columnsSettings[column.dataKey] = this._getColumnPrefsToPersist(column);
+			else {
+				column.flex = column.flex || 1;
+				columnWidths[column.dataKey] = column.width = this._computeFlexWidth(column);
+			}
 		}
-		// Storing back persist settings to account for legacy upgrades
-		this._storePrefs(columnsSettings);
 
-		this._adjustColumnWidths();
 		// Set column width CSS rules
 		this.onResize(columnWidths);
-		// Whew, all this just to get a list of columns
 	}
 
 	_initializeStyleMap() {
@@ -1543,16 +1966,17 @@ var Columns = class {
 		if (this._stylesheet) {
 			this._columnStyleMap = {};
 			for (let i = 0; i < this._stylesheet.sheet.cssRules.length; i++) {
-				const cssText = this._stylesheet.sheet.cssRules[i].cssText;
-				const dataKey = cssText.slice(1, cssText.indexOf('-'));
+				const selector = this._stylesheet.sheet.cssRules[i].selectorText;
+				const dataKey = selector.slice(1, selector.length - this._cssSuffix.length);
 				this._columnStyleMap[dataKey] = i;
 			}
 			for (let i = 0; i < this._virtualizedTable.props.columns.length; i++) {
 				let column = this._virtualizedTable.props.columns[i];
-				if (column.dataKey in this._columnStyleMap) continue;
+				let escapedDataKey = window.CSS.escape(column.dataKey);
+				if (escapedDataKey in this._columnStyleMap) continue;
 				const ruleIndex = Object.keys(this._columnStyleMap).length;
-				this._stylesheet.sheet.insertRule(`.${column.dataKey + this._cssSuffix} {flex-basis: 100px}`, ruleIndex);
-				this._columnStyleMap[column.dataKey] = ruleIndex;
+				this._stylesheet.sheet.insertRule(`.${escapedDataKey + this._cssSuffix} {flex-basis: 100px}`, ruleIndex);
+				this._columnStyleMap[escapedDataKey] = ruleIndex;
 			}
 		} else {
 			this._stylesheet = document.createElement('style');
@@ -1561,8 +1985,9 @@ var Columns = class {
 			this._columnStyleMap = {};
 			for (let i = 0; i < this._virtualizedTable.props.columns.length; i++) {
 				let column = this._virtualizedTable.props.columns[i];
-				this._stylesheet.sheet.insertRule(`.${column.dataKey + this._cssSuffix} {flex-basis: 100px}`, i);
-				this._columnStyleMap[column.dataKey] = i;
+				let escapedDataKey = window.CSS.escape(column.dataKey);
+				this._stylesheet.sheet.insertRule(`.${escapedDataKey + this._cssSuffix} {flex-basis: 100px}`, i);
+				this._columnStyleMap[escapedDataKey] = i;
 			}
 		}
 	}
@@ -1595,24 +2020,6 @@ var Columns = class {
 		this._virtualizedTable.props.storeColumnPrefs(prefs);
 	}
 
-	_adjustColumnWidths = () => {
-		if (!this._virtualizedTable.props.firstColumnExtraWidth) {
-			return;
-		}
-
-		const extraWidth = this._virtualizedTable.props.firstColumnExtraWidth;
-		this._columns.filter(c => !c.hidden).forEach((column, index) => {
-			const isFirstColumn = index === 0;
-			if (column.fixedWidth) {
-				column.width = isFirstColumn ? parseInt(column.originalWidth) + extraWidth : column.originalWidth;
-			}
-			if (column.staticWidth) {
-				column.minWidth = isFirstColumn ? (column.originalMinWidth ?? 20) + extraWidth : column.originalMinWidth;
-				column.width = isFirstColumn ? Math.max(parseInt(column.width) ?? 0, column.minWidth) : column.width;
-			}
-		});
-	};
-
 	/**
 	 * Programatically sets the injected CSS width rules for each column.
 	 * This is necessary for performance reasons
@@ -1624,27 +2031,36 @@ var Columns = class {
 			var prefs = this._getPrefs();
 		}
 
+		let visibleColumns = this.getAsArray().filter(column => !column.hidden);
+
 		for (let [dataKey, width] of Object.entries(columnWidths)) {
 			if (typeof dataKey == "number") {
 				dataKey = this._columns[dataKey].dataKey;
 			}
 			const column = this._columns.find(column => column.dataKey == dataKey);
-			const styleIndex = this._columnStyleMap[dataKey];
-			if (storePrefs && !column.fixedWidth) {
-				column.width = width;
-				prefs[dataKey] = this._getColumnPrefsToPersist(column);
+			if (column.hidden) continue;
+			const styleIndex = this._columnStyleMap[window.CSS.escape(dataKey)];
+			const columnPadding = column.iconLabel ? 0 : COLUMN_PADDING;
+			let cssWidth = width;
+			// It's set in CSS, so we subtract it here to prevent sliding
+			if (column.dataKey === visibleColumns[0].dataKey) {
+				cssWidth -= this._virtualizedTable.firstColumnExtraWidth;
 			}
 			if (column.fixedWidth) {
-				width = column.width;
+				cssWidth = width = column.width;
 			}
 			if (column.fixedWidth && column.width || column.staticWidth) {
 				this._stylesheet.sheet.cssRules[styleIndex].style.setProperty('flex', `0 0`, `important`);
-				this._stylesheet.sheet.cssRules[styleIndex].style.setProperty('max-width', `${width}px`, 'important');
-				this._stylesheet.sheet.cssRules[styleIndex].style.setProperty('min-width', `${width}px`, 'important');
+				this._stylesheet.sheet.cssRules[styleIndex].style.setProperty('max-width', `calc(var(--extra-width, 0px) + ${cssWidth}px`, 'important');
+				this._stylesheet.sheet.cssRules[styleIndex].style.setProperty('min-width', `calc(var(--extra-width, 0px) + ${cssWidth}px`, 'important');
 			} else {
-				width = (width - COLUMN_PADDING);
-				Zotero.debug(`Columns ${dataKey} width ${width}`);
-				this._stylesheet.sheet.cssRules[styleIndex].style.setProperty('flex-basis', `${width}px`);
+				width -= columnPadding;
+				this._stylesheet.sheet.cssRules[styleIndex].style.setProperty('flex-basis', `calc(var(--extra-width, 0px) + ${cssWidth}px`);
+			}
+			Zotero.debug(`Columns ${dataKey} width ${width}`);
+			if (storePrefs) {
+				column.width = width;
+				prefs[dataKey] = this._getColumnPrefsToPersist(column);
 			}
 		}
 		if (storePrefs) {
@@ -1662,7 +2078,6 @@ var Columns = class {
 			return a.ordinal - b.ordinal;
 		});
 
-		this._adjustColumnWidths();
 		this.onResize(Object.fromEntries(this._columns.map(c => [c.dataKey, c.width])));
 
 		let prefs = this._getPrefs();
@@ -1692,7 +2107,16 @@ var Columns = class {
 			}
 		}
 		this._columns.sort((a, b) => a.ordinal - b.ordinal);
-		this._adjustColumnWidths();
+
+		// Recover from scenarios where a plugin disables the "title" column and
+		// does not provide its own primary column, or is later removed and the
+		// "title" column is never restored.
+		let hasPrimaryColumn = this._columns.some(c => c.primary && !c.hidden);
+		if (!hasPrimaryColumn) {
+			Zotero.debug(`VirtualizedTable: Missing primary column, re-enabling the "title" column.`);
+			this._columns.find(c => c.dataKey === 'title').hidden = false;
+		}
+		
 		this.onResize(Object.fromEntries(this._columns.map(c => [c.dataKey, c.width])));
 		this._storePrefs(prefs);
 		this._updateVirtualizedTable();
@@ -1702,14 +2126,33 @@ var Columns = class {
 		const column = this._columns[index];
 		column.hidden = !column.hidden;
 
-		let prefs = this._getPrefs();
-		if (prefs[column.dataKey]) {
-			prefs[column.dataKey].hidden = column.hidden;
+		if (!column.hidden && !column.width && !(column.fixedWidth || column.staticWidth)) {
+			column.width = this._computeFlexWidth(column);
 		}
-		this._adjustColumnWidths();
+
+		let prefs = this._getPrefs();
+		prefs[column.dataKey] = prefs[column.dataKey] || {};
+		prefs[column.dataKey].hidden = column.hidden;
 		this.onResize(Object.fromEntries(this._columns.map(c => [c.dataKey, c.width])));
 		this._storePrefs(prefs);
 		this._updateVirtualizedTable();
+	}
+
+	_computeFlexWidth(column) {
+		const containerWidth = this._virtualizedTable._containerWidth;
+		const visibleColumns = this._columns.filter(c => !c.hidden);
+		let fixedWidth = 0;
+		let totalFlex = 0;
+		for (let col of visibleColumns) {
+			if (col.fixedWidth || col.staticWidth || !col.flex) {
+				fixedWidth += parseFloat(col.width) || col.minWidth || 0;
+			}
+			else {
+				totalFlex++;
+			}
+		}
+		let availableWidth = containerWidth - fixedWidth;
+		return availableWidth / totalFlex * (column.flex || 1);
 	}
 	
 	toggleSort(sortIndex) {
@@ -1730,8 +2173,9 @@ var Columns = class {
 				}
 			}
 		});
-		this._virtualizedTable.props.onColumnSort(sortIndex, sortedColumn.sortDirection);
+		let result = this._virtualizedTable.props.onColumnSort(sortIndex, sortedColumn.sortDirection);
 		this._virtualizedTable.forceUpdate();
+		return result;
 	}
 
 	getAsArray() {
@@ -1740,12 +2184,62 @@ var Columns = class {
 };
 
 function renderCell(index, data, column, dir = null) {
-	column = column || { columnName: "" };
+	column = column || { dataKey: "" };
+	if (column.renderCell) {
+		return column.renderCell(index, data, column, dir);
+	}
 	let span = document.createElement('span');
 	span.className = `cell ${column.className}`;
-	span.textContent = data;
+	if (column.type == 'html') {
+		span.innerHTML = data.replaceAll('&', '&amp;');
+	}
+	else {
+		span.textContent = data;
+	}
 	if (dir) span.dir = dir;
 	return span;
+}
+
+/**
+ * Render button cell (if column.type == "button")
+ * @param {Int} index - index of the row
+ * @param {String} data.iconKey - icon key fetched via getCSSIcon to display the button
+ * @param {Function} data.onClick - click handler of the button
+ * @param {Boolean} data.isFocusable - is the button focusable on Tab
+ * @param {String} data.ariaLabel - aria-label for the button. If not provided,  column label will be used
+ * @param {Boolean} isRowSelected - whether the row is selected
+ * @returns {HTMLElement} - rendered button cell
+ */
+function renderButtonCell(index, data, column, isRowSelected) {
+	let cell = document.createElement('span');
+	cell.className = `cell ${column.className} clickable`;
+	let iconWrapper = document.createElement('span');
+	iconWrapper.setAttribute("role", "button");
+	if (data.isFocusable && isRowSelected) {
+		// if specified, make the button of the selected row focusable
+		iconWrapper.setAttribute("tabindex", "0");
+		iconWrapper.setAttribute("aria-label", data.ariaLabel || column.label);
+		iconWrapper.addEventListener("keydown", (event) => {
+			// space/enter will trigger the click
+			if (event.key === "Enter" || event.key === " ") {
+				event.preventDefault();
+				data.onClick(index, event);
+			}
+			// all other keypresses besides tab are ignored and not propagated
+			if (event.key !== "Tab") {
+				event.stopPropagation();
+				event.preventDefault();
+			}
+		});
+	}
+	iconWrapper.className = `icon-action`;
+	cell.append(iconWrapper);
+	let icon = getCSSIcon(data.iconKey);
+	iconWrapper.append(icon);
+	iconWrapper.addEventListener("click", (event) => {
+		data.onClick(index, event);
+	});
+	return cell;
 }
 
 function renderCheckboxCell(index, data, column, dir = null) {
@@ -1755,7 +2249,9 @@ function renderCheckboxCell(index, data, column, dir = null) {
 	span.setAttribute('role', 'checkbox');
 	span.setAttribute('aria-checked', data);
 	if (data) {
-		span.appendChild(getCSSIcon('IconTick'));
+		let tickIcon = getCSSIcon('tick');
+		tickIcon.classList.add('icon-16');
+		span.appendChild(tickIcon);
 	}
 	return span;
 }
@@ -1775,6 +2271,7 @@ function makeRowRenderer(getRowData) {
 		div.classList.toggle('selected', selection.isSelected(index));
 		div.classList.toggle('focused', selection.focused == index);
 		const rowData = getRowData(index);
+		div.classList.toggle('highlighted', !!rowData.highlighted);
 		let ariaLabel = "";
 		
 		if (columns.length) {
@@ -1784,14 +2281,20 @@ function makeRowRenderer(getRowData) {
 				if (column.type === 'checkbox') {
 					div.appendChild(renderCheckboxCell(index, rowData[column.dataKey], column));
 				}
+				else if (column.type === 'button') {
+					div.appendChild(renderButtonCell(index, rowData[column.dataKey], column, selection.isSelected(index)));
+				}
 				else {
 					div.appendChild(renderCell(index, rowData[column.dataKey], column));
 				}
-				let columnName = column.label;
-				if (column.label in Zotero.Intl.strings) {
-					columnName = Zotero.getString(column.label);
+				let columnName = formatColumnName(column);
+				let value = rowData[column.dataKey];
+				if (typeof value === "string" || typeof value === "number") {
+					ariaLabel += `${columnName}: ${value} `;
 				}
-				ariaLabel += `${columnName}: ${rowData[column.dataKey]} `;
+				else {
+					ariaLabel += `${columnName} `;
+				}
 			}
 		}
 		else {
@@ -1807,7 +2310,8 @@ function formatColumnName(column) {
 	if (column.label in Zotero.Intl.strings) {
 		return Zotero.getString(column.label);
 	}
-	else if (/^[^\s]+\w\.\w[^\s]+$/.test(column.label)) {
+	// Dotted keys (.properties) or hyphenated keys with 3+ segments (Fluent)
+	else if (/^[^\s]+\w\.\w[^\s]+$/.test(column.label) || /^\w+(-\w+){2,}$/.test(column.label)) {
 		try {
 			let labelString = Zotero.getString(column.label);
 			if (labelString !== column.label) {
@@ -1822,6 +2326,8 @@ function formatColumnName(column) {
 }
 
 module.exports = VirtualizedTable;
+module.exports.VirtualizedTree = VirtualizedTree;
+
 module.exports.TreeSelection = TreeSelection;
 module.exports.TreeSelectionStub = TreeSelectionStub;
 module.exports.renderCell = renderCell;

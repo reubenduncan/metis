@@ -26,8 +26,8 @@
     ***** END LICENSE BLOCK *****
 */
 
-XPCOMUtils.defineLazyModuleGetters(globalThis, {
-	Subprocess: "resource://gre/modules/Subprocess.jsm",
+ChromeUtils.defineESModuleGetters(globalThis, {
+	Subprocess: "resource://gre/modules/Subprocess.sys.mjs",
 });
 
 /**
@@ -36,13 +36,107 @@ XPCOMUtils.defineLazyModuleGetters(globalThis, {
 Zotero.Utilities.Internal = {
 	SNAPSHOT_SAVE_TIMEOUT: 30000,
 
+	// Characters that NFKD leaves in a non-ASCII form: letters with no decomposition (letter
+	// ligatures and others) and the fraction slash NFKD introduces (½ -> "1⁄2"). Converted via an
+	// explicit map applied after NFKD/lowercasing, so that e.g. a search for "soren" matches
+	// "Søren" and "1/2" matches "½". Typographic ligatures (ﬁ, ﬂ, ...), superscripts, full-width
+	// forms, etc. don't need an entry -- NFKD already reduces those to ASCII.
+	_searchNormalizeMap: {
+		'ø': 'o',
+		'œ': 'oe',
+		'æ': 'ae',
+		'ł': 'l',
+		'đ': 'd',
+		'ð': 'd',
+		'þ': 'th',
+		'ß': 'ss',
+		'ı': 'i',
+		'⁄': '/'
+	},
+
+	// The rich-text formatting tags Zotero supports in item fields (see the rich-text bibliography
+	// support page). Stripped when normalizing so search matches the field's plain text: a phrase
+	// isn't broken across a formatted word (e.g., an italicized species name) and the tag markup
+	// itself isn't matchable. Only this whitelist is stripped, so literal angle brackets in a value
+	// stay searchable.
+	_searchFormattingTagRE: /<\/?(?:i|b|sub|sup)>|<span (?:style="font-variant:small-caps;"|class="nocase")>|<\/span>/g,
+
+
+	/**
+	 * Normalize a string to a case- and accent-insensitive form for searching
+	 *
+	 * Strips Zotero's supported field formatting tags (see _searchFormattingTagRE), then uses
+	 * Unicode NFKD compatibility decomposition (ICU-backed) to split combining marks off their base
+	 * letters and reduce presentation variants (typographic ligatures, superscripts, full-width
+	 * forms, etc.) to plain ASCII, strips the marks, converts a few non-decomposing letters via
+	 * _searchNormalizeMap, and folds typographic quotes and dashes to their ASCII forms. This is the
+	 * form stored in the normalized search columns and applied to search terms, so that e.g.
+	 * "seance" matches "séance", "x2" matches "x²", and "children's" matches a curly apostrophe.
+	 *
+	 * If you change this function or _searchNormalizeMap, add a userdata migration step that
+	 * re-normalizes existing rows whose raw value contains the affected characters (scan with
+	 * GLOB/LIKE).
+	 *
+	 * @param {String} str
+	 * @return {String}
+	 */
+	normalizeForSearch: function (str) {
+		if (!str) {
+			return str;
+		}
+		let map = Zotero.Utilities.Internal._searchNormalizeMap;
+		// Strip supported formatting tags so they don't break phrase matches or match themselves
+		if (str.includes('<')) {
+			str = str.replace(Zotero.Utilities.Internal._searchFormattingTagRE, '');
+		}
+		return str.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+			.replace(/[\u00f8\u0153\u00e6\u0142\u0111\u00f0\u00fe\u00df\u0131\u2044]/g, c => map[c])
+			// Fold typographic quotes and dashes to their ASCII forms, which NFKD leaves alone, so
+			// curly quotes and en/em dashes in stored text (from a word processor or translator)
+			// match the straight quotes and hyphens typed in a search. Dashes all fold to a single
+			// hyphen, since that's what a search is typed with.
+			.replace(/[\u2018\u2019\u201a\u201b\u2032]/g, "'")
+			.replace(/[\u201c\u201d\u201e\u201f\u2033]/g, '"')
+			.replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g, '-')
+			// Recompose (NFC) so kana and Hangul that NFKD split apart -- が into か + dakuten,
+			// 한 into jamo -- are put back together. Otherwise their decomposed forms would
+			// substring-match shorter ones under LIKE/instr (か matching が, 하 matching 한). Latin
+			// folding is unaffected: its diacritics were already stripped above, so nothing is
+			// left to recompose.
+			.normalize('NFC');
+	},
+
+
+	/**
+	 * Compute the value to store in a normalized search column for a given source value
+	 *
+	 * Returns the normalized form only when normalizing changes more than the case of ASCII letters,
+	 * which is all SQLite's default LIKE folds; otherwise returns null, so the bulk of plain-ASCII
+	 * values cost nothing and queries fall back to the raw column via COALESCE. A value with folded
+	 * diacritics, folded forms, or non-ASCII case (Greek, Cyrillic, ...) that LIKE wouldn't fold is
+	 * stored, so a normalized search term still matches it.
+	 *
+	 * @param {String} value
+	 * @return {String|null}
+	 */
+	normalizeForSearchStorage: function (value) {
+		if (typeof value != 'string' || !value) {
+			return null;
+		}
+		let normalized = Zotero.Utilities.Internal.normalizeForSearch(value);
+		// Lowercasing only the ASCII letters, so the comparison treats a case difference as
+		// significant unless LIKE would fold it
+		let asciiLowercased = value.replace(/[A-Z]/g, c => c.toLowerCase());
+		return normalized === asciiLowercased ? null : normalized;
+	},
+
 	/**
 	 * Run a function on chunks of a given size of an array's elements.
 	 *
 	 * @param {Array} arr
 	 * @param {Integer} chunkSize
 	 * @param {Function} func - A promise-returning function
-	 * @return {Array} The return values from the successive runs
+	 * @return {Promise<Array>} The return values from the successive runs
 	 */
 	forEachChunkAsync: async function (arr, chunkSize, func) {
 		var retValues = [];
@@ -280,11 +374,11 @@ Zotero.Utilities.Internal = {
 	gunzip: async function (data) {
 		var deferred = Zotero.Promise.defer();
 		
-		Components.utils.import("resource://gre/modules/NetUtil.jsm");
+		const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
 		
 		var is = Components.classes["@mozilla.org/io/string-input-stream;1"]
 			.createInstance(Ci.nsIStringInputStream);
-		is.setData(data, data.length);
+		is.setByteStringData(data);
 		
 		var bis = Components.classes["@mozilla.org/binaryinputstream;1"]
 			.createInstance(Components.interfaces.nsIBinaryInputStream);
@@ -388,13 +482,13 @@ Zotero.Utilities.Internal = {
 	},
 	
 	containsEmoji: function (str) {
-		let re = /\p{Extended_Pictographic}/gu;
+		let re = /\p{RGI_Emoji}|[[\p{Extended_Pictographic}[\p{So}&&[☀-➿\u{1F000}-\u{1FAFF}]]]--[©®™\u{1F1E6}-\u{1F1FF}]]/gv;
 		return !!str.match(re);
 	},
 
 	includesEmoji: function (str) {
 		// Remove emoji, Zero Width Joiner, and Variation Selector-16 and compare lengths
-		const re = /\p{Extended_Pictographic}|\u200D|\uFE0F/gu;
+		const re = /(?:(?:\p{RGI_Emoji}|[[\p{Extended_Pictographic}[\p{So}&&[☀-➿\u{1F000}-\u{1FAFF}]]]--[©®™\u{1F1E6}-\u{1F1FF}]])(?!\uFE0F)|.\uFE0F)+/gv;
 		return str.replace(re, '').length !== str.length;
 	},
 	
@@ -456,9 +550,10 @@ Zotero.Utilities.Internal = {
 	 * @param {nsIURI} uri URL
 	 * @param {nsIFile|string path} target file
 	 * @param {Object} [headers]
-	 * @param {Zotero.CookieSandbox} [cookieSandbox]
 	 */
-	saveURI: function (wbp, uri, target, headers, cookieSandbox) {
+	saveURI: function (wbp, uri, target, headers) {
+		Zotero.warn("Zotero.Utilities.Internal.saveURI() is deprecated -- use Zotero.HTTP.download()");
+		
 		// Handle gzip encoding
 		wbp.persistFlags |= wbp.PERSIST_FLAGS_AUTODETECT_APPLY_CONVERSION;
 		// If not explicitly using cache, skip it
@@ -474,11 +569,6 @@ Zotero.Utilities.Internal = {
 		
 		if (headers) {
 			headers = Object.keys(headers).map(x => x + ": " + headers[x]).join("\r\n") + "\r\n";
-		}
-		
-		// Untested
-		if (cookieSandbox) {
-			cookieSandbox.attachToInterfaceRequestor(wbp.progressListener);
 		}
 		
 		// TODO: Check/fix cookie stuff
@@ -541,11 +631,9 @@ Zotero.Utilities.Internal = {
 		}
 		const wrapColumn = 80;
 		
-		var deferred = Zotero.Promise.defer();
-		var listener = new Zotero.WebProgressFinishListener(function () {
-			deferred.resolve();
+		let savePromise = new Promise((resolve) => {
+			wbp.progressListener = new Zotero.WebProgressFinishListener(() => resolve());
 		});
-		wbp.progressListener = listener;
 		
 		wbp.saveDocument(
 			Zotero.Translate.DOMWrapper.unwrap(document),
@@ -558,17 +646,19 @@ Zotero.Utilities.Internal = {
 		
 		// Cancel save after timeout has passed, so we return an error to the connector and don't stay
 		// saving forever
-		var timeoutID = setTimeout(function () {
-			if (deferred.promise.isPending()) {
-				Zotero.debug("Stopping save for " + document.location.href, 2);
-				//Zotero.debug(listener.getRequest());
-				deferred.reject("Snapshot save timeout on " + document.location.href);
+		let timeoutID;
+		let timeoutPromise = new Promise((resolve, reject) => {
+			timeoutID = setTimeout(() => {
+				let url = document.location?.href ?? "document without location";
+				Zotero.debug("Stopping save for " + url, 2);
+				// Zotero.debug(listener.getRequest());
+				reject(new Error("Snapshot save timeout on " + url));
 				wbp.cancelSave();
-			}
-		}, this.SNAPSHOT_SAVE_TIMEOUT);
-		deferred.promise.then(() => clearTimeout(timeoutID));
+			}, this.SNAPSHOT_SAVE_TIMEOUT);
+		});
+		savePromise.then(() => clearTimeout(timeoutID));
 		
-		return deferred.promise;
+		return Promise.race([savePromise, timeoutPromise]);
 	},
 
 	/**
@@ -577,9 +667,9 @@ Zotero.Utilities.Internal = {
 	 * @param {String[]} args Arguments given
 	 * @return {Promise} Promise resolved to true if command succeeds, or an error otherwise
 	 */
-	exec: Zotero.Promise.method(function (cmd, args) {
+	exec: function (cmd, args) {
 		if (typeof cmd == 'string') {
-			Components.utils.import("resource://gre/modules/FileUtils.jsm");
+			const { FileUtils } = ChromeUtils.importESModule("resource://gre/modules/FileUtils.sys.mjs");
 			cmd = new FileUtils.File(cmd);
 		}
 		
@@ -607,7 +697,7 @@ Zotero.Utilities.Internal = {
 		} });
 		
 		return deferred.promise;
-	}),
+	},
 	
 	/**
 	 * Run a short-lived process and return its stdout
@@ -617,12 +707,12 @@ Zotero.Utilities.Internal = {
 	 * @return {Promise<String>}
 	 */
 	subprocess: async function (command, args = []) {
-		// eslint-disable-next-line no-undef
+		 
 		command = PathUtils.isAbsolute(command) ? command : await Subprocess.pathSearch(command);
 		
 		Zotero.debug("Running " + command + " " + args.map(arg => "'" + arg + "'").join(" "));
 		
-		// eslint-disable-next-line no-undef
+		 
 		let proc = await Subprocess.call({
 			command,
 			arguments: args,
@@ -735,18 +825,18 @@ Zotero.Utilities.Internal = {
 			// Be safe
 			if (!delay) {
 				Zotero.logError(`Incorrect delay ${delay} -- stopping`);
-				yield Zotero.Promise.resolve(false);
+				yield Promise.resolve(false);
 			}
 			
 			if (maxTime && (totalTime + delay) > maxTime) {
 				Zotero.debug(`Total delay time exceeds ${maxTime} -- stopping`);
-				yield Zotero.Promise.resolve(false);
+				yield Promise.resolve(false);
 			}
 			
 			totalTime += delay;
 			
 			Zotero.debug("Delaying " + delay + " ms");
-			yield Zotero.Promise.delay(delay).return(true);
+			yield Zotero.Promise.delay(delay).then(() => true);
 		}
 	},
 	
@@ -836,12 +926,6 @@ Zotero.Utilities.Internal = {
 	},
 	
 	blobToText: async function (blob, charset = null) {
-		if (!charset) {
-			var matches = blob.type && blob.type.match(/charset=([a-z0-9\-_+])/i);
-			if (matches) {
-				charset = matches[1];
-			}
-		}
 		return new Promise(function (resolve) {
 			let fr = new FileReader();
 			fr.addEventListener("loadend", function () {
@@ -858,10 +942,20 @@ Zotero.Utilities.Internal = {
 	 * and notes arrays and optional compatibility mappings for older translators.
 	 *
 	 * @param {Zotero.Item} zoteroItem
-	 * @param {Boolean} legacy Add mappings for legacy (pre-4.0.27) translators
+	 * @param {Object} [options]
+	 * @param {Boolean} [options.legacy] Add mappings for legacy (pre-4.0.27) translators
+	 * @param {Boolean} [options.skipChildItems] Skip attachments and notes arrays
+	 * @param {Boolean} [options.skipBaseFields] Skip adding base fields to legacy mappings
 	 * @return {Object}
 	 */
-	itemToExportFormat: function (zoteroItem, legacy, skipChildItems) {
+	itemToExportFormat: function (zoteroItem, options) {
+		if (typeof options !== 'object') {
+			Zotero.debug("itemToExportFormat() now takes an 'options' object -- update your code");
+			let [, legacy, skipChildItems, skipBaseFields] = arguments;
+			options = { legacy, skipChildItems, skipBaseFields };
+		}
+		let { legacy, skipChildItems, skipBaseFields } = options;
+		
 		function addCompatibilityMappings(item, zoteroItem) {
 			item.uniqueFields = {};
 
@@ -891,16 +985,18 @@ Zotero.Utilities.Internal = {
 					continue;
 				}
 
-				let baseField = Zotero.ItemFields.getName(
-					Zotero.ItemFields.getBaseIDFromTypeAndField(item.itemType, field)
-				);
+				if (!skipBaseFields) {
+					let baseField = Zotero.ItemFields.getName(
+						Zotero.ItemFields.getBaseIDFromTypeAndField(item.itemType, field)
+					);
 
-				if (!baseField || baseField == field) {
-					item.uniqueFields[field] = item[field];
-				}
-				else {
-					item[baseField] = item[field];
-					item.uniqueFields[baseField] = item[field];
+					if (!baseField || baseField == field) {
+						item.uniqueFields[field] = item[field];
+					}
+					else {
+						item[baseField] = item[field];
+						item.uniqueFields[baseField] = item[field];
+					}
 				}
 			}
 
@@ -958,7 +1054,9 @@ Zotero.Utilities.Internal = {
 
 		var item = zoteroItem.toJSON();
 
-		item.uri = Zotero.URI.getItemURI(zoteroItem);
+		if (zoteroItem.libraryID) {
+			item.uri = Zotero.URI.getItemURI(zoteroItem);
+		}
 		delete item.key;
 
 		if (!skipChildItems && !zoteroItem.isAttachment() && !zoteroItem.isNote()) {
@@ -1154,7 +1252,7 @@ Zotero.Utilities.Internal = {
 					// have values
 					if (item) {
 						let fieldID = Zotero.ItemFields.getID(possibleField);
-						if (!Zotero.ItemFields.isValidForType(fieldID, itemTypeID)
+						if (!Zotero.ItemFields.getFieldIDFromTypeAndBase(itemTypeID, fieldID)
 								|| item.getField(fieldID)
 								|| additionalFields.has(possibleField)) {
 							return true;
@@ -1188,11 +1286,11 @@ Zotero.Utilities.Internal = {
 					c.name = value;
 				}
 				if (item) {
-					let creatorTypeID = Zotero.CreatorTypes.getID(possibleCreatorType);
-					if (Zotero.CreatorTypes.isValidForItemType(creatorTypeID, itemTypeID)
+					let possibleCreatorTypeID = Zotero.CreatorTypes.getID(possibleCreatorType);
+					if (Zotero.CreatorTypes.isValidForItemType(possibleCreatorTypeID, itemTypeID)
 							// Ignore if there are any creators of this type on the item already,
 							// to follow citeproc-js behavior
-							&& !item.getCreators().some(x => x.creatorType == possibleCreatorType)) {
+							&& !item.getCreators().some(x => x.creatorTypeID == possibleCreatorTypeID)) {
 						creators.push(c);
 						return false;
 					}
@@ -1326,7 +1424,7 @@ Zotero.Utilities.Internal = {
 	/**
 	 * Run translation on a Document to try to find a PDF URL
 	 *
-	 * @param {doc} Document
+	 * @param {Document} doc
 	 * @return {{ title: string, url: string } | false} - PDF attachment title and URL, or false if none found
 	 */
 	getFileFromDocument: async function (doc) {
@@ -1459,7 +1557,18 @@ Zotero.Utilities.Internal = {
 	},
 	
 	
-	resolveLocale: function (locale, locales) {
+	/**
+	 * Resolve `locale` to the best-fit entry in `locales`.
+	 *
+	 * @param {String} locale
+	 * @param {String[]} locales
+	 * @param {Object} [options]
+	 * @param {Boolean} [options.silent=false] - Suppress the not-found logError
+	 *     and return null instead of throwing when no match exists.
+	 * @return {String|null}
+	 */
+	resolveLocale: function (locale, locales, options = {}) {
+		let { silent = false } = options;
 		// If the locale exists as-is, use it
 		if (locales.includes(locale)) {
 			return locale;
@@ -1477,9 +1586,10 @@ Zotero.Utilities.Internal = {
 		// If none, use en-US
 		if (!possibleLocales.length) {
 			if (!locales.includes('en-US')) {
+				if (silent) return null;
 				throw new Error("Locales not available");
 			}
-			Zotero.logError(`Locale ${locale} not found`);
+			if (!silent) Zotero.logError(`Locale ${locale} not found`);
 			return 'en-US';
 		}
 		
@@ -1707,7 +1817,10 @@ Zotero.Utilities.Internal = {
 			let win = enumerator.getNext();
 			win.focus();
 			if (paneID) {
-				win.Zotero_Preferences.navigateToPane(paneID, { scrollTo: options.scrollTo });
+				win.Zotero_Preferences.navigateToPane(paneID, {
+					scrollTo: options.scrollTo,
+					action: options.action,
+				});
 			}
 			return win;
 		}
@@ -1715,6 +1828,7 @@ Zotero.Utilities.Internal = {
 		let io = {
 			pane: paneID,
 			scrollTo: options.scrollTo,
+			action: options.action,
 		};
 		let args = [
 			'chrome://zotero/content/preferences/preferences.xhtml',
@@ -1732,6 +1846,38 @@ Zotero.Utilities.Internal = {
 			args[args.length - 1].wrappedJSObject = args[args.length - 1];
 			return Services.ww.openWindow(null, ...args);
 		}
+	},
+	
+	
+	/**
+	 * Select an object in the library tab of the main window
+	 *
+	 * @param {Zotero.DataObject} - Data object (e.g., Zotero.Item) to select
+	 */
+	showInLibrary: async function (dataObject) {
+		var pane = Zotero.getActiveZoteroPane();
+		// Open main window if it's not open (Mac)
+		if (!pane) {
+			let win = Zotero.openMainWindow();
+			await new Zotero.Promise((resolve) => {
+				let onOpen = function () {
+					win.removeEventListener('load', onOpen);
+					resolve();
+				};
+				win.addEventListener('load', onOpen);
+			});
+			pane = win.ZoteroPane;
+		}
+		if (dataObject instanceof Zotero.Item) {
+			pane.selectItem(dataObject.id);
+		}
+		else {
+			throw new Error("Unimplemented");
+		}
+		
+		// Pull window to foreground
+		Zotero.Utilities.Internal.activate(pane.document.defaultView);
+		pane.document.ownerGlobal.focus();
 	},
 	
 	
@@ -1762,7 +1908,7 @@ Zotero.Utilities.Internal = {
 	},
 	
 	serial: function (fn) {
-		Components.utils.import("resource://zotero/concurrentCaller.js");
+		const { ConcurrentCaller } = ChromeUtils.importESModule("resource://zotero/concurrentCaller.mjs");
 		var caller = new ConcurrentCaller({
 			numConcurrent: 1,
 			onError: e => Zotero.logError(e)
@@ -1775,13 +1921,6 @@ Zotero.Utilities.Internal = {
 		};
 	},
 	
-	spawn: function (generator, thisObject) {
-		if (thisObject) {
-			return Zotero.Promise.coroutine(generator.bind(thisObject))();
-		}
-		return Zotero.Promise.coroutine(generator)();
-	},
-
 	/**
 	 * Defines property on the object
 	 * More compact way to do Object.defineProperty
@@ -1886,6 +2025,7 @@ Zotero.Utilities.Internal = {
 		var startup = Services.startup;
 		if (restart) {
 			Zotero.restarting = true;
+			this.Environment.restoreMozillaVariables();
 		}
 		startup.quit(startup.eAttemptQuit | (restart ? startup.eRestart : 0));
 	},
@@ -1977,7 +2117,7 @@ Zotero.Utilities.Internal = {
 	 */
 	makeClassEventDispatcher: function (cls) {
 		cls.prototype._events = null;
-		cls.prototype.runListeners = async function (event) {
+		cls.prototype.runListeners = async function (event, ...args) {
 			// Zotero.debug(`Running ${event} listeners on ${cls.toString()}`);
 			if (!this._events) this._events = {};
 			if (!this._events[event]) {
@@ -1990,7 +2130,7 @@ Zotero.Utilities.Internal = {
 			// at the time of runListeners() call to prevent triggering listeners that are added right
 			// runListeners() invocation
 			for (let [listener, once] of Array.from(this._events[event].listeners.entries())) {
-				await Zotero.Promise.resolve(listener.call(this));
+				await Promise.resolve(listener.call(this, ...args));
 				if (once) {
 					this._events[event].listeners.delete(listener);
 				}
@@ -2055,198 +2195,12 @@ Zotero.Utilities.Internal = {
 
 	
 	/**
-	 * Splits a string by outer-most brackets (`{{` and '}}' by default, configurable).
-	 *
-	 * @param {string} input - The input string to split.
-	 * @returns {string[]} An array of strings split by outer-most brackets.
-	 */
-	splitByOuterBrackets: function (input, left = '{{', right = '}}') {
-		const result = [];
-		let startIndex = 0;
-		let depth = 0;
-
-		for (let i = 0; i < input.length; i++) {
-			if (input.slice(i, i + 2) === left) {
-				if (depth === 0) {
-					result.push(input.slice(startIndex, i));
-					startIndex = i;
-				}
-				depth++;
-			}
-			else if (input.slice(i, i + 2) === right) {
-				depth--;
-				if (depth === 0) {
-					result.push(input.slice(startIndex, i + 2));
-					startIndex = i + 2;
-				}
-			}
-		}
-
-		if (startIndex < input.length) {
-			result.push(input.slice(startIndex));
-		}
-
-		return result;
-	},
-
-	/**
-	 * A basic templating engine
-	 *
-	 * - 'if' statement does case-insensitive string comparison
-	 * -  functions can be called from if statements but must be wrapped in {{}} if arguments are passed (e.g. {{myFunction arg1="foo" arg2="bar"}})
-	 *
-	 * Vars example:
-	 *  {
-	 * 	  color: '#ff6666',
-	 * 	  highlight: '<span class="highlight">This is a highlight</span>,
-	 *    comment: 'This is a comment',
-	 *    citation: '<span class="citation">(Author, 1900)</citation>',
-	 *    image: '<img src="…"/>',
-	 *    tags: (attrs) => ['tag1', 'tag2'].map(tag => tag.name).join(attrs.join || ' ')
-	 *  }
-	 *
-	 * Template example:
-	 *  {{if color == '#ff6666'}}
-	 *    <h2>{{highlight}}</h2>
-	 *  {{elseif color == '#2ea8e5'}}
-	 *    {{if comment}}<p>{{comment}}:</p>{{endif}}<blockquote>{{highlight}}</blockquote><p>{{citation}}</p>
-	 *  {{else}}
-	 *    <p>{{highlight}} {{citation}} {{comment}} {{if tags}} #{{tags join=' #'}}{{endif}}</p>
-	 *  {{endif}}
-	 *
-	 * @param {String} template
-	 * @param {Object} vars
-	 * @returns {String} HTML
+	 * @deprecated Use generateHTMLFromTemplate() from modules/templates.mjs
 	 */
 	generateHTMLFromTemplate: function (template, vars) {
-		const hyphenToCamel = varName => varName.replace(/-(.)/g, (_, g1) => g1.toUpperCase());
-
-		const getAttributes = (part) => {
-			let attrsRegexp = new RegExp(/(([\w-]*) *=+ *(['"])((\\\3|[^\3])*?)\3)/g);
-			let attrs = {};
-			let match;
-			while ((match = attrsRegexp.exec(part))) {
-				if (match[1]) { // if first alternative (i.e. argument with value wrapped in " or ') matched, even if value is empty
-					attrs[hyphenToCamel(match[2])] = match[4];
-				}
-			}
-			return attrs;
-		};
-
-		
-		const evaluateIdentifier = (ident, args = {}) => {
-			ident = hyphenToCamel(ident);
-
-			if (!(ident in vars)) {
-				return '';
-			}
-
-			const identValue = typeof vars[ident] === 'function' ? vars[ident](args) : vars[ident];
-
-			if (Array.isArray(identValue)) {
-				return identValue.length ? identValue.join(',') : '';
-			}
-
-			if (typeof identValue !== 'string') {
-				throw new Error(`Identifier "${ident}" does not evaluate to a string`);
-			}
-			
-			return identValue;
-		};
-		
-		// evaluates extracted (i.e. without brackets) statement (e.g. `sum a="1" b="2"`) into a string value
-		const evaluateStatement = (statement) => {
-			statement = statement.trim();
-			const operator = statement.split(' ', 1)[0].trim();
-			const args = statement.slice(operator.length).trim();
-
-			return evaluateIdentifier(operator, getAttributes(args));
-		};
-
-		// splits raw (i.e. bracketed) statement (e.g. `{{ sum a="1" b="2" }}) into operator and arguments (e.g. ['sum', 'a="1" b="2"'])
-		const splitStatement = (statement) => {
-			statement = statement.slice(2, -2).trim();
-			const operator = statement.split(' ', 1)[0].trim();
-			const args = statement.slice(operator.length).trim();
-			return [operator, args];
-		};
-
-		// evaluates a condition (e.g. `a == "b"`) into a boolean value
-		const evaluateCondition = (condition) => {
-			const comparators = ['==', '!='];
-			condition = condition.trim();
-
-			// match[1] if left is statement, match[3] if left is literal, match[4] if left is identifier
-			// match[6] if right is statement, match[8] if right is literal, match[9] if right is identifier
-			// match[2] and match[7] are used to match the quotes around the literal (and then check that the other quote is the same)
-			const match = condition.match(new RegExp(String.raw`(?:{{(.*?)}}|(?:(['"])(.*?)\2)|([^ ]+)) *(${comparators.join('|')}) *(?:{{(.*?)}}|(?:(['"])(.*?)\7)|([^ ]+))`));
-			
-			if (!match) {
-				// condition is a statement or identifier without a comparator
-				if (condition.startsWith('{{')) {
-					const [operator, args] = splitStatement(condition);
-					return !!evaluateIdentifier(operator, getAttributes(args));
-				}
-				return !!evaluateIdentifier(condition);
-			}
-
-			const left = match[1] ? evaluateStatement(match[1]) : match[3] ?? evaluateIdentifier(match[4]) ?? '';
-			const comparator = match[5];
-			const right = match[6] ? evaluateStatement(match[6]) : match[8] ?? evaluateIdentifier(match[9]) ?? '';
-
-			switch (comparator) {
-				default:
-				case '==':
-					return left.toLowerCase() == right.toLowerCase();
-				case '!=':
-					return left.toLowerCase() != right.toLowerCase();
-			}
-		};
-
-		let html = '';
-		const levels = [{ condition: true }];
-		const parts = this.splitByOuterBrackets(template);
-
-		for (let i = 0; i < parts.length; i++) {
-			let part = parts[i];
-			let level = levels[levels.length - 1];
-
-			if (part.startsWith('{{')) {
-				const [operator, args] = splitStatement(part);
-			
-				if (operator === 'if') {
-					level = { condition: false, executed: false, parentCondition: levels[levels.length - 1].condition };
-					levels.push(level);
-				}
-				if (['if', 'elseif'].includes(operator)) {
-					if (!level.executed) {
-						level.condition = level.parentCondition && evaluateCondition(args);
-						level.executed = level.condition;
-					}
-					else {
-						level.condition = false;
-					}
-					continue;
-				}
-				else if (operator === 'else') {
-					level.condition = level.parentCondition && !level.executed;
-					level.executed = level.condition;
-					continue;
-				}
-				else if (operator === 'endif') {
-					levels.pop();
-					continue;
-				}
-				if (level.condition) {
-					const attrs = getAttributes(part);
-					html += evaluateIdentifier(operator, attrs);
-				}
-			}
-			else if (level.condition) {
-				html += part;
-			}
-		}
-		return html;
+		Zotero.debug("Zotero.Utilities.Internal.generateHTMLFromTemplate() is deprecated -- use modules/templates.mjs");
+		let { generateHTMLFromTemplate } = ChromeUtils.importESModule("chrome://zotero/content/modules/templates.mjs");
+		return generateHTMLFromTemplate(template, vars);
 	},
 
 	/**
@@ -2411,6 +2365,14 @@ Zotero.Utilities.Internal = {
 		}
 	},
 
+	get _titleMarkupRe() {
+		let re = new RegExp(
+			'(' + Object.keys(this._titleMarkup).map(tag => Zotero.Utilities.quotemeta(tag)).join('|') + ')'
+		);
+		Object.defineProperty(this, '_titleMarkupRe', { value: re });
+		return re;
+	},
+
 	/**
 	 * Render Citeproc.js HTML-style markup in a title
 	 *
@@ -2430,17 +2392,21 @@ Zotero.Utilities.Internal = {
 		// https://forums.zotero.org/discussion/118779/special-characters-in-item-title-breaks-the-tab-bar
 		title = title.replace(/[\x00-\x1F\x7F]/g, '');
 
-		for (let token of title.split(/(<[^>]+>)/)) {
+		for (let token of title.split(this._titleMarkupRe)) {
 			if (this._titleMarkup.hasOwnProperty(token)) {
 				let markup = this._titleMarkup[token];
 				if (markup.beginsTag) {
 					if (targetNode) {
-						let node = targetNode.ownerDocument.createElement(markup.beginsTag);
-						if (markup.style) {
-							Object.assign(node.style, markup.style);
-						}
+						let node;
 						if (markup.inverseStyle && markupStack.some(otherMarkup => otherMarkup.beginsTag === markup.beginsTag)) {
+							node = targetNode.ownerDocument.createElement('span');
 							Object.assign(node.style, markup.inverseStyle);
+						}
+						else {
+							node = targetNode.ownerDocument.createElement(markup.beginsTag);
+							if (markup.style) {
+								Object.assign(node.style, markup.style);
+							}
 						}
 						nodeStack.push(node);
 					}
@@ -2454,11 +2420,13 @@ Zotero.Utilities.Internal = {
 							let discardedNode = nodeStack.pop();
 							if (discardedMarkup.beginsTag === markup.endsTag) {
 								nodeStack[nodeStack.length - 1].append(discardedNode);
-								break;
 							}
 							else {
 								nodeStack[nodeStack.length - 1].append(discardedMarkup.token, ...discardedNode.childNodes);
 							}
+						}
+						if (discardedMarkup.beginsTag === markup.endsTag) {
+							break;
 						}
 					}
 
@@ -2481,6 +2449,21 @@ Zotero.Utilities.Internal = {
 		}
 
 		return textContent;
+	},
+
+	/**
+	 * Check whether an object belongs to a closed window, and is therefore
+	 * keeping it alive.
+	 *
+	 * @param {any} obj
+	 * @returns {boolean}
+	 */
+	isObjectLeakingWindow(obj) {
+		if (typeof obj !== 'object' || obj === null) {
+			return false;
+		}
+		let global = Cu.getGlobalForObject(obj);
+		return global.constructor.name === 'Window' && global.closed;
 	}
 };
 
@@ -2517,7 +2500,7 @@ Zotero.Utilities.Internal.executeAppleScript = new function () {
 Zotero.Utilities.Internal.activate = new function () {
 	// For Carbon and X11
 	var _carbon, ProcessSerialNumber, SetFrontProcessWithOptions;
-	// eslint-disable-next-line no-unused-vars
+	 
 	var _x11, _x11Display, _x11RootWindow, XClientMessageEvent, XFetchName, XFree, XQueryTree,
 		XOpenDisplay, XCloseDisplay, XFlush, XDefaultRootWindow, XInternAtom, XSendEvent,
 		XMapRaised, XGetWindowProperty, X11Atom, X11Bool, X11Display, X11Window, X11Status;
@@ -2526,7 +2509,19 @@ Zotero.Utilities.Internal.activate = new function () {
 	 * Bring a window to the foreground by interfacing directly with X11
 	 */
 	function _X11BringToForeground(win, intervalID) {
-		var windowTitle = win.getInterface(Ci.nsIWebNavigation).title;
+		try {
+			var windowTitle = win.getInterface(Ci.nsIWebNavigation).title;
+			if (!windowTitle) {
+				windowTitle = win.document.title
+			}
+			if (!windowTitle) {
+				throw new Error(`Could not find window title for ${win.location.href}`);
+			}
+		} catch (e) {
+			Zotero.debug(`Could not find window title for ${win.location.href}`, 1);
+			Zotero.logError(e);
+			win.clearInterval(intervalID);
+		}
 		
 		var x11Window = _X11FindWindow(_x11RootWindow, windowTitle);
 		if (!x11Window) return;
@@ -2535,9 +2530,9 @@ Zotero.Utilities.Internal.activate = new function () {
 		var event = new XClientMessageEvent();
 		event.type = 33; /* ClientMessage*/
 		event.serial = 0;
-		// eslint-disable-next-line camelcase
+		 
 		event.send_event = 1;
-		// eslint-disable-next-line camelcase
+		 
 		event.message_type = XInternAtom(_x11Display, "_NET_ACTIVE_WINDOW", 0);
 		event.display = _x11Display;
 		event.window = x11Window;
@@ -2559,7 +2554,7 @@ Zotero.Utilities.Internal.activate = new function () {
 	 * Find an X11 window given a name
 	 */
 	function _X11FindWindow(w, searchName) {
-		Components.utils.import("resource://gre/modules/ctypes.jsm");
+		const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
 		
 		var res = _X11GetProperty(w, "_NET_CLIENT_LIST", 33 /** XA_WINDOW **/)
 			|| _X11GetProperty(w, "_WIN_CLIENT_LIST", 6 /** XA_CARDINAL **/);
@@ -2589,7 +2584,7 @@ Zotero.Utilities.Internal.activate = new function () {
 	 * Get a property from an X11 window
 	 */
 	function _X11GetProperty(win, propertyName, propertyType) {
-		Components.utils.import("resource://gre/modules/ctypes.jsm");
+		const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
 		
 		var returnType = new X11Atom(),
 			returnFormat = new ctypes.int(),
@@ -2606,9 +2601,17 @@ Zotero.Utilities.Internal.activate = new function () {
 	}
 	
 	return function (win) {
+		let isWayland = true;
+		if (Zotero.isLinux) {
+			try {
+				let sessionType = Services.env.get('XDG_SESSION_TYPE');
+				isWayland = sessionType === 'wayland';
+			}
+			catch (e) {}
+		}
 		if (Zotero.isMac) {
 			if (win) {
-				Components.utils.import("resource://gre/modules/ctypes.jsm");
+				const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
 				win.focus();
 				
 				if (!_carbon) {
@@ -2655,8 +2658,8 @@ Zotero.Utilities.Internal.activate = new function () {
 				Zotero.Utilities.Internal.executeAppleScript(script);
 			}
 		}
-		else if (Zotero.isLinux && win) {
-			Components.utils.import("resource://gre/modules/ctypes.jsm");
+		else if (Zotero.isLinux && !isWayland && win) {
+			const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
 
 			if (_x11 === false) return;
 			if (!_x11) {
@@ -2711,11 +2714,11 @@ Zotero.Utilities.Internal.activate = new function () {
 					[
 						{ type: ctypes.int },
 						{ serial: ctypes.unsigned_long },
-						// eslint-disable-next-line camelcase
+						 
 						{ send_event: X11Bool },
 						{ display: X11Display.ptr },
 						{ window: X11Window },
-						// eslint-disable-next-line camelcase
+						 
 						{ message_type: X11Atom },
 						{ format: ctypes.int },
 						{ l0: ctypes.long },
@@ -2867,7 +2870,7 @@ Zotero.Utilities.Internal.activate = new function () {
 				}, 50);
 			}, false);
 		}
-		else if (Zotero.isWin && win) {
+		else if ((Zotero.isWin || Zotero.isLinux) && win) {
 			// Try to focus the window. This is necessary as focusing a node inside
 			// of the window may not necessarily activate the window.
 			win.focus();
@@ -2896,6 +2899,108 @@ Zotero.Utilities.Internal.getProcessID = function () {
 	return Components.classes["@mozilla.org/xre/app-info;1"]
 		.getService(Components.interfaces.nsIXULRuntime)
 		.processID;
+};
+
+
+Zotero.Utilities.Internal.Environment = {
+	/**
+	 * Unset an environment variable
+	 *
+	 * Since nsIEnvironment doesn't have an unset method
+	 */
+	unset: function (varName) {
+		const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
+		
+		let lib;
+		let result;
+		let success;
+		// Windows
+		// https://learn.microsoft.com/en-us/windows/win32/api/processenv/nf-processenv-setenvironmentvariablew
+		if (Zotero.isWin) {
+			lib = ctypes.open("kernel32.dll");
+			let SetEnvironmentVariable = lib.declare(
+				"SetEnvironmentVariableW",
+				ctypes.winapi_abi,
+				ctypes.int, // Return type
+				ctypes.char16_t.ptr, // Argument type: LPCTSTR (variable name)
+				ctypes.char16_t.ptr // Argument type: LPCTSTR (value, NULL to unset)
+			);
+			result = SetEnvironmentVariable(varName, null);
+			success = result != 0; // "If the function succeeds, the return value is nonzero."
+		}
+		// macOS or Linux
+		else {
+			lib = ctypes.open(Zotero.isMac ? "/usr/lib/libSystem.dylib" : "libc.so.6");
+			let unsetenv = lib.declare(
+				"unsetenv",
+				ctypes.default_abi,
+				ctypes.int, // Return type
+				ctypes.char.ptr // Argument type: const char *
+			);
+			result = unsetenv(varName);
+			success = result == 0;
+		}
+		
+		// Check the result
+		if (success) {
+			//Zotero.debug(`Unset environment variable ${varName}`);
+		}
+		else {
+			Zotero.logError(`Failed to unset environment variable ${varName} (${result})`);
+		}
+		
+		lib.close();
+	},
+	
+	/**
+	 * Clear the Mozilla environment variables that we changed in the launcher
+	 *
+	 * Call this before launching another process that might be Firefox so that we don't end up
+	 * using the wrong Firefox profile when launching URLs or PDFs. On Windows, it's not necessary
+	 * to call this when launching URLs, only processes.
+	 *
+	 * The variables are restored a (debounced) second after this is called. Restoring mostly isn't
+	 * necessary, since most new launches of Zotero would use the modified launcher, but a restart
+	 * on Linux (e.g., during an upgrade) skips our shell script where we set these variables.
+	 *
+	 * https://github.com/zotero/zotero/issues/4981
+	 */
+	clearMozillaVariables: function () {
+		const RESTORE_DEBOUNCE_DELAY = 1000;
+		
+		this.unset("MOZ_ALLOW_DOWNGRADE");
+		this.unset("MOZ_LEGACY_PROFILES");
+		
+		if (this._restoreTimeout) {
+			clearTimeout(this._restoreTimeout);
+			delete this._restoreTimeout;
+		}
+		
+		this._restoreTimeout = setTimeout(() => {
+			delete this._restoreTimeout;
+			this._restoreMozillaVariables();
+		}, RESTORE_DEBOUNCE_DELAY);
+	},
+	
+	/**
+	 * Immediately restore the Mozilla environment variables
+	 *
+	 * The variables are automatically restored shortly after they're cleared, but this can be
+	 * called before explicit restarts.
+	 */
+	restoreMozillaVariables: function () {
+		if (this._restoreTimeout) {
+			clearTimeout(this._restoreTimeout);
+			delete this._restoreTimeout;
+		}
+		this._restoreMozillaVariables();
+	},
+	
+	_restoreMozillaVariables: function () {
+		var env = Cc["@mozilla.org/process/environment;1"].getService(Ci.nsIEnvironment);
+		env.set("MOZ_ALLOW_DOWNGRADE", "1");
+		env.set("MOZ_LEGACY_PROFILES", "1");
+	},
 };
 
 
@@ -3110,7 +3215,12 @@ Zotero.Utilities.Internal.OpenURL = {
 	},
 };
 
-Zotero.Utilities.Internal.onDragItems = function (event, itemIDs, dragImage) {
+/**
+ * @param {DragEvent} event
+ * @param {number[]} itemIDs
+ * @param {Element} [dragImage]
+ */
+Zotero.Utilities.Internal.onDragItems = function (event, itemIDs, dragImage = event.currentTarget) {
 	// See note in LibraryTreeView::setDropEffect()
 	if (Zotero.isWin || Zotero.isLinux) {
 		event.dataTransfer.effectAllowed = 'copyMove';
@@ -3145,11 +3255,10 @@ Zotero.Utilities.Internal.onDragItems = function (event, itemIDs, dragImage) {
 				event.dataTransfer.mozSetDataAt("application/x-moz-file-promise", dataProvider, i);
 			}
 
-			// Allow dragging to filesystem on Linux and Windows
-			let uri;
-			if (!Zotero.isMac) {
+			// Allow dragging to filesystem on Linux
+			if (Zotero.isLinux) {
 				Zotero.debug("Adding text/x-moz-url " + i);
-				uri = Zotero.File.pathToFileURI(file);
+				let uri = Zotero.File.pathToFileURI(file);
 				event.dataTransfer.mozSetDataAt("text/x-moz-url", uri + '\n' + file.leafName, i);
 			}
 
@@ -3157,11 +3266,8 @@ Zotero.Utilities.Internal.onDragItems = function (event, itemIDs, dragImage) {
 			Zotero.debug("Adding application/x-moz-file " + i);
 			event.dataTransfer.mozSetDataAt("application/x-moz-file", file, i);
 
-			if (Zotero.isWin) {
-				event.dataTransfer.mozSetDataAt("application/x-moz-file-promise-url", uri, i);
-			}
-			else if (Zotero.isLinux) {
-				// Don't create a symlink for an unmodified drag
+			if (Zotero.isWin || Zotero.isLinux) {
+				// Copy rather than move (Windows) or symlink (Linux) for an unmodified drag
 				event.dataTransfer.effectAllowed = 'copy';
 			}
 		}
@@ -3173,6 +3279,12 @@ Zotero.Utilities.Internal.onDragItems = function (event, itemIDs, dragImage) {
 	// If all items are notes, use one of the note export translators
 	if (items.every(item => item.isNote())) {
 		format = Zotero.QuickCopy.getNoteFormat();
+	}
+
+	// If all items are annotations, wrap them in a note object for translation
+	if (items.every(item => item.isAnnotation())) {
+		format = Zotero.QuickCopy.getNoteFormat();
+		items = [Zotero.QuickCopy.annotationsToNote(items)];
 	}
 
 	Zotero.debug("Dragging with format " + format);

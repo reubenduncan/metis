@@ -78,10 +78,13 @@ const PLUGIN_PATHS = {
 };
 
 
-Zotero.Integration = new function() {
-	Components.utils.import("resource://gre/modules/AddonManager.jsm");
+Zotero.Integration = new function () {
+	// TODO: fx140: Does this cause a side effect that we need?
+	// AddonManager is not used in this file
+	ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
 	
 	this.currentWindow = false;
+	this.currentCommandPromise = Promise.resolve();
 	this.sessions = {};
 	var upgradeTemplateNotNowTime = 0;
 
@@ -114,7 +117,7 @@ Zotero.Integration = new function() {
 	 * @param {Function} callback The callback to call on pipe read
 	 */
 	this.initPipe = function (pipe, callback) {
-		Zotero.IPC.Pipe.initPipeListener(pipe, function(string) {
+		Zotero.IPC.Pipe.initPipeListener(pipe, function (string) {
 			if(string != "") {
 				if (typeof callback == 'function') callback(string);
 				// exec command if possible
@@ -135,7 +138,7 @@ Zotero.Integration = new function() {
 	/**
 	 * Deletes a defunct pipe on OS X
 	 */
-	this.deletePipe = function(pipe) {
+	this.deletePipe = function (pipe) {
 		try {
 			if(pipe.exists()) {
 				pipe.remove(false);
@@ -219,12 +222,12 @@ Zotero.Integration = new function() {
 		return false;
 	};
 	
-	this.resetSessionStyles = Zotero.Promise.coroutine(function* (){
+	this.resetSessionStyles = async function () {
 		for (let sessionID in Zotero.Integration.sessions) {
 			let session = Zotero.Integration.sessions[sessionID];
-			yield session.setData(session.data, true);
+			await session.setData(session.data, true);
 		}
-	});
+	};
 	
 	this.getApplication = function (agent, command, docId) {
 		if (agent == 'http') {
@@ -241,19 +244,18 @@ Zotero.Integration = new function() {
 	/**
 	 * Executes an integration command, first checking to make sure that versions are compatible
 	 */
-	this.execCommand = async function(agent, command, docId, templateVersion=0) {
+	this.execCommand = async function (agent, command, docId, templateVersion=0) {
 		var document, session, documentImported;
 		Zotero.debug(`Integration: ${agent}-${command}${docId ? `:'${docId}'` : ''} invoked`)
 		if (Zotero.Integration.warnOutdatedTemplate(agent, templateVersion)) return;
 
-		if (Zotero.Integration.currentDoc) {
-			Zotero.Utilities.Internal.activate();
-			if(Zotero.Integration.currentWindow && !Zotero.Integration.currentWindow.closed) {
-				Zotero.Integration.currentWindow.focus();
-			}
+		let shouldAbort = await this.shouldAbortCommand();
+		if (shouldAbort) {
 			Zotero.debug("Integration: Request already in progress; not executing "+agent+" "+command);
 			return;
 		}
+		let deferred = Zotero.Promise.defer();
+		Zotero.Integration.currentCommandPromise = deferred.promise;
 		Zotero.Integration.currentDoc = true;
 
 		var startTime = (new Date()).getTime();
@@ -276,7 +278,7 @@ Zotero.Integration = new function() {
 			}
 			Zotero.Integration.currentDoc = document = await documentPromise;
 			
-			[session, documentImported] = await Zotero.Integration.getSession(application, document, agent, command == 'addNote');
+			[session, documentImported] = await Zotero.Integration.getSession(application, document, agent, command);
 			Zotero.Integration.currentSession = session;
 			// TODO: figure this out
 			// Zotero.Notifier.trigger('delete', 'collection', 'document');
@@ -296,7 +298,7 @@ Zotero.Integration = new function() {
 						await document.setDocumentData(session.data.serialize());
 						// And any citations marked for processing (like retraction warning ignore flag changes)
 						if (Object.keys(session.processIndices).length) {
-							session.updateDocument(FORCE_CITATIONS_FALSE, false, false);
+							await session.updateDocument(FORCE_CITATIONS_FALSE, false, false);
 						}
 					// Since user cancelled we can ignore if processor fails here.
 					} catch(e) {}
@@ -321,7 +323,7 @@ Zotero.Integration = new function() {
 			if (document) {
 				try {
 					await document.cleanup();
-					if (!Zotero.Integration.currentSession._dontActivateDocument) {
+					if (!Zotero.Integration.currentSession?._dontActivateDocument) {
 						await document.activate();
 					}
 					
@@ -342,7 +344,43 @@ Zotero.Integration = new function() {
 			}
 			
 			Zotero.Integration.currentDoc = Zotero.Integration.currentWindow = false;
+			deferred.resolve();
 		}
+	};
+
+	/**
+	 * @returns {Promise<boolean>} Whether the new integration command should be aborted or continue
+	 */
+	this.shouldAbortCommand = async function () {
+		const ps = Services.prompt;
+		if (!Zotero.Integration.currentDoc) return false;
+		
+		if (Zotero.Integration.currentWindow) {
+			if (!Zotero.Integration.currentWindow.isPristine) {
+				Zotero.Utilities.Internal.activate();
+				Zotero.Integration.currentWindow.focus();
+				// Prompt user that changes will be lost in the existing dialog
+				let result = Zotero.Prompt.confirm({
+					title: Zotero.getString('general.warning'),
+					text: Zotero.getString(`integration-warning-${Zotero.Integration.currentWindowType}-changes-will-be-lost`),
+					button0: Zotero.getString('integration-warning-discard-changes'),
+					button1: Zotero.Prompt.BUTTON_TITLE_CANCEL
+				});
+				if (result == 1) {
+					return true;
+				}
+			}
+			Zotero.Integration.currentWindow.cancel();
+			await Zotero.Integration.currentCommandPromise;
+		}
+		else {
+			// Prompt the user that an integration command is already running
+			let ps = Services.prompt;
+			ps.alert(null, Zotero.getString('general.warning'),
+				Zotero.getString('integration-warning-command-is-running'));
+			return true;
+		}
+		return false;
 	};
 	
 	this._handleCommandError = async function (document, session, e) {
@@ -396,7 +434,7 @@ Zotero.Integration = new function() {
 				}
 			}
 			
-			Zotero.Utilities.Internal.activate();
+			Zotero.Utilities.Internal.activate(Zotero.Integration.currentWindow);
 			let ps = Services.prompt;
 			if (e instanceof Zotero.Exception.Alert) {
 				ps.alert(null, Zotero.getString('integration.error.title'), displayError);
@@ -429,7 +467,7 @@ Zotero.Integration = new function() {
 	 * @param {String} [io] Data to pass to the window
 	 * @return {Promise} Promise resolved when the window is closed
 	 */
-	this.displayDialog = async function displayDialog(url, options, io) {
+	this.displayDialog = async function displayDialog(url, options, io, windowType) {
 		Zotero.debug(`Integration: Displaying dialog ${url}`);
 		// On macOS (and potentially in the future with Word JS)
 		// we can only run request sequentially (native async field fetching was dropped
@@ -441,7 +479,8 @@ Zotero.Integration = new function() {
 		// So we make sure cleanup is finished before the dialog is closed, but otherwise
 		// we should not delay the dialog display
 		let cleanupPromise = Zotero.Integration.currentDoc.cleanup();
-		Zotero.Integration.currentSession && await Zotero.Integration.currentSession.progressBar.hide(true);
+		await Zotero.Integration.currentSession?.progressBar.hide(true);
+		Zotero.Integration.currentWindowType = windowType;
 		
 		var allOptions = 'chrome,centerscreen';
 		// without this, Firefox gets raised with our windows under Compiz
@@ -455,7 +494,7 @@ Zotero.Integration = new function() {
 		Zotero.Utilities.Internal.activate(window);
 		
 		var deferred = Zotero.Promise.defer();
-		var listener = function() {
+		var listener = function () {
 			if(window.location.toString() === "about:blank") return;
 			
 			if(window.newWindow) {
@@ -471,14 +510,8 @@ Zotero.Integration = new function() {
 		window.addEventListener("unload", listener, false);
 
 		await deferred.promise;
+		Zotero.Integration.currentSession?.progressBar.show();
 		await cleanupPromise;
-		// We do not want to redisplay the progress bar if this window close
-		// was the final close of the integration command
-		await Zotero.Promise.delay(10);
-		if (Zotero.Integration.currentDoc && Zotero.Integration.currentSession
-				&& Zotero.Integration.currentSession.progressBar) {
-			Zotero.Integration.currentSession.progressBar.show();
-		}
 	};
 	
 	/**
@@ -486,11 +519,16 @@ Zotero.Integration = new function() {
 	 * Either loads a cached session if doc communicated since restart or creates a new one
 	 * @return {Zotero.Integration.Session} Promise
 	 */
-	this.getSession = async function (app, doc, agent, isNote) {
+	this.getSession = async function (app, doc, agent, command) {
 		let documentImported = false;
 		try {
-			var progressBar = new Zotero.Integration.Progress(4, isNote, Zotero.isMac && agent != 'http');
-			progressBar.show();
+			var progressBar = new Zotero.Integration.Progress(4, command == "addNote");
+			// Avoid showing the progress bar on macOS when initiating commands that
+			// display an UI interface, otherwise the Zotero window is brought to the front
+			// along with the UI when the progress bar is closed.
+			if (!Zotero.isMac || ["refresh", "removeCodes", "addEditBibliography"].includes(command)) {
+				progressBar.show();
+			}
 			
 			var dataString = await doc.getDocumentData(),
 				data, session;
@@ -533,7 +571,7 @@ Zotero.Integration = new function() {
 			// and display wrong field types in doc preferences.
 			if (!session || session.agent != agent) {
 				session = new Zotero.Integration.Session(doc, app);
-				session.reload = true;
+				session.rebuildCiteprocState = true;
 			}
 			session.agent = agent;
 			session._doc = doc;
@@ -545,6 +583,7 @@ Zotero.Integration = new function() {
 			session._deleteFields = {};
 			session._bibliographyFields = [];
 			session._shouldMerge = false;
+			session._transactionUpToDate = false;
 
 			if (dataString == EXPORTED_DOCUMENT_MARKER) {
 				Zotero.Integration.currentSession = session;
@@ -564,7 +603,7 @@ Zotero.Integration = new function() {
 								/^https?:\/\/(www\.)?(zotero\.org|citationstyles\.org)/.test(data.style.styleID);
 							let errorString = Zotero.getString("integration.error.styleMissing", data.style.styleID);
 							if (trustedSource ||
-								await doc.displayAlert(errorString, DIALOG_ICON_WARNING, DIALOG_BUTTONS_YES_NO)) {
+								(await doc.displayAlert(errorString, DIALOG_ICON_WARNING, DIALOG_BUTTONS_YES_NO))) {
 
 								let installed = false;
 								try {
@@ -612,7 +651,7 @@ Zotero.Integration = new function() {
 	
 }
 
-Zotero.Integration.confirmExportDocument = function() {
+Zotero.Integration.confirmExportDocument = function () {
 	const documentationURL = "https://www.zotero.org/support/kb/moving_documents_between_word_processors";
 	
 	var ps = Services.prompt;
@@ -640,11 +679,11 @@ Zotero.Integration.confirmExportDocument = function() {
 /**
  * An exception thrown when a document contains an item that no longer exists in the current document.
  */
-Zotero.Integration.MissingItemException = function(item) {this.item = item;};
+Zotero.Integration.MissingItemException = function (item) {this.item = item;};
 Zotero.Integration.MissingItemException.prototype = {
 	"name":"MissingItemException",
 	"message":`An item in this document is missing from your Zotero library.}`,
-	"toString":function() { return this.message + `\n ${JSON.stringify(this.item)}` }
+	"toString":function () { return this.message + `\n ${JSON.stringify(this.item)}` }
 };
 
 Zotero.Integration.NO_ACTION = 0;
@@ -656,7 +695,7 @@ Zotero.Integration.REMOVE_CODE = 3;
  * All methods for interacting with a document
  * @constructor
  */
-Zotero.Integration.Interface = function(app, doc, session) {
+Zotero.Integration.Interface = function (app, doc, session) {
 	this._app = app;
 	this._doc = doc;
 	this._session = session;
@@ -672,7 +711,7 @@ Zotero.Integration.Interface.prototype.addCitation = async function () {
 	let citations = await this._session.cite(null);
 	if (this._session.data.prefs.delayCitationUpdates) {
 		for (let citation of citations) {
-			await this._session.writeDelayedCitation(citation._field, citation);
+			await this._session.writeDelayedCitation(citation.field, citation);
 		}
 	}
 	else {
@@ -684,15 +723,15 @@ Zotero.Integration.Interface.prototype.addCitation = async function () {
  * Edits the citation at the cursor position.
  * @return {Promise}
  */
-Zotero.Integration.Interface.prototype.editCitation = Zotero.Promise.coroutine(function* () {
-	yield this._session.init(true, false);
-	var docField = yield this._doc.cursorInField(this._session.data.prefs['fieldType']);
+Zotero.Integration.Interface.prototype.editCitation = async function () {
+	await this._session.init(true, false);
+	var docField = await this._doc.cursorInField(this._session.data.prefs['fieldType']);
 	if(!docField) {
 		throw new Zotero.Exception.Alert("integration.error.notInCitation", [],
 			"integration.error.title");
 	}
 	return this.addEditCitation(docField);
-});
+};
 
 /**
  * Edits the citation at the cursor position if one exists, or else adds a new one.
@@ -700,12 +739,12 @@ Zotero.Integration.Interface.prototype.editCitation = Zotero.Promise.coroutine(f
  */
 Zotero.Integration.Interface.prototype.addEditCitation = async function (docField) {
 	await this._session.init(false, false);
-	docField = docField || await this._doc.cursorInField(this._session.data.prefs['fieldType']);
+	docField = docField || (await this._doc.cursorInField(this._session.data.prefs['fieldType']));
 
 	let citations = await this._session.cite(docField);
 	if (this._session.data.prefs.delayCitationUpdates) {
 		for (let citation of citations) {
-			await this._session.writeDelayedCitation(citation._field, citation);
+			await this._session.writeDelayedCitation(citation.field, citation);
 		}
 	} else {
 		return this._session.updateDocument(FORCE_CITATIONS_FALSE, false, false);
@@ -719,7 +758,7 @@ Zotero.Integration.Interface.prototype.addEditCitation = async function (docFiel
 Zotero.Integration.Interface.prototype.addNote = async function () {
 	await this._session.init(false, false);
 
-	if ((!await this._doc.canInsertField(this._session.data.prefs['fieldType']))) {
+	if ((!(await this._doc.canInsertField(this._session.data.prefs['fieldType'])))) {
 		throw new Zotero.Exception.Alert("integration.error.cannotInsertHere", [],
 			"integration.error.title");
 	}
@@ -727,8 +766,31 @@ Zotero.Integration.Interface.prototype.addNote = async function () {
 	let citations = await this._session.cite(null, true);
 	if (this._session.data.prefs.delayCitationUpdates) {
 		for (let citation of citations) {
-			await this._session.writeDelayedCitation(citation._field, citation);
+			await this._session.writeDelayedCitation(citation.field, citation);
 		}
+	}
+	else {
+		return this._session.updateDocument(FORCE_CITATIONS_FALSE, false, false);
+	}
+};
+
+/**
+ * Insert annotations combined into one note into the current document.
+ * @return {Promise}
+ */
+Zotero.Integration.Interface.prototype.addAnnotation = async function () {
+	await this._session.init(false, false);
+
+	if ((!await this._doc.canInsertField(this._session.data.prefs.fieldType))) {
+		throw new Zotero.Exception.Alert("integration.error.cannotInsertHere", [],
+			"integration.error.title");
+	}
+
+	let citations = await this._session.cite(null, false, true);
+	if (this._session.data.prefs.delayCitationUpdates) {
+		return Promise.all(citations.map((citation) => {
+			return this._session.writeDelayedCitation(citation.field, citation);
+		}));
 	}
 	else {
 		return this._session.updateDocument(FORCE_CITATIONS_FALSE, false, false);
@@ -739,39 +801,39 @@ Zotero.Integration.Interface.prototype.addNote = async function () {
  * Adds a bibliography to the current document.
  * @return {Promise}
  */
-Zotero.Integration.Interface.prototype.addBibliography = Zotero.Promise.coroutine(function* () {
+Zotero.Integration.Interface.prototype.addBibliography = async function () {
 	var me = this;
-	yield this._session.init(true, false);
+	await this._session.init(true, false);
 	// Make sure we can have a bibliography
 	if(!me._session.data.style.hasBibliography) {
 		throw new Zotero.Exception.Alert("integration.error.noBibliography", [],
 			"integration.error.title");
 	}
 	
-	let field = new Zotero.Integration.BibliographyField(yield this._session.addField());
+	let field = new Zotero.Integration.BibliographyField(await this._session.addField());
 	var citationsMode = FORCE_CITATIONS_FALSE;
-	yield field.clearCode();
+	await field.clearCode();
 	if(this._session.data.prefs.delayCitationUpdates) {
 		// Refreshes citeproc state before proceeding
-		this._session.reload = true;
+		this._session.rebuildCiteprocState = true;
 		citationsMode = FORCE_CITATIONS_REGENERATE;
 	}
-	yield this._session.updateFromDocument(citationsMode);
-	yield this._session.updateDocument(citationsMode, true, false);
-})
+	await this._session.updateFromDocument(citationsMode);
+	await this._session.updateDocument(citationsMode, true, false);
+}
 
 /**
  * Edits bibliography metadata.
  * @return {Promise}
  */
-Zotero.Integration.Interface.prototype.editBibliography = Zotero.Promise.coroutine(function*() {
+Zotero.Integration.Interface.prototype.editBibliography = async function () {
 	// Make sure we have a bibliography
-	yield this._session.init(true, false);
-	var fields = yield this._session.getFields();
+	await this._session.init(true, false);
+	var fields = await this._session.getFields();
 	
 	var bibliographyField;
 	for (let i = fields.length-1; i >= 0; i--) {
-		let field = yield Zotero.Integration.Field.loadExisting(fields[i]);
+		let field = await Zotero.Integration.Field.loadExisting(fields[i]);
 		if (field.type == INTEGRATION_TYPE_BIBLIOGRAPHY) {
 			bibliographyField = field;
 			break;
@@ -782,33 +844,33 @@ Zotero.Integration.Interface.prototype.editBibliography = Zotero.Promise.corouti
 		throw new Zotero.Exception.Alert("integration.error.mustInsertBibliography",
 			[], "integration.error.title");
 	}
-	let bibliography = new Zotero.Integration.Bibliography(bibliographyField, yield bibliographyField.unserialize());
+	let bibliography = new Zotero.Integration.Bibliography(bibliographyField, await bibliographyField.unserialize());
 	var citationsMode = FORCE_CITATIONS_FALSE;
 	if(this._session.data.prefs.delayCitationUpdates) {
 		// Refreshes citeproc state before proceeding
-		this._session.reload = true;
+		this._session.rebuildCiteprocState = true;
 		citationsMode = FORCE_CITATIONS_REGENERATE;
 	}
-	yield this._session.updateFromDocument(citationsMode);
-	yield this._session.editBibliography(bibliography);
-	yield this._session.updateDocument(citationsMode, true, false);
-});
+	await this._session.updateFromDocument(citationsMode);
+	await this._session.editBibliography(bibliography);
+	await this._session.updateDocument(citationsMode, true, false);
+};
 
 
-Zotero.Integration.Interface.prototype.addEditBibliography = Zotero.Promise.coroutine(function *() {
+Zotero.Integration.Interface.prototype.addEditBibliography = async function () {
 	// Check if we have a bibliography
-	yield this._session.init(true, false);
+	await this._session.init(true, false);
 	
 	if (!this._session.data.style.hasBibliography) {
 		throw new Zotero.Exception.Alert("integration.error.noBibliography", [],
 			"integration.error.title");
 	}
 	
-	var fields = yield this._session.getFields();
+	var fields = await this._session.getFields();
 	
 	var bibliographyField;
 	for (let i = fields.length-1; i >= 0; i--) {
-		let field = yield Zotero.Integration.Field.loadExisting(fields[i]);
+		let field = await Zotero.Integration.Field.loadExisting(fields[i]);
 		if (field.type == INTEGRATION_TYPE_BIBLIOGRAPHY) {
 			bibliographyField = field;
 			break;
@@ -817,31 +879,48 @@ Zotero.Integration.Interface.prototype.addEditBibliography = Zotero.Promise.coro
 	
 	var newBibliography = !bibliographyField;
 	if (!bibliographyField) {
-		bibliographyField = new Zotero.Integration.BibliographyField(yield this._session.addField());
-		yield bibliographyField.clearCode();
+		bibliographyField = new Zotero.Integration.BibliographyField(await this._session.addField());
+		await bibliographyField.clearCode();
 	}
 	
-	let bibliography = new Zotero.Integration.Bibliography(bibliographyField, yield bibliographyField.unserialize());
+	let bibliography = new Zotero.Integration.Bibliography(bibliographyField, await bibliographyField.unserialize());
 	var citationsMode = FORCE_CITATIONS_FALSE;
 	if(this._session.data.prefs.delayCitationUpdates) {
 		// Refreshes citeproc state before proceeding
-		this._session.reload = true;
+		this._session.rebuildCiteprocState = true;
 		citationsMode = FORCE_CITATIONS_REGENERATE;
 	}
-	yield this._session.updateFromDocument(citationsMode);
-	if (!newBibliography) yield this._session.editBibliography(bibliography);
-	yield this._session.updateDocument(citationsMode, true, false);
-});
+	await this._session.updateFromDocument(citationsMode);
+	if (!newBibliography) {
+		await this._session.editBibliography(bibliography);
+	}
+	await this._session.updateDocument(citationsMode, true, false);
+};
+
+Zotero.Integration.Interface.prototype.citationExplorer = async function () {
+	await this._session.init(true, false);
+	
+	var citationsMode = FORCE_CITATIONS_FALSE;
+	if(this._session.data.prefs.delayCitationUpdates) {
+		// Refreshes citeproc state before proceeding
+		this._session.rebuildCiteprocState = true;
+		citationsMode = FORCE_CITATIONS_REGENERATE;
+	}
+	await this._session.updateFromDocument(citationsMode);
+	await this._session.openCitationExplorer();
+	return this._session.updateDocument(citationsMode, true, false);
+}
+
 
 /**
  * Updates the citation data for all citations and bibliography entries.
  * @return {Promise}
  */
-Zotero.Integration.Interface.prototype.refresh = async function() {
+Zotero.Integration.Interface.prototype.refresh = async function () {
 	await this._session.init(true, false);
 	this._session._shouldMerge = true;
 	
-	this._session.reload = this._session.reload || this._session.data.prefs.delayCitationUpdates;
+	this._session.rebuildCiteprocState = this._session.rebuildCiteprocState || this._session.data.prefs.delayCitationUpdates;
 	await this._session.updateFromDocument(FORCE_CITATIONS_REGENERATE);
 	await this._session.updateDocument(FORCE_CITATIONS_REGENERATE, true, false);
 }
@@ -850,38 +929,35 @@ Zotero.Integration.Interface.prototype.refresh = async function() {
  * Deletes field codes.
  * @return {Promise}
  */
-Zotero.Integration.Interface.prototype.removeCodes = Zotero.Promise.coroutine(function* () {
-	yield this._session.init(true, false)
-	let fields = yield this._session.getFields()
-	var result = yield this._doc.displayAlert(Zotero.getString("integration.removeCodesWarning"),
+Zotero.Integration.Interface.prototype.removeCodes = async function () {
+	await this._session.init(true, false)
+	let fields = await this._session.getFields()
+	var result = await this._doc.displayAlert(Zotero.getString("integration.removeCodesWarning"),
 				DIALOG_ICON_WARNING, DIALOG_BUTTONS_OK_CANCEL);
 	if (result) {
 		for(var i=fields.length-1; i>=0; i--) {
-			yield fields[i].removeCode();
+			await fields[i].removeCode();
 		}
 	}
-})
+}
 
 /**
  * Displays a dialog to set document preferences (style, footnotes/endnotes, etc.)
  * @return {Promise}
  */
-Zotero.Integration.Interface.prototype.setDocPrefs = Zotero.Promise.coroutine(function* () {
+Zotero.Integration.Interface.prototype.setDocPrefs = async function () {
 	var oldData;
-	let haveSession = yield this._session.init(false, true);
+	let haveSession = await this._session.init(false, true);
 	
 	if(!haveSession) {
 		// This is a brand new document; don't try to get fields
-		oldData = yield this._session.setDocPrefs(true);
+		oldData = await this._session.setDocPrefs(true);
 	} else {
 		// Can get fields while dialog is open
-		oldData = yield Zotero.Promise.all([
+		[, oldData] = await Promise.all([
 			this._session.getFields(),
 			this._session.setDocPrefs(true)
-		]).spread(function (fields, setDocPrefs) {
-			// Only return value from setDocPrefs
-			return setDocPrefs;
-		});
+		]);
 	}
 	
 	// If oldData is null, then there was no document data, so we don't need to update
@@ -889,7 +965,7 @@ Zotero.Integration.Interface.prototype.setDocPrefs = Zotero.Promise.coroutine(fu
 	if (!oldData) return false;
 
 	// Perform noteType or fieldType conversion
-	let fields = yield this._session.getFields();
+	let fields = await this._session.getFields();
 
 	const styleHasChanged = oldData.style.styleID != this._session.data.style.styleID;
 	var convertBibliographies = oldData.prefs.fieldType != this._session.data.prefs.fieldType;
@@ -898,10 +974,10 @@ Zotero.Integration.Interface.prototype.setDocPrefs = Zotero.Promise.coroutine(fu
 	var fieldsToConvert = new Array();
 	var fieldNoteTypes = new Array();
 	for (var i=0, n=fields.length; i<n; i++) {
-		let field = yield Zotero.Integration.Field.loadExisting(fields[i]);
+		let field = await Zotero.Integration.Field.loadExisting(fields[i]);
 		
 		if (convertItems && field.type === INTEGRATION_TYPE_ITEM) {
-			var citation = yield field.unserialize();
+			var citation = await field.unserialize();
 			if (!citation.properties.dontUpdate) {
 				fieldsToConvert.push(fields[i]);
 				fieldNoteTypes.push(this._session.data.prefs.noteType);
@@ -915,7 +991,7 @@ Zotero.Integration.Interface.prototype.setDocPrefs = Zotero.Promise.coroutine(fu
 	
 	if(fieldsToConvert.length) {
 		// Pass to conversion function
-		yield this._doc.convert(fieldsToConvert,
+		await this._doc.convert(fieldsToConvert,
 			this._session.data.prefs.fieldType, fieldNoteTypes,
 			fieldNoteTypes.length);
 	}
@@ -926,9 +1002,9 @@ Zotero.Integration.Interface.prototype.setDocPrefs = Zotero.Promise.coroutine(fu
 
 	if (this._session.data.prefs.delayCitationUpdates && !fieldsToConvert.length && !styleHasChanged) return;
 	
-	yield this._session.updateFromDocument(FORCE_CITATIONS_RESET_TEXT);
+	await this._session.updateFromDocument(FORCE_CITATIONS_RESET_TEXT);
 	return this._session.updateDocument(FORCE_CITATIONS_RESET_TEXT, true, true);
-});
+};
 
 /**
  * Exports the citations in the document to a format importable in other word processors
@@ -944,20 +1020,20 @@ Zotero.Integration.Interface.prototype.exportDocument = async function () {
 /**
  * An exceedingly simple nsISimpleEnumerator implementation
  */
-Zotero.Integration.JSEnumerator = function(objArray) {
+Zotero.Integration.JSEnumerator = function (objArray) {
 	this.objArray = objArray;
 }
-Zotero.Integration.JSEnumerator.prototype.hasMoreElements = function() {
+Zotero.Integration.JSEnumerator.prototype.hasMoreElements = function () {
 	return this.objArray.length;
 }
-Zotero.Integration.JSEnumerator.prototype.getNext = function() {
+Zotero.Integration.JSEnumerator.prototype.getNext = function () {
 	return this.objArray.shift();
 }
 
 /**
  * Keeps track of all session-specific variables
  */
-Zotero.Integration.Session = function(doc, app) {
+Zotero.Integration.Session = function (doc, app) {
 	this.embeddedItems = {};
 	this.embeddedZoteroItems = {};
 	this.embeddedItemsByURI = {};
@@ -967,7 +1043,17 @@ Zotero.Integration.Session = function(doc, app) {
 	this.secondaryFieldType = app.secondaryFieldType;
 	this.outputFormat = app.outputFormat || 'rtf';
 	this._dontActivateDocument = false;
+
+	// Set to true upon updateFromDocument()
+	// Changes to false after delayed citation insert
+	// updateFromDocument() not called for most operations in delayed update mode
 	this._sessionUpToDate = false;
+	// Set to true upon updateFromDocument()
+	// Changes to false on new transaction
+	this._transactionUpToDate = false;
+	// Controls whether adjacent fields should be merged
+	// Generally only enabled for Interface.refresh() calls
+	this._shouldMerge = false;
 	this._app = app;
 
 	this._fields = null;
@@ -988,19 +1074,19 @@ Zotero.Integration.Session = function(doc, app) {
  * Checks that it is appropriate to add fields to the current document at the current
  * position, then adds one.
  */
-Zotero.Integration.Session.prototype.addField = async function(note, fieldIndex=-1) {
+Zotero.Integration.Session.prototype.addField = async function (note, fieldIndex=-1) {
 	// Get citation types if necessary
-	if (!await this._doc.canInsertField(this.data.prefs['fieldType'])) {
-		return Zotero.Promise.reject(new Zotero.Exception.Alert("integration.error.cannotInsertHere",
+	if (!(await this._doc.canInsertField(this.data.prefs['fieldType']))) {
+		return Promise.reject(new Zotero.Exception.Alert("integration.error.cannotInsertHere",
 		[], "integration.error.title"));
 	}
 	
 	var field = await this._doc.cursorInField(this.data.prefs['fieldType']);
 	if (field) {
-		if (!await this.displayAlert(Zotero.getString("integration.replace"),
+		if (!(await this.displayAlert(Zotero.getString("integration.replace"),
 				DIALOG_ICON_STOP,
-				DIALOG_BUTTONS_OK_CANCEL)) {
-			return Zotero.Promise.reject(new Zotero.Exception.UserCancelled("inserting citation"));
+				DIALOG_BUTTONS_OK_CANCEL))) {
+			return Promise.reject(new Zotero.Exception.UserCancelled("inserting citation"));
 		}
 	}
 	
@@ -1029,9 +1115,9 @@ Zotero.Integration.Session.prototype.addField = async function(note, fieldIndex=
  * Gets all fields for a document
  * @return {Promise} Promise resolved with field list.
  */
-Zotero.Integration.Session.prototype.getFields = new function() {
+Zotero.Integration.Session.prototype.getFields = new function () {
 	var deferred;
-	return async function(force=false) {
+	return async function (force=false) {
 		// If we already have fields, just return them
 		if(!force && this._fields != undefined) {
 			return this._fields;
@@ -1067,8 +1153,11 @@ Zotero.Integration.Session.prototype.getFields = new function() {
 /**
  * Updates Zotero.Integration.Session citations from the session document
  */
-Zotero.Integration.Session.prototype.updateFromDocument = Zotero.Promise.coroutine(function* (forceCitations) {
-	yield this.getFields();
+Zotero.Integration.Session.prototype.updateFromDocument = async function (forceUpdateAllCitations) {
+	if (this._transactionUpToDate) {
+		return;
+	}
+	await this.getFields();
 	this.resetRequest(this._doc);
 	
 	this._removeCodeFields = {};
@@ -1078,34 +1167,34 @@ Zotero.Integration.Session.prototype.updateFromDocument = Zotero.Promise.corouti
 	var timer = new Zotero.Integration.Timer();
 	timer.start();
 	this.progressBar.start();
-	if (forceCitations) {
-		this.regenAll = true;
+	if (forceUpdateAllCitations) {
+		this.forceUpdateAllCitations = true;
 		// See Session.restoreProcessorState() for a comment
 		if (!Zotero.Prefs.get('cite.useCiteprocRs')) {
-			this.reload = true;
+			this.rebuildCiteprocState = true;
 		}
 	}
-	yield this._processFields();
+	await this._processFields();
 	try {
-		yield this.handleRetractedItems();
+		await this.handleRetractedItems();
 	}
 	catch (e) {
 		Zotero.debug('Retracted item handling failed', 2);
 		Zotero.logError(e);
 	}
-	this.regenAll = false;
+	this.forceUpdateAllCitations = false;
 
 	var updateTime = timer.stop();
 	this.progressBar.finishSegment();
 	Zotero.debug("Integration: Updated session data for " + this._fields.length + " fields in "
 		+ updateTime + "; " + this._fields.length/updateTime + " fields/second");
 	
-	if (this.reload) {
+	if (this.rebuildCiteprocState) {
 		this.restoreProcessorState();
-		delete this.reload;
+		this.rebuildCiteprocState = false;
 	}
-	this._sessionUpToDate = true;
-});
+	this._sessionUpToDate = this._transactionUpToDate = true;
+};
 
 /**
  * Keep processing fields until all have been processed
@@ -1122,8 +1211,9 @@ Zotero.Integration.Session.prototype._processFields = async function () {
 			var noteIndex = await field.getNoteIndex(),
 				data = await field.unserialize(),
 				citation = new Zotero.Integration.Citation(field, data, noteIndex);
+				citation.fieldIndex = i;
 
-			if (this._shouldMerge && typeof field.isAdjacentToNextField === 'function' && await field.isAdjacentToNextField()) {
+			if (this._shouldMerge && typeof field.isAdjacentToNextField === 'function' && (await field.isAdjacentToNextField())) {
 				adjacentCitations.push(citation);
 				this._deleteFields[i] = true;
 				continue;
@@ -1160,16 +1250,15 @@ Zotero.Integration.Session.prototype._processFields = async function () {
  *	   modified since they were created, instead of showing a warning
  * @return {Promise} A promise resolved when the document is updated
  */
-Zotero.Integration.Session.prototype.updateDocument = Zotero.Promise.coroutine(function* (forceCitations, forceBibliography,
-		ignoreCitationChanges) {
+Zotero.Integration.Session.prototype.updateDocument = async function (forceCitations, forceBibliography, ignoreCitationChanges) {
 	this.timer = new Zotero.Integration.Timer();
 	this.timer.start();
 	
 	this.progressBar.start();
-	yield this._updateCitations();
+	await this._updateCitations();
 	this.progressBar.finishSegment();
 	this.progressBar.start();
-	yield this._updateDocument(forceCitations, forceBibliography, ignoreCitationChanges)
+	await this._updateDocument(forceCitations, forceBibliography, ignoreCitationChanges)
 	this.progressBar.finishSegment();
 
 	var diff = this.timer.stop();
@@ -1177,14 +1266,14 @@ Zotero.Integration.Session.prototype.updateDocument = Zotero.Promise.coroutine(f
 	Zotero.debug(`Integration: updateDocument complete in ${diff}s`)
 	// If the update takes longer than 5s suggest delaying citation updates
 	if (diff > DELAY_CITATIONS_PROMPT_TIMEOUT && !this.data.prefs.dontAskDelayCitationUpdates && !this.data.prefs.delayCitationUpdates) {
-		yield this._doc.activate();
+		await this._doc.activate();
 		
 		var interfaceType = 'tab';
 		if (['MacWord2008', 'OpenOffice'].includes(this.agent)) {
 			interfaceType = 'toolbar';
 		}
 		
-		var result = yield this.displayAlert(
+		var result = await this.displayAlert(
 				Zotero.getString('integration.delayCitationUpdates.alert.text1')
 					+ "\n\n"
 					+ Zotero.getString(`integration.delayCitationUpdates.alert.text2.${interfaceType}`)
@@ -1201,7 +1290,7 @@ Zotero.Integration.Session.prototype.updateDocument = Zotero.Promise.coroutine(f
 			// yield this.setDocPrefs(true);
 		}
 	}
-});
+};
 
 /**
  * Helper function to update bibliographys and fields within a document
@@ -1210,7 +1299,7 @@ Zotero.Integration.Session.prototype.updateDocument = Zotero.Promise.coroutine(f
  * @param {Boolean} [ignoreCitationChanges] Whether to ignore changes to citations that have been 
  *	modified since they were created, instead of showing a warning
  */
-Zotero.Integration.Session.prototype._updateDocument = async function(forceCitations, forceBibliography,
+Zotero.Integration.Session.prototype._updateDocument = async function (forceCitations, forceBibliography,
 		ignoreCitationChanges) {
 	if(this.progressCallback) {
 		var nFieldUpdates = Object.keys(this.processIndices).length;
@@ -1271,13 +1360,13 @@ Zotero.Integration.Session.prototype._updateDocument = async function(forceCitat
 		
 		var citation = this.citationsByIndex[i];
 		if (citation) {
-			let citationField = citation._field;
+			let citationField = citation.field;
 			
 			var isRich = false;
 			if (!citation.properties.dontUpdate) {
 				var formattedCitation = citation.properties.custom
 					? citation.properties.custom : citation.text;
-				var plainCitation = citation.properties.plainCitation && await citationField.getText();
+				var plainCitation = citation.properties.plainCitation && (await citationField.getText());
 				var plaintextChanged = citation.properties.plainCitation 
 						&& plainCitation !== citation.properties.plainCitation;
 									
@@ -1417,17 +1506,31 @@ Zotero.Integration.Session.prototype._updateDocument = async function(forceCitat
  * display the citation dialog and perform any field/text inserts after
  * the dialog edits are accepted
  */
-Zotero.Integration.Session.prototype.cite = async function (field, addNote=false) {
+Zotero.Integration.Session.prototype.cite = async function (field, addNote=false, addAnnotations = false) {
 	var newField;
 	var citation;
 	
 	if (field) {
 		field = await Zotero.Integration.Field.loadExisting(field);
 
-		if (field.type != INTEGRATION_TYPE_ITEM) {
-			throw new Zotero.Exception.Alert("integration.error.notInCitation");
+		if (field.type === INTEGRATION_TYPE_ITEM) {
+			citation = new Zotero.Integration.Citation(field, await field.unserialize(), await field.getNoteIndex());
 		}
-		citation = new Zotero.Integration.Citation(field, await field.unserialize(), await field.getNoteIndex());
+		else if (field.type === INTEGRATION_TYPE_BIBLIOGRAPHY) {
+			let commandName = this._app.processorName == 'Google Docs'
+				? '“Add/edit bibliography”'
+				: 'Add/Edit Bibliography';
+			throw new Zotero.Exception.Alert("integration.error.inBibliography", [commandName]);
+		}
+		else {
+			// Treat any non-item and non-bibliograph field as a TEMP placeholder, that is likely
+			// there because previous integration command stopped prematurely (e.g. by closing Zotero).
+			// This could also be something else, but since the integration plugin on the word processor
+			// side decided to return what it thought to be a Zotero field, we should treat it as such.
+			newField = true;
+			field = new Zotero.Integration.CitationField(field._field);
+			citation = new Zotero.Integration.Citation(field);
+		}
 	} else {
 		newField = true;
 		field = new Zotero.Integration.CitationField(await this.addField(true));
@@ -1440,9 +1543,12 @@ Zotero.Integration.Session.prototype.cite = async function (field, addNote=false
 	// Preparing data to pass into CitationEditInterface
 	
 	var fieldIndexPromise, citationsByItemIDPromise;
-	if (!this.data.prefs.delayCitationUpdates
-		|| !Object.keys(this.citationsByItemID).length
-		|| this._sessionUpToDate) {
+	const citationDataLoadedFromDocument = Object.keys(this.citationsByItemID).length;
+	if (this.data.prefs.delayCitationUpdates && citationDataLoadedFromDocument) {
+		fieldIndexPromise = Promise.resolve(-1);
+		citationsByItemIDPromise = Promise.resolve(this.citationsByItemID);
+	}
+	else {
 		fieldIndexPromise = this.getFields().then(async function (fields) {
 			for (var i = 0, n = fields.length; i < n; i++) {
 				if (await fields[i].equals(field._field)) {
@@ -1454,16 +1560,11 @@ Zotero.Integration.Session.prototype.cite = async function (field, addNote=false
 			}
 			return -1;
 		});
-		citationsByItemIDPromise = this.updateFromDocument(FORCE_CITATIONS_FALSE).then(function() {
-			return this.citationsByItemID;
-		}.bind(this));
-	}
-	else {
-		fieldIndexPromise = Zotero.Promise.resolve(-1);
-		citationsByItemIDPromise = Zotero.Promise.resolve(this.citationsByItemID);
+		citationsByItemIDPromise =
+			this.updateFromDocument(FORCE_CITATIONS_FALSE).then(() => this.citationsByItemID);
 	}
 
-	var previewFn = async function (citation) {
+	var previewFn = async function (citation, format) {
 		let idx = await fieldIndexPromise;
 		await citationsByItemIDPromise;
 
@@ -1479,7 +1580,7 @@ Zotero.Integration.Session.prototype.cite = async function (field, addNote=false
 		let citationsPost = citations.slice(sliceIdx);
 		let citationID = citation.citationID;
 		try {
-			var result = this.style.previewCitationCluster(citation, citationsPre, citationsPost, "rtf");
+			var result = this.style.previewCitationCluster(citation, citationsPre, citationsPost, format || "rtf");
 		} catch(e) {
 			throw e;
 		} finally {
@@ -1494,23 +1595,20 @@ Zotero.Integration.Session.prototype.cite = async function (field, addNote=false
 		citation, this.style.opt.sort_citations,
 		fieldIndexPromise, citationsByItemIDPromise, previewFn
 	);
+	io.isCitingNotes = addNote;
+	io.isAddingAnnotations = addAnnotations;
 	Zotero.debug(`Editing citation:`);
 	Zotero.debug(JSON.stringify(citation.toJSON()));
 
-	var mode = (!Zotero.isMac && Zotero.Prefs.get('integration.keepAddCitationDialogRaised')
-		? 'popup' : 'alwaysRaised')+',resizable=false';
-	if (addNote) {
-		Zotero.Integration.displayDialog('chrome://zotero/content/integration/insertNoteDialog.xhtml',
-			mode, io);
-	}
-	else if (Zotero.Prefs.get("integration.useClassicAddCitationDialog")) {
-		Zotero.Integration.displayDialog('chrome://zotero/content/integration/addCitationDialog.xhtml',
-			'alwaysRaised,resizable', io);
+	var mode = "chrome,centerscreen,resizable=true";
+	if (!Zotero.isMac && Zotero.Prefs.get('integration.keepAddCitationDialogRaised')) {
+		mode += ",popup";
 	}
 	else {
-		Zotero.Integration.displayDialog('chrome://zotero/content/integration/quickFormat.xhtml',
-			mode, io);
+		mode += ",alwaysRaised";
 	}
+
+	Zotero.Integration.displayDialog('chrome://zotero/content/integration/citationDialog.xhtml', mode, io, "citation");
 
 	// -------------------
 	// io.promise resolves when the citation dialog is closed
@@ -1530,7 +1628,20 @@ Zotero.Integration.Session.prototype.cite = async function (field, addNote=false
 	// Make sure session is updated
 	await citationsByItemIDPromise;
 	
-	let citations = await this._insertCitingResult(fieldIndex, field, io.citation);
+	let citations;
+	try {
+		citations = await this._insertCitingResult(fieldIndex, field, io.citation);
+	}
+	catch (e) {
+		if (e instanceof Zotero.Exception.UserCancelled) {
+			if (newField) {
+				try {
+					await field.delete();
+				} catch(e) {}
+			}
+		}
+		throw e;
+	}
 	if (!this.data.prefs.delayCitationUpdates) {
 		if (citations.length != 1) {
 			// We need to refetch fields because we've inserted multiple.
@@ -1543,9 +1654,9 @@ Zotero.Integration.Session.prototype.cite = async function (field, addNote=false
 	}
 	for (let citation of citations) {
 		if (fields) {
-			citation._field = new Zotero.Integration.CitationField(fields[citation._fieldIndex]);
+			citation.field = new Zotero.Integration.CitationField(fields[citation.fieldIndex]);
 		}
-		await this.addCitation(citation._fieldIndex, await citation._field.getNoteIndex(), citation);
+		await this.addCitation(citation.fieldIndex, await citation.field.getNoteIndex(), citation);
 	}
 	return citations;
 };
@@ -1567,6 +1678,19 @@ Zotero.Integration.Session.prototype.cite = async function (field, addNote=false
 Zotero.Integration.Session.prototype._insertCitingResult = async function (fieldIndex, field, citation) {
 	await citation.loadItemData();
 	
+	let allItems = citation.citationItems.map(item => Zotero.Cite.getItem(item.id));
+	// Handle adding selected annotations as a mock note
+	if (allItems.some(item => item.isAnnotation())) {
+		if (!allItems.every(item => item.isAnnotation())) {
+			throw new Error("Citing result with annotations must not include other item types");
+		}
+		let includeComments = Zotero.Prefs.get("integration.annotationDialogIncludeComments");
+		// Note is created with embedded data to be inserted but nothing is saved to DB
+		let mockNote = await Zotero.EditorInstance.createNoteFromAnnotations(
+			allItems, { noSave: true, noHeader: true, noComments: !includeComments }
+		);
+		return this._insertNoteIntoDocument(fieldIndex, field, mockNote);
+	}
 	let firstItem = Zotero.Cite.getItem(citation.citationItems[0].id);
 	if (firstItem && firstItem.isNote()) {
 		return this._insertNoteIntoDocument(fieldIndex, field, firstItem);
@@ -1619,7 +1743,11 @@ Zotero.Integration.Session.prototype._processNote = async function (item) {
 		let code = char.codePointAt(0);
 		value += code > 127 ? '&#' + code + ';' : char;
 	}
-	text = value;
+	text = value.trim();
+	
+	if (text.length == 0) {
+		throw new Zotero.Exception.UserCancelled("inserted empty note, cancelling");
+	}
 	
 	if (!text.startsWith('<html>')) {
 		text = `<html><body>${text}</body></html>`;
@@ -1641,7 +1769,7 @@ Zotero.Integration.Session.prototype._insertNoteIntoDocument = async function (f
 	let insertedCitations = await Promise.all(fields.map(async (field, index) => {
 		let citation = new Zotero.Integration.Citation(new Zotero.Integration.CitationField(field, 'TEMP'),
 			citations[index]);
-		citation._fieldIndex = fieldIndex + fields.length - 1 - index;
+		citation.fieldIndex = fieldIndex + fields.length - 1 - index;
 		return citation;
 	}));
 	return insertedCitations;
@@ -1651,15 +1779,15 @@ Zotero.Integration.Session.prototype._insertItemsIntoDocument = async function (
 	if (!field) {
 		field = new Zotero.Integration.CitationField(await this.addField(true, fieldIndex));
 	}
-	citation._field = field;
-	citation._fieldIndex = fieldIndex;
+	citation.field = field;
+	citation.fieldIndex = fieldIndex;
 	return citation;
 };
 
 /**
- * Citation editing functions and propertiesaccessible to quickFormat.js and addCitationDialog.js
+ * Citation editing functions and propertiesaccessible to citationDialog.js
  */
-Zotero.Integration.CitationEditInterface = function(items, sortable, fieldIndexPromise,
+Zotero.Integration.CitationEditInterface = function (items, sortable, fieldIndexPromise,
 		citationsByItemIDPromise, previewFn){
 	this.citation = items;
 	this.sortable = sortable;
@@ -1667,27 +1795,34 @@ Zotero.Integration.CitationEditInterface = function(items, sortable, fieldIndexP
 	this._fieldIndexPromise = fieldIndexPromise;
 	this._citationsByItemIDPromise = citationsByItemIDPromise;
 	
-	// Not available in quickFormat.js if this unspecified
+	// Not available in citationDialog.js if this unspecified
 	this.wrappedJSObject = this;
 
 	this._acceptDeferred = Zotero.Promise.defer();
+	this._isAccepted = false;
 	this.promise = this._acceptDeferred.promise;
+
+	// Resolve when all data needed to run getItems() or sort() is loaded
+	this.allCitedDataLoadedPromise = Promise.all([fieldIndexPromise, citationsByItemIDPromise]);
+	this.isAllCitedDataLoaded = false;
+	this.allCitedDataLoadedPromise.then(() => this.isAllCitedDataLoaded = true);
 }
 
 Zotero.Integration.CitationEditInterface.prototype = {
 	/**
 	 * Execute a callback with a preview of the given citation
+	 * @param {String} [format] Override the default output format (e.g. "html" for use in citation dialog)
 	 * @return {Promise} A promise resolved with the previewed citation string
 	 */
-	preview: function() {
-		return this.previewFn(this.citation);
+	preview: function (format) {
+		return this.previewFn(this.citation, format);
 	},
 	
 	/**
 	 * Sort the citationItems within citation (depends on this.citation.properties.unsorted)
 	 * @return {Promise} A promise resolved with the previewed citation string
 	 */
-	sort: function() {
+	sort: function () {
 		return this.preview();
 	},
 	
@@ -1696,10 +1831,19 @@ Zotero.Integration.CitationEditInterface.prototype = {
 	 * @param {Function} [progressCallback] A callback to be run when progress has changed.
 	 *     Receives a number from 0 to 100 indicating current status.
 	 */
-	accept: function(progressCallback) {
-		if (!this._acceptDeferred.promise.isFulfilled()) {
+	accept: function (progressCallback) {
+		if (!this._isAccepted) {
+			this._isAccepted = true;
 			this._acceptDeferred.resolve(progressCallback);
 		}
+	},
+	
+	/**
+	 * Cancel changes to the citation
+	 */
+	cancel: function () {
+		this.citation.citationItems = [];
+		return this.accept();
 	},
 	
 	/**
@@ -1718,7 +1862,7 @@ Zotero.Integration.CitationEditInterface.prototype = {
 		});
 		
 		// Sort all previously cited items at top, and all items cited later at bottom
-		ids.sort(function(a, b) {
+		ids.sort(function (a, b) {
 			var indexA = citationsByItemID[a][0].properties.zoteroIndex,
 				indexB = citationsByItemID[b][0].properties.zoteroIndex;
 			
@@ -1738,7 +1882,7 @@ Zotero.Integration.CitationEditInterface.prototype = {
 /**
  * Resets per-request variables in the CitationSet
  */
-Zotero.Integration.Session.prototype.resetRequest = function(doc) {
+Zotero.Integration.Session.prototype.resetRequest = function (doc) {
 	this.uriMap = new Zotero.Integration.URIMap(this);
 	
 	this.bibliographyHasChanged = false;
@@ -1763,8 +1907,11 @@ Zotero.Integration.Session.prototype.resetRequest = function(doc) {
 	// Citations that are not new to the session but where the item metadata
 	// has changed will be marked in updateIndices
 	this.updateIndices = {};
-	// Citations that require updating in the document will be marked in
-	// processIndices
+	// Forces all citations to be added to updateIndices, which runs them through
+	// citeproc and updates in document if necessary
+	this.forceUpdateAllCitations = false;
+	// Reloads citeproc with all citation data.
+	this.rebuildCiteprocState = false;
 	
 	this.processIndices = {};
 	this.citationsByItemID = {};
@@ -1781,7 +1928,7 @@ Zotero.Integration.Session.prototype.resetRequest = function(doc) {
  * @param dontRunSetDocPrefs {Boolean} Whether to show the Document Preferences window if no preferences exist
  * @return {Promise{Boolean}} true if session ready to, false if preferences dialog needs to be displayed first
  */
-Zotero.Integration.Session.prototype.init = Zotero.Promise.coroutine(function *(require, dontRunSetDocPrefs) {
+Zotero.Integration.Session.prototype.init = async function (require, dontRunSetDocPrefs) {
 	var data = this.data;
 	var haveFields = false;
 	
@@ -1794,7 +1941,7 @@ Zotero.Integration.Session.prototype.init = Zotero.Promise.coroutine(function *(
 	if (require) {
 		// check to see if fields already exist
 		for (let fieldType of fieldTypes) {
-			var fields = yield this._doc.getFields(fieldType);
+			var fields = await this._doc.getFields(fieldType);
 			if (fields.length) {
 				haveFields = true;
 				break;
@@ -1804,7 +1951,7 @@ Zotero.Integration.Session.prototype.init = Zotero.Promise.coroutine(function *(
 		
 	if (require && !haveFields) {
 		// If required but no fields throw an error
-		return Zotero.Promise.reject(new Zotero.Exception.Alert(
+		return Promise.reject(new Zotero.Exception.Alert(
 			"integration.error.mustInsertCitation",
 			[], "integration.error.title"));
 	}
@@ -1813,13 +1960,13 @@ Zotero.Integration.Session.prototype.init = Zotero.Promise.coroutine(function *(
 		if (dontRunSetDocPrefs) return false;
 
 		// Show the doc prefs dialogue
-		yield this.setDocPrefs();
+		await this.setDocPrefs();
 	}
 	
 	return true;
-});
+};
 
-Zotero.Integration.Session.prototype.displayAlert = async function() {
+Zotero.Integration.Session.prototype.displayAlert = async function () {
 	if (this.timer) {
 		this.timer.pause();
 	}
@@ -1849,10 +1996,15 @@ Zotero.Integration.Session.prototype.setData = async function (data, resetStyle)
 			if (this.style && this.style.free) {
 				this.style.free();
 			}
-			this.style = getStyle.getCiteProc(data.style.locale, this.outputFormat, data.prefs.automaticJournalAbbreviations);
+			this.style = getStyle.getCiteProc(data.style.locale, this.outputFormat, {
+				automaticJournalAbbreviations: data.prefs.automaticJournalAbbreviations,
+			});
+			// Disable wrap_url_and_doi to prevent double-encoding of special characters in DOIs
+			// https://github.com/zotero/zotero/issues/5557
+			this.style.opt.development_extensions.wrap_url_and_doi = false;
 			this.styleClass = getStyle.class;
 			// We're changing the citeproc instance, so we'll have to reinsert all citations into the registry
-			this.reload = true;
+			this.rebuildCiteprocState = true;
 			this.styleID = data.style.styleID;
 		} catch (e) {
 			Zotero.logError(e);
@@ -1873,7 +2025,7 @@ Zotero.Integration.Session.prototype.setData = async function (data, resetStyle)
  *    cancelled.
  */
 Zotero.Integration.Session.prototype.setDocPrefs = async function (showImportExport=false) {
-	var io = new function() { this.wrappedJSObject = this; };
+	var io = new function () { this.wrappedJSObject = this; };
 	io.primaryFieldType = this.primaryFieldType;
 	io.secondaryFieldType = this.secondaryFieldType;
 	io.showImportExport = false;
@@ -1893,7 +2045,7 @@ Zotero.Integration.Session.prototype.setDocPrefs = async function (showImportExp
 	
 	// Make sure styles are initialized for new docs
 	await Zotero.Styles.init();
-	await Zotero.Integration.displayDialog('chrome://zotero/content/integration/integrationDocPrefs.xhtml', '', io);
+	await Zotero.Integration.displayDialog('chrome://zotero/content/integration/integrationDocPrefs.xhtml', '', io, "documentPreferences");
 
 	if (io.exportDocument) {
 		return this.exportDocument();
@@ -1932,15 +2084,14 @@ Zotero.Integration.Session.prototype.setDocPrefs = async function (showImportExp
 			|| oldData.prefs.fieldType != data.prefs.fieldType
 			|| (!data.prefs.delayCitationUpdates && oldData.prefs.delayCitationUpdates != data.prefs.delayCitationUpdates)
 			|| oldData.prefs.automaticJournalAbbreviations != data.prefs.automaticJournalAbbreviations) {
-		// This will cause us to regenerate all citations
-		this.regenAll = true;
-		this.reload = true;
+		this.forceUpdateAllCitations = true;
+		this.rebuildCiteprocState = true;
 	}
 	
 	return oldData || null;
 }
 
-Zotero.Integration.Session.prototype.exportDocument = async function() {
+Zotero.Integration.Session.prototype.exportDocument = async function () {
 	Zotero.debug("Integration: Exporting the document");
 	var timer = new Zotero.Integration.Timer();
 	timer.start();
@@ -1955,7 +2106,7 @@ Zotero.Integration.Session.prototype.exportDocument = async function() {
 }
 
 
-Zotero.Integration.Session.prototype.importDocument = async function() {
+Zotero.Integration.Session.prototype.importDocument = async function () {
 	const documentationURL = "https://www.zotero.org/support/kb/moving_documents_between_word_processors";
 	
 	var ps = Services.prompt;
@@ -2084,14 +2235,14 @@ Zotero.Integration.Session.prototype.addCitation = async function (index, noteIn
 	if (!this.oldCitations.has(citation.citationID)) {
 		this.newIndices[index] = true;
 	}
-	if (this.regenAll && !this.newIndices[index]) {
+	if (this.forceUpdateAllCitations && !this.newIndices[index]) {
 		this.updateIndices[index] = true;
 	}
 	Zotero.debug("Integration: Adding citationID "+citation.citationID);
 	this.documentCitationIDs[citation.citationID] = index;
 };
 
-Zotero.Integration.Session.prototype.getCiteprocLists = function() {
+Zotero.Integration.Session.prototype.getCiteprocLists = function () {
 	var citations = [];
 	var fieldToCitationIdxMapping = {};
 	var citationToFieldIdxMapping = {};
@@ -2207,7 +2358,7 @@ Zotero.Integration.Session.prototype._updateCitationsCiteprocRs = async function
 /**
  * Restores processor state from document, without requesting citation updates
  */
-Zotero.Integration.Session.prototype.restoreProcessorState = function() {
+Zotero.Integration.Session.prototype.restoreProcessorState = function () {
 	if (this._bibliographyFields.length && !this.bibliography) {
 		throw new Error ("Attempting to restore processor state without loading bibliography");
 	}
@@ -2223,16 +2374,17 @@ Zotero.Integration.Session.prototype.restoreProcessorState = function() {
 		}
 	}
 	if (!Zotero.Prefs.get('cite.useCiteprocRs')) {
-		// Due to a bug in citeproc-js there are disambiguation issues after changing items in Zotero library
-		// and rebuilding the processor state, so we reinitialize the processor altogether
-		let style = Zotero.Styles.get(this.data.style.styleID);
-		this.style = style.getCiteProc(this.data.style.locale, this.outputFormat, this.data.prefs.automaticJournalAbbreviations);
+		// rebuildProcessorState() doesn't reset the disambiguation cache when
+		// passed a non-empty citation list. This causes items to be disambiguated
+		// even after being modified so they're no longer ambiguous. Work around
+		// this by manually clearing the item list first.
+		this.style.updateItems([]);
 	}
 	this.style.rebuildProcessorState(citations, this.outputFormat, uncited);
 }
 
 
-Zotero.Integration.Session.prototype.writeDelayedCitation = Zotero.Promise.coroutine(function* (field, citation) {
+Zotero.Integration.Session.prototype.writeDelayedCitation = async function (field, citation) {
 	try {
 		var text = citation.properties.custom || this.style.previewCitationCluster(citation, [], [], this.outputFormat);
 	}
@@ -2248,13 +2400,13 @@ Zotero.Integration.Session.prototype.writeDelayedCitation = Zotero.Promise.corou
 	
 	// Make sure we'll prompt for manually edited citations
 	if (!citation.properties.dontUpdate) {
-		yield field.setText(text);
+		await field.setText(text);
 		
 		citation.properties.formattedCitation = text;
-		citation.properties.plainCitation = yield field._field.getText();
+		citation.properties.plainCitation = await field._field.getText();
 	}
 	
-	yield field.setCode(citation.serialize());
+	await field.setCode(citation.serialize());
 	
 	// Update citationsByItemID for later cited item display
 	for (var i=0; i<citation.citationItems.length; i++) {
@@ -2270,26 +2422,27 @@ Zotero.Integration.Session.prototype.writeDelayedCitation = Zotero.Promise.corou
 	// Note: fields._fields will only contain items upon first delayed insert
 	// after a full update
 	if (this._sessionUpToDate) {
-		var fields = yield this.getFields();
+		var fields = await this.getFields();
 		for (let i = fields.length - 1; i >= 0; i--) {
-			let field = yield Zotero.Integration.Field.loadExisting(fields[i]);
+			let field = await Zotero.Integration.Field.loadExisting(fields[i]);
 			if (field.type == INTEGRATION_TYPE_BIBLIOGRAPHY) {
 				var interfaceType = 'tab';
 				if (['MacWord2008', 'OpenOffice'].includes(this.agent)) {
 					interfaceType = 'toolbar';
 				}
 			
-				yield field.setText(Zotero.getString(`integration.delayCitationUpdates.bibliography.${interfaceType}`), false);
+				await field.setText(Zotero.getString(`integration.delayCitationUpdates.bibliography.${interfaceType}`), false);
 				break;
 			}
 		}
 	}
 	this._sessionUpToDate = false;
-});
+};
 
 
-Zotero.Integration.Session.prototype.getItems = function() {
-	return Zotero.Cite.getItem(Object.keys(this.citationsByItemID));
+Zotero.Integration.Session.prototype.getItems = function (itemIDs) {
+	itemIDs = itemIDs || Object.keys(this.citationsByItemID);
+	return Zotero.Cite.getItem(itemIDs);
 }
 
 Zotero.Integration.Session.prototype.handleRetractedItems = async function () {
@@ -2359,6 +2512,44 @@ Zotero.Integration.Session.prototype.promptForRetraction = function (citedItem, 
 	return checkbox.value;
 }
 
+/**
+ * Opens the citation explorer
+ */
+Zotero.Integration.Session.prototype.openCitationExplorer = async function () {
+	if (!Object.keys(this.citationsByIndex).length) {
+		throw new Error('Integration.Session.openCitationExplorer: called without loaded citations');
+	}
+	
+	let io = {
+		citations: this.citationsByIndex,
+		uncitedItems: this.bibliography ? Array.from(await this.getItems(Array.from(this.bibliography.uncitedItemIDs))) : [],
+		items: await this.getItems(),
+		activateDocument: async () => this._doc.activate(),
+		selectCitation: async citation => citation.field.select(),
+		cursorInCitation: async (citation) => {
+			const field = await this._doc.cursorInField(this.data.prefs['fieldType']);
+			if (!field) return false;
+			const citationField = await Zotero.Integration.Field.loadExisting(field);
+			const data = await citationField.unserialize();
+			return data.citationID === citation.citationID;
+		},
+		updateIndex: index => this.updateIndices[index] = true
+	};
+	
+	await Zotero.Integration.displayDialog('chrome://zotero/content/integration/citationExplorer.xhtml', 'resizable', io);
+	
+	if (io.openCitationDialog) {
+		let citations = await this.cite(io.openCitationDialog);
+		if (this.data.prefs.delayCitationUpdates) {
+			for (let citation of citations) {
+				await this.writeDelayedCitation(citation.field, citation);
+			}
+		} else {
+			return this.updateDocument(FORCE_CITATIONS_FALSE, false, false);
+		}
+	}
+};
+
 
 /**
  * Edits integration bibliography
@@ -2366,7 +2557,7 @@ Zotero.Integration.Session.prototype.promptForRetraction = function (citedItem, 
  */
 Zotero.Integration.Session.prototype.editBibliography = async function (bibliography) {
 	if (!Object.keys(this.citationsByIndex).length) {
-		throw new Error('Integration.Session.editBibliography: called without loaded citations');	
+		throw new Error('Integration.Session.editBibliography: called without loaded citations');
 	}
 	// Update citeproc with citations in the doc
 	await this._updateCitations();
@@ -2375,7 +2566,7 @@ Zotero.Integration.Session.prototype.editBibliography = async function (bibliogr
 	
 	var bibliographyEditor = new Zotero.Integration.BibliographyEditInterface(bibliography, this.citationsByItemID, this.style);
 	
-	await Zotero.Integration.displayDialog('chrome://zotero/content/integration/editBibliographyDialog.xhtml', 'resizable', bibliographyEditor);
+	await Zotero.Integration.displayDialog('chrome://zotero/content/integration/editBibliographyDialog.xhtml', 'resizable', bibliographyEditor, "bibliography");
 	if (bibliographyEditor.cancelled) throw new Zotero.Exception.UserCancelled("bibliography editing");
 	
 	this.bibliographyDataHasChanged = this.bibliographyHasChanged = true;
@@ -2388,7 +2579,7 @@ Zotero.Integration.Session.prototype.editBibliography = async function (bibliogr
  * Creates a new bibliography editor interface
  * @param bibliography {Zotero.Integration.Bibliography}
  */
-Zotero.Integration.BibliographyEditInterface = function(bibliography, citationsByItemID, citeproc) {
+Zotero.Integration.BibliographyEditInterface = function (bibliography, citationsByItemID, citeproc) {
 	this.bibliography = bibliography;
 	this.citeproc = citeproc;
 	this.wrappedJSObject = this;
@@ -2404,7 +2595,7 @@ Zotero.Integration.BibliographyEditInterface.prototype._update = function () {
 /**
  * Reverts the text of an individual bibliography entry
  */
-Zotero.Integration.BibliographyEditInterface.prototype.revert = function(itemID) {
+Zotero.Integration.BibliographyEditInterface.prototype.revert = function (itemID) {
 	delete this.bibliography.customEntryText[itemID];
 	return this._update();
 }
@@ -2422,28 +2613,28 @@ Zotero.Integration.BibliographyEditInterface.prototype.revertAll = function () {
 /**
  * Reverts bibliography to condition before BibliographyEditInterface was opened
  */
-Zotero.Integration.BibliographyEditInterface.prototype.cancel = function() { 
+Zotero.Integration.BibliographyEditInterface.prototype.cancel = function () { 
 	this.cancelled = true;
 };
 
 /**
  * Checks whether a given reference is cited within the main document text
  */
-Zotero.Integration.BibliographyEditInterface.prototype.isCited = function(item) {
+Zotero.Integration.BibliographyEditInterface.prototype.isCited = function (item) {
 	return this._citationsByItemID[item];
 }
 
 /**
  * Checks whether an item ID is cited in the bibliography being edited
  */
-Zotero.Integration.BibliographyEditInterface.prototype.isEdited = function(itemID) {
+Zotero.Integration.BibliographyEditInterface.prototype.isEdited = function (itemID) {
 	return itemID in this.bibliography.customEntryText;
 }
 
 /**
  * Checks whether any citations in the bibliography have been edited
  */
-Zotero.Integration.BibliographyEditInterface.prototype.isAnyEdited = function() {
+Zotero.Integration.BibliographyEditInterface.prototype.isAnyEdited = function () {
 	return Object.keys(this.bibliography.customEntryText).length ||
 		this.bibliography.uncitedItemIDs.size ||
 		this.bibliography.omittedItemIDs.size;
@@ -2452,7 +2643,7 @@ Zotero.Integration.BibliographyEditInterface.prototype.isAnyEdited = function() 
 /**
  * Adds an item to the bibliography
  */
-Zotero.Integration.BibliographyEditInterface.prototype.add = function(itemID) {
+Zotero.Integration.BibliographyEditInterface.prototype.add = function (itemID) {
 	if (this.bibliography.omittedItemIDs.has(`${itemID}`)) {
 		this.bibliography.omittedItemIDs.delete(`${itemID}`);
 	} else {
@@ -2464,7 +2655,7 @@ Zotero.Integration.BibliographyEditInterface.prototype.add = function(itemID) {
 /**
  * Removes an item from the bibliography being edited
  */
-Zotero.Integration.BibliographyEditInterface.prototype.remove = function(itemID) {
+Zotero.Integration.BibliographyEditInterface.prototype.remove = function (itemID) {
 	if (this.bibliography.uncitedItemIDs.has(`${itemID}`)) {
 		this.bibliography.uncitedItemIDs.delete(`${itemID}`);
 	} else {
@@ -2476,7 +2667,7 @@ Zotero.Integration.BibliographyEditInterface.prototype.remove = function(itemID)
 /**
  * Sets custom bibliography text for a given item
  */
-Zotero.Integration.BibliographyEditInterface.prototype.setCustomText = function(itemID, text) {
+Zotero.Integration.BibliographyEditInterface.prototype.setCustomText = function (itemID, text) {
 	this.bibliography.customEntryText[itemID] = text;
 	return this._update();
 }
@@ -2484,7 +2675,7 @@ Zotero.Integration.BibliographyEditInterface.prototype.setCustomText = function(
 /**
  * A class for parsing and passing around document-specific data
  */
-Zotero.Integration.DocumentData = function(string) {
+Zotero.Integration.DocumentData = function (string) {
 	this.style = {};
 	this.prefs = {};
 	this.sessionID = null;
@@ -2496,7 +2687,7 @@ Zotero.Integration.DocumentData = function(string) {
 /**
  * Serializes document-specific data as JSON
  */
-Zotero.Integration.DocumentData.prototype.serialize = function() {
+Zotero.Integration.DocumentData.prototype.serialize = function () {
 	// If we've retrieved data with version 4 (JSON), serialize back to JSON
 	if (this.dataVersion == 4) {
 		// Filter style properties
@@ -2533,7 +2724,7 @@ Zotero.Integration.DocumentData.prototype.serialize = function() {
 /**
  * Unserializes document-specific XML
  */
-Zotero.Integration.DocumentData.prototype.unserializeXML = function(xmlData) {
+Zotero.Integration.DocumentData.prototype.unserializeXML = function (xmlData) {
 	var parser = new DOMParser(),
 		doc = parser.parseFromString(xmlData, "application/xml");
 	
@@ -2566,7 +2757,7 @@ Zotero.Integration.DocumentData.prototype.unserializeXML = function(xmlData) {
 /**
  * Unserializes document-specific data, either as XML or as the string form used previously
  */
-Zotero.Integration.DocumentData.prototype.unserialize = function(input) {
+Zotero.Integration.DocumentData.prototype.unserialize = function (input) {
 	try {
 		return Object.assign(this, JSON.parse(input))
 	} catch (e) {
@@ -2608,7 +2799,7 @@ Zotero.Integration.DocumentData.prototype.unserialize = function(input) {
 /**
  * Handles mapping of item IDs to URIs
  */
-Zotero.Integration.URIMap = function(session) {
+Zotero.Integration.URIMap = function (session) {
 	this.itemIDURIs = {};
 	this.session = session;
 }
@@ -2616,14 +2807,14 @@ Zotero.Integration.URIMap = function(session) {
 /**
  * Adds a given mapping to the URI map
  */
-Zotero.Integration.URIMap.prototype.add = function(id, uris) {
+Zotero.Integration.URIMap.prototype.add = function (id, uris) {
 	this.itemIDURIs[id] = uris;
 }
 
 /**
  * Gets URIs for a given item ID, and adds to map
  */
-Zotero.Integration.URIMap.prototype.getURIsForItemID = function(id) {
+Zotero.Integration.URIMap.prototype.getURIsForItemID = function (id) {
 	if(typeof id === "string" && id.indexOf("/") !== -1) {
 		return Zotero.Cite.getItem(id).cslURIs;
 	}
@@ -2686,7 +2877,7 @@ Zotero.Integration.URIMap.prototype.getZoteroItemForURIs = async function (uris)
 			// or user having imported their library with the new version of importer
 			else if (!(this.session.dontPromptForMendeley
 				|| Zotero.Prefs.get('integration.dontPromptMendeleyImport')
-				|| await Zotero.DB.valueQueryAsync("SELECT value FROM settings WHERE setting='mendeleyImport' AND key='version'")
+				|| (await Zotero.DB.valueQueryAsync("SELECT value FROM settings WHERE setting='mendeleyImport' AND key='version'"))
 			)) {
 				// Prompt user to (re)import their mendeley database which might make us recognize
 				// these items
@@ -2812,7 +3003,7 @@ Zotero.Integration.Field.INTERFACE = ['delete', 'removeCode', 'select', 'setText
  * @param idx
  * @returns {Zotero.Integration.Field|Zotero.Integration.CitationField|Zotero.Integration.BibliographyField}
  */
-Zotero.Integration.Field.loadExisting = async function(docField) {
+Zotero.Integration.Field.loadExisting = async function (docField) {
 	var field;
 	// Already loaded
 	if (docField instanceof Zotero.Integration.Field) return docField;
@@ -2892,6 +3083,45 @@ Zotero.Integration.CitationField = class extends Zotero.Integration.Field {
 						citation.citationItems[i][field] = citation.CITATIONITEMS[i][j];
 					}
 				}
+			}
+
+			// Fix for Mac Word "All Caps" formatting corrupting field codes.
+			// All text including JSON keys and string values gets uppercased,
+			// but numbers/booleans are unaffected. We recover items via their
+			// integer ID and discard corrupted URIs/itemData.
+			// Distinct from old Zotero 2.x uppercase which only affected CITATIONITEMS.
+			if (citation.CITATIONID) {
+				Zotero.debug("Integration: Recovering citation field corrupted by All Caps formatting");
+				citation.citationID = citation.CITATIONID;
+				delete citation.CITATIONID;
+				
+				if (citation.PROPERTIES) {
+					if (!citation.properties) {
+						citation.properties = {};
+					}
+					// Preserve non-string values (unaffected by All Caps).
+					// Don't preserve dontUpdate -- we need to update since the
+					// presentation is corrupted.
+					if ('NOTEINDEX' in citation.PROPERTIES) {
+						citation.properties.noteIndex = citation.PROPERTIES.NOTEINDEX;
+					}
+					if ('UNSORTED' in citation.PROPERTIES) {
+						citation.properties.unsorted = citation.PROPERTIES.UNSORTED;
+					}
+					delete citation.PROPERTIES;
+				}
+				
+				// Delete corrupted URIs and itemData from citation items.
+				// loadItemData() will fall through to Zotero.Items.get(citationItem.id)
+				// for resolution, or handleMissingItem() if the item isn't found.
+				for (let citationItem of citation.citationItems) {
+					delete citationItem.uris;
+					// Existing CITATIONITEMS handling lowercases ITEMDATA to 'itemdata'
+					delete citationItem.itemdata;
+					delete citationItem.itemData;
+				}
+				
+				delete citation.SCHEMA;
 			}
 
 			if(!citation.properties) citation.properties = {};
@@ -3044,7 +3274,15 @@ Zotero.Integration.Citation = class {
 		this.properties = data.properties;
 		this.properties.noteIndex = noteIndex;
 
-		this._field = citationField;
+		this.field = citationField;
+	}
+
+	/**
+	 * @deprecated
+	 */
+	get _field() {
+		Zotero.debug('Citation._field is deprecated. Use Citation.field');
+		return this.field;
 	}
 
 	/**
@@ -3181,7 +3419,7 @@ Zotero.Integration.Citation = class {
 			var msg = Zotero.getString("integration.missingItem.multiple", (idx).toString());
 		}
 		msg += '\n\n'+Zotero.getString('integration.missingItem.description');
-		await this._field.select();
+		await this.field.select();
 		await Zotero.Integration.currentDoc.activate();
 		var result = await Zotero.Integration.currentSession.displayAlert(msg,
 			DIALOG_ICON_WARNING, DIALOG_BUTTONS_YES_NO_CANCEL);
@@ -3192,7 +3430,7 @@ Zotero.Integration.Citation = class {
 		}
 		
 		// Yes - prompt to reselect
-		var io = new function() { this.wrappedJSObject = this; };
+		var io = new function () { this.wrappedJSObject = this; };
 		
 		io.addBorder = Zotero.isWin;
 		io.singleSelection = true;
@@ -3209,19 +3447,19 @@ Zotero.Integration.Citation = class {
 		// Check for modified field text or dontUpdate flag
 		if (this.properties.dontUpdate
 				|| (this.properties.plainCitation
-					&& await this._field.getText() !== this.properties.plainCitation)) {
+					&& (await this.field.getText()) !== this.properties.plainCitation)) {
 			await Zotero.Integration.currentDoc.activate();
-			var fieldText = await this._field.getText();
+			var fieldText = await this.field.getText();
 			Zotero.debug("[addEditCitation] Attempting to update manually modified citation.\n"
 				+ "citaion.properties.dontUpdate: " + this.properties.dontUpdate + "\n"
 				+ "Original: " + this.properties.plainCitation + "\n"
 				+ "Current:  " + fieldText
 			);
-			if (!await Zotero.Integration.currentDoc.displayAlert(
+			if (!(await Zotero.Integration.currentDoc.displayAlert(
 					Zotero.getString("integration.citationChanged.edit")+"\n\n"
 					+ Zotero.getString("integration.citationChanged.original", this.properties.plainCitation)+"\n"
 					+ Zotero.getString("integration.citationChanged.modified", fieldText)+"\n",
-					DIALOG_ICON_WARNING, DIALOG_BUTTONS_OK_CANCEL)) {
+					DIALOG_ICON_WARNING, DIALOG_BUTTONS_OK_CANCEL))) {
 				throw new Zotero.Exception.UserCancelled("editing citation");
 			}
 		}
@@ -3292,7 +3530,7 @@ Zotero.Integration.Citation = class {
 
 Zotero.Integration.Bibliography = class {
 	constructor(bibliographyField, data) {
-		this._field = bibliographyField;
+		this.field = bibliographyField;
 		this.data = data;
 		
 		this.uncitedItemIDs = new Set();
@@ -3302,7 +3540,7 @@ Zotero.Integration.Bibliography = class {
 	}
 	
 	loadItemData() {
-		return Zotero.Promise.coroutine(function* () {
+		return async function () {
 			// set uncited
 			var needUpdate = false;
 			if (this.data.uncited) {
@@ -3310,7 +3548,7 @@ Zotero.Integration.Bibliography = class {
 					// new style array of arrays with URIs
 					let zoteroItem, itemNeedsUpdate;
 					for (let uris of this.data.uncited) {
-						[zoteroItem, itemNeedsUpdate] = yield Zotero.Integration.currentSession.uriMap.getZoteroItemForURIs(uris);
+						[zoteroItem, itemNeedsUpdate] = await Zotero.Integration.currentSession.uriMap.getZoteroItemForURIs(uris);
 						var id = zoteroItem.cslItemID ? zoteroItem.cslItemID : zoteroItem.id;
 						if(zoteroItem && !Zotero.Integration.currentSession.citationsByItemID[id]) {
 							this.uncitedItemIDs.add(`${id}`);
@@ -3337,7 +3575,7 @@ Zotero.Integration.Bibliography = class {
 					// new style array of arrays with URIs
 					var zoteroItem, itemNeedsUpdate;
 					for (let custom of this.data.custom) {
-						[zoteroItem, itemNeedsUpdate] = yield Zotero.Integration.currentSession.uriMap.getZoteroItemForURIs(custom[0]);
+						[zoteroItem, itemNeedsUpdate] = await Zotero.Integration.currentSession.uriMap.getZoteroItemForURIs(custom[0]);
 						if (!zoteroItem) continue;
 						if (needUpdate) needUpdate = true;
 						
@@ -3365,7 +3603,7 @@ Zotero.Integration.Bibliography = class {
 			if (this.data.omitted) {
 				let zoteroItem, itemNeedsUpdate;
 				for (let uris of this.data.omitted) {
-					[zoteroItem, itemNeedsUpdate] = yield Zotero.Integration.currentSession.uriMap.getZoteroItemForURIs(uris);
+					[zoteroItem, itemNeedsUpdate] = await Zotero.Integration.currentSession.uriMap.getZoteroItemForURIs(uris);
 					var id = zoteroItem.cslItemID ? zoteroItem.cslItemID : zoteroItem.id;
 					if (zoteroItem && Zotero.Integration.currentSession.citationsByItemID[id]) {
 						this.omittedItemIDs.add(`${id}`);
@@ -3377,7 +3615,7 @@ Zotero.Integration.Bibliography = class {
 			}
 			this.dataLoaded = true;
 			return needUpdate;	
-		}).apply(this, arguments);
+		}.apply(this, arguments);
 	}
 
 	getCiteprocBibliography(citeproc) {
@@ -3464,19 +3702,11 @@ Zotero.Integration.Timer = class {
 Zotero.Integration.Progress = class {
 	/**
 	 * @param {Number} segmentCount
-	 * @param {Boolean} dontDisplay
-	 *		On macOS closing an application window switches focus to the topmost window of the same application
-	 *		instead of the previous window of any application. Since the progress window is opened and closed
-	 *		between showing other integration windows, macOS will switch focus to the main Zotero window (and
-	 *		move the word processor window to the background). Thus we avoid showing the progress window on macOS
-	 *		except for http agents (i.e. google docs), where even opening the citation dialog may potentially take
-	 *		a long time and having no indication of progress is worse than bringing the Zotero window to the front
 	 */
-	constructor(segmentCount=4, isNote=false, dontDisplay=false) {
+	constructor(segmentCount=4, isNote=false) {
 		this.segments = Array.from({length: segmentCount}, () => undefined);
 		this.timer = new Zotero.Integration.Timer();
 		this.segmentIdx = 0;
-		this.dontDisplay = dontDisplay;
 		this.isNote = isNote;
 	}
 	
@@ -3507,12 +3737,11 @@ Zotero.Integration.Progress = class {
 	}
 	show() {
 		if (this.dontDisplay) return;
-		var options = 'chrome,centerscreen';
+		var options = 'chrome,centerscreen,resizable=false';
 		// without this, Firefox gets raised with our windows under Compiz
 		if (Zotero.isLinux) options += ',dialog=no';
-		if (Zotero.isMac) options += ',resizable=false';
 		
-		var io = {onLoad: function(onProgress) {
+		var io = {onLoad: function (onProgress) {
 			this.onProgress = onProgress;
 			this.update();
 		}.bind(this)};
@@ -3524,7 +3753,7 @@ Zotero.Integration.Progress = class {
 		Zotero.Utilities.Internal.activate(this.window);
 	}
 	async hide(fast=false) {
-		if (this.dontDisplay || !this.window) return;
+		if (!this.window) return;
 		if (!fast) {
 			this.onProgress && this.onProgress(100);
 			this.onProgress = null;
@@ -3534,15 +3763,15 @@ Zotero.Integration.Progress = class {
 	}
 }
 
-Zotero.Integration.LegacyPluginWrapper = function(application) {
+Zotero.Integration.LegacyPluginWrapper = function (application) {
 	return {
 		getDocument:
-			async function() {
+			async function () {
 				return Zotero.Integration.LegacyPluginWrapper.wrapDocument(
 					application.getDocument.apply(application, arguments))
 			},
 		getActiveDocument:
-			async function() {
+			async function () {
 				return Zotero.Integration.LegacyPluginWrapper.wrapDocument(
 					application.getActiveDocument.apply(application, arguments))
 			},
@@ -3558,11 +3787,11 @@ Zotero.Integration.LegacyPluginWrapper.wrapField = function (field) {
 	var fns = ['getNoteIndex', 'setCode', 'getCode', 'setText',
 		'getText', 'removeCode', 'delete', 'select'];
 	for (let fn of fns) {
-		wrapped[fn] = async function() {
+		wrapped[fn] = async function () {
 			return field[fn].apply(field, arguments);
 		}
 	}
-	wrapped.equals = async function(other) {
+	wrapped.equals = async function (other) {
 		return field.equals(other.rawField);
 	}
 	return wrapped;
@@ -3572,19 +3801,19 @@ Zotero.Integration.LegacyPluginWrapper.wrapDocument = function wrapDocument(doc)
 	var fns = ['complete', 'cleanup', 'setBibliographyStyle', 'setDocumentData',
 		'getDocumentData', 'canInsertField', 'activate', 'displayAlert'];
 	for (let fn of fns) {
-		wrapped[fn] = async function() {
+		wrapped[fn] = async function () {
 			return doc[fn].apply(doc, arguments);
 		}
 	}
 	// Should return an async array
-	wrapped.getFields = async function(fieldType, progressCallback) {
+	wrapped.getFields = async function (fieldType, progressCallback) {
 		if ('getFieldsAsync' in doc) {
 			var deferred = Zotero.Promise.defer();
 			var promise = deferred.promise;
 			
 			var me = this;
 			doc.getFieldsAsync(fieldType,
-			{"observe":function(subject, topic, data) {
+			{"observe":function (subject, topic, data) {
 				if(topic === "fields-available") {
 					if(progressCallback) {
 						try {
@@ -3643,15 +3872,15 @@ Zotero.Integration.LegacyPluginWrapper.wrapDocument = function wrapDocument(doc)
 			return fields;
 		}
 	}
-	wrapped.insertField = async function() {
+	wrapped.insertField = async function () {
 		return Zotero.Integration.LegacyPluginWrapper.wrapField(doc.insertField.apply(doc, arguments));
 	}
-	wrapped.cursorInField = async function() {
+	wrapped.cursorInField = async function () {
 		var result = doc.cursorInField.apply(doc, arguments);
 		return !result ? result : Zotero.Integration.LegacyPluginWrapper.wrapField(result);
 	}
 	// Should take an arrayOfFields instead of an enumerator
-	wrapped.convert = async function(arrayOfFields) {
+	wrapped.convert = async function (arrayOfFields) {
 		arguments[0] = new Zotero.Integration.JSEnumerator(arrayOfFields.map(f => f.rawField));
 		return doc.convert.apply(doc, arguments);
 	}

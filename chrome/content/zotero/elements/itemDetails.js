@@ -24,32 +24,12 @@
 */
 
 {
-	const waitFrame = async () => {
-		return waitNoLongerThan(new Promise((resolve) => {
-			requestAnimationFrame(resolve);
-		}), 30);
-	};
-	
-	const waitFrames = async (n) => {
-		for (let i = 0; i < n; i++) {
-			await waitFrame();
-		}
-	};
+	const { ItemPaneContainerBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneContainerBase.mjs",
+		{ global: "current" }
+	);
 
-	const waitDOMUpdate = async (timeout = 50) => {
-		return new Promise((resolve) => {
-			requestIdleCallback(resolve, { timeout });
-		});
-	};
-
-	const waitNoLongerThan = async (promise, ms = 1000) => {
-		return Promise.race([
-			promise,
-			Zotero.Promise.delay(ms)
-		]);
-	};
-
-	class ItemDetails extends XULElementBase {
+	class ItemDetails extends ItemPaneContainerBase {
 		content = MozXULElement.parseXULToFragment(`
 			<hbox id="zotero-view-item-container" class="zotero-view-item-container" flex="1">
 				<html:div class="zotero-view-item-main">
@@ -63,6 +43,8 @@
 						<attachments-box id="zotero-editpane-attachments" data-pane="attachments"/>
 
 						<notes-box id="zotero-editpane-notes" class="zotero-editpane-notes" data-pane="notes"/>
+
+						<note-box id="zotero-note-box" data-pane="note-info" hidden="true"/>
 
 						<attachment-box id="zotero-attachment-box" data-pane="attachment-info" data-use-preview="true" hidden="true"/>
 						
@@ -84,6 +66,18 @@
 
 		set item(item) {
 			this._item = item;
+		}
+
+		get extraItems() {
+			return this._extraItems ?? [];
+		}
+
+		set extraItems(val) {
+			if (!Array.isArray(val)) {
+				return;
+			}
+
+			this._extraItems = val.filter(item => item instanceof Zotero.Item && item.isRegularItem());
 		}
 
 		/*
@@ -114,20 +108,20 @@
 			this._tabID = tabID;
 		}
 
-		get tabType() {
-			return this.getAttribute('tabType');
+		get collectionTreeRows() {
+			return this._collectionTreeRows;
+		}
+		
+		set collectionTreeRows(collectionTreeRows) {
+			this._collectionTreeRows = collectionTreeRows;
 		}
 
-		set tabType(tabType) {
-			this.setAttribute('tabType', tabType);
+		get supportsPinning() {
+			return true;
 		}
-		
-		get collectionTreeRow() {
-			return this._collectionTreeRow;
-		}
-		
-		set collectionTreeRow(collectionTreeRow) {
-			this._collectionTreeRow = collectionTreeRow;
+
+		get supportsReorder() {
+			return true;
 		}
 
 		get pinnedPane() {
@@ -149,46 +143,12 @@
 			this._savePinnedPane();
 		}
 
-		get _minScrollHeight() {
-			return parseFloat(this._paneParent.style.getPropertyValue('--min-scroll-height') || 0);
-		}
-		
-		set _minScrollHeight(val) {
-			this._paneParent.style.setProperty('--min-scroll-height', val + 'px');
-		}
-
-		get _collapsed() {
-			let collapsible = this.closest('splitter:not([hidden="true"]) + *');
-			if (!collapsible) return false;
-			return collapsible.getAttribute('collapsed') === 'true';
-		}
-		
-		set _collapsed(val) {
-			let collapsible = this.closest('splitter:not([hidden="true"]) + *');
-			if (!collapsible) return;
-			let splitter = collapsible.previousElementSibling;
-			if (val) {
-				collapsible.setAttribute('collapsed', 'true');
-				collapsible.removeAttribute("width");
-				collapsible.removeAttribute("height");
-				splitter.setAttribute('state', 'collapsed');
-				splitter.setAttribute('substate', 'after');
-			}
-			else {
-				collapsible.removeAttribute('collapsed');
-				splitter.setAttribute('state', '');
-				splitter.setAttribute('substate', 'after');
-			}
-			window.dispatchEvent(new Event('resize'));
-		}
-
 		get sidenav() {
-			return this._sidenav;
+			return super.sidenav;
 		}
 
 		set sidenav(sidenav) {
-			this._sidenav = sidenav;
-			sidenav.container = this;
+			super.sidenav = sidenav;
 			// Manually update once and further changes will be synced automatically to sidenav
 			this.forceUpdateSideNav();
 		}
@@ -233,6 +193,9 @@
 			this._pinnedPaneMinScrollHeight = 0;
 
 			this._lastUpdateCustomSection = "";
+
+			this._lastScrollTop = 0;
+			this._lastScrollPaneID = '';
 
 			// If true, will render on tab select
 			this._pendingRender = false;
@@ -280,49 +243,66 @@
 			// Checking flags in _handleIntersection is not reliable because it's async.
 			this._toggleIntersectionObserver(false);
 
+			let collapsed = this._collapsed;
+
 			for (let box of [this._header, ...panes]) {
 				box.editable = this.editable;
 				box.tabID = this.tabID;
 				box.tabType = this.tabType;
 				box.item = item;
-				box.collectionTreeRow = this.collectionTreeRow;
+				box.extraItems = this.extraItems;
+				box.collectionTreeRows = this.collectionTreeRows;
+				if (this.extraItems.length > 0) {
+					// mark everything, except the header and the info pane, as hidden
+					box.hidden = box.dataset.pane !== 'info' && box !== this._header;
+				}
 				// Discard hidden panes
 				if (box.hidden && box.discard) {
 					box.discard();
 				}
 				// Execute sync render immediately
-				if (!box.hidden && box.render) {
+				if (!collapsed && !box.hidden && box.render) {
 					box.render();
 				}
 			}
 
-			let pinnedPaneElem = this.getEnabledPane(this.pinnedPane);
-			let pinnedIndex = panes.indexOf(pinnedPaneElem);
-			
-			this._paneParent.style.paddingBottom = '';
-			if (pinnedPaneElem) {
-				let paneID = pinnedPaneElem.dataset.pane;
-				await this.scrollToPane(paneID, 'instant');
-				this.pinnedPane = paneID;
-			}
-			else {
-				this._paneParent.scrollTo(0, 0);
-			}
+			if (!collapsed) {
+				let scrollPaneElem = this.getEnabledPane(this._lastScrollPaneID);
+				// If the last scroll pane is not found, try the pinned pane
+				if (!scrollPaneElem) {
+					scrollPaneElem = this.getEnabledPane(this.pinnedPane);
+				}
 
-			// Only execute async render for visible panes
-			for (let box of panes) {
-				if (!box.asyncRender) {
-					continue;
+				let scrollPaneIndex = panes.indexOf(scrollPaneElem);
+				
+				this._paneParent.style.paddingBottom = '';
+
+				if (scrollPaneIndex > -1) {
+					let paneID = scrollPaneElem.dataset.pane;
+					await this.scrollToPane(paneID, 'instant');
+					this._lastScrollPaneID = '';
 				}
-				if (pinnedIndex > -1 && panes.indexOf(box) < pinnedIndex) {
-					continue;
+				else {
+					// Keep the scroll position after reordering
+					this._paneParent.scrollTo(0, this._lastScrollTop);
+					this._lastScrollTop = 0;
 				}
-				if (!this.isPaneVisible(box.dataset.pane)) {
-					continue;
+
+				// Only execute async render for visible panes
+				for (let box of panes) {
+					if (!box.asyncRender) {
+						continue;
+					}
+					if (scrollPaneIndex > -1 && panes.indexOf(box) < scrollPaneIndex) {
+						continue;
+					}
+					if (!this.isPaneVisible(box.dataset.pane)) {
+						continue;
+					}
+					await this._waitNoLongerThan(box.asyncRender(), 500);
+					// Make sure the layout is updated for next isPaneVisible check
+					await this._waitDOMUpdate();
 				}
-				await waitNoLongerThan(box.asyncRender(), 500);
-				// Make sure the layout is updated for next isPaneVisible check
-				await waitDOMUpdate();
 			}
 
 			if (this.item.id == item.id) {
@@ -382,10 +362,15 @@
 				elem.setL10nArgs(header.l10nArgs);
 				this._intersectionOb.observe(elem);
 				this.sidenav.addPane(paneID);
+				this.sidenav.updatePaneStatus(paneID);
 			}
 			// Update pending pinned pane
 			if (this._pendingPinnedPane && this.getEnabledPane(this._pendingPinnedPane)) {
 				this.pinnedPane = this._pendingPinnedPane;
+			}
+
+			if (this.sidenav) {
+				this.initPaneOrder(this.sidenav.getPersistedOrder());
 			}
 		}
 
@@ -398,6 +383,8 @@
 				if (type == 'itempane') {
 					this.renderCustomSections();
 				}
+				// Keep the scroll position after refresh
+				this._lastScrollTop = this._paneParent.scrollTop;
 				await this.render();
 			}
 
@@ -405,22 +392,6 @@
 				this._handleTabSelect(ids);
 			}
 		};
-
-		getPane(id) {
-			return this._paneParent.querySelector(`:scope > [data-pane="${CSS.escape(id)}"]`);
-		}
-
-		getEnabledPane(id) {
-			return this._paneParent.querySelector(`:scope > [data-pane="${CSS.escape(id)}"]:not([hidden])`);
-		}
-
-		getPanes() {
-			return Array.from(this._paneParent.querySelectorAll(':scope > [data-pane]'));
-		}
-
-		getEnabledPanes() {
-			return Array.from(this._paneParent.querySelectorAll(':scope > [data-pane]:not([hidden])'));
-		}
 
 		getVisiblePanes() {
 			let panes = this.getPanes();
@@ -456,105 +427,91 @@
 			this.getPanes().forEach(elem => this._sidenav.updatePaneStatus(elem.dataset.pane));
 		}
 
-		async scrollToPane(paneID, behavior = 'smooth') {
-			let panes = this.getEnabledPanes();
-			let paneIndex = panes.findIndex(elem => elem.dataset.pane == paneID);
-			let pane = panes[paneIndex];
-			if (!pane) return null;
+		initPaneOrder(order) {
+			let panes = this.getPanes();
+			let paneIDs = panes.map(elem => elem.dataset.pane);
 
-			let scrollPromise;
-
-			// If the itemPane is collapsed, just remember which pane needs to be scrolled to
-			// when itemPane is expanded.
-			if (this._collapsed) {
-				return null;
+			// Compare the order of paneIDs with the given order
+			let isOrderDifferent = false;
+			let lastOrderIdx = -1;
+			for (let paneID of paneIDs) {
+				let idx = order.indexOf(paneID);
+				if (idx == -1) {
+					continue;
+				}
+				if (idx < lastOrderIdx) {
+					isOrderDifferent = true;
+					break;
+				}
+				lastOrderIdx = idx;
 			}
 
-			// Temporarily disable intersection observer to prevent unwanted rendering
-			this._toggleIntersectionObserver(false);
+			if (!isOrderDifferent) {
+				return;
+			}
 
-			// The pane should always be at the very top
-			// If there isn't enough stuff below it for it to be at the top, we add padding
-			// We use a ::before pseudo-element for this so that we don't need to add another level to the DOM
-			this._makeSpaceForPane(pane);
-			if (behavior == 'smooth') {
-				this._disableScrollHandler = true;
-				scrollPromise = this._waitForScroll();
-				scrollPromise.then(() => this._disableScrollHandler = false);
+			// Rearrange panes according to the given order. Unordered panes will stay at the end
+			for (let i = order.length - 1; i >= 0; i--) {
+				let paneID = order[i];
+				let idx = paneIDs.indexOf(paneID);
+				if (idx == -1) {
+					continue;
+				}
+				this._paneParent.prepend(panes[idx]);
+			}
+		}
+
+		/**
+		 * Change the order of panes
+		 * @param {string} paneID
+		 * @param {number} newIdx
+		 * @param {Object} options
+		 * @param {boolean} options.render - Whether to rerender panes after reordering
+		 */
+		async changePaneOrder(paneID, newIdx, options = {}) {
+			let panes = this.getPanes();
+			let paneIDs = panes.map(elem => elem.dataset.pane);
+			let currentIndex = paneIDs.indexOf(paneID);
+			if (currentIndex == -1) return;
+			if (currentIndex == newIdx || currentIndex == newIdx - 1) return;
+			let currentPane = panes[currentIndex];
+			if (newIdx < panes.length) {
+				this._paneParent.insertBefore(currentPane, panes[newIdx]);
 			}
 			else {
-				// Wait for the next DOM update to make sure the height is updated before rendering
-				scrollPromise = waitDOMUpdate();
+				this._paneParent.appendChild(currentPane);
 			}
-			pane.scrollIntoView({ block: 'start', behavior });
-			pane.focus();
-			await scrollPromise;
 
-			// Check current and following panes for async render
+			// Rerender panes after reordering
+			if (options.render !== false) {
+				this._lastScrollTop = this._paneParent.scrollTop;
+				await this.render();
+			}
+		}
+
+		_beforeScrollToPane(_pane) {
+			// Suspend the intersection observer for the duration of the scroll so
+			// the pane we're scrolling toward (and any panes that swing through
+			// the viewport on the way) don't trigger lazy renders mid-flight.
+			this._toggleIntersectionObserver(false);
+		}
+
+		async _afterScrollToPane(_pane, panes, paneIndex) {
+			// After the scroll settles, async-render the pane we landed on and
+			// any visible panes below it, then re-enable the intersection observer
 			for (let i = paneIndex; i < panes.length; i++) {
 				let nextPane = panes[i];
-				// Stop if the pane is not visible anymore
+				// Stop at the first pane no longer in view
 				if (!this.isPaneVisible(nextPane.dataset.pane)) {
 					break;
 				}
 				if (nextPane.asyncRender) {
 					await nextPane.asyncRender();
 					// Wait for the next DOM update to make sure the layout is updated
-					await waitDOMUpdate();
+					await this._waitDOMUpdate();
 				}
 			}
-
-			// Re-enable intersection observer
 			this._toggleIntersectionObserver(true);
-			return true;
-		}
-		
-		_makeSpaceForPane(pane) {
-			let oldMinScrollHeight = this._minScrollHeight;
-			let newMinScrollHeight = this._getMinScrollHeightForPane(pane);
-			if (newMinScrollHeight > oldMinScrollHeight) {
-				this._minScrollHeight = newMinScrollHeight;
-			}
-		}
-		
-		_getMinScrollHeightForPane(pane) {
-			let paneRect = pane.getBoundingClientRect();
-			let containerRect = this._paneParent.getBoundingClientRect();
-			// No offsetTop property for XUL elements
-			let offsetTop = paneRect.top - containerRect.top + this._paneParent.scrollTop;
-			return offsetTop + containerRect.height;
-		}
-
-		async _waitForScroll() {
-			let scrollPromise = Zotero.Promise.defer();
-			let lastScrollTop = this._paneParent.scrollTop;
-			const checkScrollStart = () => {
-				// If the scrollTop is not changed, wait for scroll to happen
-				if (lastScrollTop === this._paneParent.scrollTop) {
-					requestAnimationFrame(checkScrollStart);
-				}
-				// Wait for scroll to end
-				else {
-					requestAnimationFrame(checkScrollEnd);
-				}
-			};
-			const checkScrollEnd = async () => {
-				// Wait for 3 frames to make sure not further scrolls
-				await waitFrames(3);
-				if (lastScrollTop === this._paneParent.scrollTop) {
-					scrollPromise.resolve();
-				}
-				else {
-					lastScrollTop = this._paneParent.scrollTop;
-					requestAnimationFrame(checkScrollEnd);
-				}
-			};
-			checkScrollStart();
-			// Abort after 3 seconds, which should be enough
-			return Promise.race([
-				scrollPromise.promise,
-				Zotero.Promise.delay(3000)
-			]);
 		}
 
 		async blurOpenField() {

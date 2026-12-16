@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "Více">
 <!ENTITY zotero.toolbar.lookup.label "Přidat položku podle identifikátoru">
 <!ENTITY zotero.toolbar.removeItem.label "Odstranit položku...">
-<!ENTITY zotero.toolbar.newLibrary.label "Nová knihovna">
 <!ENTITY zotero.toolbar.newGroup "Nová skupina...">
 <!ENTITY zotero.toolbar.newSubcollection.label "Nová podkolekce...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "Nové Uložené hledání...">
 <!ENTITY zotero.toolbar.emptyTrash.label "Vysypat koš">
 <!ENTITY zotero.toolbar.tagSelector.label "Ukázat/Skrýt Výběr štítků">
 <!ENTITY zotero.toolbar.actions.label "Akce">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "Importovat ze schránky">
 <!ENTITY zotero.toolbar.export.label "Exportovat knihovnu...">
 <!ENTITY zotero.toolbar.rtfScan.label "Prohledávání  RTF">
-<!ENTITY zotero.toolbar.timeline.label "Vytvořit časovou přímku">
 <!ENTITY zotero.toolbar.preferences.label "Nastavení...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "Podpora a dokumentace">
 <!ENTITY zotero.toolbar.about.label "O Zoteru">
-<!ENTITY zotero.toolbar.advancedSearch "Pokročilé vyhledávání">
 <!ENTITY zotero.toolbar.openURL.label "Najít">
 <!ENTITY zotero.toolbar.openURL.tooltip "Najít prostřednictvím vaší místní knihovny">
 
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "Vlastnosti dokumentu">
 <!ENTITY zotero.integration.addEditCitation.title "Přidat/Upravit citaci">
 <!ENTITY zotero.integration.editBibliography.title "Upravit bibliografii">
-<!ENTITY zotero.integration.quickFormatDialog.title "Rychlý formát citace">
 
 <!ENTITY zotero.progress.title "Postup">
 

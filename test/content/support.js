@@ -1,7 +1,5 @@
 var { Zotero } = ChromeUtils.importESModule("chrome://zotero/content/zotero.mjs");
 
-chai.use(chaiAsPromised);
-
 // Useful "constants"
 var sqlDateTimeRe = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 var isoDateTimeRe = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -37,7 +35,7 @@ async function waitForDOMAttributes(target, attributes, callback) {
 		for (let mutation of mutations) {
 			if (mutation.type === 'attributes') {
 				let oldValue = mutation.oldValue;
-				let newValue = mutation.target.value;
+				let newValue = mutation.target.getAttribute(mutation.attributeName);
 				if (callback(newValue, oldValue)) {
 					observer.disconnect();
 					deferred.resolve();
@@ -81,32 +79,16 @@ function loadWindow(winurl, argument) {
 }
 
 /**
- * Open a browser window and return a promise for the window
- *
- * @return {Promise<ChromeWindow>}
- */
-function loadBrowserWindow() {
-	var win = window.openDialog("chrome://browser/content/browser.xhtml", "", "all,height=700,width=1000");
-	return waitForDOMEvent(win, "load").then(function() {
-		return new Zotero.Promise((resolve) => {
-			if (!browserWindowInitialized) {
-				setTimeout(function () {
-					browserWindowInitialized = true;
-					resolve(win);
-				}, 1000);
-				return;
-			}
-			resolve(win);
-		});
-	});
-}
-
-/**
  * Open a Zotero window and return a promise for the window
  *
+ * @param {boolean} [enablePersist] Load persisted layout values, like pane collapse states
  * @return {Promise<ChromeWindow>}
  */
-function loadZoteroWindow() {
+function loadZoteroWindow({ enablePersist } = {}) {
+	if (!enablePersist) {
+		Zotero.Prefs.clear('pane.persist');
+	}
+	
 	var win = window.openDialog("chrome://zotero/content/zoteroPane.xhtml", "", "all,height=700,width=1000");
 	return waitForDOMEvent(win, "load").then(function() {
 		return new Zotero.Promise((resolve) => {
@@ -145,6 +127,28 @@ var loadZoteroPane = async function (win) {
 	
 	return win;
 };
+
+/**
+ * Bring the main window to the front, for tests that rely on focus (e.g., editable-text).
+ */
+async function activateZoteroPane() {
+	let win = Zotero.getMainWindow();
+	if (!win) {
+		throw new Error('Main window is not open');
+	}
+	// If the window is already active, we're done.
+	// The main window is active from the start on Linux, but opens in the
+	// background on other platforms.
+	if (Services.focus.activeWindow === win) {
+		return;
+	}
+	let activatePromise = new Promise(
+		resolve => win.addEventListener('activate', resolve, { once: true })
+	);
+	Zotero.Utilities.Internal.activate();
+	Zotero.Utilities.Internal.activate(win);
+	await activatePromise;
+}
 
 var loadPrefPane = async function (paneName) {
 	var id = 'zotero-prefpane-' + paneName;
@@ -213,7 +217,7 @@ function waitForWindow(uri, callback) {
  * @return {Promise}
  */
 function waitForDialog(onOpen, button='accept', url) {
-	return waitForWindow(url || "chrome://global/content/commonDialog.xhtml", Zotero.Promise.method(function (win) {
+	return waitForWindow(url || "chrome://global/content/commonDialog.xhtml", function (win) {
 		var dialog = win.document.querySelector('dialog');
 		var failure = false;
 		if (onOpen) {
@@ -257,7 +261,7 @@ function waitForDialog(onOpen, button='accept', url) {
 				throw failure;
 			}
 		}
-	}))
+	});
 }
 
 async function select(win, object) {
@@ -299,16 +303,16 @@ async function selectTrash(win, libraryID = Zotero.Libraries.userLibraryID) {
 	await waitForItemsLoad(win);
 }
 
-var waitForItemsLoad = Zotero.Promise.coroutine(function* (win, collectionRowToSelect) {
+var waitForItemsLoad = async function (win, collectionRowToSelect) {
 	var zp = win.ZoteroPane;
 	var cv = zp.collectionsView;
 	
-	yield cv.waitForLoad();
+	await cv.waitForLoad();
 	if (collectionRowToSelect !== undefined) {
-		yield cv.selectWait(collectionRowToSelect);
+		await cv.selectWait(collectionRowToSelect);
 	}
-	yield zp.itemsView.waitForLoad();
-});
+	await zp.itemsView.waitForLoad();
+};
 
 /**
  * Return a promise that resolves once the tag selector has updated
@@ -324,7 +328,7 @@ var waitForTagSelector = function (win, numUpdates = 1) {
 	if (zp.tagSelectorShown()) {
 		let tagSelector = zp.tagSelector;
 		let componentDidUpdate = tagSelector.componentDidUpdate;
-		tagSelector.componentDidUpdate = function() {
+		tagSelector.componentDidUpdate = function () {
 			updates++;
 			if (updates == numUpdates) {
 				deferred.resolve();
@@ -356,13 +360,13 @@ function waitForItemEvent(event) {
 /**
  * Wait for a single notifier event and return a promise for the data
  *
- * Tests run after all other handlers (priority 101, since handlers are 100 by default)
+ * Tests run after all other handlers (priority 200, since handlers are 100 by default, file renaming is 150)
  */
 function waitForNotifierEvent(event, type) {
 	if (!event) throw new Error("event not provided");
 	
 	var deferred = Zotero.Promise.defer();
-	var notifierID = Zotero.Notifier.registerObserver({notify:function(ev, type, ids, extraData) {
+	var notifierID = Zotero.Notifier.registerObserver({notify:function (ev, type, ids, extraData) {
 		if(ev == event) {
 			Zotero.Notifier.unregisterObserver(notifierID);
 			deferred.resolve({
@@ -370,7 +374,18 @@ function waitForNotifierEvent(event, type) {
 				extraData: extraData
 			});
 		}
-	}}, [type], 'test', 101);
+	}}, [type], 'test', 200);
+	return deferred.promise;
+}
+
+async function waitForPrefsChange(key, global) {
+	var deferred = Zotero.Promise.defer();
+	let observerID;
+	var observer = function() {
+		Zotero.Prefs.unregisterObserver(observerID);
+		deferred.resolve();
+	};
+	observerID = Zotero.Prefs.registerObserver(key, observer, global);
 	return deferred.promise;
 }
 
@@ -414,7 +429,7 @@ function waitForCallback(cb, interval, timeout) {
 			deferred.resolve(success);
 		} else if(Date.now() - start > timeout*1000) {
 			clearInterval(id);
-			deferred.reject(new Error("Promise timed out"));
+			deferred.reject(new Error("Promise timed out: " + cb.toString()));
 		}
 	}, interval);
 	return deferred.promise;
@@ -470,7 +485,7 @@ function gunzip(gzdata) {
  * Get a default group used by all tests that want one, creating one if necessary
  */
 var _defaultGroup;
-var getGroup = Zotero.Promise.method(function () {
+var getGroup = function () {
 	// Cleared in resetDB()
 	if (_defaultGroup) {
 		return _defaultGroup;
@@ -478,14 +493,18 @@ var getGroup = Zotero.Promise.method(function () {
 	return _defaultGroup = createGroup({
 		name: "My Group"
 	});
-});
+};
 
 
-var createGroup = Zotero.Promise.coroutine(function* (props = {}) {
-	// Create a group item requires the current user to be set
-	if (!Zotero.Users.getCurrentUserID()) {
-		yield Zotero.Users.setCurrentUserID(1);
-		yield Zotero.Users.setName(1, 'Name');
+var createGroup = async function (props = {}) {
+	// Creating a group item requires the current user to be set and in the users table
+	let currentUserID = Zotero.Users.getCurrentUserID();
+	if (!currentUserID) {
+		await Zotero.Users.setCurrentUserID(1);
+		currentUserID = 1;
+	}
+	if (!Zotero.Users.getName(currentUserID)) {
+		await Zotero.Users.setName(currentUserID, 'Name');
 	}
 	
 	var group = new Zotero.Group;
@@ -499,11 +518,11 @@ var createGroup = Zotero.Promise.coroutine(function* (props = {}) {
 		group.libraryVersion = props.libraryVersion;
 	}
 	group.archived = props.archived === undefined ? false : props.archived;
-	yield group.saveTx();
+	await group.saveTx();
 	return group;
-});
+};
 
-var createFeed = Zotero.Promise.coroutine(function* (props = {}) {
+var createFeed = async function (props = {}) {
 	var feed = new Zotero.Feed;
 	feed.name = props.name || "Test " + Zotero.Utilities.randomString();
 	feed.description = props.description || "";
@@ -511,16 +530,16 @@ var createFeed = Zotero.Promise.coroutine(function* (props = {}) {
 	feed.refreshInterval = props.refreshInterval || 12;
 	feed.cleanupReadAfter = props.cleanupReadAfter || 2;
 	feed.cleanupUnreadAfter = props.cleanupUnreadAfter || 30;
-	yield feed.saveTx(props.saveOptions);
+	await feed.saveTx(props.saveOptions);
 	return feed;
-});
+};
 
-var clearFeeds = Zotero.Promise.coroutine(function* () {
+var clearFeeds = async function () {
 	let feeds = Zotero.Feeds.getAll();
 	for (let i=0; i<feeds.length; i++) {
-		yield feeds[i].eraseTx();
+		await feeds[i].eraseTx();
 	}
-});
+};
 
 //
 // Data objects
@@ -631,7 +650,7 @@ var modifyDataObject = function (obj, params = {}, saveOptions) {
 	default:
 		obj.name = params.name !== undefined ? params.name : Zotero.Utilities.randomString();
 	}
-	return obj.saveTx(saveOptions);
+	return obj.save({ tx: true, ...saveOptions });
 };
 
 /**
@@ -669,14 +688,14 @@ function getTestDataUrl(path) {
 /**
  * Returns an absolute path to an empty temporary directory
  */
-var getTempDirectory = Zotero.Promise.coroutine(function* getTempDirectory() {
+var getTempDirectory = async function getTempDirectory() {
 	let path,
 		attempts = 3,
 		zoteroTmpDirPath = Zotero.getTempDirectory().path;
 	while (attempts--) {
 		path = PathUtils.join(zoteroTmpDirPath, Zotero.Utilities.randomString());
 		try {
-			yield IOUtils.makeDirectory(path, { ignoreExisting: false });
+			await IOUtils.makeDirectory(path, { ignoreExisting: false });
 			break;
 		} catch (e) {
 			if (!attempts) throw e; // Throw on last attempt
@@ -684,9 +703,9 @@ var getTempDirectory = Zotero.Promise.coroutine(function* getTempDirectory() {
 	}
 	
 	return path;
-});
+};
 
-var removeDir = Zotero.Promise.coroutine(function* (dir) {
+var removeDir = async function (dir) {
 	// OS.File.DirectoryIterator, used by OS.File.removeDir(), isn't reliable on Travis,
 	// returning entry.isDir == false for subdirectories, so use nsIFile instead
 	//yield OS.File.removeDir(zipDir);
@@ -694,7 +713,7 @@ var removeDir = Zotero.Promise.coroutine(function* (dir) {
 	if (dir.exists()) {
 		dir.remove(true);
 	}
-});
+};
 
 /**
  * Resets the Zotero DB and restarts Zotero. Returns a promise resolved
@@ -702,9 +721,17 @@ var removeDir = Zotero.Promise.coroutine(function* (dir) {
  *
  * @param {Object} [options] - Initialization options, as passed to Zotero.init(), overriding
  *                             any that were set at startup
+ * @param {Object} [options.prefs] - Prefs to set for the reinitialization, overriding the
+ *     test-runner defaults. Cleared by the global afterEach().
  */
 async function resetDB(options = {}) {
 	resetPrefs();
+	
+	if (options.prefs) {
+		for (let key in options.prefs) {
+			Zotero.Prefs.set(key, options.prefs[key]);
+		}
+	}
 	
 	if (options.thisArg) {
 		options.thisArg.timeout(60000);
@@ -730,6 +757,92 @@ async function resetDB(options = {}) {
 		options
 	);
 	await Zotero.Schema.schemaUpdatePromise;
+}
+
+/**
+ * Lightweight alternative to resetDB() that clears user data and sync state without doing a full
+ * Zotero shutdown/reinit cycle. Uses application APIs where possible to keep in-memory caches
+ * consistent.
+ *
+ * This is much faster than resetDB() because it avoids reloading all JS files and reinitializing
+ * the entire Zotero context. It's suitable for tests that need a clean data state (no items,
+ * collections, searches, or sync state) but don't need a completely fresh Zotero instance.
+ */
+async function resetData() {
+	resetPrefs();
+
+	// Erase group and feed libraries (cascades to their items, collections, etc.)
+	for (let group of Zotero.Groups.getAll()) {
+		await group.eraseTx({ skipDeleteLog: true });
+	}
+	for (let feed of Zotero.Feeds.getAll()) {
+		await feed.eraseTx({ skipDeleteLog: true });
+	}
+	_defaultGroup = null;
+
+	let userLibraryID = Zotero.Libraries.userLibraryID;
+
+	// Erase all objects in user library using application APIs so caches stay consistent.
+	// Top-level items first (children are erased automatically), then collections, then searches.
+	await Zotero.DB.executeTransaction(async function () {
+		let eraseOptions = { skipDeleteLog: true };
+		for (let item of (await Zotero.Items.getAll(userLibraryID, true, true))) {
+			await item.erase(eraseOptions);
+		}
+		for (let collection of Zotero.Collections.getByLibrary(userLibraryID, false, true)) {
+			if (!collection.parentID) {
+				await collection.erase(eraseOptions);
+			}
+		}
+		for (let search of (await Zotero.Searches.getAll(userLibraryID))) {
+			await search.erase(eraseOptions);
+		}
+
+		// Clear synced settings
+		let sql = "SELECT setting FROM syncedSettings WHERE libraryID=?";
+		let settings = await Zotero.DB.columnQueryAsync(sql, userLibraryID);
+		for (let setting of settings) {
+			await Zotero.SyncedSettings.clear(userLibraryID, setting, { skipDeleteLog: true });
+		}
+
+		// Clear sync-specific tables
+		await Zotero.Sync.Data.Local.clearCacheForLibrary(userLibraryID);
+		await Zotero.Sync.Data.Local.clearQueueForLibrary(userLibraryID);
+
+		// Clear fulltext and last-sync version entries
+		await Zotero.DB.queryAsync(
+			"DELETE FROM version WHERE schema IN (?, 'lastsync')",
+			"fulltext_" + userLibraryID
+		);
+
+		// Clear orphaned shared tables (items are gone but value rows remain)
+		await Zotero.DB.queryAsync("DELETE FROM tags");
+		await Zotero.DB.queryAsync("DELETE FROM creators");
+
+		// Clear account settings so Users.init() resets its private state
+		await Zotero.DB.queryAsync(
+			"DELETE FROM settings WHERE setting='account' AND key IN ('userID', 'libraryID', 'username')"
+		);
+		await Zotero.DB.queryAsync("DELETE FROM users");
+
+		// Reset library version
+		await Zotero.DB.queryAsync(
+			"UPDATE libraries SET version=0, storageVersion=0, lastSync=0 WHERE libraryID=?",
+			userLibraryID
+		);
+	});
+
+	// Clear delete logs
+	await Zotero.Sync.Data.Local.clearDeleteLogForLibrary(userLibraryID);
+	await Zotero.DB.queryAsync("DELETE FROM storageDeleteLog WHERE libraryID=?", userLibraryID);
+
+	// Reload caches from DB
+	await Zotero.Libraries.init();
+	await Zotero.Users.init();
+	await Zotero.Tags.init();
+	await Zotero.Creators.init();
+	await Zotero.SyncedSettings.loadAll(userLibraryID);
+	await Zotero.Sync.Data.Local.init();
 }
 
 /**
@@ -859,12 +972,12 @@ function populateDBWithSampleData(data) {
 	});
 }
 
-var generateItemJSONData = Zotero.Promise.coroutine(function* generateItemJSONData(options, currentData) {
-	let items = yield populateDBWithSampleData(loadSampleData('allTypesAndFields')),
+var generateItemJSONData = async function generateItemJSONData(options, currentData) {
+	let items = await populateDBWithSampleData(loadSampleData('allTypesAndFields')),
 		jsonData = {};
 	
 	for (let itemName in items) {
-		let zItem = yield Zotero.Items.getAsync(items[itemName].id);
+		let zItem = await Zotero.Items.getAsync(items[itemName].id);
 		jsonData[itemName] = zItem.toJSON(options || {});
 
 		// Don't replace some fields that _always_ change (e.g. item keys)
@@ -894,14 +1007,14 @@ var generateItemJSONData = Zotero.Promise.coroutine(function* generateItemJSONDa
 	}
 	
 	return jsonData;
-});
+};
 
-var generateCiteProcJSExportData = Zotero.Promise.coroutine(function* generateCiteProcJSExportData(currentData) {
-	let items = yield populateDBWithSampleData(loadSampleData('allTypesAndFields')),
+var generateCiteProcJSExportData = async function generateCiteProcJSExportData(currentData) {
+	let items = await populateDBWithSampleData(loadSampleData('allTypesAndFields')),
 		cslExportData = {};
 	
 	for (let itemName in items) {
-		let zItem = yield Zotero.Items.getAsync(items[itemName].id);
+		let zItem = await Zotero.Items.getAsync(items[itemName].id);
 		cslExportData[itemName] = Zotero.Cite.System.prototype.retrieveItem(zItem);
 		
 		if (!currentData || !currentData[itemName]) continue;
@@ -915,17 +1028,17 @@ var generateCiteProcJSExportData = Zotero.Promise.coroutine(function* generateCi
 	}
 	
 	return cslExportData;
-});
+};
 
-var generateTranslatorExportData = Zotero.Promise.coroutine(function* generateTranslatorExportData(legacy, currentData) {
-	let items = yield populateDBWithSampleData(loadSampleData('allTypesAndFields')),
+var generateTranslatorExportData = async function generateTranslatorExportData(legacy, currentData) {
+	let items = await populateDBWithSampleData(loadSampleData('allTypesAndFields')),
 		translatorExportData = {};
 	
 	let itemGetter = new Zotero.Translate.ItemGetter();
 	itemGetter.legacy = !!legacy;
 	
 	for (let itemName in items) {
-		let zItem = yield Zotero.Items.getAsync(items[itemName].id);
+		let zItem = await Zotero.Items.getAsync(items[itemName].id);
 		itemGetter._itemsLeft = [zItem];
 		translatorExportData[itemName] = itemGetter.nextItem();
 		
@@ -967,7 +1080,7 @@ var generateTranslatorExportData = Zotero.Promise.coroutine(function* generateTr
 	}
 	
 	return translatorExportData;
-});
+};
 
 
 /**
@@ -1017,13 +1130,40 @@ function importFileAttachment(filename, options = {}) {
 }
 
 
-function importTextAttachment() {
-	return importFileAttachment('test.txt', { contentType: 'text/plain', charset: 'utf-8' });
+function importTextAttachment(parentItem, options = {}) {
+	return importFileAttachment('test.txt', {
+		contentType: 'text/plain',
+		charset: 'utf-8',
+		libraryID: options.libraryID,
+		parentID: parentItem ? parentItem.id : null,
+		title: options.title
+	});
 }
 
 
-function importHTMLAttachment() {
-	return importFileAttachment('test.html', { contentType: 'text/html', charset: 'utf-8' });
+function importHTMLAttachment(parentItem, options = {}) {
+	return importFileAttachment('test.html', {
+		contentType: 'text/html',
+		charset: 'utf-8',
+		libraryID: options.libraryID,
+		parentID: parentItem ? parentItem.id : null,
+		title: options.title
+	});
+}
+
+
+function importSnapshotAttachment(parentItem, options = {}) {
+	let file = getTestDataDirectory();
+	file.append('test.html');
+	return Zotero.Attachments.importSnapshotFromFile({
+		title: options.title || 'Snapshot',
+		url: 'http://example.com',
+		file,
+		contentType: 'text/html',
+		charset: 'utf-8',
+		libraryID: options.libraryID,
+		parentItemID: parentItem ? parentItem.id : null,
+	});
 }
 
 
@@ -1032,6 +1172,7 @@ async function importPDFAttachment(parentItem, options = {}) {
 		'test.pdf',
 		{
 			contentType: 'application/pdf',
+			libraryID: options.libraryID,
 			parentID: parentItem ? parentItem.id : null,
 			title: options.title
 		}
@@ -1061,14 +1202,37 @@ async function createAnnotation(type, parentItem, options = {}) {
 	var page = Zotero.Utilities.rand(1, 100);
 	annotation.annotationPageLabel = `${page}`;
 	page = page.toString().padStart(5, '0');
-	var pos = Zotero.Utilities.rand(1, 10000).toString().padStart(6, '0');
-	annotation.annotationSortIndex = `${page}|${pos}|00000`;
-	annotation.annotationPosition = JSON.stringify({
-		pageIndex: 123,
-		rects: [
-			[314.4, 412.8, 556.2, 609.6]
-		]
-	});
+	switch (parentItem.attachmentReaderType) {
+		case 'pdf':
+			var pos = Zotero.Utilities.rand(1, 10000).toString().padStart(6, '0');
+			annotation.annotationSortIndex = `${page}|${pos}|00000`;
+			annotation.annotationPosition = JSON.stringify({
+				pageIndex: 123,
+				rects: [
+					[314.4, 412.8, 556.2, 609.6]
+				]
+			});
+			break;
+		case 'epub':
+			var pos1 = Zotero.Utilities.rand(1, 10000).toString().padStart(5, '0');
+			var pos2 = Zotero.Utilities.rand(1, 10000).toString().padStart(8, '0');
+			annotation.annotationSortIndex = `${pos1}|${pos2}`;
+			annotation.annotationPosition = JSON.stringify({
+				type: 'FragmentSelector',
+				conformsTo: 'http://www.idpf.org/epub/linking/cfi/epub-cfi.html',
+				value: 'epubcfi(/0)',
+			});
+			break;
+		case 'snapshot':
+			annotation.annotationSortIndex = Zotero.Utilities.rand(1, 10000).toString().padStart(7, '0');
+			annotation.annotationPosition = JSON.stringify({
+				type: 'CssSelector',
+				value: 'body',
+			});
+			break;
+		default:
+			throw new Error(`Unknown attachmentReaderType: ${parentItem.attachmentReaderType}`);
+	}
 	if (options.createdByUserID) {
 		annotation.createdByUserID = options.createdByUserID;
 	}
@@ -1097,7 +1261,7 @@ async function createEmbeddedImage(parentItem, options = {}) {
 	});
 	if (options.tags) {
 		attachment.setTags(options.tags);
-		await attachment.saveTx();
+		await attachment.saveTx(options.saveOptions);
 	}
 	return attachment;
 }
@@ -1177,7 +1341,8 @@ async function startHTTPServer(port = null) {
 	if (!port) {
 		port = httpdServerPort;
 	}
-	Components.utils.import("resource://zotero-unit/httpd.js");
+
+	var { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");;
 	var httpd = new HttpServer();
 	while (true) {
 		try {

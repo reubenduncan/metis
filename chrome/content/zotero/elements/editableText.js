@@ -26,7 +26,7 @@
 "use strict";
 
 {
-	const { XPCOMUtils } = ChromeUtils.import("resource://gre/modules/XPCOMUtils.jsm");
+	const { XPCOMUtils } = ChromeUtils.importESModule("resource://gre/modules/XPCOMUtils.sys.mjs");
 
 	const lazy = {};
 	XPCOMUtils.defineLazyPreferenceGetter(
@@ -38,7 +38,7 @@
 
 	class EditableText extends XULElementBase {
 		_input;
-		
+
 		_ignoredWindowInactiveBlur = false;
 		
 		_focusMousedownEvent = false;
@@ -58,17 +58,11 @@
 		];
 		
 		static get _textMeasurementSpan() {
-			// Create our hidden span in the hiddenDOMWindow, because any calls to
-			// getBoundingClientRect(), offsetWidth, scrollWidth, etc. on an element
-			// in this document from sizeToContent() will, bizarrely, cause things
-			// in the metadata table to overlap
-			// TODO: Revisit after next Fx platform upgrade
-			let doc = Services.appShell.hiddenDOMWindow.document;
-			let span = doc.createElement('span');
+			let span = document.createElement('span');
 			span.style.position = 'absolute';
 			span.style.visibility = 'hidden';
 			span.style.whiteSpace = 'pre';
-			doc.documentElement.append(span);
+			document.documentElement.append(span);
 
 			window.addEventListener('unload', () => {
 				span.remove();
@@ -80,7 +74,30 @@
 			});
 			return span;
 		}
-		
+
+		/**
+		 * A single ResizeObserver shared by every EditableText in the document.
+		 * When inputs resize, recompute the 'overflowing' state for all affected
+		 * fields at once, batching layout reads before writes:
+		 * toggling 'overflowing' makes the layout dirty, and measuring the width
+		 * requires a clean layout, so interleaving the two would force a reflow
+		 * per measurement, which adds up to multiple seconds of layout
+		 * calculations on outlier items with thousands of creators.
+		 *
+		 * See {@link #batchSizeToContent()}.
+		 */
+		static _resizeObserver = new ResizeObserver((entries) => {
+			let editableTexts = entries
+				.map(entry => entry.target.closest('editable-text'))
+				.filter(editableText => editableText?._input);
+			// Read phase: measure everything first
+			let overflowing = editableTexts.map(editableText => editableText._isOverflowing());
+			// Write phase: apply the class changes in one batch
+			for (let i = 0; i < editableTexts.length; i++) {
+				editableTexts[i].classList.toggle('overflowing', overflowing[i]);
+			}
+		});
+
 		get noWrap() {
 			return this.hasAttribute('nowrap');
 		}
@@ -96,7 +113,6 @@
 		get maxLines() {
 			return this.getAttribute('max-lines') || 0;
 		}
-		
 
 		get multiline() {
 			return this.hasAttribute('multiline');
@@ -142,6 +158,14 @@
 			this.setAttribute('value', value || '');
 		}
 		
+		get values() {
+			return this._values ? this._values : [this.value];
+		}
+		
+		set values(values) {
+			this._values = values;
+		}
+		
 		get initialValue() {
 			return this._input?.dataset.initialValue ?? '';
 		}
@@ -158,7 +182,7 @@
 					return props;
 				}
 			}
-			catch (e) {
+			catch {
 				// Ignore
 			}
 			return null;
@@ -185,17 +209,63 @@
 			return this._input;
 		}
 
+		get multipleValues() {
+			return this.hasAttribute('multiple-values');
+		}
+		
+		set multipleValues(multipleValues) {
+			this.toggleAttribute('multiple-values', !!multipleValues);
+		}
+		
+		// true if the value is unchanged since the last blur event. Relevant for batch editing.
+		get cancelled() {
+			return this.hasAttribute('cancelled');
+		}
+
+		set cancelled(cancelled) {
+			this.toggleAttribute('cancelled', !!cancelled);
+		}
+
 		_resetTextDirection() {
 			this._input?.removeAttribute('dir');
 		}
 		
-		sizeToContent = () => {
+		_getContentWidth() {
 			let span = this.constructor._textMeasurementSpan;
 			let { font, paddingLeft, paddingRight, borderLeftWidth, borderRightWidth } = getComputedStyle(this._input);
 			span.style.font = font;
 			span.textContent = this.value || this.placeholder;
-			this.style.maxWidth = `calc(${span.getBoundingClientRect().width}px + ${paddingLeft} + ${paddingRight} + ${borderLeftWidth} + ${borderRightWidth})`;
+			return span.getBoundingClientRect().width
+				+ parseFloat(paddingLeft)
+				+ parseFloat(paddingRight)
+				+ parseFloat(borderLeftWidth)
+				+ parseFloat(borderRightWidth);
+		}
+		
+		sizeToContent = () => {
+			this.style.maxWidth = this._getContentWidth() + 'px';
 		};
+
+		/**
+		 * Size multiple elements to their content in a single batch.
+		 *
+		 * sizeToContent() reads layout and then updates layout styles.
+		 * Calling it once per element interleaves those reads and writes,
+		 * forcing a full synchronous reflow on every call. That's extremely
+		 * slow, especially if it occurs in a loop that also adds new elements
+		 * to the DOM on each iteration, as in the InfoBox.
+		 * Measuring everything first and only then applying the widths collapses
+		 * that to a single reflow regardless of how many elements are sized.
+		 *
+		 * @param {EditableText[]} elements
+		 */
+		static batchSizeToContent(elements) {
+			elements = [...elements];
+			let widths = elements.map(el => el._getContentWidth());
+			for (let i = 0; i < elements.length; i++) {
+				elements[i].style.maxWidth = widths[i] + 'px';
+			}
+		}
 		
 		attributeChangedCallback(name) {
 			if (name === 'value' || name === 'dir') {
@@ -206,6 +276,13 @@
 
 		init() {
 			this.render();
+		}
+
+		destroy() {
+			// Stop the shared observer from holding a reference to our input
+			if (this._input) {
+				EditableText._resizeObserver.unobserve(this._input);
+			}
 		}
 
 		render() {
@@ -224,7 +301,7 @@
 				}
 				input.rows = 1;
 				input.classList.add('input');
-				input.toggleAttribute("no-windows-native", true);
+				input.toggleAttribute("no-native", true);
 				input.addEventListener('input', this._handleInput);
 				input.addEventListener('change', this._handleChange);
 				input.addEventListener('focus', this._handleFocus);
@@ -242,6 +319,7 @@
 					this.removeEventListener('keydown', this._captureAutocompleteKeydown, true);
 				}
 				
+				let oldInput = this._input;
 				let focused = this.focused;
 				let selectionStart = this._input?.selectionStart;
 				let selectionEnd = this._input?.selectionEnd;
@@ -264,9 +342,23 @@
 				if (selectionStart !== undefined && selectionEnd !== undefined) {
 					this._input.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
 				}
+				
+				if (oldInput) {
+					EditableText._resizeObserver.unobserve(oldInput);
+				}
+				// Only nowrap fields can overflow horizontally; textareas wrap
+				if (this.noWrap) {
+					EditableText._resizeObserver.observe(this._input);
+				}
 			}
 			this._input.readOnly = this.readOnly;
-			this._input.placeholder = this.placeholder;
+			this._input.removeAttribute('tabindex');
+			// Read-only multiple-values fields are focusable (for keyboard access) but
+			// can't be edited, so keep their "Multiple" placeholder visible while focused.
+			// Editable fields clear it on focus (see _handleFocus), so don't reset it here.
+			if (!(this.multipleValues && this.focused && !this.readOnly)) {
+				this._input.placeholder = this.placeholder;
+			}
 
 			if (this._input.tagName == "textarea") {
 				// Reset to initial state
@@ -312,6 +404,13 @@
 				delete autocompleteParams.popup;
 				delete autocompleteParams.search;
 				Object.assign(this._input, autocompleteParams);
+				
+				this._input.onTextEntered = () => {
+					if (this.onTextEntered) {
+						return this.onTextEntered();
+					}
+					return false;
+				};
 			}
 
 			// Set text direction automatically if user has enabled bidi utilities
@@ -365,6 +464,9 @@
 				this._ignoredWindowInactiveBlur = false;
 				return;
 			}
+			
+			this.cancelled = false;
+			this._clearValue = false;
 
 			let valueBeforeFocus = this.value;
 			this.dispatchEvent(new CustomEvent('focus'));
@@ -384,7 +486,17 @@
 			}
 
 			if (!('initialValue' in this._input.dataset)) {
-				this._input.dataset.initialValue = this._input.value;
+				this._input.dataset.initialValue = this.value;
+			}
+			
+			if (this.multipleValues) {
+				if (!this.readOnly) {
+					this._input.placeholder = '';
+				}
+				this._input.value = '';
+				if (this._input.mController) {
+					this._input.mController.startSearch("");
+				}
 			}
 		};
 		
@@ -394,12 +506,22 @@
 				this._ignoredWindowInactiveBlur = true;
 				return;
 			}
+
+			if (this.multipleValues) {
+				if (this.cancelled || (this._input.value === '' && !this._clearValue)) {
+					this.value = '';
+					this.placeholder = Zotero.getString('item-pane-batch-editing-multiple-values-placeholder');
+					this.cancelled = true;
+				}
+			}
+			
 			this.dispatchEvent(new Event('blur'));
 			this._resetStateAfterBlur();
 		};
 		
 		_resetStateAfterBlur() {
 			this._ignoredWindowInactiveBlur = false;
+			this._clearValue = false;
 			this._focusMousedownEvent = null;
 			this.classList.remove('focused');
 			this._input.scrollLeft = 0;
@@ -420,9 +542,14 @@
 				}
 			}
 			else if (event.key === 'Escape') {
-				let initialValue = this._input.dataset.initialValue ?? '';
-				this.setAttribute('value', initialValue);
-				this._input.value = initialValue;
+				if (this.multipleValues) {
+					this.cancelled = true;
+				}
+				else {
+					let initialValue = this._input.dataset.initialValue ?? '';
+					this.setAttribute('value', initialValue);
+					this._input.value = initialValue;
+				}
 				this._input.blur();
 			}
 		};
@@ -480,6 +607,24 @@
 				});
 			}
 		};
+		
+		_isOverflowing() {
+			// Very small floating-point-error allowance
+			const EPSILON = 0.001;
+			return (
+				// We're overflowing if the field can scroll at least a pixel
+				this._input.scrollLeftMax > 0
+				// But sometimes it can scroll a *sub*pixel, and every single
+				// scroll size-related method, including privileged JS hacks,
+				// rounds scroll-related values to the nearest int.
+				// If integer math puts us within a pixel of overflow,
+				// rerun the calculations using exact floating-point values
+				|| (
+					Math.abs(this._input.scrollWidth - this._input.clientWidth) <= 1
+					&& this._getContentWidth() > this._input.getBoundingClientRect().width + EPSILON
+				)
+			);
+		}
 
 		focus(options) {
 			// If the window isn't active, the focus event won't fire yet,

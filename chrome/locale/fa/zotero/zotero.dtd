@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "بیشتر">
 <!ENTITY zotero.toolbar.lookup.label "افزودن آیتم‌ با شناسه">
 <!ENTITY zotero.toolbar.removeItem.label "حذف آیتم‌...">
-<!ENTITY zotero.toolbar.newLibrary.label "New Library">
 <!ENTITY zotero.toolbar.newGroup "گروه جدید...">
 <!ENTITY zotero.toolbar.newSubcollection.label "زیرمجموعه جدید...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "جستجوی ذخیره‌شده جدید...">
 <!ENTITY zotero.toolbar.emptyTrash.label "خالی کردن سطل بازیافت">
 <!ENTITY zotero.toolbar.tagSelector.label "نمایش/نهفتن انتخاب‌گر برچسب">
 <!ENTITY zotero.toolbar.actions.label "کارها">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "درون‌برد از حافظه">
 <!ENTITY zotero.toolbar.export.label "صدور کتابخانه...">
 <!ENTITY zotero.toolbar.rtfScan.label "پیمایش RTF">
-<!ENTITY zotero.toolbar.timeline.label "ساخت Time Line">
 <!ENTITY zotero.toolbar.preferences.label "تنظیمات...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "پشتیبانی و راهنما">
 <!ENTITY zotero.toolbar.about.label "درباره زوترو">
-<!ENTITY zotero.toolbar.advancedSearch "جستجوی پیشرفته">
 <!ENTITY zotero.toolbar.openURL.label "مکان‌یابی">
 <!ENTITY zotero.toolbar.openURL.tooltip "یافتن از طریق کتابخانه محلی">
 
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "تنظیمات سند">
 <!ENTITY zotero.integration.addEditCitation.title "افزودن/ویرایش یادکرد">
 <!ENTITY zotero.integration.editBibliography.title "ویرایش کتابنامه">
-<!ENTITY zotero.integration.quickFormatDialog.title "Quick Format Citation">
 
 <!ENTITY zotero.progress.title "پیشرفت">
 

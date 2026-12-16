@@ -301,7 +301,7 @@ var CSL = {
         }
     },
 
-    MULTI_FIELDS: ["event", "publisher", "publisher-place", "event-place", "title", "container-title", "collection-title", "authority","genre","title-short","medium","country","jurisdiction","archive","archive-place"],
+    MULTI_FIELDS: ["event", "publisher", "publisher-place", "event-place", "title", "container-title", "collection-title", "event-title", "original-title", "part-title", "reviewed-title", "volume-title", "authority","genre","title-short","medium","country","jurisdiction","archive","archive-place"],
 
     LangPrefsMap: {
         "title":"titles",
@@ -1794,31 +1794,53 @@ CSL.XmlJSON.prototype.nodeCopy = function (myjson,clone) {
     return clone;
 }
 
-CSL.XmlJSON.prototype.getNodesByName = function (myjson,name,nameattrval,ret) {
+CSL.XmlJSON._nodesByNameCaches = new WeakMap();
+
+CSL.XmlJSON.prototype.getNodesByName = function (myjson,name,nameattrval) {
     //print("getNodesByName()");
-    var nodes, node, pos, len;
-    if (!ret) {
-        var ret = [];
-    }
     if (!myjson || !myjson.children) {
-        return ret;
+        return [];
     }
-    if (name === myjson.name) {
-        if (nameattrval) {
-            if (nameattrval === myjson.attrs.name) {
-                ret.push(myjson);
+
+    let getCache = (myjson) => {
+        if (CSL.XmlJSON._nodesByNameCaches.has(myjson)) {
+            return CSL.XmlJSON._nodesByNameCaches.get(myjson);
+        }
+
+        let cache = new Map();
+        CSL.XmlJSON._nodesByNameCaches.set(myjson, cache);
+
+        let name = myjson.name;
+        if (!cache.has(name)) {
+            cache.set(name, []);
+        }
+        cache.get(name).push(myjson);
+
+        for (let child of myjson.children) {
+            if (typeof child !== "object") continue;
+            let childCache = getCache(child);
+            // Copy cache entries upwards
+            for (let [cacheKey, nodes] of childCache) {
+                if (!cache.has(cacheKey)) {
+                    cache.set(cacheKey, []);
+                }
+                cache.get(cacheKey).push(...nodes);
             }
-        } else {
-            ret.push(myjson);
         }
+
+        return cache;
+    };
+    
+    let cache = getCache(myjson);
+    let nodes = cache.get(name);
+    if (!nodes) {
+        return [];
     }
-    for (var i=0,ilen=myjson.children.length;i<ilen;i+=1){
-        if ("object" !== typeof myjson.children[i]) {
-            continue;
-        }
-        this.getNodesByName(myjson.children[i],name,nameattrval,ret);
+    if (nameattrval) {
+        return nodes.filter(node => node.attrs.name === nameattrval);
+    } else {
+        return Array.from(nodes);
     }
-    return ret;
 }
 
 CSL.XmlJSON.prototype.nodeNameIs = function (myjson,name) {
@@ -2971,7 +2993,19 @@ CSL.expandMacro = function (macro_key_token, target) {
         CSL.buildMacro.call(this, mytarget, macro_nodes);
         CSL.configureMacro.call(this, mytarget);
     }
-    if (!this.build.extension) {
+    if (this.build.extension) {
+        var func = (function(macro_name) {
+            return function (state, Item, item) {
+                var next = 0;
+                while (next < state.sort_macros[macro_name].length) {
+                    next = CSL.tokenExec.call(state, state.sort_macros[macro_name][next], Item, item);
+                }
+            };
+        }(mkey));
+        var text_node = new CSL.Token("text", CSL.SINGLETON);
+        text_node.execs.push(func);
+        target.push(text_node);
+    } else {
         var func = (function(macro_name) {
             return function (state, Item, item) {
                 var next = 0;
@@ -3009,7 +3043,16 @@ CSL.expandMacro = function (macro_key_token, target) {
 CSL.getMacroTarget = function (mkey) {
     var mytarget = false;
     if (this.build.extension) {
-        mytarget = this[this.build.root + this.build.extension].tokens;
+        // Cache sort-mode macro expansions separately, just like non-sort macros.
+        // This avoids duplicating tokens when the same macro is referenced by
+        // multiple sort keys.
+        if (!this.sort_macros) {
+            this.sort_macros = {};
+        }
+        if (!this.sort_macros[mkey]) {
+            mytarget = [];
+            this.sort_macros[mkey] = mytarget;
+        }
     } else if (!this.macros[mkey]) {
         mytarget = [];
         this.macros[mkey] = mytarget;
@@ -3029,9 +3072,7 @@ CSL.buildMacro = function (mytarget, macro_nodes) {
 };
 
 CSL.configureMacro = function (mytarget) {
-    if (!this.build.extension) {
-        this.configureTokenList(mytarget);
-    }
+    this.configureTokenList(mytarget);
 };
 
 
@@ -4038,8 +4079,11 @@ CSL.Engine.prototype.setStyleAttributes = function () {
     attributes = this.cslXml.attributes(this.cslXml.dataObj);
     for (attrname in attributes) {
         if (attributes.hasOwnProperty(attrname)) {
-            // attr = attributes[key];
-            CSL.Attributes[attrname].call(dummy, this, attributes[attrname]);
+            if (CSL.Attributes[attrname]) {
+                CSL.Attributes[attrname].call(dummy, this, attributes[attrname]);
+            } else {
+                CSL.debug("warning: undefined attribute \"" + attrname + "\" in style");
+            }
         }
     }
 };
@@ -6940,9 +6984,13 @@ CSL.Engine.prototype.previewCitationCluster = function (citation, citationsPre, 
 	if (citation.citationID) {
 		delete citation.citationID;
 	}
-    var ret = this.processCitationCluster(citation, citationsPre, citationsPost, CSL.PREVIEW);
-
-    this.setOutputFormat(oldMode);
+    // Restore the output format even if the preview fails
+    var ret;
+    try {
+        ret = this.processCitationCluster(citation, citationsPre, citationsPost, CSL.PREVIEW);
+    } finally {
+        this.setOutputFormat(oldMode);
+    }
     return ret[1];
 };
 
@@ -7658,53 +7706,55 @@ CSL.Engine.prototype.processCitationCluster = function (citation, citationsPre, 
             ret = this.process_CitationCluster.call(this, citation.sortedItems, citation);
         } catch (e) {
             CSL.error("Error running CSL processor for preview: "+e);
-        }
-            
-        //SNIP-START
-        if (this.debug) {
-            CSL.debug("****** end run processor *********");
-            CSL.debug("****** start state restore *********");
-        }
-        //SNIP-END
-        // Wind out anything related to new items added for the preview.
-        // This means (1) names, (2) disambig state for affected items,
-        // (3) keys registered in the ambigs pool arrays, and (4) registry
-        // items.
-        //
+        } finally {
+            // Restore state even if an error occurred above
 
-        // restore sliced citations
-        this.registry.citationreg.citationByIndex = oldCitationList;
-        this.registry.citationreg.citationById = {};
-        for (var i = 0, ilen = oldCitationList.length; i < ilen; i += 1) {
-            this.registry.citationreg.citationById[oldCitationList[i].citationID] = oldCitationList[i];
-        }
-
-        //SNIP-START
-        if (this.debug) {
-            CSL.debug("****** start final update *********");
-        }
-        //SNIP-END
-        var oldItemIds = [];
-        for (var i = 0, ilen = oldItemList.length; i < ilen; i += 1) {
-            oldItemIds.push("" + oldItemList[i].id);
-        }
-        this.updateItems(oldItemIds, null, null, true);
-        //SNIP-START
-        if (this.debug) {
-            CSL.debug("****** end final update *********");
-        }
-        //SNIP-END
-        // Roll back disambig states
-        for (var key in oldAmbigs) {
-            if (oldAmbigs.hasOwnProperty(key)) {
-                this.registry.registry[key].disambig = oldAmbigs[key];
+            //SNIP-START
+            if (this.debug) {
+                CSL.debug("****** end run processor *********");
+                CSL.debug("****** start state restore *********");
             }
+            //SNIP-END
+            // Wind out anything related to new items added for the preview.
+            // This means (1) names, (2) disambig state for affected items,
+            // (3) keys registered in the ambigs pool arrays, and (4) registry
+            // items.
+            //
+
+            // restore sliced citations
+            this.registry.citationreg.citationByIndex = oldCitationList;
+            this.registry.citationreg.citationById = {};
+            for (var i = 0, ilen = oldCitationList.length; i < ilen; i += 1) {
+                this.registry.citationreg.citationById[oldCitationList[i].citationID] = oldCitationList[i];
+            }
+
+            //SNIP-START
+            if (this.debug) {
+                CSL.debug("****** start final update *********");
+            }
+            //SNIP-END
+            var oldItemIds = [];
+            for (var i = 0, ilen = oldItemList.length; i < ilen; i += 1) {
+                oldItemIds.push("" + oldItemList[i].id);
+            }
+            this.updateItems(oldItemIds, null, null, true);
+            //SNIP-START
+            if (this.debug) {
+                CSL.debug("****** end final update *********");
+            }
+            //SNIP-END
+            // Roll back disambig states
+            for (var key in oldAmbigs) {
+                if (oldAmbigs.hasOwnProperty(key)) {
+                    this.registry.registry[key].disambig = oldAmbigs[key];
+                }
+            }
+            //SNIP-START
+            if (this.debug) {
+                CSL.debug("****** end state restore *********");
+            }
+            //SNIP-END
         }
-        //SNIP-START
-        if (this.debug) {
-            CSL.debug("****** end state restore *********");
-        }
-        //SNIP-END
     } else {
         // Rerun cites that have moved across citations or had a change
         // in their number of subsequent references, so that disambiguate
@@ -15657,6 +15707,11 @@ CSL.Node.text = {
                                                 value = value.replace(/https?:\/\//, "");
                                             }
                                         }
+                                        if (this.variables[0] === "DOI") {
+                                            if (!value.match(/^https?:\/\//) && this.strings.prefix && this.strings.prefix.match(/^.*https:\/\/doi\.org\/$/)) {
+                                                value = CSL.Util.encodeDoiForUrl(value);
+                                            }
+                                        }
                                         // true is for non-suppression of periods
                                         if (state.opt.development_extensions.wrap_url_and_doi) {
                                             if (!this.decorations.length || this.decorations[0][0] !== "@" + this.variables[0]) {
@@ -15671,7 +15726,10 @@ CSL.Node.text = {
                                                     // strip a proper DOI prefix
                                                     var prefix;
                                                     if (this.strings.prefix && this.strings.prefix.match(/^.*https:\/\/doi\.org\/$/)) {
-                                                        value = value.replace(/^https?:\/\/doi\.org\//, "");
+                                                        if (value.match(/^https?:\/\/doi\.org\//)) {
+                                                            value = value.replace(/^https?:\/\/doi\.org\//, "");
+                                                            value = decodeURIComponent(value);
+                                                        }
                                                         if (value.match(/^https?:\/\//)) {
                                                             // Do not tamper with another protocol + domain if already set in field value
                                                             prefix = "";
@@ -15681,6 +15739,9 @@ CSL.Node.text = {
                                                         }
                                                         // set any string prefix on the clone
                                                         clonetoken.strings.prefix = this.strings.prefix.slice(0, clonetoken.strings.prefix.length-16);
+                                                    }
+                                                    if (!value.match(/^https?:\/\//)) {
+                                                        value = CSL.Util.encodeDoiForUrl(value);
                                                     }
                                                     // cast a text blob
                                                     // set the prefix as the content of the blob
@@ -17734,6 +17795,10 @@ CSL.Util.Match = function () {
         };
     };
 
+};
+
+CSL.Util.encodeDoiForUrl = function (doi) {
+    return doi.replace(/[\u0000-\u0020"#%<>?[\\\]^`{|}\u007F-\u009F]/g, encodeURIComponent);
 };
 
 /*global CSL: true */
@@ -21072,7 +21137,14 @@ CSL.Util.PageRangeMangler.getFunction = function (state, rangeType) {
                 if (begin > 100 && begin % 100 && parseInt((begin / 100), 10) === parseInt((end / 100), 10)) {
                     m[3] = "" + (end % 100);
                 } else if (begin >= 10000) {
-                    m[3] = "" + (end % 1000);
+                    e = "" + end;
+                    for (var i = 3; i < e.length; i++) {
+                        var divisor = Math.pow(10, i);
+                        if (Math.floor(begin / divisor) === Math.floor(end / divisor)) {
+                            m[3] = "" + (end % divisor);
+                            break;
+                        }
+                    }
                 }
             }
             if (m[2].slice(1) === m[0]) {
@@ -22276,7 +22348,7 @@ CSL.Output.Formats.prototype.html = {
     "@DOI/true": function (state, str) {
         var doiurl = str;
         if (!str.match(/^https?:\/\//)) {
-            doiurl = "https://doi.org/" + str;
+            doiurl = "https://doi.org/" + CSL.Util.encodeDoiForUrl(str);
         }
         return "<a href=\"" + doiurl + "\">" + str + "</a>";
     }
@@ -22579,7 +22651,7 @@ CSL.Output.Formats.prototype.asciidoc = {
     "@DOI/true": function (state, str) {
         var doiurl = str;
         if (!str.match(/^https?:\/\//)) {
-            doiurl = "https://doi.org/" + str;
+            doiurl = "https://doi.org/" + CSL.Util.encodeDoiForUrl(str);
         }
         return doiurl + "[" + str + "]";
     }

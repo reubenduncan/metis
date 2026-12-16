@@ -35,10 +35,12 @@ function showInLibrary() {
 async function onLoad() {
 	if (window.arguments) {
 		var io = window.arguments[0];
+		if (io.wrappedJSObject) {
+			io = io.wrappedJSObject;
+		}
 	}
 	
 	let itemID = parseInt(io.itemID);
-	let collectionID = parseInt(io.collectionID);
 	let parentItemKey = io.parentItemKey;
 	let ref;
 
@@ -62,14 +64,14 @@ async function onLoad() {
 			ref = Zotero.Items.getByLibraryAndKey(parentItemKey);
 			noteEditor.parentItem = ref;
 		}
-		else if (collectionID && collectionID != 'undefined') {
-			noteEditor.collection = Zotero.Collections.get(collectionID);
-		}
 		noteEditor.refresh();
 	}
 	
 	noteEditor.focus();
 	notifierUnregisterID = Zotero.Notifier.registerObserver(NotifyCallback, 'item', 'noteWindow');
+
+	io.noteEditor = noteEditor;
+	io._initPromise?.resolve();
 }
 
 // If there's an error saving a note, close the window and crash the app

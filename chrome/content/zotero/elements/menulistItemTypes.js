@@ -33,10 +33,6 @@
 	}
 	
 	class ItemTypeMenuList extends customElements.get("menulist") {
-		constructor() {
-			super();
-		}
-		
 		connectedCallback() {
 			super.connectedCallback();
 			
@@ -72,6 +68,10 @@
 			if (this._preconnectedValue) {
 				this.value = this._preconnectedValue;
 			}
+		}
+		
+		get value() {
+			return super.value;
 		}
 		
 		set value(value) {

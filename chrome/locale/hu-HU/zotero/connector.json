@@ -27,7 +27,7 @@
     "message": "OK"
   },
   "general_cancel": {
-    "message": "Mégse"
+    "message": "Mégsem"
   },
   "general_selectAll": {
     "message": "Mindet kijelöli"
@@ -59,11 +59,38 @@
   "progressWindow_savingTo": {
     "message": "Mentés"
   },
+  "progressWindow_detailsBtnView": {
+    "message": "Részletek megjelenítése"
+  },
+  "progressWindow_detailsBtnHide": {
+    "message": "Részletek elrejtése"
+  },
+  "progressWindow_savingItems": {
+    "message": "Elemek $1 mentése. $2"
+  },
+  "progressWindow_savingItem": {
+    "message": "Elem mentése $1"
+  },
   "progressWindow_saveItem": {
     "message": "Elem $1: $2"
   },
   "progressWindow_downloadComplete": {
     "message": "$1 mentve"
+  },
+  "progressWindow_downloadCompletePlural": {
+    "message": "Elmentve $1 elemehez $2"
+  },
+  "progressWindow_downloadFailed": {
+    "message": "Sikertelen letöltése a(z) $1"
+  },
+  "progressWindow_downloadFailedPlural": {
+    "message": "Sikertelen letöltése a(z) $1 elemhez $2"
+  },
+  "progressWindow_allDone": {
+    "message": "A mentés befejeződött. A párbeszédpanel most bezárul."
+  },
+  "progressWindow_alreadySaved": {
+    "message": "Az ezen a weboldalon található elemek már el lettek mentve."
   },
   "progressWindow_tagPlaceholder": {
     "message": "Címkék (vesszővel elválasztva)"
@@ -85,6 +112,18 @@
   },
   "progressWindow_error_upgradeClient_latestVersion": {
     "message": "legfrissebb verzió"
+  },
+  "itemSelector_title": {
+    "message": "Válassza ki, hogy mely elemeket szeretné hozzáadni a könyvtárához:"
+  },
+  "extensionIsDisabled": {
+    "message": "$1 Csatlakozó nem használható ezen az oldalon"
+  },
+  "extensionIsDisabled_fileURL": {
+    "message": "$1 Csatlakozó nem érhető el a fájl URL-címeken"
+  },
+  "extensionIsDisabled_extensionPage": {
+    "message": "$1 Connector nem érhető el a kiterjesztési oldalakon"
   },
   "appConnector": {
     "message": "$1Connector"
@@ -113,6 +152,9 @@
   "error_connection_enableSavingToOnlineLibrary": {
     "message": "Mentés engedélyezése online könyvtárba"
   },
+  "reports_report_submitted": {
+    "message": "Hibajelentése elküldésre került.\n\nReport ID: $1\n\nKérjük, tegyen közzé egy üzenetet a Zotero fórumokon ezzel a Report ID, a probléma leírásával és a probléma reprodukálásához szükséges lépésekkel.\n\nA hibajelentéseket csak akkor vizsgáljuk meg, ha azok a fórumokon is megjelennek."
+  },
   "reports_debug_output_submitted": {
     "message": "A hibakeresés eredménye elküldve.\n\nA hibaazonosító$1."
   },
@@ -137,6 +179,9 @@
   "integration_googleDocs_documentLocked": {
     "message": "A dokumentum hivatkozásait egy másik $1 felhasználó szerkeszti. Próbálja meg később."
   },
+  "integration_googleDocs_authScopeError": {
+    "message": "A $1 engedélyre van szüksége a Google Docs-dokumentumok szerkesztéséhez, hogy hivatkozásokat illesszen be. Kérjük, próbálkozzon újra, és engedélyezze a $1 a Google Docs-dokumentumok megtekintését, szerkesztését, létrehozását és törlését."
+  },
   "integration_googleDocs_documentPermissionError": {
     "message": "A kiválasztott Google-fióknak nincs jogosultsága a dokumentum szerkesztésére. Kérjük, próbálja meg újra, és győződjön meg róla, hogy a szerkesztési jogosultsággal rendelkező fiókot választotta."
   },
@@ -151,6 +196,12 @@
   },
   "integration_googleDocs_orphanedCitations_disclaimer": {
     "message": "Ezek az idézetek már nem <a target=\"_blank\" href=\"https://www.zotero.org/support/kb/google_docs_citations_unlinked\">kapcsolódnak $1 </a>. Újra kell kapcsolnia őket, mielőtt frissülnének vagy megjelennének az irodalomjegyzékben."
+  },
+  "reloadViaProxy": {
+    "message": "Újratöltés proxyn keresztül"
+  },
+  "reloadVia": {
+    "message": "Újratölteni a(z) $1"
   },
   "general_saveTo": {
     "message": "Mentés $1-ba(n)"

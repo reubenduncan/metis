@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Синхронізація">
 <!ENTITY zotero.preferences.sync.username "Ім'я користувача:">
 <!ENTITY zotero.preferences.sync.password "Пароль:">
-<!ENTITY zotero.preferences.sync.syncServer "Синхронізація даних">
-<!ENTITY zotero.preferences.sync.setUpSync "Налаштувати синхронізацію">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Від'єднати обліковий запис...">
 <!ENTITY zotero.preferences.sync.createAccount "Створити обліковий запис">
 <!ENTITY zotero.preferences.sync.lostPassword "Забули пароль?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Синхронізувати автоматично">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Синхрнізація фалів">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL-адреса:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Синхронізувати файли вкладень в Моїй бібілотеці, використовуючи:">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Синхронізувати файли вкладень в групових бібліотеках, використовуючи сховище Zotero">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Завантажити файли">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "під час синхронізації">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "за необхідності">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Verify Server">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Використовуючи сховище Zotero, ви погоджуєтесь бути пов'язаним його">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "умвами використання">
 <!ENTITY zotero.preferences.sync.librariesToSync "Бібліотеки для синхронізації">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Вибрати бібліотеки...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Синхронізація">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Цитування">
 <!ENTITY zotero.preferences.cite.wordProcessors "Текстові редактори">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Використовувати стандартний спосіб Додавання цитат">
 <!ENTITY zotero.preferences.styleEditor "Style Editor">
 <!ENTITY zotero.preferences.stylePreview "Style Preview">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Назва">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Оновлений">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Отримати додаткові стилі...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Зберегти в Zotero (значок в адресному рядку браузера)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Фокус на панелі бібліотек">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Первірити цілісність бази даних">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Скинути тарнслятори та стилі...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Скинути транслятори...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Скинути стилі...">
 
 <!ENTITY zotero.preferences.configEditor "Config Editor">

@@ -49,39 +49,28 @@ CSSItemTypeIcon.propTypes = {
 
 module.exports = { Icon, CSSIcon, CSSItemTypeIcon };
 
-// Icons cache for a few remaining png icons till they are replaced
-let legacyIconsCache = {};
-
-function i(name, svgOrSrc, hasHiDPI = true) {
-	if (typeof svgOrSrc == 'string' && hasHiDPI && window.devicePixelRatio >= 1.25) {
-		// N.B. In Electron we can use css-image-set
-		let parts = svgOrSrc.split('.');
-		parts[parts.length - 2] = parts[parts.length - 2] + '@2x';
-		svgOrSrc = parts.join('.');
-	}
-	legacyIconsCache[`Icon${name}`] = svgOrSrc;
-}
-
-/* eslint-disable max-len */
-
-i('Cross', "chrome://zotero/skin/cross.png");
-i('Tick', "chrome://zotero/skin/tick.png");
-i('ArrowRefresh', "chrome://zotero/skin/arrow_refresh.png");
-
-
 let cssIconsCache = new Map();
 
 module.exports.getCSSIcon = function (key) {
 	if (!cssIconsCache.has(key)) {
+		if (key.startsWith('annotation-')) {
+			// key is annotation-{type}-{color}
+			let [annotationType, annotationColor] = key.split('-').slice(1);
+			let img = document.createElement("img");
+			img.className = "annotation-icon";
+			let type = annotationType;
+			if (type == 'image') {
+				type = 'area';
+			}
+			img.src = 'chrome://zotero/skin/16/universal/annotate-' + type + '.svg';
+			img.style.fill = annotationColor;
+			cssIconsCache.set(key, img);
+			return img;
+		}
 		let iconEl = document.createElement('span');
 		iconEl.classList.add('icon');
 		iconEl.classList.add('icon-css');
 		iconEl.classList.add(`icon-${key}`);
-		// Temporarily set background image for a few remaining png icons
-		if (legacyIconsCache[key]) {
-			iconEl.style.backgroundImage = `url(${legacyIconsCache[key]})`;
-			iconEl.classList.add("icon-bg");
-		}
 		cssIconsCache.set(key, iconEl);
 	}
 

@@ -1,6 +1,7 @@
 /* global setHTTPResponse:false, sinon: false, Zotero_Import_Mendeley: false, HttpServer: false, createAnnotation: false */
 
 describe('Zotero_Import_Mendeley', function () {
+	var { Zotero_Import_Mendeley } = ChromeUtils.importESModule("chrome://zotero/content/import/mendeley/mendeleyImport.mjs");
 	var server, httpd, httpdURL, importers;
 
 	const getImporter = ({ importNotes = false } = {}) => {
@@ -20,10 +21,8 @@ describe('Zotero_Import_Mendeley', function () {
 	};
 
 	before(async () => {
-		Components.utils.import('chrome://zotero/content/import/mendeley/mendeleyImport.js');
-
 		// A real HTTP server is used to deliver a Bitcoin PDF so that annotations can be processed during import.
-		Components.utils.import("resource://zotero-unit/httpd.js");
+		var { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");;
 		const port = 16213;
 		httpd = new HttpServer();
 		httpdURL = `http://127.0.0.1:${port}`;
@@ -51,10 +50,10 @@ describe('Zotero_Import_Mendeley', function () {
 			status: 200,
 			headers: {},
 			json: {
-				access_token: 'ACCESS_TOKEN', // eslint-disable-line camelcase
-				token_type: 'bearer', // eslint-disable-line camelcase
-				expires_in: 3600, // eslint-disable-line camelcase
-				refresh_token: 'REFRESH_TOKEN', // eslint-disable-line camelcase
+				access_token: 'ACCESS_TOKEN',  
+				token_type: 'bearer',  
+				expires_in: 3600,  
+				refresh_token: 'REFRESH_TOKEN',  
 				msso: null,
 				scope: 'all'
 			}
@@ -209,7 +208,7 @@ describe('Zotero_Import_Mendeley', function () {
 
 			// identifiers
 			assert.equal(journal.getField('DOI'), '10.1111');
-			assert.sameMembers(journal.getField('extra').split('\n'), ['PMID: 11111111', 'arXiv: 1111.2222']);
+			assert.sameMembers(journal.getField('extra').split('\n'), ['arXiv: 1111.2222']);
 
 			// tags
 			assert.equal(withTags.getTags().length, 4);

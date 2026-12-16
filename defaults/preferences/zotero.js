@@ -4,6 +4,7 @@
 // http://www.zotero.org/documentation/hidden_prefs
 
 pref("extensions.zotero.firstRun2", true);
+pref("extensions.zotero.undoHistory.steps", 100);
 
 pref("extensions.zotero.saveRelativeAttachmentPath", false);
 pref("extensions.zotero.baseAttachmentPath", "");
@@ -28,6 +29,7 @@ pref("extensions.zotero.downloadAssociatedFiles",true);
 pref("extensions.zotero.findPDFs.resolvers", '[]');
 pref("extensions.zotero.reportTranslationFailure",true);
 pref("extensions.zotero.automaticTags",true);
+pref("extensions.zotero.hideContextAnnotationRows", true);
 pref("extensions.zotero.fontSize", "1.00");
 pref("extensions.zotero.layout", "standard");
 pref("extensions.zotero.recursiveCollections", false);
@@ -35,9 +37,13 @@ pref("extensions.zotero.autoRecognizeFiles", true);
 pref("extensions.zotero.autoRenameFiles", true);
 pref("extensions.zotero.autoRenameFiles.linked", false);
 pref("extensions.zotero.autoRenameFiles.fileTypes", "application/pdf,application/epub+zip");
-pref("extensions.zotero.attachmentRenameTemplate", "{{ firstCreator suffix=\" - \" }}{{ year suffix=\" - \" }}{{ title truncate=\"100\" }}");
+pref("extensions.zotero.autoRenameFiles.onMetadataChange", true);
+pref("extensions.zotero.autoRenameFiles.done", true);
+pref("extensions.zotero.autoRenameFiles.bannerShown", true);
+pref("extensions.zotero.showAttachmentFilenames", false);
 pref("extensions.zotero.capitalizeTitles", false);
 pref("extensions.zotero.launchNonNativeFiles", false);
+pref("extensions.zotero.naturalSorting", true);
 pref("extensions.zotero.sortNotesChronologically", false);
 pref("extensions.zotero.sortNotesChronologically.reader", true);
 pref("extensions.zotero.sortAttachmentsChronologically", false);
@@ -45,9 +51,9 @@ pref("extensions.zotero.showTrashWhenEmpty", true);
 pref("extensions.zotero.trashAutoEmptyDays", 30);
 pref("extensions.zotero.viewOnDoubleClick", true);
 pref("extensions.zotero.firstRunGuidance", true);
-pref("extensions.zotero.firstRunGuidanceShown.z7Banner", true);
+pref("extensions.zotero.firstRunGuidanceShown.readAloud", true);
+pref("extensions.zotero.showPostUpgradeBanner", true);
 pref("extensions.zotero.showConnectorVersionWarning", true);
-pref("extensions.zotero.reopenPanesOnRestart", true);
 
 pref("extensions.zotero.groups.copyChildLinks", true);
 pref("extensions.zotero.groups.copyChildFileAttachments", true);
@@ -62,6 +68,9 @@ pref("extensions.zotero.feeds.defaultCleanupUnreadAfter", 30);
 
 pref("extensions.zotero.backup.numBackups", 2);
 pref("extensions.zotero.backup.interval", 1440);
+
+pref("extensions.zotero.vacuum.interval", 14);  // days
+pref("extensions.zotero.vacuum.freelistThreshold", 10);  // percentage of free pages to trigger
 
 pref("extensions.zotero.lastCreatorFieldMode",0);
 pref("extensions.zotero.lastAbstractExpand", true);
@@ -82,8 +91,8 @@ pref("extensions.zotero.itemPaneHeader.bibEntry.locale", "");
 pref("extensions.zotero.tagSelector.showAutomatic", true);
 pref("extensions.zotero.tagSelector.displayAllTags", false);
 
-pref("extensions.zotero.downloadPDFViaBrowser.onLoadTimeout", 3000);
-pref("extensions.zotero.downloadPDFViaBrowser.downloadTimeout", 60000);
+pref("extensions.zotero.browserRequest.onLoadTimeout", 3000);
+pref("extensions.zotero.browserRequest.timeout", 60000);
 
 // Keyboard shortcuts
 pref("extensions.zotero.keys.saveToZotero", "S");
@@ -96,6 +105,7 @@ pref("extensions.zotero.keys.copySelectedItemsToClipboard", "C");
 pref("extensions.zotero.keys.sync", "Y");
 pref("extensions.zotero.keys.toggleAllRead", "R");
 pref("extensions.zotero.keys.toggleRead", "`");
+pref("extensions.zotero.keys.showTabsMenu", ";");
 
 pref("extensions.zotero.search.quicksearch-mode", "fields");
 
@@ -107,6 +117,7 @@ pref("extensions.zotero.search.useLeftBound", true);
 // Notes
 pref("extensions.zotero.note.fontFamily", "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Helvetica Neue\", Helvetica, Arial, sans-serif");
 pref("extensions.zotero.note.fontSize", "14");
+pref("extensions.zotero.note.tabFontSize", "16");
 pref("extensions.zotero.note.css", "");
 pref("extensions.zotero.note.smartQuotes", true);
 
@@ -119,7 +130,7 @@ pref("extensions.zotero.export.lastTranslator", "14763d24-8ba0-45df-8f52-b8d1108
 pref("extensions.zotero.export.translatorSettings", "true,false");
 pref("extensions.zotero.export.lastNoteTranslator", "1412e9e2-51e1-42ec-aa35-e036a895534b");
 pref("extensions.zotero.export.noteTranslatorSettings", "");
-pref("extensions.zotero.export.lastStyle", "http://www.zotero.org/styles/chicago-note-bibliography");
+pref("extensions.zotero.export.lastStyle", "http://www.zotero.org/styles/chicago-shortened-notes-bibliography");
 pref("extensions.zotero.export.bibliographySettings", "save-as-rtf");
 pref("extensions.zotero.export.displayCharsetOption", true);
 pref("extensions.zotero.export.citePaperJournalArticleURL", false);
@@ -129,7 +140,7 @@ pref("extensions.zotero.import.createNewCollection.fromFileOpenHandler", true);
 pref("extensions.zotero.rtfScan.lastInputFile", "");
 pref("extensions.zotero.rtfScan.lastOutputFile", "");
 
-pref("extensions.zotero.export.quickCopy.setting", "bibliography=http://www.zotero.org/styles/chicago-note-bibliography");
+pref("extensions.zotero.export.quickCopy.setting", "bibliography=http://www.zotero.org/styles/chicago-shortened-notes-bibliography");
 pref("extensions.zotero.export.quickCopy.dragLimit", 50);
 
 pref("extensions.zotero.export.noteQuickCopy.setting", '{"mode":"export","id":"a45eca67-1ee8-45e5-b4c6-23fb8a852873","markdownOptions":{"includeAppLinks":true},"htmlOptions":{"includeAppLinks":false}}');
@@ -141,6 +152,10 @@ pref("extensions.zotero.integration.useClassicAddCitationDialog", false);
 pref("extensions.zotero.integration.keepAddCitationDialogRaised", false);
 pref("extensions.zotero.integration.upgradeTemplateDelayedOn", 0);
 pref("extensions.zotero.integration.dontPromptMendeleyImport", false);
+pref("extensions.zotero.integration.citationDialogMode", "last-used");
+pref("extensions.zotero.integration.citationDialogShowLocatorTip", true);
+pref("extensions.zotero.integration.annotationDialogIncludeComments", true);
+pref("extensions.zotero.integration.citationPreviewShown", true);
 
 // Connector settings
 pref("extensions.zotero.httpServer.enabled", true);
@@ -197,6 +212,8 @@ pref("extensions.zotero.fileHandler.epub", "");
 pref("extensions.zotero.fileHandler.snapshot", "");
 pref("extensions.zotero.openReaderInNewWindow", false);
 
+pref("extensions.zotero.openNoteInNewWindow", false);
+
 // File/URL opening executable if launch() fails
 pref("extensions.zotero.fallbackLauncher.unix", "/usr/bin/xdg-open");
 pref("extensions.zotero.fallbackLauncher.windows", "");
@@ -224,12 +241,16 @@ pref("extensions.zotero.tabs.title.reader", "titleCreatorYear");
 
 // Reader
 pref("extensions.zotero.reader.textSelectionAnnotationMode", "highlight");
-pref("extensions.zotero.reader.contentDarkMode", true);
+pref("extensions.zotero.reader.lightTheme", "");
+pref("extensions.zotero.reader.darkTheme", "dark");
 pref("extensions.zotero.reader.ebookFontFamily", "Georgia, serif");
 pref("extensions.zotero.reader.ebookHyphenate", true);
 pref("extensions.zotero.reader.autoDisableTool.note", true);
 pref("extensions.zotero.reader.autoDisableTool.text", true);
 pref("extensions.zotero.reader.autoDisableTool.image", true);
+pref("extensions.zotero.reader.lastSidebarTab", "annotations");
+pref("extensions.zotero.reader.popupPositions", "{}");
+pref("extensions.zotero.reader.readAloud.highlightGranularity", "sentence");
 
 // Set color scheme to auto by default
 pref("browser.theme.toolbar-theme", 2);

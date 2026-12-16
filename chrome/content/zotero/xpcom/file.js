@@ -27,9 +27,9 @@
  * Functions for reading files
  * @namespace
  */
-Zotero.File = new function(){
-	Components.utils.import("resource://gre/modules/NetUtil.jsm");
-	Components.utils.import("resource://gre/modules/FileUtils.jsm");
+Zotero.File = new function () {
+	const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+	const { FileUtils } = ChromeUtils.importESModule("resource://gre/modules/FileUtils.sys.mjs");
 	
 	this.getExtension = getExtension;
 	this.getContentsFromURL = getContentsFromURL;
@@ -69,7 +69,7 @@ Zotero.File = new function(){
 	 * @param {String} path File path
 	 * @return {String} Encoded file path
 	 */
-	this.encodeFilePath = function(path) {
+	this.encodeFilePath = function (path) {
 		var parts = path.split(/([\\\/:]+)/);
 		// Every other item is the separator
 		for (var i=0, n=parts.length; i<n; i+=2) {
@@ -109,7 +109,7 @@ Zotero.File = new function(){
 		}
 		
 		var dir = PathUtils.parent(file);
-		while (dir && dir != '/' && !await OS.File.exists(dir)) {
+		while (dir && dir != '/' && !(await OS.File.exists(dir))) {
 			dir = PathUtils.parent(dir);
 		}
 		
@@ -132,7 +132,7 @@ Zotero.File = new function(){
 	/**
 	 * Get contents of a binary file
 	 */
-	this.getBinaryContents = function(file) {
+	this.getBinaryContents = function (file) {
 		Zotero.debug("Zotero.File.getBinaryContents() is deprecated -- "
 			+ "use Zotero.File.getBinaryContentsAsync() when possible", 2);
 		var iStream = Components.classes["@mozilla.org/network/file-input-stream;1"]
@@ -234,7 +234,7 @@ Zotero.File = new function(){
 				|| source instanceof Components.interfaces.nsIChannel) {
 			var deferred = Zotero.Promise.defer();
 			try {
-				NetUtil.asyncFetch(source, function(inputStream, status) {
+				NetUtil.asyncFetch(source, function (inputStream, status) {
 					if (!Components.isSuccessCode(status)) {
 						deferred.reject(new Components.Exception("File read operation failed", status));
 						return;
@@ -310,7 +310,7 @@ Zotero.File = new function(){
 	 * @param {Integer} [maxLength] Maximum length to fetch, in bytes
 	 * @return {Promise<String>} A promise for the contents of the source as a binary string
 	 */
-	this.getBinaryContentsAsync = Zotero.Promise.coroutine(function* (source, maxLength) {
+	this.getBinaryContentsAsync = async function (source, maxLength) {
 		// Use OS.File for files
 		if (source instanceof Components.interfaces.nsIFile) {
 			source = source.path;
@@ -322,9 +322,9 @@ Zotero.File = new function(){
 		if (maxLength) {
 			options.bytes = maxLength;
 		}
-		var buf = yield OS.File.read(source, options);
+		var buf = await OS.File.read(source, options);
 		return [...buf].map(x => String.fromCharCode(x)).join("");
-	});
+	};
 	
 	
 	/*
@@ -352,20 +352,27 @@ Zotero.File = new function(){
 	}
 
 	/**
-	 * Return a promise for the contents of resource.
+	 * Return a promise for the contents of a local resource URL as a UTF-8
+	 * string. Goes through an nsIChannel to handle jar: URLs containing '@'.
 	 *
-	 * @param {String} url - the resource url
+	 * @param {String} url - the resource url (file://, jar:, resource://, chrome://)
 	 * @return {Promise<String>} the resource contents as a string
 	 */
 	this.getResourceAsync = function (url) {
-		return getContentsFromURLAsync(url);
+		let channel = NetUtil.newChannel({
+			uri: url,
+			loadUsingSystemPrincipal: true,
+			securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL,
+			contentPolicyType: Ci.nsIContentPolicy.TYPE_OTHER,
+		});
+		return this.getContentsAsync(channel, 'UTF-8');
 	}
 	
 	
 	/*
 	 * Return a promise for the contents of a URL as a string
 	 */
-	function getContentsFromURLAsync (url, options={}) {
+	function getContentsFromURLAsync(url, options={}) {
 		return Zotero.HTTP.request("GET", url, Object.assign(options, { responseType: "text" }))
 		.then(function (xmlhttp) {
 			return xmlhttp.response;
@@ -407,7 +414,7 @@ Zotero.File = new function(){
 		}
 		
 		if (typeof data == 'string') {
-			return Zotero.Promise.resolve(OS.File.writeAtomic(
+			return Promise.resolve(OS.File.writeAtomic(
 				path,
 				data,
 				{
@@ -423,7 +430,7 @@ Zotero.File = new function(){
 		if (typeof data.size != 'undefined' && typeof data.slice == 'function') {
 			let arrayBuffer = await new Zotero.Promise(function (resolve) {
 				let fr = new FileReader();
-				fr.addEventListener("loadend", function() {
+				fr.addEventListener("loadend", function () {
 					resolve(fr.result);
 				});
 				fr.readAsArrayBuffer(data);
@@ -436,7 +443,7 @@ Zotero.File = new function(){
 		
 		await new Zotero.Promise(function (resolve, reject) {
 			var os = FileUtils.openSafeFileOutputStream(new FileUtils.File(path));
-			NetUtil.asyncCopy(data, os, function(inputStream, status) {
+			NetUtil.asyncCopy(data, os, function (inputStream, status) {
 				if (!Components.isSuccessCode(status)) {
 					reject(new Components.Exception("File write operation failed", status));
 					return;
@@ -446,17 +453,78 @@ Zotero.File = new function(){
 		});
 	};
 
+	/**
+	 * Asynchronously writes data from an nsIAsyncInputStream to a file.
+	 *
+	 * Designed to handle input streams where data may not be
+	 * immediately or fully available, such as network streams.
+	 *
+	 * @param {nsIInputStream} inputStream - The input stream to read from. This
+	 *        stream should implement nsIAsyncInputStream.
+	 * @param {string} path - The file path where the data will be written.
+	 * @param {number} byteCount - The expected number of bytes to write.
+	 *
+	 * @returns {Promise<number>} A promise that resolves with the number of bytes
+	 *          written when the operation is complete, or rejects with an error
+	 *          if any issues occur during reading or writing.
+	 */
+	this.putNetworkStream = async function (path, stream, byteCount) {
+		return new Promise((resolve, reject) => {
+			let bytesRead = 0;
+			var os = FileUtils.openSafeFileOutputStream(new FileUtils.File(path));
+
+			let binaryInputStream = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+			binaryInputStream.setInputStream(stream);
+
+			let readNextChunk = () => {
+				stream.asyncWait({
+					onInputStreamReady: (input) => {
+						try {
+							// Check available data in the stream
+							let available = input.available();
+							if (available > 0) {
+								os.write(binaryInputStream.readBytes(available), available);
+								bytesRead += available;
+
+								if (bytesRead < byteCount) {
+									// Continue reading
+									readNextChunk();
+								}
+								else {
+									// Finished writing all expected bytes
+									FileUtils.closeSafeFileOutputStream(os);
+									resolve(bytesRead);
+								}
+							}
+							else {
+								// No more data, finish the stream
+								FileUtils.closeSafeFileOutputStream(os);
+								resolve(bytesRead);
+							}
+						}
+						catch (e) {
+							os.close();
+							reject(new Components.Exception("File write operation failed", e));
+						}
+					}
+				}, 0, 0, null);
+			};
+
+			// Start reading the first chunk of data
+			readNextChunk();
+		});
+	};
+
 	this.download = async function (uri, path) {
 		var uriStr = uri.spec || uri;
+		
 		const isHTTP = uriStr.startsWith('http');
+		if (uriStr.startsWith('http')) {
+			Zotero.warn("Zotero.File.download() is deprecated for HTTP(S) URLs -- use Zotero.HTTP.download()");
+			return Zotero.HTTP.download(uri, path);
+		}
 		
 		Zotero.debug(`Saving ${uriStr} to ${path.pathQueryRef || path}`);
-		
-		if (isHTTP && Zotero.HTTP.browserIsOffline()) {
-			let msg = `Download failed: ${Zotero.appName} is currently offline`;
-			Zotero.debug(msg, 2);
-			throw new Error(msg);
-		}
 		
 		var deferred = Zotero.Promise.defer();
 		const inputChannel = NetUtil.newChannel({
@@ -503,7 +571,7 @@ Zotero.File = new function(){
 			}
 		});
 
-		NetUtil.asyncCopy(pipe.inputStream, outputChannel, function(aResult) {
+		NetUtil.asyncCopy(pipe.inputStream, outputChannel, function (aResult) {
 			deferred.resolve();
 		});
 		inputChannel.asyncOpen(listener, null);
@@ -571,7 +639,6 @@ Zotero.File = new function(){
 			
 			try {
 				Zotero.debug(`Renaming ${origPath} to ${PathUtils.filename(destPath)}`);
-				Zotero.debug(destPath);
 				await OS.File.move(origPath, destPath, { noOverwrite: !overwrite })
 			}
 			catch (e) {
@@ -600,11 +667,22 @@ Zotero.File = new function(){
 	 * @return {Promise<Boolean>} A promise for TRUE if file was deleted, FALSE if missing
 	 */
 	this.removeIfExists = function (path) {
-		return Zotero.Promise.resolve(OS.File.remove(path))
-		.return(true)
-		.catch(function (e) {
+		return Promise.resolve(OS.File.remove(path))
+		.then(() => true)
+		.catch(async function (e) {
 			if (e instanceof OS.File.Error && e.becauseNoSuchFile) {
 				return false;
+			}
+			// The read-only attribute on Windows prevents deletion, so clear it and try again
+			if (Zotero.isWin && e.name == 'NotAllowedError') {
+				try {
+					await IOUtils.setWindowsAttributes(path, { readOnly: false });
+					await OS.File.remove(path);
+					return true;
+				}
+				catch (e2) {
+					Zotero.debug(e2, 1);
+				}
 			}
 			Zotero.debug(path, 1);
 			throw e;
@@ -676,13 +754,13 @@ Zotero.File = new function(){
 	 * @param {Function} options.noOverwrite - Function that returns true if the file at the given
 	 *     path should throw an error rather than overwrite an existing file in the target
 	 */
-	this.moveDirectory = Zotero.Promise.coroutine(function* (oldDir, newDir, options = {}) {
+	this.moveDirectory = async function (oldDir, newDir, options = {}) {
 		var maxDepth = options.maxDepth || 10;
 		var cmd = "/bin/mv";
 		var useCmd = this.canMoveDirectoryWithCommand();
 		var useFunction = this.canMoveDirectoryWithFunction();
 		
-		if (!options.allowExistingTarget && (yield OS.File.exists(newDir))) {
+		if (!options.allowExistingTarget && ((await OS.File.exists(newDir)))) {
 			throw new Error(newDir + " exists");
 		}
 		
@@ -705,12 +783,12 @@ Zotero.File = new function(){
 		}
 		
 		var rootDir = oldDir;
-		var moveSubdirs = Zotero.Promise.coroutine(function* (oldDir, depth) {
+		var moveSubdirs = async function (oldDir, depth) {
 			if (!depth) return;
 			
 			// Create target directory
 			try {
-				yield Zotero.File.createDirectoryIfMissingAsync(newDir + oldDir.substr(rootDir.length));
+				await Zotero.File.createDirectoryIfMissingAsync(newDir + oldDir.substr(rootDir.length));
 			}
 			catch (e) {
 				addError(e);
@@ -719,7 +797,7 @@ Zotero.File = new function(){
 			
 			Zotero.debug("Moving files in " + oldDir);
 			
-			yield Zotero.File.iterateDirectory(oldDir, async function (entry) {
+			await Zotero.File.iterateDirectory(oldDir, async function (entry) {
 				var dest = newDir + entry.path.substr(rootDir.length);
 				
 				// entry.isDir can be false for some reason on Travis, causing spurious test failures
@@ -769,7 +847,7 @@ Zotero.File = new function(){
 					// If can't use command, try moving with IOUtils.move()
 					if (!moved && useFunction) {
 						Zotero.debug(`Moving ${entry.path} with IOUtils`);
-						if (!await IOUtils.exists(dest)) {
+						if (!(await IOUtils.exists(dest))) {
 							try {
 								await IOUtils.move(entry.path, dest);
 								moved = true;
@@ -801,17 +879,17 @@ Zotero.File = new function(){
 			if (!errors.length || oldDir != rootDir) {
 				Zotero.debug("Removing " + oldDir);
 				try {
-					yield OS.File.removeEmptyDir(oldDir);
+					await OS.File.removeEmptyDir(oldDir);
 				}
 				catch (e) {
 					addError(e);
 				}
 			}
-		});
+		};
 		
-		yield moveSubdirs(oldDir, maxDepth);
+		await moveSubdirs(oldDir, maxDepth);
 		return errors;
-	});
+	};
 	
 	
 	/**
@@ -1014,11 +1092,11 @@ Zotero.File = new function(){
 	 * @param {String|nsIFile} source - Source directory
 	 * @param {String|nsIFile} target - Target directory
 	 */
-	this.copyDirectory = Zotero.Promise.coroutine(function* (source, target) {
+	this.copyDirectory = async function (source, target) {
 		if (source instanceof Ci.nsIFile) source = source.path;
 		if (target instanceof Ci.nsIFile) target = target.path;
 		
-		yield OS.File.makeDir(target, {
+		await OS.File.makeDir(target, {
 			ignoreExisting: true,
 			unixMode: 0o755
 		});
@@ -1026,11 +1104,246 @@ Zotero.File = new function(){
 		return this.iterateDirectory(source, function (entry) {
 			return entry.isDir
 				? this.copyDirectory(entry.path, OS.Path.join(target, entry.name))
-				: OS.File.copy(entry.path, OS.Path.join(target, entry.name));
+				: this.copyFile(entry.path, OS.Path.join(target, entry.name));
 		}.bind(this))
-	});
+	};
 	
 	
+	var _fsInfoCache = {};
+
+	/**
+	 * Get information about the filesystem containing a path (macOS and Linux)
+	 *
+	 * statfs() is called on the path itself, following symlinks, so a symlinked file is
+	 * classified by its target's volume. The parent directory is used if the path doesn't
+	 * exist.
+	 *
+	 * @param {String} path
+	 * @return {Object|null} - { fsType: statfs f_fstypename on macOS (e.g., 'apfs', 'smbfs')
+	 *     or a name derived from the statfs f_type magic on Linux (e.g., 'ext4', 'cifs',
+	 *     'nfs', or a hex string if unrecognized), readOnly: Boolean }, or null on other
+	 *     platforms or if the check fails
+	 */
+	this.getFileSystemInfo = function (path) {
+		if (!Zotero.isMac && !Zotero.isLinux) return null;
+
+		if (path in _fsInfoCache) {
+			return _fsInfoCache[path];
+		}
+
+		let result = null;
+		try {
+			let { ctypes } = ChromeUtils.importESModule(
+				"resource://gre/modules/ctypes.sys.mjs"
+			);
+			let buf = new (ctypes.ArrayType(ctypes.uint8_t, 2168))();
+			let lib = ctypes.open(Zotero.isMac ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
+			try {
+				let statfs = lib.declare(
+					"statfs",
+					ctypes.default_abi,
+					ctypes.int,
+					ctypes.char.ptr,
+					ctypes.voidptr_t
+				);
+				if (statfs(path, buf.address()) !== 0) {
+					if (statfs(PathUtils.parent(path), buf.address()) !== 0) {
+						throw new Error("statfs() failed");
+					}
+				}
+				let readUint32 = offset => buf[offset] | (buf[offset + 1] << 8)
+					| (buf[offset + 2] << 16) | (buf[offset + 3] << 24);
+				if (Zotero.isMac) {
+					// struct statfs -- f_flags is a uint32 at byte offset 64, f_fstypename
+					// is a char[16] at byte offset 72
+					const FLAGS_OFFSET = 64;
+					const FSTYPENAME_OFFSET = 72;
+					const FSTYPENAME_LEN = 16;
+					const MNT_RDONLY = 0x1;
+					let typeName = '';
+					for (let i = FSTYPENAME_OFFSET; i < FSTYPENAME_OFFSET + FSTYPENAME_LEN; i++) {
+						if (buf[i] === 0) break;
+						typeName += String.fromCharCode(buf[i]);
+					}
+					result = {
+						fsType: typeName,
+						readOnly: !!(readUint32(FLAGS_OFFSET) & MNT_RDONLY)
+					};
+				}
+				else {
+					// 64-bit struct statfs -- f_type is a word at byte offset 0 and f_flags
+					// a word at byte offset 80. Filesystem type is a magic number (see
+					// linux/magic.h) rather than a name.
+					const FLAGS_OFFSET = 80;
+					const ST_RDONLY = 0x1;
+					const FS_MAGICS = {
+						0xEF53: 'ext4',
+						0x58465342: 'xfs',
+						0x9123683E: 'btrfs',
+						0xFF534D42: 'cifs',
+						0xFE534D42: 'smb2',
+						0x517B: 'smb',
+						0x6969: 'nfs',
+						0x65735546: 'fuse'
+					};
+					let magic = readUint32(0) >>> 0;
+					result = {
+						fsType: FS_MAGICS[magic] || '0x' + magic.toString(16),
+						readOnly: !!(readUint32(FLAGS_OFFSET) & ST_RDONLY)
+					};
+				}
+			}
+			finally {
+				lib.close();
+			}
+		}
+		catch (e) {
+			Zotero.warn("Failed to check filesystem type: " + e);
+		}
+
+		_fsInfoCache[path] = result;
+		return result;
+	};
+
+
+	/**
+	 * Check if a path is on an APFS volume
+	 *
+	 * @param {String} path
+	 * @return {Boolean}
+	 */
+	this.isAPFS = function (path) {
+		return this.getFileSystemInfo(path)?.fsType === 'apfs';
+	};
+
+
+	/**
+	 * Check whether the filesystem containing a path supports POSIX byte-range locks
+	 * (macOS only)
+	 *
+	 * Performs the same fcntl(F_GETLK) probe SQLite uses to choose its locking methods.
+	 * If the path doesn't exist, a temporary sibling file is probed instead.
+	 *
+	 * @param {String} path
+	 * @return {Promise<Boolean>}
+	 */
+	this.supportsByteRangeLocks = async function (path) {
+		if (!Zotero.isMac) return true;
+
+		let probePath = path;
+		let probeCreated = false;
+		if (!(await IOUtils.exists(path))) {
+			probePath = path + '.' + Zotero.Utilities.randomString() + '.lock-probe';
+			// Exclusive creation, so that an existing file is never overwritten and deleted
+			await IOUtils.write(probePath, new Uint8Array(0), { mode: 'create' });
+			probeCreated = true;
+		}
+
+		let result = false;
+		try {
+			let { ctypes } = ChromeUtils.importESModule(
+				"resource://gre/modules/ctypes.sys.mjs"
+			);
+			let lib = ctypes.open("/usr/lib/libSystem.B.dylib");
+			try {
+				// open() and fcntl() are variadic, which matters for argument passing on ARM64
+				let open = lib.declare(
+					"open", ctypes.default_abi, ctypes.int, ctypes.char.ptr, ctypes.int, "..."
+				);
+				let close = lib.declare(
+					"close", ctypes.default_abi, ctypes.int, ctypes.int
+				);
+				let fcntl = lib.declare(
+					"fcntl", ctypes.default_abi, ctypes.int, ctypes.int, ctypes.int, "..."
+				);
+				let flockType = ctypes.StructType("flock", [
+					{ l_start: ctypes.int64_t },
+					{ l_len: ctypes.int64_t },
+					{ l_pid: ctypes.int32_t },
+					{ l_type: ctypes.int16_t },
+					{ l_whence: ctypes.int16_t }
+				]);
+				const O_RDONLY = 0x0;
+				const F_GETLK = 7;
+				const F_RDLCK = 1;
+				const SEEK_SET = 0;
+				let fd = open(probePath, O_RDONLY);
+				if (fd >= 0) {
+					try {
+						let lock = new flockType();
+						lock.l_start = 0;
+						lock.l_len = 1;
+						lock.l_pid = 0;
+						lock.l_type = F_RDLCK;
+						lock.l_whence = SEEK_SET;
+						result = fcntl(fd, F_GETLK, lock.address()) != -1;
+					}
+					finally {
+						close(fd);
+					}
+				}
+			}
+			finally {
+				lib.close();
+			}
+		}
+		catch (e) {
+			Zotero.warn("Failed to check byte-range lock support: " + e);
+		}
+		finally {
+			if (probeCreated) {
+				try {
+					await IOUtils.remove(probePath, { ignoreAbsent: true });
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+			}
+		}
+		return result;
+	};
+
+
+	/**
+	 * Copy a file, using APFS cloning on macOS when available and falling back to a regular
+	 * copy otherwise
+	 *
+	 * @param {String} source
+	 * @param {String} target
+	 */
+	this.copyFile = async function (source, target) {
+		if (this.isAPFS(source)) {
+			try {
+				let { ctypes } = ChromeUtils.importESModule(
+					"resource://gre/modules/ctypes.sys.mjs"
+				);
+				let lib = ctypes.open("/usr/lib/libSystem.B.dylib");
+				try {
+					let clonefile = lib.declare(
+						"clonefile",
+						ctypes.default_abi,
+						ctypes.int,
+						ctypes.char.ptr, // src
+						ctypes.char.ptr, // dst
+						ctypes.uint32_t  // flags
+					);
+					let result = clonefile(source, target, 0);
+					if (result === 0) {
+						return;
+					}
+				}
+				finally {
+					lib.close();
+				}
+			}
+			catch (e) {
+				Zotero.warn("clonefile() failed -- falling back to regular copy: " + e);
+			}
+		}
+		await IOUtils.copy(source, target);
+	};
+
+
 	this.createDirectoryIfMissing = function (dir) {
 		dir = this.pathToFile(dir);
 		if (!dir.exists() || !dir.isDirectory()) {
@@ -1097,7 +1410,7 @@ Zotero.File = new function(){
 	//
 	// @param {String} sourcePath - The file to create a symlink to
 	// @param {String} targetPath - The location of the symlink to create
-	// @return {Promise<Boolean>} - True if successfully created, false otherwise
+	// @return {Boolean} - True if successfully created, false otherwise
 	this.createSymlink = function (sourcePath, targetPath) {
 		const { ctypes } = ChromeUtils.importESModule(
 			"resource://gre/modules/ctypes.sys.mjs"
@@ -1105,7 +1418,7 @@ Zotero.File = new function(){
 		
 		try {
 			const libc = ctypes.open(
-				Services.appinfo.OS === "Darwin" ? "libSystem.B.dylib" : "libc.so"
+				Services.appinfo.OS === "Darwin" ? "libSystem.B.dylib" : "libc.so.6"
 			);
 			
 			const symlink = libc.declare(
@@ -1176,15 +1489,15 @@ Zotero.File = new function(){
 	 * @param {nsIRequestObserver} [observer]
 	 * @return {Promise}
 	 */
-	this.zipDirectory = Zotero.Promise.coroutine(function* (dirPath, zipPath, observer) {
+	this.zipDirectory = async function (dirPath, zipPath, observer) {
 		var zw = Components.classes["@mozilla.org/zipwriter;1"]
 			.createInstance(Components.interfaces.nsIZipWriter);
 		zw.open(this.pathToFile(zipPath), 0x04 | 0x08 | 0x20); // open rw, create, truncate
-		var entries = yield _addZipEntries(dirPath, dirPath, zw);
+		var entries = await _addZipEntries(dirPath, dirPath, zw);
 		if (entries.length == 0) {
 			Zotero.debug('No files to add -- removing ZIP file');
 			zw.close();
-			yield OS.File.remove(zipPath);
+			await OS.File.remove(zipPath);
 			return false;
 		}
 		
@@ -1227,17 +1540,17 @@ Zotero.File = new function(){
 			{}
 		);
 		return deferred.promise;
-	});
+	};
 	
 	
-	var _addZipEntries = Zotero.Promise.coroutine(function* (rootPath, path, zipWriter) {
+	var _addZipEntries = async function (rootPath, path, zipWriter) {
 		var entries = [];
 		let iterator;
 		try {
 			iterator = new OS.File.DirectoryIterator(path);
-			yield iterator.forEach(Zotero.Promise.coroutine(function* (entry) {
+			await iterator.forEach(async function (entry) {
 				// entry.isDir can be false for some reason on Travis, causing spurious test failures
-				if (Zotero.automatedTest && !entry.isDir && (yield OS.File.stat(entry.path)).isDir) {
+				if (Zotero.automatedTest && !entry.isDir && ((await OS.File.stat(entry.path))).isDir) {
 					Zotero.debug("Overriding isDir for " + entry.path);
 					entry.isDir = true;
 				}
@@ -1247,7 +1560,7 @@ Zotero.File = new function(){
 					return;
 				}
 				if (entry.isDir) {
-					entries.concat(yield _addZipEntries(rootPath, entry.path, zipWriter));
+					entries.concat(await _addZipEntries(rootPath, entry.path, zipWriter));
 					return;
 				}
 				if (entry.name.startsWith('.')) {
@@ -1267,13 +1580,13 @@ Zotero.File = new function(){
 					name: entry.name,
 					path: entry.path
 				});
-			}));
+			});
 		}
 		finally {
 			iterator.close();
 		}
 		return entries;
-	});
+	};
 	
 	
 	/**
@@ -1467,8 +1780,8 @@ Zotero.File = new function(){
 	};
 	
 	
-	this.reveal = Zotero.Promise.coroutine(function* (file) {
-		if (!(yield OS.File.exists(file))) {
+	this.reveal = async function (file) {
+		if (!((await OS.File.exists(file)))) {
 			throw new Error(file + " does not exist");
 		}
 		
@@ -1485,7 +1798,7 @@ Zotero.File = new function(){
 			let zp = Zotero.getActiveZoteroPane();
 			if (zp) {
 				try {
-					let info = yield OS.File.stat(file);
+					let info = await OS.File.stat(file);
 					// Launch parent directory for files
 					if (!info.isDir) {
 						file = PathUtils.parent(file);
@@ -1501,5 +1814,5 @@ Zotero.File = new function(){
 				Zotero.logError(e);
 			}
 		}
-	});
+	};
 }

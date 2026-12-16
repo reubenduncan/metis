@@ -10,7 +10,7 @@ describe("Zotero.Utilities.Internal", function () {
 	
 	
 	describe("#md5()", function () {
-		it("should generate hex string given file path", function* () {
+		it("should generate hex string given file path", async function () {
 			var file = OS.Path.join(getTestDataDirectory().path, 'test.png');
 			assert.equal(
 				Zotero.Utilities.Internal.md5(Zotero.File.pathToFile(file)),
@@ -21,34 +21,34 @@ describe("Zotero.Utilities.Internal", function () {
 	
 	
 	describe("#md5Async()", function () {
-		it("should generate hex string given file path", function* () {
+		it("should generate hex string given file path", async function () {
 			var file = OS.Path.join(getTestDataDirectory().path, 'test.png');
-			yield assert.eventually.equal(
-				Zotero.Utilities.Internal.md5Async(file),
+			assert.equal(
+				await Zotero.Utilities.Internal.md5Async(file),
 				'93da8f1e5774c599f0942dcecf64b11c'
 			);
 		});
 		
-		it("should generate hex string given file path for file bigger than chunk size", function* () {
+		it("should generate hex string given file path for file bigger than chunk size", async function () {
 			var tmpDir = Zotero.getTempDirectory().path;
 			var file = OS.Path.join(tmpDir, 'md5Async');
 			
 			let encoder = new TextEncoder();
 			let arr = encoder.encode("".padStart(100000, "a"));
-			yield OS.File.writeAtomic(file, arr);
+			await OS.File.writeAtomic(file, arr);
 			
-			yield assert.eventually.equal(
-				Zotero.Utilities.Internal.md5Async(file),
+			assert.equal(
+				await Zotero.Utilities.Internal.md5Async(file),
 				'1af6d6f2f682f76f80e606aeaaee1680'
 			);
 			
-			yield OS.File.remove(file);
+			await OS.File.remove(file);
 		});
 		
 		it("should return false for a nonexistent file", async function () {
 			var tmpDir = Zotero.getTempDirectory().path;
 			var file = OS.Path.join(tmpDir, 'nonexistent-asawefaweoihafa');
-			await assert.eventually.isFalse(ZUI.md5Async(file));
+			assert.isFalse(await ZUI.md5Async(file));
 		});
 		
 		it("should return hash for an empty file", async function () {
@@ -58,7 +58,7 @@ describe("Zotero.Utilities.Internal", function () {
 			var file = OS.Path.join(tmpDir, 'empty-file');
 			await IOUtils.write(file, new Uint8Array());
 			
-			await assert.eventually.equal(ZUI.md5Async(file), emptyHash);
+			assert.equal(await ZUI.md5Async(file), emptyHash);
 			
 			await IOUtils.remove(file);
 		});
@@ -66,12 +66,12 @@ describe("Zotero.Utilities.Internal", function () {
 	
 	
 	describe("#gzip()/gunzip()", function () {
-		it("should compress and decompress a Unicode text string", function* () {
+		it("should compress and decompress a Unicode text string", async function () {
 			var text = "Voilà! \u1F429";
-			var compstr = yield Zotero.Utilities.Internal.gzip(text);
+			var compstr = await Zotero.Utilities.Internal.gzip(text);
 			assert.isAbove(compstr.length, 0);
 			assert.notEqual(compstr.length, text.length);
-			var str = yield Zotero.Utilities.Internal.gunzip(compstr);
+			var str = await Zotero.Utilities.Internal.gunzip(compstr);
 			assert.equal(str, text);
 		});
 	});
@@ -119,7 +119,7 @@ describe("Zotero.Utilities.Internal", function () {
 			spy.restore();
 		});
 		
-		it("should delay for given amounts of time without limit", function* () {
+		it("should delay for given amounts of time without limit", async function () {
 			var intervals = [1, 2];
 			var gen = Zotero.Utilities.Internal.delayGenerator(intervals);
 			
@@ -128,14 +128,14 @@ describe("Zotero.Utilities.Internal", function () {
 			testIntervals.push(intervals[intervals.length - 1]);
 			
 			for (let i of testIntervals) {
-				let val = yield gen.next().value;
+				let val = await gen.next().value;
 				assert.isTrue(val);
 				assert.isTrue(spy.calledWith(i));
 				spy.resetHistory();
 			}
 		});
 		
-		it("should return false when maxTime is reached", function* () {
+		it("should return false when maxTime is reached", async function () {
 			var intervals = [5, 10];
 			var gen = Zotero.Utilities.Internal.delayGenerator(intervals, 30);
 			
@@ -144,14 +144,14 @@ describe("Zotero.Utilities.Internal", function () {
 			testIntervals.push(intervals[intervals.length - 1]);
 			
 			for (let i of testIntervals) {
-				let val = yield gen.next().value;
+				let val = await gen.next().value;
 				assert.isTrue(val);
 				assert.isTrue(spy.calledWith(i));
 				spy.resetHistory();
 			}
 			
 			// Another interval would put us over maxTime, so return false immediately
-			let val = yield gen.next().value;
+			let val = await gen.next().value;
 			assert.isFalse(val);
 			assert.isFalse(spy.called);
 		});
@@ -199,6 +199,16 @@ describe("Zotero.Utilities.Internal", function () {
 			var { fields, extra } = Zotero.Utilities.Internal.extractExtraFields(str, item);
 			assert.equal(fields.size, 1);
 			assert.equal(fields.get('DOI'), val);
+			assert.strictEqual(extra, '');
+		});
+		
+		it("should extract a base-mapped field for a given item", function () {
+			var item = createUnsavedDataObject('item', { itemType: 'book' });
+			var val = 'Foo';
+			var str = `medium: ${val}`;
+			var { fields, extra } = Zotero.Utilities.Internal.extractExtraFields(str, item);
+			assert.equal(fields.size, 1);
+			assert.equal(fields.get('medium'), val);
 			assert.strictEqual(extra, '');
 		});
 		
@@ -265,17 +275,6 @@ describe("Zotero.Utilities.Internal", function () {
 			assert.equal(fields.size, 0);
 		});
 		
-		it("should extract an author and add it to existing creators", function () {
-			var item = createUnsavedDataObject('item', { itemType: 'book' });
-			item.setCreator(0, { creatorType: 'author', name: 'Foo' });
-			var str = 'author: Bar';
-			var { fields, creators, extra } = Zotero.Utilities.Internal.extractExtraFields(str, item);
-			assert.equal(fields.size, 0);
-			assert.lengthOf(creators, 1);
-			assert.equal(creators[0].creatorType, 'author');
-			assert.equal(creators[0].name, 'Bar');
-		});
-		
 		it("should extract a CSL date field", function () {
 			var str = 'issued: 2000';
 			var { fields, extra } = Zotero.Utilities.Internal.extractExtraFields(str);
@@ -311,6 +310,26 @@ describe("Zotero.Utilities.Internal", function () {
 			var { creators, extra } = Zotero.Utilities.Internal.extractExtraFields(str, item);
 			assert.lengthOf(creators, 0);
 			assert.strictEqual(extra, str);
+		});
+		
+		it("shouldn't extract a creator if creators of same type already exist", function () {
+			var item = createUnsavedDataObject('item', { itemType: 'book' });
+			item.setCreator(0, { creatorType: 'author', name: 'Foo' });
+			var str = 'author: Bar';
+			var { fields, creators, extra } = Zotero.Utilities.Internal.extractExtraFields(str, item);
+			assert.equal(fields.size, 0);
+			assert.lengthOf(creators, 0);
+		});
+		
+		it("should extract a creator if creators of the same type don't exist", function () {
+			var item = createUnsavedDataObject('item', { itemType: 'book' });
+			item.setCreator(0, { creatorType: 'author', name: 'Foo' });
+			var str = 'editor: Bar';
+			var { fields, creators, extra } = Zotero.Utilities.Internal.extractExtraFields(str, item);
+			assert.equal(fields.size, 0);
+			assert.lengthOf(creators, 1);
+			assert.equal(creators[0].creatorType, 'editor');
+			assert.equal(creators[0].name, 'Bar');
 		});
 		
 		it("should extract the citeproc-js cheater syntax", function () {
@@ -562,183 +581,6 @@ describe("Zotero.Utilities.Internal", function () {
 		});
 	});
 
-	describe("#generateHTMLFromTemplate()", function () {
-		it("should support variables with attributes", function () {
-			var vars = {
-				v1: '1',
-				v2: pars => `${pars.a1 ?? ''}${pars.a2 ?? ''}${pars.a3 ?? ''}`,
-				v3: () => '',
-				v5: () => 'something',
-				ar1: [],
-				ar2: [1, 2]
-			};
-			var template = `{{ v1}}{{v2 a1= "1"  a2 =' 2' a3 = "3 "}}{{v3}}{{v4}}{{if ar1}}ar1{{endif}}{{if ar2}}{{ar2}}{{endif}}{{if v5}}yes{{endif}}{{if v3}}no1{{endif}}{{if v2}}{{v2}}{{endif}}`;
-			var html = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(html, '11 23 1,2yes');
-		});
-
-		it("should support empty string as attribute value and correctly render returned false-ish values", function () {
-			const vars = {
-				length: ({ string }) => string.length.toString(),
-			};
-			const template = `"" has a length of {{ length string="" }} and "hello" has a length of {{ length string="hello" }}`;
-			const out = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(out, '"" has a length of 0 and "hello" has a length of 5');
-		});
-
-		it("should support functions in comparison statements", function () {
-			const vars = {
-				sum: ({ a, b }) => (parseInt(a) + parseInt(b)).toString(),
-				fooBar: ({ isFoo }) => (isFoo === 'true' ? 'foo' : 'bar'),
-				false: 'false',
-				twoWords: 'two words',
-				onlyOne: 'actually == 1'
-			};
-			const template = `{{if {{ sum a="1" b="2" }} == "3"}}1 + 2 = {{sum a="1" b="2"}}{{else}}no speak math{{endif}}`;
-			const out = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(out, '1 + 2 = 3');
-
-			const template2 = '{{if false != "false"}}no{{elseif false == "false"}}yes{{else}}no{{endif}}';
-			const out2 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template2, vars);
-			assert.equal(out2, 'yes');
-
-			const template3 = '{{ if twoWords == "two words" }}yes{{else}}no{{endif}}';
-			const out3 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template3, vars);
-			assert.equal(out3, 'yes');
-
-			const template4 = '{{ if onlyOne == \'actually == 1\' }}yes{{else}}no{{endif}}';
-			const out4 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template4, vars);
-			assert.equal(out4, 'yes');
-
-			const template5 = '{{ if "3" == {{ sum a="1" b="2" }} }}yes{{else}}no{{endif}}';
-			const out5 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template5, vars);
-			assert.equal(out5, 'yes');
-
-			const template6 = '{{ if {{ sum a="1" b="2" }} }}yes{{else}}no{{endif}}';
-			const out6 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template6, vars);
-			assert.equal(out6, 'yes');
-
-			const template7 = '{{ if {{ twoWords }} }}yes{{else}}no{{endif}}';
-			const out7 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template7, vars);
-			assert.equal(out7, 'yes');
-
-			const template8 = '{{ if twoWords }}yes{{else}}no{{endif}}';
-			const out8 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template8, vars);
-			assert.equal(out8, 'yes');
-
-			const template9 = '{{ if missing }}no{{else}}yes{{endif}}';
-			const out9 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template9, vars);
-			assert.equal(out9, 'yes');
-
-			const template10 = '{{ if {{ missing foo="bar" }} }}no{{else}}yes{{endif}}';
-			const out10 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template10, vars);
-			assert.equal(out10, 'yes');
-
-			const template11 = '{{ if {{ missing foo="bar" }} == "" }}yes{{else}}no{{endif}}';
-			const out11 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template11, vars);
-			assert.equal(out11, 'yes');
-
-			const template12 = '{{ if fooBar == "bar" }}yes{{else}}no{{endif}}';
-			const out12 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template12, vars);
-			assert.equal(out12, 'yes');
-
-			const template13 = '{{ if {{ fooBar }} == "bar" }}yes{{else}}no{{endif}}';
-			const out13 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template13, vars);
-			assert.equal(out13, 'yes');
-
-			const template14 = `{{if {{ sum a="1" b="2" }}=="3"}}1 + 2 = {{sum a="1" b="2"}}{{else}}no{{endif}}`;
-			const out14 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template14, vars);
-			assert.equal(out14, '1 + 2 = 3');
-			
-			const template15 = `{{if "two words"==twoWords}}yes{{else}}no{{endif}}`;
-			const out15 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template15, vars);
-			assert.equal(out15, 'yes');
-		});
-
-		it("should accept hyphen-case variables and attributes", function () {
-			const vars = {
-				fooBar: ({ isFoo }) => (isFoo === 'true' ? 'foo' : 'bar'),
-			};
-			const template = '{{ foo-bar is-foo="true" }}{{ if {{ foo-bar is-foo="false" }} == "bar" }}{{ foo-bar is-foo="false" }}{{ endif }}';
-			const out = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(out, 'foobar');
-		});
-
-		it("should work with a condition in the middle", function () {
-			const vars = {
-				v1: '1',
-			};
-			const template = 'test {{ if v1 == "1" }}yes{{ else }}no{{ endif }} foobar';
-			const out = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(out, 'test yes foobar');
-		});
-
-		it("missing identifiers are evaluted as empty string", function () {
-			const vars = {
-				foo: 'foo',
-			};
-			const template = '{{bar}}{{ if foo == "" }}no{{elseif foo}}{{foo}}{{else}}no{{endif}}';
-			const out = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(out, 'foo');
-
-			const template2 = 'test: {{ if bar == "" }}yes{{else}}no{{endif}}';
-			const out2 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template2, vars);
-			assert.equal(out2, 'test: yes');
-		});
-
-		it("should preserve whitespace outside of brackets", function () {
-			const template = ' starts }} with {{ whitespace  	{"test"}  ==  \'foobar\'   ';
-			const out = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, {});
-			assert.equal(out, template);
-			const vars = {
-				space: ' ',
-				spaceFn: () => ' ',
-			};
-
-			const whitespace = ' {{if spaceFn}}{{else}}  {{endif}}{{space}} {{space-fn}}';
-			const out2 = Zotero.Utilities.Internal.generateHTMLFromTemplate(whitespace, vars);
-			assert.equal(out2, '    ');
-		});
-
-		it("should accept array values in logic statements", function () {
-			let someTags = ['foo', 'bar'];
-			const vars = {
-				tags: ({ join }) => (join ? someTags.join(join) : someTags),
-			};
-			const template = '{{ if tags }}#{{ tags join=" #" }}{{else}}no tags{{endif}}';
-			const out = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(out, '#foo #bar');
-
-			someTags = [];
-			const out2 = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(out2, 'no tags');
-		});
-
-
-		it("should throw if function returns anything else than a string (or an array which is always joined into string)", function () {
-			const vars = {
-				number: () => 1,
-				logic: () => true,
-				array: () => [],
-				fn: () => 1,
-			};
-			assert.throws(() => Zotero.Utilities.Internal.generateHTMLFromTemplate('{{ number }}', vars), /Identifier "number" does not evaluate to a string/);
-			assert.throws(() => Zotero.Utilities.Internal.generateHTMLFromTemplate('{{ logic }}', vars), /Identifier "logic" does not evaluate to a string/);
-			assert.throws(() => Zotero.Utilities.Internal.generateHTMLFromTemplate('{{ if fn }}no{{endif}}', vars), /Identifier "fn" does not evaluate to a string/);
-			assert.throws(() => Zotero.Utilities.Internal.generateHTMLFromTemplate('{{ if {{ fn foo="bar" }} }}no{{endif}}', vars), /Identifier "fn" does not evaluate to a string/);
-		});
-
-		it("should support nested 'if' statements", function () {
-			var vars = {
-				v1: '1',
-				v2: 'H',
-			};
-			var template = `{{if v1 == '1'}}yes1{{if x}}no{{elseif v2  == "h" }}yes2{{endif}}{{elseif v2 == "2"}}no{{else}}no{{endif}} {{if v2 == "1"}}not{{elseif x}}not{{else}}yes3{{ endif}}`;
-			var html = Zotero.Utilities.Internal.generateHTMLFromTemplate(template, vars);
-			assert.equal(html, 'yes1yes2 yes3');
-		});
-	});
-	
 	describe("OpenURL", function () {
 		var item;
 		
@@ -774,6 +616,145 @@ describe("Zotero.Utilities.Internal", function () {
 				var url = Zotero.Utilities.Internal.OpenURL.resolve(item);
 				assert.include(url, 'openurl?url_ver=Z39.88-2004');
 			});
+		});
+	});
+
+	describe("#renderItemTitle()", function () {
+		function renderToElement(title) {
+			let elem = new DOMParser().parseFromString('<div></div>', 'text/html')
+				.querySelector('div');
+			Zotero.Utilities.Internal.renderItemTitle(title, elem);
+			return elem;
+		}
+		
+		function renderToHTML(title) {
+			return renderToElement(title).innerHTML;
+		}
+		
+		function renderToTextViaHTML(title) {
+			return renderToElement(title).textContent;
+		}
+		
+		function renderToText(title) {
+			return Zotero.Utilities.Internal.renderItemTitle(title);
+		}
+		
+		it("should render a title without tags unchanged", function () {
+			assert.equal(renderToHTML('My Title'), 'My Title');
+			assert.equal(renderToHTML('1 < 2'), '1 &lt; 2');
+			assert.equal(renderToHTML('<<ATTENTION>> READ THIS'), '&lt;&lt;ATTENTION&gt;&gt; READ THIS');
+		});
+
+		it("should preserve non-tag angle brackets", function () {
+			assert.equal(renderToHTML('<i>0 < p ≤ 1</i>'), '<i>0 &lt; p ≤ 1</i>');
+			assert.equal(renderToText('<i>0 < p ≤ 1</i>'), '0 < p ≤ 1');
+			assert.equal(
+				renderToHTML('Restricted isometry constants where <i>ℓ<sup>p</sup></i> sparse recovery can fail for <i>0 < p ≤ 1</i>'),
+				'Restricted isometry constants where <i>ℓ<sup>p</sup></i> sparse recovery can fail for <i>0 &lt; p ≤ 1</i>'
+			);
+			assert.equal(renderToHTML('1<x <i>abc</i>'), '1&lt;x <i>abc</i>');
+			assert.equal(renderToHTML('<i>f(x) for x<1</i>'), '<i>f(x) for x&lt;1</i>');
+		});
+
+		it("should render single-level tags", function () {
+			let examples = [
+				'My <i>Title</i> XYZ',
+				'My <b>Title</b> XYZ',
+				'My <sub>Title</sub> XYZ',
+				'My <sup>Title</sup> XYZ',
+			];
+			for (let example of examples) {
+				assert.equal(renderToHTML(example), example);
+			}
+
+			assert.equal(renderToHTML('My <span class="nocase">Title</span> XYZ'), 'My <span>Title</span> XYZ');
+			// Citeproc wants no space, DOM output includes space. Confusing!
+			assert.equal(
+				renderToHTML('My <span style="font-variant:small-caps;">Title</span> XYZ'),
+				'My <span style="font-variant: small-caps;">Title</span> XYZ'
+			);
+		});
+
+		it("should render a tag nested inside a different tag", function () {
+			let examples = [
+				'My <i><b>Title</b></i> XYZ',
+				'My <b><i>Title</i></b> XYZ',
+				'My <sub><i>Title</i></sub> XYZ',
+			];
+			for (let example of examples) {
+				assert.equal(renderToHTML(example), example);
+			}
+		});
+
+		it("should preserve mismatched opening and closing tags", function () {
+			assert.equal(
+				renderToHTML('My <i><b>Title</i> XYZ'),
+				'My <i>&lt;b&gt;Title</i> XYZ'
+			);
+			assert.equal(
+				renderToHTML('My <b>Title</i></b> XYZ'),
+				'My <b>Title&lt;/i&gt;</b> XYZ'
+			);
+			assert.equal(
+				renderToHTML('My <sub><span class="font-variant:small-caps;">Title</sub> XYZ'),
+				'My <sub>&lt;span class="font-variant:small-caps;"&gt;Title</sub> XYZ'
+			);
+			assert.equal(
+				renderToHTML('My <sub><span class="font-variant:small-caps;">Title</sub></span> XYZ'),
+				'My <sub>&lt;span class="font-variant:small-caps;"&gt;Title</sub>&lt;/span&gt; XYZ'
+			);
+		});
+
+		it("should preserve matched but unsupported tags", function () {
+			assert.equal(
+				renderToHTML('My <em>Title</em> XYZ'),
+				'My &lt;em&gt;Title&lt;/em&gt; XYZ'
+			);
+			assert.equal(
+				renderToHTML('My <strong>Title</strong> XYZ'),
+				'My &lt;strong&gt;Title&lt;/strong&gt; XYZ'
+			);
+			assert.equal(
+				renderToHTML('My <span class="font-variant: small-caps;">Title</span> XYZ'), // Extra space
+				'My &lt;span class="font-variant: small-caps;"&gt;Title&lt;/span&gt; XYZ'
+			);
+			assert.equal(
+				renderToHTML('My <span>Title</span> XYZ'), // Extra space
+				'My &lt;span&gt;Title&lt;/span&gt; XYZ'
+			);
+		});
+
+		it("should invert a tag nested inside itself", function () {
+			assert.equal(
+				renderToHTML('<i>A <i>Title</i> in Italics</i>'),
+				'<i>A <span style="font-style: normal;">Title</span> in Italics</i>'
+			);
+			assert.equal(
+				renderToHTML('<b>A <b>Title</b> in Bold</b>'),
+				'<b>A <span style="font-weight: normal;">Title</span> in Bold</b>'
+			);
+		});
+
+		it("should invert a tag nested inside itself, with a different tag in between", function () {
+			assert.equal(
+				renderToHTML('<i>A <span class="nocase"><i>Title</i></span> in Italics</i>'),
+				'<i>A <span><span style="font-style: normal;">Title</span></span> in Italics</i>'
+			);
+		});
+
+		it("should render the same text directly and via DOM", function () {
+			let examples = [
+				'Basic Title',
+				'Complicated <i>Title</i>',
+				'Complicated <i>Title</i> With More Text',
+				'Nested <i>T<b>i</b>tle</i> With More Text',
+				'Self-Nested <i>T<i>i</i>tle</i> With More Text',
+				'Fe<sub>1−<i>x</i></sub>O',
+				'Title with <marquee>INVALID TAGS</marquee> <strong>like this</strong>',
+			];
+			for (let example of examples) {
+				assert.equal(renderToTextViaHTML(example), renderToText(example));
+			}
 		});
 	});
 });

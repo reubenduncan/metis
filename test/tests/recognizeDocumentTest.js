@@ -1,4 +1,4 @@
-describe("Document Recognition", function() {
+describe("Document Recognition", function () {
 	var win;
 	
 	async function waitForProgressWindow() {
@@ -15,8 +15,11 @@ describe("Document Recognition", function() {
 		Zotero.Prefs.set('fulltext.textMaxLength', 0);
 		
 		this.timeout(60000);
+		Zotero.Prefs.set('autoRenameFiles.onMetadataChange', false); // Prevent auto-rename triggering during recognition
+		// EPUB recognition translates the EPUB's RDF metadata
+		yield Zotero.Translators.init();
 		// Load Zotero pane and install PDF tools
-		yield Zotero.Promise.all([
+		yield Promise.all([
 			loadZoteroPane().then(w => win = w)
 		]);
 	});
@@ -25,7 +28,7 @@ describe("Document Recognition", function() {
 		yield selectLibrary(win);
 	});
 	
-	afterEach(async function() {
+	afterEach(async function () {
 		for(let win of getWindows("chrome://zotero/content/progressQueueDialog.xhtml")) {
 			win.close();
 		}
@@ -37,16 +40,21 @@ describe("Document Recognition", function() {
 		}
 		
 		queue.cancel();
-		Zotero.RecognizeDocument.recognizeStub = null;
+		Zotero.RecognizeDocument._recognize.restore && Zotero.RecognizeDocument._recognize.restore();
+		// Restore stub if a test failed before restoring it, so that retries don't fail with
+		// "Attempted to wrap translate which is already wrapped"
+		Zotero.Translate.Search.prototype.translate.restore
+			&& Zotero.Translate.Search.prototype.translate.restore();
 		Zotero.Prefs.clear('autoRenameFiles.linked');
 	});
 	
-	after(function() {
+	after(function () {
 		Zotero.Prefs.clear('fulltext.textMaxLength');
 		
 		if (win) {
 			win.close();
 		}
+		Zotero.Prefs.clear('autoRenameFiles.onMetadataChange');
 	});
 	
 	describe("PDFs", function () {
@@ -67,6 +75,12 @@ describe("Document Recognition", function() {
 			assert.equal(item.getField("title"), "Shaping the Research Agenda");
 			assert.equal(item.getField("libraryCatalog"), "DOI.org (Crossref)");
 			assert.lengthOf(modifiedIDs, 2);
+
+			// after item has been recognized, attachment item will be modified
+			// two more times (by `attachment.renameAttachmentFile` and then by
+			// `attachment.setAutoAttachmentTitle` and in recognizeDocument.js):
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
 			
 			await waitForProgressWindow();
 			
@@ -100,7 +114,7 @@ describe("Document Recognition", function() {
 			assert.lengthOf(addedIDs, 2);
 			var item = Zotero.Items.get(addedIDs[0]);
 			assert.equal(item.getField("title"), "Scaling study of an improved fermion action on quenched lattices");
-			assert.lengthOf(modifiedIDs, 1);
+			assert.lengthOf(modifiedIDs, 2);
 			
 			await waitForProgressWindow();
 
@@ -131,7 +145,7 @@ describe("Document Recognition", function() {
 			// Item and note
 			assert.lengthOf(addedIDs, 2);
 			var item = Zotero.Items.get(addedIDs[0]);
-			assert.lengthOf(modifiedIDs, 1);
+			assert.lengthOf(modifiedIDs, 2);
 			
 			await waitForProgressWindow();
 			
@@ -159,7 +173,7 @@ describe("Document Recognition", function() {
 			// Item and note
 			assert.lengthOf(addedIDs, 2);
 			var item = Zotero.Items.get(addedIDs[0]);
-			assert.lengthOf(modifiedIDs, 1);
+			assert.lengthOf(modifiedIDs, 2);
 			
 			await waitForProgressWindow();
 			
@@ -223,18 +237,18 @@ describe("Document Recognition", function() {
 		it("should rename a linked file attachment using parent metadata if no existing file attachments and pref enabled", async function () {
 			Zotero.Prefs.set('autoRenameFiles.linked', true);
 			var itemTitle = Zotero.Utilities.randomString();
-			Zotero.RecognizeDocument.recognizeStub = async function () {
+			sinon.stub(Zotero.RecognizeDocument, "_recognize").callsFake(() => {
 				return createDataObject('item', { title: itemTitle });
-			};
+			});
 			
 			// Link to the PDF
-			var tempDir = await getTempDirectory();
-			var tempFile = OS.Path.join(tempDir, 'test.pdf');
+			let tempDir = await getTempDirectory();
+			let tempFile = OS.Path.join(tempDir, 'test.pdf');
 			await OS.File.copy(OS.Path.join(getTestDataDirectory().path, 'test.pdf'), tempFile);
 			var attachment = await Zotero.Attachments.linkFromFile({
 				file: tempFile
 			});
-			
+
 			win.ZoteroPane.recognizeSelected();
 			
 			var addedIDs = await waitForItemEvent("add");
@@ -243,6 +257,12 @@ describe("Document Recognition", function() {
 			var item = Zotero.Items.get(addedIDs[0]);
 			assert.equal(item.getField("title"), itemTitle);
 			assert.lengthOf(modifiedIDs, 2);
+
+			// after item has been recognized, attachment item will be modified
+			// two more times (by `attachment.renameAttachmentFile` and then by
+			// `attachment.setAutoAttachmentTitle` and in recognizeDocument.js):
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
 			
 			await waitForProgressWindow();
 			
@@ -263,9 +283,9 @@ describe("Document Recognition", function() {
 			Zotero.Prefs.set('autoRenameFiles.fileTypes', 'x-nonexistent/type');
 			
 			var itemTitle = Zotero.Utilities.randomString();
-			Zotero.RecognizeDocument.recognizeStub = async function () {
+			sinon.stub(Zotero.RecognizeDocument, "_recognize").callsFake(() => {
 				return createDataObject('item', { title: itemTitle });
-			};
+			});
 
 			var attachment = await importPDFAttachment();
 			assert.equal(attachment.getField('title'), 'test');
@@ -286,14 +306,15 @@ describe("Document Recognition", function() {
 
 			// The title should not have changed
 			assert.equal(attachment.getField('title'), 'test');
+			Zotero.Prefs.clear('autoRenameFiles.fileTypes');
 		});
 
 		it("shouldn't rename a linked file attachment using parent metadata if pref disabled", async function () {
 			Zotero.Prefs.set('autoRenameFiles.linked', false);
 			var itemTitle = Zotero.Utilities.randomString();
-			Zotero.RecognizeDocument.recognizeStub = async function () {
+			sinon.stub(Zotero.RecognizeDocument, "_recognize").callsFake(() => {
 				return createDataObject('item', { title: itemTitle });
-			};
+			});
 			
 			// Link to the PDF
 			var tempDir = await getTempDirectory();
@@ -344,6 +365,12 @@ describe("Document Recognition", function() {
 			var item = Zotero.Items.get(addedIDs[0]);
 			assert.lengthOf(modifiedIDs, 2);
 
+			// after item has been recognized, attachment item will be modified
+			// two more times (by `attachment.renameAttachmentFile` and then by
+			// `attachment.setAutoAttachmentTitle` and in recognizeDocument.js):
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+
 			await waitForProgressWindow();
 
 			// The file should have been renamed
@@ -385,6 +412,12 @@ describe("Document Recognition", function() {
 			assert.equal(item.getField('title'), 'The Mania of the Nations on the Planet Mars: ISBN Database Edition');
 			assert.equal(Zotero.Utilities.cleanISBN(item.getField('ISBN')), isbn);
 			assert.lengthOf(modifiedIDs, 2);
+
+			// after item has been recognized, attachment item will be modified
+			// two more times (by `attachment.renameAttachmentFile` and then by
+			// `attachment.setAutoAttachmentTitle` and in recognizeDocument.js):
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
 
 			await waitForProgressWindow();
 
@@ -452,6 +485,12 @@ describe("Document Recognition", function() {
 			assert.equal(Zotero.Utilities.cleanDOI(item.getField('DOI')), doi);
 			assert.lengthOf(modifiedIDs, 2);
 
+			// after item has been recognized, attachment item will be modified
+			// two more times (by `attachment.renameAttachmentFile` and then by
+			// `attachment.setAutoAttachmentTitle` and in recognizeDocument.js):
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+
 			await waitForProgressWindow();
 
 			// The file should have been renamed
@@ -484,6 +523,12 @@ describe("Document Recognition", function() {
 			assert.equal(item.getCreators().length, 1);
 			assert.equal(item.getField('ISBN'), '');
 			assert.lengthOf(modifiedIDs, 2);
+
+			// after item has been recognized, attachment item will be modified
+			// two more times (by `attachment.renameAttachmentFile` and then by
+			// `attachment.setAutoAttachmentTitle` and in recognizeDocument.js):
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
+			assert.equal(await waitForItemEvent('modify'), attachment.id);
 
 			await waitForProgressWindow();
 

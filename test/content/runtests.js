@@ -1,7 +1,6 @@
-Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
-var EventUtils = Components.utils.import("resource://zotero-unit/EventUtils.jsm");
 var { FileUtils } = ChromeUtils.importESModule("resource://gre/modules/FileUtils.sys.mjs");
 
+var { ZOTERO_CONFIG } = ChromeUtils.importESModule('resource://zotero/config.mjs');
 var { Zotero } = ChromeUtils.importESModule("chrome://zotero/content/zotero.mjs");
 var { TestOptions } = ChromeUtils.importESModule("chrome://zotero/content/modules/commandLineOptions.mjs");
 var { OS } = ChromeUtils.importESModule("chrome://zotero/content/osfile.mjs");
@@ -53,8 +52,8 @@ if (TestOptions.makeTestData) {
 			args: [false]
 		}
 	];
-	Zotero.Promise.coroutine(function* () {
-		yield Zotero.initializationPromise;
+	(async function () {
+		await Zotero.initializationPromise;
 		for (let i=0; i<dataFiles.length; i++) {
 			let first = !i;
 			let params = dataFiles[i];
@@ -64,7 +63,7 @@ if (TestOptions.makeTestData) {
 			dump('Generating data for ' + params.name + '...');
 
 			let filePath = PathUtils.join(dataPath, params.name + '.js');
-			let exists = yield IOUtils.exists(filePath);
+			let exists = await IOUtils.exists(filePath);
 			let currentData;
 			if (exists) {
 				currentData = loadSampleData(params.name);
@@ -73,12 +72,12 @@ if (TestOptions.makeTestData) {
 			let args = params.args || [];
 			args.push(currentData);
 			let newData = params.func.apply(null, args);
-			if (newData instanceof Zotero.Promise) {
-				newData = yield newData;
+			if (newData instanceof Promise) {
+				newData = await newData;
 			}
 			let str = stableStringify(newData);
 
-			yield IOUtils.writeUTF8(PathUtils.join(dataPath, params.name + '.js'), str);
+			await IOUtils.writeUTF8(PathUtils.join(dataPath, params.name + '.js'), str);
 			dump('\nWritten to ' + PathUtils.join(dataPath, params.name + '.js\n'));
 		}
 		dump("\n");
@@ -116,10 +115,13 @@ function Reporter(runner) {
 		if ('fast' != test.speed) {
 			msg += " ("+Math.round(test.duration)+" ms)";
 		}
+		if (test._currentRetry > 0) {
+			msg += " (passed on retry " + test._currentRetry + ")";
+		}
 		dump(msg+"\n");
 	});
 
-	runner.on('fail', function(test, err){
+	function cleanErrorStack(err) {
 		// Remove internal code references
 		err.stack = err.stack.replace(/.+(?:zotero-unit\/|\/Task\.jsm|zotero\/bluebird\/).+\n?/g, "");
 		
@@ -134,6 +136,21 @@ function Reporter(runner) {
 		
 		// Make sure there's a blank line after all stack traces
 		err.stack = err.stack.replace(/\s*$/, '\n\n');
+	}
+	
+	runner.on('retry', function (test, err) {
+		cleanErrorStack(err);
+		let indentStr = indent();
+		dump(indentStr
+			// Yellow X for failures that will be retried
+			+ "\x1B[33;40m" + Mocha.reporters.Base.symbols.err + " [FAIL -- retrying]\x1B[0m"
+			+ " " + test.title + "\n"
+			+ indentStr + "  " + err.message + " at\n"
+			+ err.stack.replace(/^/gm, indentStr + "    ").trim() + "\n\n");
+	});
+	
+	runner.on('fail', function(test, err){
+		cleanErrorStack(err);
 		
 		failed++;
 		let indentStr = indent();
@@ -164,14 +181,14 @@ mocha.setup({
 	ui: "bdd",
 	reporter: Reporter,
 	timeout: TestOptions.timeout || 10000,
-	grep: TestOptions.grep
+	grep: TestOptions.grep,
+	retries: TestOptions.retries || 0,
 });
 
 coMocha(Mocha);
 
 before(function () {
 	// Store all prefs set in runtests.sh
-	Components.utils.import("resource://zotero/config.js");
 	var prefBranch = Services.prefs.getBranch(ZOTERO_CONFIG.PREF_BRANCH);
 	TestOptions.customPrefs = {};
 	prefBranch.getChildList("", {})
@@ -183,7 +200,6 @@ before(function () {
  * Clear all prefs, and reset those set in runtests.sh to original values
  */
 function resetPrefs() {
-	Components.utils.import("resource://zotero/config.js");
 	var prefBranch = Services.prefs.getBranch(ZOTERO_CONFIG.PREF_BRANCH);
 	prefBranch.getChildList("", {}).forEach(key => {
 		var origVal = TestOptions.customPrefs[key];
@@ -255,6 +271,41 @@ if (run && TestOptions.tests) {
 			dump(`Invalid start file ${startFile}\n`);
 		}
 		testFiles = testFiles.slice(startPos, stopPos + 1);
+
+		// Limit to the given shard of the file list (e.g., "2/4")
+		if (TestOptions.shard) {
+			let matches = TestOptions.shard.match(/^([0-9]+)\/([0-9]+)$/);
+			let shard = matches && parseInt(matches[1]);
+			let numShards = matches && parseInt(matches[2]);
+			if (!matches || shard < 1 || shard > numShards) {
+				dump(`Invalid shard ${TestOptions.shard}\n`);
+				run = false;
+				quit(true);
+			}
+			else {
+				// Split the sorted file list into contiguous chunks of roughly equal total file
+				// size, using size as a stand-in for run time. Contiguous chunks preserve the
+				// alphabetical run order of a full run, and a shard can be reproduced locally by
+				// passing its first and last files to -s and -e.
+				let sizes = new Map();
+				let totalSize = 0;
+				for (let fname of testFiles) {
+					let file = testDirectory.clone();
+					file.append(fname);
+					sizes.set(fname, file.fileSize);
+					totalSize += file.fileSize;
+				}
+				// A file belongs to the shard that the midpoint of its size range falls in
+				let cumSize = 0;
+				testFiles = testFiles.filter((fname) => {
+					let midpoint = cumSize + sizes.get(fname) / 2;
+					cumSize += sizes.get(fname);
+					return Math.min(numShards - 1, Math.floor(midpoint / totalSize * numShards)) == shard - 1;
+				});
+				dump(`Running shard ${shard}/${numShards} with ${testFiles.length} test files:\n`
+					+ testFiles.join(' ') + '\n');
+			}
+		}
 	} else {
 		var specifiedTests = TestOptions.tests.split(",");
 		for (let test of specifiedTests) {

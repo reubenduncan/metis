@@ -18,18 +18,37 @@ style-configurator {
 		display: block;
 	}
 	
+	.style-list-container {
+		position: relative;
+	}
+	
+	.placeholder {
+		height: var(--style-configurator-richlistitem-max-height, 260px);
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		position: absolute;
+		inset: 0;
+	}
+	
 	richlistbox {
 		padding: var(--style-configurator-richlistbox-padding, 4px 8px);
-		max-height: var(--style-configurator-richlistitem-max-height, 260px);
+		height: var(--style-configurator-richlistitem-max-height, 260px);
 		overflow: var(--style-configurator-richlistitem-overflow, hidden auto);
 		margin: var(--style-configurator-richlistbox-margin, 0);
 		
 		richlistitem {
 			line-height: var(--style-configurator-richlistitem-line-height, 1.66666666em);
-			overflow: hidden;
-			text-overflow: ellipsis;
 			padding: var(--style-configurator-richlistitem-padding, 0px 8px 0px 4px);
 			border-radius: var(--style-configurator-richlistitem-border-radius, 5px);
+
+			> label {
+				// XUL renders the label text as generated content in ::before, so we need to apply text-overflow styles there
+				&::before {
+					overflow: hidden;
+					text-overflow: ellipsis;
+				}
+			}
 		}
 		
 		@media (-moz-platform: macos) {
@@ -52,6 +71,7 @@ style-configurator {
 	.display-as-wrapper {
 		display: flex;
 		flex-direction: row;
+		align-items: center;
 		gap: var(--style-configurator-display-as-wrapper-gap, 8px);
 
 		radiogroup {

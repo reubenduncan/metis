@@ -54,7 +54,7 @@ Zotero.Intl = new function () {
 			}
 		}
 		
-		Components.utils.import("resource://zotero/PluralForm.jsm");
+		const { PluralForm } = ChromeUtils.importESModule("resource://zotero/PluralForm.mjs");
 
 		// Exposed for tests
 		this._bundle = bundle = Services.strings.createBundle('chrome://zotero/locale/zotero.properties');
@@ -84,6 +84,9 @@ Zotero.Intl = new function () {
 			'branding/brand.ftl',
 			'zotero.ftl',
 			'reader.ftl',
+			'integration.ftl',
+			'note-editor.ftl',
+			'preferences.ftl',
 			// More FTL files can be hardcoded here, or added later with
 			// Zotero.ftl.addResourceIds(['...'])
 		], true);
@@ -126,7 +129,7 @@ Zotero.Intl = new function () {
 		try {
 			var l10n;
 			if (params != undefined) {
-				if (typeof params != 'object'){
+				if (typeof params != 'object') {
 					params = [params];
 				}
 				l10n = bundle.formatStringFromName(name, params, params.length);
@@ -244,12 +247,14 @@ Zotero.Intl = new function () {
 	}
 
 	function getLocaleCollation() {
+		var naturalSorting = Zotero.Prefs.get('naturalSorting');
+		
 		try {
 			// DEBUG: Is this necessary, or will Intl.Collator just default to the same locales we're
 			// passing manually?
 			let locales = Services.locale.appLocalesAsBCP47;
 			var collator = new Intl.Collator(locales, {
-				numeric: true,
+				numeric:  naturalSorting,
 				sensitivity: 'base'
 			});
 		}
@@ -260,7 +265,7 @@ Zotero.Intl = new function () {
 			try {
 				Zotero.logError("Falling back to en-US sorting");
 				collator = new Intl.Collator(['en-US'], {
-					numeric: true,
+					numeric: naturalSorting,
 					sensitivity: 'base'
 				});
 			}

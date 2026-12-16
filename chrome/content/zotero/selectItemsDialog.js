@@ -24,7 +24,7 @@
 */
 
 import CollectionTree from 'zotero/collectionTree';
-import ItemTree from 'zotero/itemTree';
+import CollectionViewItemTree from 'zotero/collectionViewItemTree';
 
 var itemsView;
 var collectionsView;
@@ -63,17 +63,13 @@ var doLoad = async function () {
 	if(io.addBorder) document.getElementsByTagName("dialog")[0].style.border = "1px solid black";
 	if(io.singleSelection) document.getElementById("zotero-items-tree").setAttribute("seltype", "single");
 	
-	itemsView = await ItemTree.init(document.getElementById('zotero-items-tree'), {
+	itemsView = await CollectionViewItemTree.init(document.getElementById('zotero-items-tree'), {
 		onSelectionChange: () => {
 			if (isEditBibliographyDialog) {
 				Zotero_Bibliography_Dialog.treeItemSelected();
 			}
 			else if (isAddEditItemsDialog) {
-				onItemSelected();
 				Zotero_Citation_Dialog.treeItemSelected();
-			}
-			else {
-				onItemSelected();
 			}
 		},
 		onActivate: () => {
@@ -81,17 +77,17 @@ var doLoad = async function () {
 		},
 		id: io.itemTreeID || "select-items-dialog",
 		dragAndDrop: false,
-		persistColumns: true,
+		regularOnly: io.onlyRegularItems,
 		columnPicker: true,
-		emptyMessage: Zotero.getString('pane.items.loading'),
-		multiSelect: !io.singleSelection
+		multiSelect: io.multiSelect,
+		emptyMessage: Zotero.getString('pane.items.loading')
 	});
 	itemsView.setItemsPaneMessage(Zotero.getString('pane.items.loading'));
 
 	const filterLibraryIDs = false || io.filterLibraryIDs;
 	const hideSources = io.hideCollections || ['duplicates', 'trash', 'feeds'];
 	collectionsView = await CollectionTree.init(document.getElementById('zotero-collections-tree'), {
-		onSelectionChange: Zotero.Utilities.debounce(() => onCollectionSelected(), 100),
+		onSelectionChange: () => onCollectionSelected(),
 		filterLibraryIDs,
 		hideSources
 	});
@@ -143,7 +139,7 @@ var onCollectionSelected = async function () {
 	var collectionTreeRow = collectionsView.getRow(collectionsView.selection.focused);
 	if (!collectionsView.selection.count) return;
 	// Collection not changed
-	if (itemsView && itemsView.collectionTreeRow && itemsView.collectionTreeRow.id == collectionTreeRow.id) {
+	if (itemsView && itemsView.collectionTreeRows[0]?.id == collectionTreeRow.id) {
 		return;
 	}
 	collectionTreeRow.setSearch('');
@@ -158,11 +154,9 @@ var onCollectionSelected = async function () {
 		await library.waitForDataLoad('item');
 	}
 	
-	await itemsView.changeCollectionTreeRow(collectionTreeRow);
+	await itemsView.changeCollectionTreeRows([collectionTreeRow]);
 	
 	itemsView.clearItemsPaneMessage();
-	
-	collectionsView.runListeners('select');
 };
 
 function onSearch()
@@ -171,25 +165,6 @@ function onSearch()
 	{
 		var searchVal = document.getElementById('zotero-tb-search-textbox').value;
 		itemsView.setFilter('search', searchVal);
-	}
-}
-
-function onItemSelected()
-{
-	itemsView.runListeners('select');
-	if (io.onlyRegularItems) {
-		// Disable "accept" button if a top-level item isn't selected
-		let selected = itemsView.getSelectedItems();
-		let disableAccept = (selected && !selected.every(item => item.isRegularItem()));
-		// TEMP: Disable the button directly only as long as we move the button box in doLoad().
-		// Then, we should set buttondisabledaccept attribute on the dialog
-		if (disableAccept) {
-			document.querySelector("dialog button[dlgtype='accept']").setAttribute("disabled", true);
-		}
-		else {
-			// Remove disabled attribute since the stylesheet looks at disabled attribute
-			document.querySelector("dialog button[dlgtype='accept']").removeAttribute("disabled");
-		}
 	}
 }
 

@@ -23,35 +23,46 @@
     ***** END LICENSE BLOCK *****
 */
 
-Zotero.Styles = new function() {
+Zotero.Styles = new function () {
 	var _initialized = false;
 	var _initializationDeferred = false;
 	var _styles, _visibleStyles;
 	
 	var _renamedStyles = null;
 	
-	Components.utils.import("resource://gre/modules/FileUtils.jsm");
-	
 	this.xsltProcessor = null;
 	this.ns = {
 		"csl":"http://purl.org/net/xbiblio/csl"
 	};
 
-	this.CSL_VALIDATOR_URL = "resource://zotero/csl-validator.js";
+	this.CSL_VALIDATOR_URL = "resource://zotero/csl-validator-wasm/worker.mjs";
+
+	this._memoryPressureObserver = {
+		observe: (subject, topic) => {
+			if (topic !== 'memory-pressure') {
+				return;
+			}
+			for (let style of Object.values(this.getAll())) {
+				style.clearEngineCache();
+			}
+		},
+		QueryInterface: ChromeUtils.generateQI(['nsISupportsWeakReference']),
+	};
+	Services.obs.addObserver(this._memoryPressureObserver, 'memory-pressure', /* ownsWeak */ true);
 	
 	
 	/**
 	 * Initializes styles cache, loading metadata for styles into memory
 	 */
-	this.init = Zotero.Promise.coroutine(function* (options = {}) {
+	this.init = async function (options = {}) {
 		if (Zotero.Prefs.get('cite.useCiteprocRs')) {
-			yield Zotero.CiteprocRs.init();
+			await Zotero.CiteprocRs.init();
 		}
 		
 		// Wait until bundled files have been updated, except when this is called by the schema update
 		// code itself
 		if (!options.fromSchemaUpdate) {
-			yield Zotero.Schema.schemaUpdatePromise;
+			await Zotero.Schema.schemaUpdatePromise;
 		}
 		
 		// If an initialization has already started, a regular init() call should return the promise
@@ -60,7 +71,7 @@ Zotero.Styles = new function() {
 		if (_initializationDeferred) {
 			let promise = _initializationDeferred.promise;
 			if (options.reinit) {
-				yield promise;
+				await promise;
 			}
 			else {
 				return promise;
@@ -85,16 +96,39 @@ Zotero.Styles = new function() {
 		
 		// main dir
 		var dir = Zotero.getStylesDirectory().path;
-		var num = yield _readStylesFromDirectory(dir, false);
+		var num = await _readStylesFromDirectory(dir, false);
 		
 		// hidden dir
 		var hiddenDir = OS.Path.join(dir, 'hidden');
-		if (yield OS.File.exists(hiddenDir)) {
-			num += yield _readStylesFromDirectory(hiddenDir, true);
+		if (await OS.File.exists(hiddenDir)) {
+			num += await _readStylesFromDirectory(hiddenDir, true);
 		}
-		
+
+		// Load renamed styles
+		_renamedStyles = JSON.parse(
+			await Zotero.File.getResourceAsync("resource://zotero/schema/renamed-styles.json")
+		);
+
+		// Delete installed styles that have been renamed if the new style is also installed
+		var prefix = "http://www.zotero.org/styles/";
+		for (let oldName in _renamedStyles) {
+			let oldID = prefix + oldName;
+			let newID = prefix + _renamedStyles[oldName];
+			if (_styles[oldID] && _styles[newID]) {
+				Zotero.debug("Deleting renamed style '" + oldID + "'");
+				try {
+					await OS.File.remove(_styles[oldID].path);
+					delete _styles[oldID];
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+			}
+		}
+		_visibleStyles = _visibleStyles.filter(s => _styles[s.styleID]);
+
 		// Sort visible styles by title
-		_visibleStyles.sort(function(a, b) {
+		_visibleStyles.sort(function (a, b) {
 			return a.title.localeCompare(b.title);
 		})
 		// .. and freeze, so they can be returned directly
@@ -107,7 +141,7 @@ Zotero.Styles = new function() {
 		var locales = {};
 		var primaryDialects = {};
 		localeFile = JSON.parse(
-			yield Zotero.File.getResourceAsync("chrome://zotero/content/locale/csl/locales.json")
+			await Zotero.File.getResourceAsync("chrome://zotero/content/locale/csl/locales.json")
 		);
 		
 		primaryDialects = localeFile["primary-dialects"];
@@ -119,11 +153,6 @@ Zotero.Styles = new function() {
 		
 		this.locales = locales;
 		this.primaryDialects = primaryDialects;
-		
-		// Load renamed styles
-		_renamedStyles = JSON.parse(
-			yield Zotero.File.getResourceAsync("resource://zotero/schema/renamed-styles.json")
-		);
 
 		_initializationDeferred.resolve();
 		_initialized = true;
@@ -131,7 +160,7 @@ Zotero.Styles = new function() {
 		// Styles are fully loaded, but we still need to trigger citeproc reloads in Integration
 		// so that style updates are reflected in open documents
 		Zotero.Integration.resetSessionStyles();
-	});
+	};
 	
 	this.reinit = function (options = {}) {
 		return this.init(Object.assign({}, options, { reinit: true }));
@@ -149,13 +178,13 @@ Zotero.Styles = new function() {
 	 * Reads all styles from a given directory and caches their metadata
 	 * @private
 	 */
-	var _readStylesFromDirectory = Zotero.Promise.coroutine(function* (dir, hidden) {
+	var _readStylesFromDirectory = async function (dir, hidden) {
 		var numCached = 0;
 		
 		var iterator = new OS.File.DirectoryIterator(dir);
 		try {
 			while (true) {
-				let entries = yield iterator.nextBatch(10); // TODO: adjust as necessary
+				let entries = await iterator.nextBatch(10); // TODO: adjust as necessary
 				if (!entries.length) break;
 				
 				for (let i = 0; i < entries.length; i++) {
@@ -167,7 +196,7 @@ Zotero.Styles = new function() {
 							|| entry.isDir) continue;
 					
 					try {
-						let code = yield Zotero.File.getContentsAsync(path);
+						let code = await Zotero.File.getContentsAsync(path);
 						var style = new Zotero.Style(code, path);
 					}
 					catch (e) {
@@ -195,12 +224,12 @@ Zotero.Styles = new function() {
 			iterator.close();
 		}
 		return numCached;
-	});
+	};
 	
 	/**
 	 * Gets a style with a given ID
 	 * @param {String} id
-	 * @param {Boolean} skipMappings Don't automatically return renamed style
+	 * @param {Boolean} [skipMappings] Don't automatically return renamed style
 	 */
 	this.get = function (id, skipMappings) {
 		if (!_initialized) {
@@ -250,18 +279,20 @@ Zotero.Styles = new function() {
 	 *    with the validation error if validation fails, or resolved if it is not.
 	 */
 	this.validate = function (style) {
-		return new Zotero.Promise((resolve, reject) => {
-			let worker = new Worker(this.CSL_VALIDATOR_URL);
+		return new Promise((resolve, reject) => {
+			let worker = new Worker(this.CSL_VALIDATOR_URL, { type: 'module' });
 			worker.onmessage = function (event) {
 				if (event.data) {
 					reject(event.data);
-				} else {
+				}
+				else {
 					resolve();
 				}
+				worker.terminate();
 			};
 			worker.postMessage(style);
 		});
-	}
+	};
 	
 	/**
 	 * Installs a style file, getting the contents of an nsIFile and showing appropriate
@@ -275,7 +306,7 @@ Zotero.Styles = new function() {
 	 *     displayed in dialogs referencing the style
 	 * @param {Boolean} [silent=false] Skip prompts
 	 */
-	this.install = Zotero.Promise.coroutine(function* (style, origin, silent=false) {
+	this.install = async function (style, origin, silent=false) {
 		var warnDeprecated;
 		if (style instanceof Components.interfaces.nsIFile) {
 			warnDeprecated = true;
@@ -290,12 +321,12 @@ Zotero.Styles = new function() {
 		
 		try {
 			if (style.file) {
-				style.string = yield Zotero.File.getContentsAsync(style.file);
+				style.string = await Zotero.File.getContentsAsync(style.file);
 			}
 			else if (style.url) {
-				style.string = yield Zotero.File.getContentsFromURLAsync(style.url);
+				style.string = await Zotero.File.getContentsFromURLAsync(style.url);
 			}
-			var { styleTitle, styleID } = yield _install(style.string, origin, false, silent);
+			var { styleTitle, styleID } = await _install(style.string, origin, false, silent);
 		}
 		catch (error) {
 			// Unless user cancelled, show an alert with the error
@@ -318,7 +349,7 @@ Zotero.Styles = new function() {
 			}
 		}
 		return { styleTitle, styleID };
-	});
+	};
 	
 	/**
 	 * Installs a style
@@ -329,8 +360,8 @@ Zotero.Styles = new function() {
 	 * @param {Boolean} [silent=false] Skip prompts
 	 * @return {Promise}
 	 */
-	var _install = Zotero.Promise.coroutine(function* (style, origin, hidden, silent=false) {
-		if (!_initialized) yield Zotero.Styles.init();
+	var _install = async function (style, origin, hidden, silent=false) {
+		if (!_initialized) await Zotero.Styles.init();
 		
 		var existingFile, destFile, source;
 		
@@ -430,15 +461,15 @@ Zotero.Styles = new function() {
 			}
 		}
 		
-		yield Zotero.Styles.validate(style)
-		.catch(function(validationErrors) {
+		await Zotero.Styles.validate(style)
+		.catch(function (validationErrors) {
 			Zotero.logError("Style from " + origin + " failed to validate:\n\n" + validationErrors);
 			
-			// If validation fails on the parent of a dependent style, ignore it (for now)
-			if(hidden) return;
+			// If this is the parent of a dependent style, or if we're in
+			// silent mode, suppress the prompt
+			if (hidden || silent) return;
 			
-			// If validation fails on a different style, we ask the user if s/he really
-			// wants to install it
+			// Otherwise, ask the user whether to continue installing
 			var shouldInstall = Services.prompt.confirmEx(null,
 				Zotero.getString('styles.install.title'),
 				Zotero.getString('styles.validationWarning', [origin, Zotero.appName]),
@@ -457,8 +488,8 @@ Zotero.Styles = new function() {
 			// Need to fetch source
 			if(source.substr(0, 7) === "http://" || source.substr(0, 8) === "https://") {
 				try {
-					let xmlhttp = yield Zotero.HTTP.request("GET", source);
-					yield _install(xmlhttp.responseText, origin, true);
+					let xmlhttp = await Zotero.HTTP.request("GET", source);
+					await _install(xmlhttp.responseText, origin, true);
 				}
 				catch (e) {
 					if (typeof e === "object" && e instanceof Zotero.Exception.Alert) {
@@ -483,27 +514,49 @@ Zotero.Styles = new function() {
 		// Remove any existing file with a different name
 		if(existingFile) existingFile.remove(false);
 		
-		yield Zotero.File.putContentsAsync(destFile, style);
+		await Zotero.File.putContentsAsync(destFile, style);
 		
-		yield Zotero.Styles.reinit();
+		await Zotero.Styles.reinit();
 		
 		// Refresh preferences windows
 		var enumerator = Services.wm.getEnumerator("zotero:pref");
 		while(enumerator.hasMoreElements()) {
 			var win = enumerator.getNext();
 			if(win.Zotero_Preferences.Cite) {
-				yield win.Zotero_Preferences.Cite.refreshStylesList(styleID);
+				await win.Zotero_Preferences.Cite.refreshStylesList(styleID);
 			}
 		}
 		return {
 			styleTitle: existingTitle || title,
 			styleID: styleID
 		};
-	});
+	};
 	
 	/**
+	 * Resolve a locale to one with an available CSL locale, using the primary
+	 * dialect of the language or the closest available locale (e.g.,
+	 * 'sr-Cyrl-RS' for 'sr-RS') if the exact locale isn't available
+	 *
+	 * @param {String} locale
+	 * @return {String} The resolved locale, or the passed locale if it can't
+	 *     be resolved
+	 */
+	this.resolveLocale = function (locale) {
+		if (!_initialized || !locale) {
+			return locale;
+		}
+		if (locale in Zotero.Styles.locales) {
+			return locale;
+		}
+		return Zotero.Styles.primaryDialects[locale]
+			|| Zotero.Utilities.Internal.resolveLocale(
+				locale, Object.keys(Zotero.Styles.locales), { silent: true })
+			|| locale;
+	};
+
+	/**
 	 * Populate menulist with locales
-	 * 
+	 *
 	 * @param {xul:menulist} menulist
 	 */
 	this.populateLocaleList = function (menulist) {
@@ -515,8 +568,7 @@ Zotero.Styles = new function() {
 		menulist.selectedItem = null;
 		menulist.removeAllItems();
 		
-		let fallbackLocale = Zotero.Styles.primaryDialects[Zotero.locale]
-			|| Zotero.locale;
+		let fallbackLocale = Zotero.Styles.resolveLocale(Zotero.locale);
 		
 		let menuLocales = Zotero.Utilities.deepCopy(Zotero.Styles.locales);
 		let menuLocalesKeys = Object.keys(menuLocales).sort();
@@ -583,11 +635,11 @@ Zotero.Styles = new function() {
 			return menulist.value;
 		}
 		
-		menulist.disabled = !!style.locale;
+		menulist.disabled = !!style.effectiveLocale;
 		if (menulist.labelElement) menulist.labelElement.disabled = false;
 		
-		let selectLocale = style.locale || prefLocale || Zotero.locale;
-		selectLocale = Zotero.Styles.primaryDialects[selectLocale] || selectLocale;
+		let selectLocale = style.effectiveLocale || prefLocale || Zotero.locale;
+		selectLocale = Zotero.Styles.resolveLocale(selectLocale);
 		
 		// Make sure the locale we want to select is in the menulist
 		if (availableLocales.indexOf(selectLocale) == -1) {
@@ -679,22 +731,68 @@ Zotero.Style = function (style, path) {
 	if(this.source === this.styleID) {
 		throw new Error("Style with ID "+this.styleID+" references itself as source");
 	}
+	
+	this._cachedEngines = new Map();
 }
+
+/**
+ * The style's own default-locale, falling back to the parent's for dependent
+ * styles that don't specify their own. citeproc-js parses the parent's XML and
+ * will honor the parent's default-locale over any user-selected locale unless
+ * forced, so this reflects the locale that will actually be used.
+ */
+Object.defineProperty(Zotero.Style.prototype, 'effectiveLocale', {
+	get: function () {
+		if (this.locale) return this.locale;
+		if (this.source) {
+			let parent = Zotero.Styles.get(this.source);
+			if (parent) return parent.locale;
+		}
+		return null;
+	}
+});
 
 /**
  * Get a citeproc-js CSL.Engine instance
  * @param {String} locale Locale code
- * @param {String} format Output format one of [rtf, html, text]
- * @param {Boolean} automaticJournalAbbreviations Whether to automatically abbreviate titles
+ * @param {String} [format] Output format one of [rtf, html, text]
+ * @param {GetCiteProcOptions | boolean} [options] If passed as a boolean, sets automaticJournalAbbreviations
+ * @param {boolean} [options.automaticJournalAbbreviations] Abbreviate publication titles automatically
+ * @param {boolean} [options.cache] Use the global CSL.Engine cache. CSL.Engine is highly stateful,
+ * 		so this should only be used if you're aware of the pitfalls of reusing CSL.Engine instances.
+ *
+ * @typedef {{
+ *     automaticJournalAbbreviations?: boolean;
+ *     cache?: boolean;
+ * }} GetCiteProcOptions
  */
-Zotero.Style.prototype.getCiteProc = function(locale, format, automaticJournalAbbreviations) {
-	if(!locale) {
-		var locale = Zotero.locale;
-		if(!locale) {
-			var locale = 'en-US';
-		}
+Zotero.Style.prototype.getCiteProc = function (locale, format, options = {}) {
+	if (typeof options === 'boolean') {
+		options = { automaticJournalAbbreviations: options };
 	}
+	let { automaticJournalAbbreviations, cache } = options;
+	
+	locale = locale || Zotero.locale || 'en-US';
 	format = format || 'text';
+	automaticJournalAbbreviations = !!automaticJournalAbbreviations;
+
+	let useCiteprocRs = Zotero.Prefs.get('cite.useCiteprocRs');
+	
+	// We can cache the Engine instance if we aren't using citeproc-rs
+	// and this is an installed style. The output format is excluded from
+	// the cache key because setOutputFormat() can switch it cheaply.
+	let cacheKey = cache && !useCiteprocRs && this.path
+		? JSON.stringify({ locale, automaticJournalAbbreviations })
+		: null;
+	if (cacheKey && this._cachedEngines.has(cacheKey)) {
+		let engine = this._cachedEngines.get(cacheKey);
+		// rebuildProcessorState() won't cause disambiguation issues here
+		// because we're passing an empty citation list. See comment in
+		// integration.js.
+		engine.setOutputFormat(format);
+		engine.rebuildProcessorState([], format, []);
+		return engine;
+	}
 	
 	// APA and some similar styles capitalize the first word of subtitles
 	var uppercaseSubtitlesRE = /^apa($|-)|^academy-of-management($|-)|^(freshwater-science)/;
@@ -738,9 +836,6 @@ Zotero.Style.prototype.getCiteProc = function(locale, format, automaticJournalAb
 			let updateXSLT = new DOMParser()
 				.parseFromString(xsl, "application/xml");
 			
-			// XSLTProcessor is no longer available in XPCOM, so get from hidden window
-			let XSLTProcessor = Cc["@mozilla.org/appshell/appShellService;1"]
-				.getService(Ci.nsIAppShellService).hiddenDOMWindow.XSLTProcessor;
 			// load XSLT file into XSLTProcessor
 			Zotero.Styles.xsltProcessor = new XSLTProcessor();
 			Zotero.Styles.xsltProcessor.importStylesheet(updateXSLT);
@@ -750,8 +845,11 @@ Zotero.Style.prototype.getCiteProc = function(locale, format, automaticJournalAb
 		let styleDOMXML = new DOMParser()
 			.parseFromString(this.getXML(), "text/xml");
 		
-		// apply XSLT and serialize output
-		let newDOMXML = Zotero.Styles.xsltProcessor.transformToDocument(styleDOMXML);
+		// apply XSLT and serialize output. transformToFragment() is used because
+		// transformToDocument() needs a load group, which it takes from the source
+		// document or from the window that created the processor, and there's
+		// neither here.
+		let newDOMXML = Zotero.Styles.xsltProcessor.transformToFragment(styleDOMXML, styleDOMXML);
 		var xml = new XMLSerializer().serializeToString(newDOMXML);
 	} else {
 		var xml = this.getXML();
@@ -761,7 +859,8 @@ Zotero.Style.prototype.getCiteProc = function(locale, format, automaticJournalAb
 	
 	try {
 		var citeproc;
-		if (Zotero.Prefs.get('cite.useCiteprocRs')) {
+		var engineDesc;
+		if (useCiteprocRs) {
 			citeproc = new Zotero.CiteprocRs.Engine(
 				new Zotero.Cite.System({
 					automaticJournalAbbreviations,
@@ -773,6 +872,7 @@ Zotero.Style.prototype.getCiteProc = function(locale, format, automaticJournalAb
 				format == 'text' ? 'plain' : format,
 				overrideLocale
 			);
+			engineDesc = 'CiteprocRs';
 		}
 		else {
 			citeproc = new Zotero.CiteProc.CSL.Engine(
@@ -789,13 +889,25 @@ Zotero.Style.prototype.getCiteProc = function(locale, format, automaticJournalAb
 			citeproc.opt.development_extensions.wrap_url_and_doi = true;
 			// Don't try to parse author names. We parse them in itemToCSLJSON
 			citeproc.opt.development_extensions.parse_names = false;
+			engineDesc = 'CSL';
 		}
 		
+		// Cache the Engine instance if allowed
+		if (cacheKey) {
+			this._cachedEngines.set(cacheKey, citeproc);
+			Zotero.debug(`Cached ${engineDesc}.Engine instance with ${cacheKey} for ${this.styleID}`);
+		}
+
 		return citeproc;
-	} catch(e) {
+	}
+	catch (e) {
 		Zotero.logError(e);
 		throw e;
 	}
+};
+
+Zotero.Style.prototype.clearEngineCache = function () {
+	this._cachedEngines.clear();
 };
 
 /**
@@ -835,7 +947,7 @@ Zotero.Style.prototype.__defineGetter__("class",
  * Retrieves the style class, either from the metadata that's already loaded or by loading the file
  * @type String
  */
-function() {
+function () {
 	if(this.source) {
 		// use class from source style
 		var parentStyle = Zotero.Styles.get(this.source);
@@ -853,7 +965,7 @@ Zotero.Style.prototype.__defineGetter__("hasBibliography",
  * loaded or by loading the file
  * @type String
  */
-function() {
+function () {
 	if(this.source) {
 		// use hasBibliography from source style
 		var parentStyle = Zotero.Styles.get(this.source);
@@ -870,7 +982,7 @@ Zotero.Style.prototype.__defineGetter__("usesAbbreviation",
  * Retrieves the style class, either from the metadata that's already loaded or by loading the file
  * @type String
  */
-function() {
+function () {
 	if(this.source) {
 		var parentStyle = Zotero.Styles.get(this.source);
 		if(!parentStyle) return false;
@@ -884,7 +996,7 @@ Zotero.Style.prototype.__defineGetter__("independentFile",
  * Retrieves the file corresponding to the independent CSL
  * (the parent if this style is dependent, or this style if it is not)
  */
-function() {
+function () {
 	if(this.source) {
 		// parent/child
 		var formatCSL = Zotero.Styles.get(this.source);
@@ -902,7 +1014,7 @@ function() {
  * Retrieves the XML corresponding to this style
  * @type String
  */
-Zotero.Style.prototype.getXML = function() {
+Zotero.Style.prototype.getXML = function () {
 	var indepFile = this.independentFile;
 	if(indepFile) return Zotero.File.getContents(indepFile);
 	return this.string;
@@ -911,7 +1023,7 @@ Zotero.Style.prototype.getXML = function() {
 /**
  * Deletes a style
  */
-Zotero.Style.prototype.remove = Zotero.Promise.coroutine(function* () {
+Zotero.Style.prototype.remove = async function () {
 	if (!this.path) {
 		throw new Error("Cannot delete a style with no associated file")
 	}
@@ -930,11 +1042,11 @@ Zotero.Style.prototype.remove = Zotero.Promise.coroutine(function* () {
 	if(dependentStyles) {
 		// copy dependent styles to hidden directory
 		let hiddenDir = OS.Path.join(Zotero.getStylesDirectory().path, 'hidden');
-		yield Zotero.File.createDirectoryIfMissingAsync(hiddenDir);
-		yield OS.File.move(this.path, OS.Path.join(hiddenDir, PathUtils.filename(this.path)));
+		await Zotero.File.createDirectoryIfMissingAsync(hiddenDir);
+		await OS.File.move(this.path, OS.Path.join(hiddenDir, PathUtils.filename(this.path)));
 	} else {
 		// remove defunct files
-		yield OS.File.remove(this.path);
+		await OS.File.remove(this.path);
 	}
 	
 	// check to see if this style depended on a hidden one
@@ -955,10 +1067,10 @@ Zotero.Style.prototype.remove = Zotero.Promise.coroutine(function* () {
 			
 			// if it was only this style with the dependency, delete the source
 			if(deleteSource) {
-				yield source.remove();
+				await source.remove();
 			}
 		}
 	}
 	
 	return Zotero.Styles.reinit();
-});
+};

@@ -1,8 +1,8 @@
 "use strict";
 
-describe("Zotero.DataObjectUtilities", function() {
+describe("Zotero.DataObjectUtilities", function () {
 	describe("#patch()", function () {
-		it("should omit 'collections' if it doesn't exist", function* () {
+		it("should omit 'collections' if it doesn't exist", async function () {
 			var patchBase = {
 				collections: ['AAAAAAAA']
 			};
@@ -11,7 +11,7 @@ describe("Zotero.DataObjectUtilities", function() {
 			assert.notProperty(obj, 'collections');
 		})
 		
-		it("should include modified 'conditions'", function* () {
+		it("should include modified 'conditions'", async function () {
 			var patchBase = {
 				name: "Search",
 				conditions: [
@@ -60,6 +60,34 @@ describe("Zotero.DataObjectUtilities", function() {
 			assert.notProperty(obj, 'place');
 		});
 		
+		it("shouldn't include tags in different order that haven't changed", function () {
+			var patchBase = {
+				title: "Old Title",
+				tags: [
+					{
+						tag: 'A'
+					},
+					{
+						tag: 'B'
+					}
+				]
+			};
+			var obj = {
+				title: "New Title",
+				tags: [
+					{
+						tag: 'B'
+					},
+					{
+						tag: 'A'
+					}
+				]
+			}
+			obj = Zotero.DataObjectUtilities.patch(patchBase, obj);
+			Zotero.debug(obj);
+			assert.notProperty(obj, 'tags');
+		});
+		
 		it("shouldn't include relations that haven't changed", function () {
 			var patchBase = {
 				title: "Old Title",
@@ -105,9 +133,9 @@ describe("Zotero.DataObjectUtilities", function() {
 			// Fields
 			//
 			describe("fields", function () {
-				it("should not show empty items as different", function* () {
+				it("should not show empty items as different", async function () {
 					var id1, id2, json1, json2;
-					yield Zotero.DB.executeTransaction(async function () {
+					await Zotero.DB.executeTransaction(async function () {
 						var item = new Zotero.Item('book');
 						id1 = await item.save();
 						json1 = item.toJSON();
@@ -120,7 +148,7 @@ describe("Zotero.DataObjectUtilities", function() {
 					var changes = Zotero.DataObjectUtilities.diff(json1, json2);
 					assert.lengthOf(changes, 0);
 					
-					yield Zotero.Items.erase([id1, id2]);
+					await Zotero.Items.erase([id1, id2]);
 				})
 				
 				it("should not show empty strings as different", function () {
@@ -190,7 +218,7 @@ describe("Zotero.DataObjectUtilities", function() {
 			})
 			
 			describe("notes", function () {
-				it("should ignore sanitization changes", function* () {
+				it("should ignore sanitization changes", async function () {
 					var json1 = {
 						note: "<p>\u00a0</p>"
 					};
@@ -317,7 +345,44 @@ describe("Zotero.DataObjectUtilities", function() {
 					Zotero.debug(changes);
 					assert.lengthOf(changes, 0);
 				})
-				
+
+				it("should diff conditions as an ordered unit, not an unordered set", function () {
+					// Condition order and group markers are structural, so the same conditions
+					// with the group wrapping a different one is a real change the diff must catch.
+					var json1 = {
+						conditions: [
+							{ condition: 'title', operator: 'contains', value: 'foo' },
+							{ condition: 'groupStart', operator: 'true', value: '' },
+							{ condition: 'tag', operator: 'is', value: 'x' },
+							{ condition: 'groupEnd', operator: 'true', value: '' }
+						]
+					};
+					var json2 = {
+						conditions: [
+							{ condition: 'groupStart', operator: 'true', value: '' },
+							{ condition: 'title', operator: 'contains', value: 'foo' },
+							{ condition: 'groupEnd', operator: 'true', value: '' },
+							{ condition: 'tag', operator: 'is', value: 'x' }
+						]
+					};
+					var changes = Zotero.DataObjectUtilities.diff(json1, json2);
+					assert.lengthOf(changes, 1);
+					assert.equal(changes[0].field, 'conditions');
+					assert.equal(changes[0].op, 'modify');
+					assert.deepEqual(changes[0].value, json2.conditions);
+				})
+
+				it("should show no change for identical conditions", function () {
+					var json1 = {
+						conditions: [{ condition: 'title', operator: 'is', value: 'A' }]
+					};
+					var json2 = {
+						conditions: [{ condition: 'title', operator: 'is', value: 'A' }]
+					};
+					var changes = Zotero.DataObjectUtilities.diff(json1, json2);
+					assert.lengthOf(changes, 0);
+				})
+
 				/*it("should not show an empty conditions object and a missing one as different", function () {
 					var json1 = {
 						conditions: []
@@ -710,82 +775,25 @@ describe("Zotero.DataObjectUtilities", function() {
 		// Search conditions
 		//
 		describe("conditions", function () {
-			it("should add a condition", function () {
+			// Conditions are applied as a whole ordered array (op: 'modify'), not merged
+			// member-by-member, so group structure (order + marker pairing) is preserved
+			it("should replace conditions with the modified array", function () {
 				var json = {
 					conditions: [
-						{
-							condition: "title",
-							op: "contains",
-							value: "A"
-						}
+						{ condition: "title", operator: "contains", value: "A" }
 					]
 				};
+				var newConditions = [
+					{ condition: "title", operator: "contains", value: "A" },
+					{ condition: "groupStart", operator: "true", value: "" },
+					{ condition: "tag", operator: "is", value: "x" },
+					{ condition: "groupEnd", operator: "true", value: "" }
+				];
 				var changes = [
-					{
-						field: "conditions",
-						op: "member-add",
-						value: {
-							condition: "title",
-							op: "contains",
-							value: "B"
-						}
-					}
+					{ field: "conditions", op: "modify", value: newConditions }
 				];
 				Zotero.DataObjectUtilities.applyChanges(json, changes);
-				assert.sameDeepMembers(
-					json.conditions,
-					[
-						{
-							condition: "title",
-							op: "contains",
-							value: "A"
-						},
-						{
-							condition: "title",
-							op: "contains",
-							value: "B"
-						}
-					]
-				);
-			})
-			
-			it("should remove a condition", function () {
-				var json = {
-					conditions: [
-						{
-							condition: "title",
-							op: "contains",
-							value: "A"
-						},
-						{
-							condition: "title",
-							op: "contains",
-							value: "B"
-						}
-					]
-				};
-				var changes = [
-					{
-						field: "conditions",
-						op: "member-remove",
-						value: {
-							condition: "title",
-							op: "contains",
-							value: "B"
-						}
-					}
-				];
-				Zotero.DataObjectUtilities.applyChanges(json, changes);
-				assert.sameDeepMembers(
-					json.conditions,
-					[
-						{
-							condition: "title",
-							op: "contains",
-							value: "A"
-						}
-					]
-				);
+				assert.deepEqual(json.conditions, newConditions);
 			})
 		})
 	})

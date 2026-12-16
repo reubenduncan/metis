@@ -9,10 +9,10 @@
 /* globals DownloadUtils, Services, AUSTLMY */
 var { Zotero } = ChromeUtils.importESModule("chrome://zotero/content/zotero.mjs");
 
-const { DownloadUtils } = ChromeUtils.import(
-	"resource://gre/modules/DownloadUtils.jsm"
+const { DownloadUtils } = ChromeUtils.importESModule(
+	"resource://gre/modules/DownloadUtils.sys.mjs"
 );
-const { UpdateUtils } = ChromeUtils.import("resource://gre/modules/UpdateUtils.jsm");
+const { UpdateUtils } = ChromeUtils.importESModule("resource://gre/modules/UpdateUtils.sys.mjs");
 
 const gAUS = Cc["@mozilla.org/updates/update-service;1"].getService(Ci.nsIApplicationUpdateService);
 
@@ -378,7 +378,7 @@ var gUpdates = {
 		for (var i = 0; i < pages.length; ++i) {
 			var page = pages[i];
 			if (page.localName == "wizardpage") {
-				// eslint-disable-next-line no-eval
+				 
 				this._pages[page.pageid] = eval(page.getAttribute("object"));
 			}
 		}
@@ -389,97 +389,97 @@ var gUpdates = {
 		this._cacheButtonStrings("extra1");
 		this._cacheButtonStrings("extra2");
 
-		document.addEventListener("wizardfinish", function() {
+		document.addEventListener("wizardfinish", function () {
 			gUpdates.onWizardFinish();
 		});
-		document.addEventListener("wizardcancel", function() {
+		document.addEventListener("wizardcancel", function () {
 			gUpdates.onWizardCancel();
 		});
-		document.addEventListener("wizardnext", function() {
+		document.addEventListener("wizardnext", function () {
 			gUpdates.onWizardNext();
 		});
 
 		document
 			.getElementById("checking")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gCheckingPage.onPageShow();
 			});
 		document
 			.getElementById("noupdatesfound")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gNoUpdatesPage.onPageShow();
 			});
 		document
 			.getElementById("manualUpdate")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gManualUpdatePage.onPageShow();
 			});
 		document
 			.getElementById("unsupported")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gUnsupportedPage.onPageShow();
 			});
 		document
 			.getElementById("updatesfoundbasic")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gUpdatesFoundBasicPage.onPageShow();
 			});
 		document
 			.getElementById("downloading")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gDownloadingPage.onPageShow();
 			});
-		document.getElementById("errors").addEventListener("pageshow", function() {
+		document.getElementById("errors").addEventListener("pageshow", function () {
 			gErrorsPage.onPageShow();
 		});
 		document
 			.getElementById("errorextra")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gErrorExtraPage.onPageShow();
 			});
 		document
 			.getElementById("errorpatching")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gErrorPatchingPage.onPageShow();
 			});
 		document
 			.getElementById("finished")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gFinishedPage.onPageShow();
 			});
 		document
 			.getElementById("finishedBackground")
-			.addEventListener("pageshow", function() {
+			.addEventListener("pageshow", function () {
 				gFinishedPage.onPageShowBackground();
 			});
 
 		document
 			.getElementById("updatesfoundbasic")
-			.addEventListener("extra1", function() {
+			.addEventListener("extra1", function () {
 				gUpdatesFoundBasicPage.onExtra1();
 			});
 		document
 			.getElementById("downloading")
-			.addEventListener("extra1", function() {
+			.addEventListener("extra1", function () {
 				gDownloadingPage.onHide();
 			});
-		document.getElementById("finished").addEventListener("extra1", function() {
+		document.getElementById("finished").addEventListener("extra1", function () {
 			gFinishedPage.onExtra1();
 		});
 		document
 			.getElementById("finishedBackground")
-			.addEventListener("extra1", function() {
+			.addEventListener("extra1", function () {
 				gFinishedPage.onExtra1();
 			});
 
 		document
 			.getElementById("updatesfoundbasic")
-			.addEventListener("extra2", function() {
+			.addEventListener("extra2", function () {
 				gUpdatesFoundBasicPage.onExtra2();
 			});
 		document
 			.getElementById("finishedBackground")
-			.addEventListener("extra2", function() {
+			.addEventListener("extra2", function () {
 				gFinishedPage.onExtra2();
 			});
 
@@ -487,7 +487,7 @@ var gUpdates = {
 		gUpdates.wiz.shadowRoot.querySelector('.wizard-header').hidden = true;
 
 		// Advance to the Start page.
-		this.getStartPageID(function(startPageID) {
+		this.getStartPageID(function (startPageID) {
 			LOG(
 				"gUpdates",
 				"onLoad - setting current page to startpage " + startPageID
@@ -526,7 +526,7 @@ var gUpdates = {
 	 * @param	 aCallback
 	 *					A callback to pass the <wizardpage> object to be displayed first to.
 	 */
-	getStartPageID(aCallback) {
+	async getStartPageID(aCallback) {
 		if ("arguments" in window && window.arguments[0]) {
 			var arg0 = window.arguments[0];
 			if (arg0 instanceof Ci.nsIUpdate) {
@@ -600,7 +600,7 @@ var gUpdates = {
 			var um = Cc["@mozilla.org/updates/update-manager;1"].getService(
 				Ci.nsIUpdateManager
 			);
-			let activeUpdate = um.downloadingUpdate || um.readyUpdate;
+			let activeUpdate = (await um.getDownloadingUpdate()) || (await um.getReadyUpdate());
 			if (activeUpdate) {
 				this.setUpdate(activeUpdate);
 				aCallback("downloading");
@@ -644,6 +644,7 @@ var gCheckingPage = {
 	 * this so we can cancel the update check if the user closes the window.
 	 */
 	_checker: null,
+	_checkId: null,
 
 	/**
 	 * Initialize
@@ -657,6 +658,7 @@ var gCheckingPage = {
 				Ci.nsIUpdateChecker
 			);
 			let check = await this._checker.checkForUpdates(this._checker.FOREGROUND_CHECK);
+			this._checkId = check.id
 			let result;
 			try {
 				result = await makeAbortable(check.result);
@@ -664,7 +666,8 @@ var gCheckingPage = {
 			catch (e) {
 				// If we are aborting, stop the update check on our way out.
 				if (e instanceof AbortError) {
-					this._checker.stopCheck(check.id);
+					this._checker.stopCheck(this._checkId);
+					this._checkId = null;
 				}
 				throw e;
 			}
@@ -738,8 +741,8 @@ var gCheckingPage = {
 				LOG("gCheckingPage:onPageShow - Got user approval. Proceeding with download");
 				// If we resolved because of `aus.stateTransition`, we may actually be
 				// downloading a different update now.
-				if (this.um.downloadingUpdate) {
-					this.#update = this.um.downloadingUpdate;
+				if (await this.um.getDownloadingUpdate()) {
+					this.#update = await this.um.getDownloadingUpdate();
 				}
 			} else {
 				LOG(
@@ -762,7 +765,8 @@ var gCheckingPage = {
 	 * Manager control, so stop checking for updates.
 	 */
 	onWizardCancel() {
-		this._checker.stopCurrentCheck();
+		this._checker.stopCheck(this._checkId);
+		this._checkId = null;
 	},
 };
 
@@ -919,7 +923,7 @@ var gDownloadingPage = {
 	/**
 	 * Initialize
 	 */
-	onPageShow() {
+	async onPageShow() {
 		this._downloadStatus = document.getElementById("downloadStatus");
 		this._downloadProgress = document.getElementById("downloadProgress");
 		this._label_downloadStatus = this._downloadStatus.textContent;
@@ -927,7 +931,7 @@ var gDownloadingPage = {
 		var um = Cc["@mozilla.org/updates/update-manager;1"].getService(
 			Ci.nsIUpdateManager
 		);
-		var activeUpdate = um.downloadingUpdate || um.readyUpdate;
+		var activeUpdate = (await um.getDownloadingUpdate()) || (await um.getReadyUpdate());
 		if (activeUpdate) {
 			gUpdates.setUpdate(activeUpdate);
 
@@ -968,18 +972,15 @@ var gDownloadingPage = {
 			gUpdates.update.QueryInterface(Ci.nsIWritablePropertyBag);
 			gUpdates.update.setProperty("foregroundDownload", "true");
 
-			let state = gAUS.downloadUpdate(gUpdates.update, false);
-			if (state == "failed") {
-				// We've tried as hard as we could to download a valid update -
-				// we fell back from a partial patch to a complete patch and even
-				// then we couldn't validate. Show a validation error with instructions
-				// on how to manually update.
+			// Add this UI as a listener for active downloads
+			gAUS.addDownloadListener(this);
+
+			let result = await gAUS.downloadUpdate(gUpdates.update);
+			if (result != Ci.nsIApplicationUpdateService.DOWNLOAD_SUCCESS) {
 				this.cleanUp();
 				gUpdates.wiz.goTo("errors");
 				return;
 			}
-			// Add this UI as a listener for active downloads
-			gAUS.addDownloadListener(this);
 
 			if (activeUpdate) {
 				this._downloadProgress.removeAttribute("value");
@@ -1085,14 +1086,14 @@ var gDownloadingPage = {
 		var um = Cc["@mozilla.org/updates/update-manager;1"].getService(
 			Ci.nsIUpdateManager
 		);
-		um.readyUpdate = gUpdates.update;
+		um.internal.readyUpdate = gUpdates.update;
 
 		// Continue download in the background at full speed.
 		LOG(
 			"gDownloadingPage",
 			"onHide - continuing download in background at full speed"
 		);
-		gAUS.downloadUpdate(gUpdates.update, false);
+		gAUS.downloadUpdate(gUpdates.update);
 		gUpdates.wiz.cancel();
 	},
 
@@ -1100,8 +1101,6 @@ var gDownloadingPage = {
 	 * When the data transfer begins
 	 * @param	 request
 	 *					The nsIRequest object for the transfer
-	 * @param	 context
-	 *					Additional data
 	 */
 	onStartRequest(request) {
 		this._downloadProgress.removeAttribute("value");
@@ -1112,14 +1111,12 @@ var gDownloadingPage = {
 	 * When new data has been downloaded
 	 * @param	 request
 	 *					The nsIRequest object for the transfer
-	 * @param	 context
-	 *					Additional data
 	 * @param	 progress
 	 *					The current number of bytes transferred
 	 * @param	 maxProgress
 	 *					The total number of bytes that must be transferred
 	 */
-	onProgress(request, context, progress, maxProgress) {
+	onProgress(request, progress, maxProgress) {
 		let status = this._updateDownloadStatus(progress, maxProgress);
 		var currentProgress = Math.round(100 * (progress / maxProgress));
 
@@ -1150,14 +1147,12 @@ var gDownloadingPage = {
 	 * When we have new status text
 	 * @param	 request
 	 *					The nsIRequest object for the transfer
-	 * @param	 context
-	 *					Additional data
 	 * @param	 status
 	 *					A status code
 	 * @param	 statusText
 	 *					Human readable version of |status|
 	 */
-	onStatus(request, context, status, statusText) {
+	onStatus(request, status, statusText) {
 		this._setStatus(statusText);
 	},
 
@@ -1165,8 +1160,6 @@ var gDownloadingPage = {
 	 * When data transfer ceases
 	 * @param	 request
 	 *					The nsIRequest object for the transfer
-	 * @param	 context
-	 *					Additional data
 	 * @param	 status
 	 *					Status code containing the reason for the cessation.
 	 */
@@ -1480,7 +1473,7 @@ var gFinishedPage = {
 		let um = Cc["@mozilla.org/updates/update-manager;1"].getService(
 			Ci.nsIUpdateManager
 		);
-		um.cleanupActiveUpdate();
+		um.cleanupActiveUpdates();
 		gUpdates.never();
 		gUpdates.wiz.cancel();
 	},

@@ -25,76 +25,71 @@
 
 "use strict";
 
-Zotero.QuickCopy = new function() {
+Zotero.QuickCopy = new function () {
 	this.lastActiveURL = null;
 	
-	var _initTimeoutID
-	var _initPromise;
 	var _initialized = false;
 	var _initCancelled = false;
 	var _siteSettings;
 	var _formattedNames;
 	
-	this.init = Zotero.Promise.coroutine(function* () {
+	this.init = function () {
+		if (_initialized) {
+			return;
+		}
+		
 		Zotero.debug("Initializing Quick Copy");
 		
-		if (!_initialized) {
-			// Make sure export translator code is loaded whenever the output format changes
-			this._prefObserverID = Zotero.Prefs.registerObserver(
+		_initialized = true;
+
+		// Make sure export translator code is loaded whenever the output format changes
+		this._prefObserverIDs = [
+			Zotero.Prefs.registerObserver(
 				"export.quickCopy.setting", _loadOutputFormat
-			);
-			
-			this._prefObserverID = Zotero.Prefs.registerObserver(
+			),
+			Zotero.Prefs.registerObserver(
 				"export.noteQuickCopy.setting", _loadNoteOutputFormat
-			);
-			_initialized = true;
-		}
+			),
+		];
 		
-		// Load code for selected export translators ahead of time
-		// (in the background, because it requires translator initialization)
-		Zotero.Schema.schemaUpdatePromise
-		.then(function () {
-			if (_initCancelled) return;
-			
-			// Avoid random translator initialization during tests, which can result in timeouts,
+		Zotero.Schema.schemaUpdatePromise.then(async () => {
+			// Avoid random translator initialization during tests, which can result in timeouts
 			// if an export format is selected
 			if (Zotero.test) return;
-			
-			_initPromise = Zotero.Promise.each(
-				[
-					() => _loadOutputFormat(),
-					() => _loadNoteOutputFormat(),
-					() => this.loadSiteSettings()
-				],
-				f => f()
-			);
-		}.bind(this));
-	});
-	
-	
-	this.uninit = function () {
-		_initCancelled = true;
-		// Cancel load if in progress
-		if (_initPromise) {
-			_initPromise.cancel();
-		}
-		Zotero.Prefs.unregisterObserver(this._prefObserverID);
+
+			// Unfortunate, but we need to keep checking this to prevent race conditions
+			if (_initCancelled) return;
+			await _loadOutputFormat();
+			if (_initCancelled) return;
+			await _loadNoteOutputFormat();
+			if (_initCancelled) return;
+			await this.loadSiteSettings();
+		});
 	};
 	
 	
-	this.loadSiteSettings = Zotero.Promise.coroutine(function* () {
+	this.uninit = function () {
+		_initialized = false;
+		_initCancelled = true;
+		this._prefObserverIDs.forEach(id => Zotero.Prefs.unregisterObserver(id));
+	};
+	
+	
+	this.loadSiteSettings = async function () {
 		var sql = "SELECT key AS domainPath, value AS format FROM settings "
 			+ "WHERE setting='quickCopySite'";
-		var rows = yield Zotero.DB.queryAsync(sql);
+		var rows = await Zotero.DB.queryAsync(sql);
 		// Unproxify storage row
 		_siteSettings = rows.map(row => {
 			return {
 				domainPath: row.domainPath,
-				format: row.format 
+				format: row.format
 			};
 		});
-		yield Zotero.Promise.map(rows, row => _preloadFormat(row.format));
-	});
+		for (let row of rows) {
+			await _preloadFormat(row.format);
+		}
+	};
 	
 	
 	this.hasSiteSettings = function () {
@@ -140,19 +135,19 @@ Zotero.QuickCopy = new function() {
 	};
 	
 	
-	this.getFormattedNameFromSetting = Zotero.Promise.coroutine(function* (setting) {
+	this.getFormattedNameFromSetting = async function (setting) {
 		if (!_formattedNames) {
-			yield _loadFormattedNames();
+			await _loadFormattedNames();
 		}
 		var format = this.unserializeSetting(setting);
 		
 		var name = _formattedNames[format.mode + "=" + format.id];
 		return name ? name : '';
-	});
+	};
 	
-	this.getSettingFromFormattedName = Zotero.Promise.coroutine(function* (name) {
+	this.getSettingFromFormattedName = async function (name) {
 		if (!_formattedNames) {
-			yield _loadFormattedNames();
+			await _loadFormattedNames();
 		}
 		for (var setting in _formattedNames) {
 			if (_formattedNames[setting] == name) {
@@ -160,7 +155,7 @@ Zotero.QuickCopy = new function() {
 			}
 		}
 		return '';
-	});
+	};
 	
 	this.getNoteFormat = function () {
 		var pref = Zotero.Prefs.get('export.noteQuickCopy.setting');
@@ -168,7 +163,7 @@ Zotero.QuickCopy = new function() {
 		return pref;
 	};
 	
-	this.getFormatFromURL = function(url) {
+	this.getFormatFromURL = function (url) {
 		var quickCopyPref = Zotero.Prefs.get("export.quickCopy.setting");
 		quickCopyPref = JSON.stringify(this.unserializeSetting(quickCopyPref));
 		
@@ -211,7 +206,7 @@ Zotero.QuickCopy = new function() {
 		}
 		
 		// Give priority to longer domains, then longer paths
-		var sort = function(a, b) {
+		var sort = function (a, b) {
 			if (a.domainLength > b.domainLength) {
 				return -1;
 			}
@@ -279,12 +274,11 @@ Zotero.QuickCopy = new function() {
 		else if (format.mode == 'bibliography') {
 			items = items.filter(item => !item.isNote());
 			
-			// determine locale preference
-			var locale = format.locale ? format.locale : Zotero.Prefs.get('export.quickCopy.locale');
+			var locale = _getLocale(format);
 			
 			// Copy citations if shift key pressed
 			if (modified) {
-				var csl = Zotero.Styles.get(format.id).getCiteProc(locale);
+				var csl = Zotero.Styles.get(format.id).getCiteProc(locale, "text", { cache: true });
 				csl.updateItems(items.map(item => item.id));
 				var citation = {
 					citationItems: items.map(item => ({ id: item.id })),
@@ -293,22 +287,62 @@ Zotero.QuickCopy = new function() {
 				var html = csl.previewCitationCluster(citation, [], [], "html"); 
 				var text = csl.previewCitationCluster(citation, [], [], "text");
 				csl.free();
-			} else {
+			}
+			else {
 				var style = Zotero.Styles.get(format.id);
-				var cslEngine = style.getCiteProc(locale, 'html');
+				var cslEngine = style.getCiteProc(locale, 'html', { cache: true });
  				var html = Zotero.Cite.makeFormattedBibliographyOrCitationList(cslEngine, items, "html");
  				cslEngine.free();
-				cslEngine = style.getCiteProc(locale, 'text');
+				cslEngine = style.getCiteProc(locale, 'text', { cache: true });
 				var text = Zotero.Cite.makeFormattedBibliographyOrCitationList(cslEngine, items, "text");
 				cslEngine.free();
 			}
 			
-			return {text:(format.contentType == "html" ? html : text), html:html};
+			return {
+				text: format.contentType == "html" ? html : text,
+				html,
+			};
 		}
 		
 		throw ("Invalid mode '" + format.mode + "' in Zotero.QuickCopy.getContentFromItems()");
 	};
-	
+
+	/**
+	 * Generate a note item to pass to getContentFromItems() from an array of annotations
+	 *
+	 * @param {Zotero.Item[]|Object[]} annotations - An array of Zotero.Item annotations or JSON
+	 *    annotations from Zotero.Annotations.toJSON()
+	 * @return {Zotero.Item} - A note item with the annotations serialized as HTML
+	 */
+	this.annotationsToNote = function (annotations) {
+		let jsonAnnotations = [];
+		for (let annotation of annotations) {
+			if (annotation instanceof Zotero.Item) {
+				// Skip ink and image annotations because fetching them
+				// requires awaiting Zotero.Annotations.toJSON()
+				if (["ink", "image"].includes(annotation.type)) {
+					continue;
+				}
+				let json = Zotero.Annotations.toJSONSync(annotation);
+				json.attachmentItemID = annotation.parentItemID;
+				jsonAnnotations.push(json);
+			}
+			else {
+				jsonAnnotations.push(annotation);
+			}
+		}
+		for (let annotation of jsonAnnotations) {
+			if (annotation.image && !annotation.imageAttachmentKey) {
+				annotation.imageAttachmentKey = 'none';
+				delete annotation.image;
+			}
+		}
+		let { html } = Zotero.EditorInstanceUtilities.serializeAnnotations(jsonAnnotations);
+		let tmpNote = new Zotero.Item('note');
+		tmpNote.libraryID = Zotero.Libraries.userLibraryID;
+		tmpNote.setNote(html);
+		return tmpNote;
+	};
 	
 	/**
 	 * If an export translator is the selected output format, load its code (which must be done
@@ -316,10 +350,10 @@ Zotero.QuickCopy = new function() {
 	 *
 	 * @return {Promise}
 	 */
-	var _loadOutputFormat = Zotero.Promise.coroutine(function* () {
+	var _loadOutputFormat = async function () {
 		var format = Zotero.Prefs.get("export.quickCopy.setting");
 		return _preloadFormat(format);
-	});
+	};
 	
 	
 	var _loadNoteOutputFormat = async function () {
@@ -354,15 +388,25 @@ Zotero.QuickCopy = new function() {
 			translator.cacheCode = true;
 			await Zotero.Translators.getCodeForTranslator(translator);
 		}
+		else if (format.mode === 'bibliography') {
+			let style = Zotero.Styles.get(format.id);
+			let locale = _getLocale(format);
+			// Cache a single CiteProc instance (format-independent)
+			style.getCiteProc(locale, 'html', { cache: true });
+		}
 	};
 	
 	
-	var _loadFormattedNames = Zotero.Promise.coroutine(function* () {
+	function _getLocale(format) {
+		return format.locale || Zotero.Prefs.get('export.quickCopy.locale');
+	}
+	
+	var _loadFormattedNames = async function () {
 		var t = new Date;
 		Zotero.debug("Loading formatted names for Quick Copy");
 		
 		var translation = new Zotero.Translate.Export;
-		var translators = yield translation.getTranslators();
+		var translators = await translation.getTranslators();
 		
 		// add styles to list
 		_formattedNames = {};
@@ -382,5 +426,5 @@ Zotero.QuickCopy = new function() {
 		}
 		
 		Zotero.debug("Loaded formatted names for Quick Copy in " + (new Date - t) + " ms");
-	});
+	};
 }

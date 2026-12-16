@@ -68,6 +68,12 @@
   "progressWindow_detailsBtnHide": {
     "message": "Ukryj szczegóły"
   },
+  "progressWindow_collectionSelector": {
+    "message": "Wybór kolekcji docelowej"
+  },
+  "progressWindow_savingItems": {
+    "message": "Zapisywanie $1 elementów. $2"
+  },
   "progressWindow_savingItem": {
     "message": "Zapisywanie elementu $1"
   },
@@ -76,6 +82,9 @@
   },
   "progressWindow_downloadComplete": {
     "message": "Zapisano $1"
+  },
+  "progressWindow_downloadCompletePlural": {
+    "message": "Zapisano $1 dla elementu $2"
   },
   "progressWindow_downloadFailed": {
     "message": "Pobieranie $1 nie powiodło się"
@@ -211,6 +220,12 @@
   },
   "integration_googleDocs_orphanedCitations_disclaimer": {
     "message": "Te cytaty zostały <a target=\"_blank\" href=\"https://www.zotero.org/support/kb/google_docs_citations_unlinked\">odłączone od $1</a>. Musisz ponownie połączyć je, zanim zostaną zaktualizowane lub pojawią się w Twojej bibliografii."
+  },
+  "copyUnproxiedLink": {
+    "message": "Skopiuj link bez proxy"
+  },
+  "copyUnproxiedPageURL": {
+    "message": "Skopiuj URL strony bez proxy"
   },
   "reloadViaProxy": {
     "message": "Wczytaj ponownie przez serwer pośredniczący"

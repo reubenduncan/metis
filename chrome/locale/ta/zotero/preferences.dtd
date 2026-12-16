@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "ஒத்திசைவு">
 <!ENTITY zotero.preferences.sync.username "பயனர்பெயர்:">
 <!ENTITY zotero.preferences.sync.password "கடவுச்சொல்:">
-<!ENTITY zotero.preferences.sync.syncServer "தரவு ஒத்திசைவு">
-<!ENTITY zotero.preferences.sync.setUpSync "ஒத்திசைவை அமை">
-<!ENTITY zotero.preferences.sync.unlinkAccount "கணக்கைத் துண்டி…">
 <!ENTITY zotero.preferences.sync.createAccount "கணக்கை உருவாக்கு">
 <!ENTITY zotero.preferences.sync.lostPassword "கடவுச்சொல் இழந்ததா?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "தானாக ஒத்திசை">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "கோப்பு ஒத்திசைவு">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "முகவரி:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "இணைப்பு கோப்புகளை எனது நூலகத்தில் ஒத்திசை இதன்மூலம்">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "சோட்டெரோ சேமிப்பகத்தைப் பயன்படுத்தி குழு நூலகங்களில் இணைப்பு கோப்புகளை ஒத்திசை">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "கோப்புகளைப் பதிவிறக்கவும்">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "ஒத்திசைவு நேரத்தில்">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "தேவைக்கு ஏற்ப">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "சேவையகத்தைச் சரிபார்">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "சோட்டெரோ சேமிப்பகத்தைப் பயன்படுத்துவதன் மூலம், அதன் கட்டுப்பாட்டுக்கு நீங்கள் ஒப்புக்கொள்கிறீர்கள்">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "விதிமுறைகள் மற்றும் நிபந்தனைகள்">
 <!ENTITY zotero.preferences.sync.librariesToSync "ஒத்திசைக்க நூலகங்கள்">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "நூலகங்களைத் தேர்வுசெய்க…">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "ஒத்திசைவு">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "மேற்கோள்">
 <!ENTITY zotero.preferences.cite.wordProcessors "சொல் செயலிகள்">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "பழமையான சேர் மேற்கோள் உரையாடலைப் பயன்படுத்தவும்">
 <!ENTITY zotero.preferences.styleEditor "பாணி ஆசிரியர்">
 <!ENTITY zotero.preferences.stylePreview "பாணி முன்னோட்டம்">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "தலைப்பு">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "புதுப்பிக்கப்பட்டது">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "சிஎச்எல்">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "கூடுதல் பாணிகளைப் பெறுங்கள்…">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "சோட்டெரோவைச் சேமி (முகவரி பட்டி சின்னம்)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "நூலகங்கள் பலகம் மீது கவனம் செலுத்து">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "தரவுத்தள ஒருமைப்பாட்டை சரிபார்">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "மொழிபெயர்ப்பாளர்கள் மற்றும் பாணிகளை மீட்டமை…">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "மொழிபெயர்ப்பாளர்களை மீட்டமை…">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "பாணிகளை மீட்டமை…">
 
 <!ENTITY zotero.preferences.configEditor "கட்டமைப்பு ஆசிரியர்">

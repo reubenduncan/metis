@@ -1,6 +1,6 @@
 "use strict";
 
-describe("ZoteroPane", function() {
+describe("ZoteroPane", function () {
 	var win, doc, zp, userLibraryID;
 	
 	// Load Zotero pane and select library
@@ -16,6 +16,29 @@ describe("ZoteroPane", function() {
 	});
 	
 	describe("#_setHighlightedRowsCallback()", function () {
+		it("should highlight containing collection of selected item on Ctrl/Option", async function () {
+			var collection = await createDataObject('collection');
+			var item = await createDataObject('item', { collections: [collection.id] });
+			
+			await selectLibrary(win);
+			await zp.itemsView.selectItem(item.id);
+			
+			var itemTree = doc.getElementById("item-tree-main-default");
+			itemTree.focus();
+			assert.equal(doc.activeElement.id, "item-tree-main-default");
+			
+			var key = Zotero.isMac ? "Alt" : "Control";
+			itemTree.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+			
+			// The handler sets a 225ms timer before applying highlights
+			await waitForCallback(() => doc.querySelectorAll('.highlighted').length > 0, 50, 5);
+			
+			var rows = doc.querySelectorAll('.highlighted');
+			assert.lengthOf(rows, 1);
+			
+			await zp.collectionsView.setHighlightedRows();
+		});
+		
 		it("should highlight parent collection of collection in trash", async function () {
 			var collection1 = await createDataObject('collection');
 			var collection2 = await createDataObject('collection', { parentID: collection1.id, deleted: true });
@@ -41,39 +64,39 @@ describe("ZoteroPane", function() {
 	});
 	
 	describe("#newItem", function () {
-		it("should create an item and focus the title field", function* () {
-			yield zp.newItem(Zotero.ItemTypes.getID('book'), {}, null, true);
+		it("should create an item and focus the title field", async function () {
+			await zp.newItem(Zotero.ItemTypes.getID('book'), {}, null, true);
 			assert.equal(doc.activeElement.closest("editable-text").id, "itembox-field-value-title");
 			doc.activeElement.blur();
-			yield Zotero.Promise.delay(1);
+			await Zotero.Promise.delay(1);
 		})
 		
-		it("should save an entered value when New Item is used", function* () {
+		it("should save an entered value when New Item is used", async function () {
 			var value = "Test";
-			var item = yield zp.newItem(Zotero.ItemTypes.getID('book'), {}, null, true);
+			var item = await zp.newItem(Zotero.ItemTypes.getID('book'), {}, null, true);
 			let header = doc.getElementById('zotero-item-pane-header');
 			let title = header.querySelector("editable-text");
 			title.value = value;
-			yield header.save();
-			item = yield Zotero.Items.getAsync(item.id);
+			await header.save();
+			item = await Zotero.Items.getAsync(item.id);
 			assert.equal(item.getField('title'), value);
 		})
 	});
 	
 	describe("#newNote()", function () {
-		it("should create a child note and select it", function* () {
-			var item = yield createDataObject('item');
-			var noteID = yield zp.newNote(false, item.key, "Test");
+		it("should create a child note and select it", async function () {
+			var item = await createDataObject('item');
+			var noteID = await zp.newNote(false, item.key, "Test");
 			var selected = zp.itemsView.getSelectedItems(true);
 			assert.lengthOf(selected, 1);
 			assert.equal(selected, noteID);
 		})
 		
-		it("should create a standalone note within a collection and select it", function* () {
-			var collection = yield createDataObject('collection');
-			yield select(win, collection);
-			var noteID = yield zp.newNote(false, false, "Test");
-			assert.equal(zp.collectionsView.getSelectedCollection(), collection);
+		it("should create a standalone note within a collection and select it", async function () {
+			var collection = await createDataObject('collection');
+			await select(win, collection);
+			var noteID = await zp.newNote(false, false, "Test");
+			assert.equal(zp.collectionsView.getSelectedCollections()[0], collection);
 			var selected = zp.itemsView.getSelectedItems(true);
 			assert.lengthOf(selected, 1);
 			assert.equal(selected, noteID);
@@ -81,43 +104,43 @@ describe("ZoteroPane", function() {
 	})
 	
 	describe("#newCollection()", function () {
-		it("should create a collection", function* () {
+		it("should create a collection", async function () {
 			var promise = waitForDialog(
 				null,
 				'accept',
 				'chrome://zotero/content/newCollectionDialog.xhtml'
 			);
-			var id = yield zp.newCollection();
-			yield promise;
+			var id = await zp.newCollection();
+			await promise;
 			var collection = Zotero.Collections.get(id);
 			assert.isTrue(collection.name.startsWith(Zotero.getString('pane.collections.untitled')));
 		});
 	});
 	
-	describe("#newSearch()", function () {
-		it("should create a saved search", function* () {
-			var promise = waitForDialog(
-				// TODO: Test changing a condition
-				function (dialog) {},
-				'accept',
-				'chrome://zotero/content/searchDialog.xhtml'
-			);
-			var id = yield zp.newSearch();
-			yield promise;
-			var search = Zotero.Searches.get(id);
-			assert.ok(search);
-			assert.isTrue(search.name.startsWith(Zotero.getString('pane.collections.untitled')));
-		});
-		
-		it("should handle clicking Cancel in the search window", function* () {
-			var promise = waitForDialog(
-				function (dialog) {},
-				'cancel',
-				'chrome://zotero/content/searchDialog.xhtml'
-			);
-			var id = yield zp.newSearch();
-			yield promise;
-			assert.isFalse(id);
+	describe("Advanced Search", function () {
+		it("should create a saved search", async function () {
+			await selectLibrary(win);
+			await zp.toggleAdvancedSearchState('open');
+			var deck = doc.getElementById('zotero-advanced-search-pane-deck');
+			
+			var searchIDs = (await Zotero.Searches.getAll(userLibraryID)).map(s => s.id);
+			// Saving prompts for a name; accept the default
+			var promptService = Services.prompt;
+			Services.prompt = { prompt: () => true };
+			try {
+				await deck.pane.save();
+			}
+			finally {
+				Services.prompt = promptService;
+			}
+
+			var newSearches = (await Zotero.Searches.getAll(userLibraryID))
+				.filter(s => !searchIDs.includes(s.id));
+			assert.lengthOf(newSearches, 1);
+			assert.isTrue(newSearches[0].name.startsWith(Zotero.getString('pane.collections.untitled')));
+			assert.equal(deck.state, 'closed');
+			
+			await newSearches[0].eraseTx();
 		});
 	});
 	
@@ -165,12 +188,37 @@ describe("ZoteroPane", function() {
 				Zotero.getString('pane.item.selected.multiple', 2)
 			);
 		})
+
+		it("should update the item count when filtering with nothing selected", async function () {
+			var collection = await createDataObject('collection');
+			await createDataObject('item', { collections: [collection.id], title: 'Perez study' });
+			await createDataObject('item', { collections: [collection.id], title: 'Unrelated paper' });
+
+			await zp.collectionsView.selectByID("C" + collection.id);
+			await waitForItemsLoad(win);
+
+			var messageBox = doc.getElementById('zotero-item-pane-message-box');
+			var twoInView = await doc.l10n.formatValue('item-pane-message-unselected', { count: 2 });
+			var oneInView = await doc.l10n.formatValue('item-pane-message-unselected', { count: 1 });
+
+			// Nothing selected, both items shown
+			await waitForCallback(() => messageBox.textContent == twoInView, 100, 5);
+
+			// Quick search filters to one item; the count should update even though the
+			// selection (nothing) hasn't changed
+			await zp.itemsView.setFilter('search', 'perez');
+			await waitForCallback(() => messageBox.textContent == oneInView, 100, 5);
+
+			await zp.itemsView.setFilter('search', '');
+			await collection.eraseTx();
+		})
 	})
-	
+
 	describe("#viewAttachment", function () {
 		var apiKey = Zotero.Utilities.randomString(24);
 		var baseURL;
 		var httpd;
+		var server;
 		
 		async function downloadOnDemand() {
 			var item = new Zotero.Item("attachment");
@@ -185,18 +233,17 @@ describe("ZoteroPane", function() {
 			var md5 = Zotero.Utilities.Internal.md5(text)
 			
 			var s3Path = `pretend-s3/${item.key}`;
-			httpd.registerPathHandler(
-				`/users/1/items/${item.key}/file`,
-				{
-					handle: function (request, response) {
-						response.setStatusLine(null, 302, "Found");
-						response.setHeader("Zotero-File-Modification-Time", mtime, false);
-						response.setHeader("Zotero-File-MD5", md5, false);
-						response.setHeader("Zotero-File-Compressed", "No", false);
-						response.setHeader("Location", baseURL + s3Path, false);
-					}
+			server.respondWith(function (req) {
+				if (req.method == "GET"
+						&& req.url == baseURL + `users/1/items/${item.key}/file`) {
+					req.respond(302, {
+						"Zotero-File-Modification-Time": mtime,
+						"Zotero-File-MD5": md5,
+						"Zotero-File-Compressed": "No",
+						"Location": baseURL + s3Path,
+					}, "");
 				}
-			);
+			});
 			httpd.registerPathHandler(
 				"/" + s3Path,
 				{
@@ -206,7 +253,7 @@ describe("ZoteroPane", function() {
 					}
 				}
 			);
-			
+
 			// Disable loadURI() so viewAttachment() doesn't trigger translator loading
 			var stub = sinon.stub(Zotero, "launchFile");
 			
@@ -230,13 +277,17 @@ describe("ZoteroPane", function() {
 			({ httpd, port } = await startHTTPServer());
 			baseURL = `http://localhost:${port}/`;
 			Zotero.Prefs.set("api.url", baseURL);
-			
+
+			server = sinon.fakeServer.create();
+			server.autoRespond = true;
+
 			Zotero.Sync.Runner.apiKey = apiKey;
 			await Zotero.Users.setCurrentUserID(1);
 			await Zotero.Users.setCurrentUsername("testuser");
 		})
 		afterEach(function* () {
-			var defer = new Zotero.Promise.defer();
+			server.restore();
+			var defer = Zotero.Promise.defer();
 			httpd.stop(() => defer.resolve());
 			yield defer.promise;
 		})
@@ -244,9 +295,9 @@ describe("ZoteroPane", function() {
 			Zotero.HTTP.mock = null;
 		});
 		
-		it("should download an attachment on-demand in as-needed mode", function* () {
+		it("should download an attachment on-demand in as-needed mode", async function () {
 			Zotero.Sync.Storage.Local.downloadAsNeeded(Zotero.Libraries.userLibraryID, true);
-			yield downloadOnDemand();
+			await downloadOnDemand();
 		});
 		
 		// As noted in viewAttachment(), this is only necessary for files modified before 5.0.85
@@ -262,18 +313,17 @@ describe("ZoteroPane", function() {
 			var md5 = Zotero.Utilities.Internal.md5(text)
 			
 			var s3Path = `pretend-s3/${item.key}`;
-			httpd.registerPathHandler(
-				`/users/1/items/${item.key}/file`,
-				{
-					handle: function (request, response) {
-						response.setStatusLine(null, 302, "Found");
-						response.setHeader("Zotero-File-Modification-Time", mtime, false);
-						response.setHeader("Zotero-File-MD5", md5, false);
-						response.setHeader("Zotero-File-Compressed", "No", false);
-						response.setHeader("Location", baseURL + s3Path, false);
-					}
+			server.respondWith(function (req) {
+				if (req.method == "GET"
+						&& req.url == baseURL + `users/1/items/${item.key}/file`) {
+					req.respond(302, {
+						"Zotero-File-Modification-Time": mtime,
+						"Zotero-File-MD5": md5,
+						"Zotero-File-Compressed": "No",
+						"Location": baseURL + s3Path,
+					}, "");
 				}
-			);
+			});
 			httpd.registerPathHandler(
 				"/" + s3Path,
 				{
@@ -283,7 +333,7 @@ describe("ZoteroPane", function() {
 					}
 				}
 			);
-			
+
 			// Disable loadURI() so viewAttachment() doesn't trigger translator loading
 			var downloadSpy = sinon.spy(Zotero.Sync.Runner, "downloadFile");
 			var launchFileStub = sinon.stub(Zotero, "launchFile");
@@ -341,9 +391,9 @@ describe("ZoteroPane", function() {
 			assert.equal(await Zotero.File.getContentsAsync(path), text);
 		});
 		
-		it("should download an attachment on-demand in at-sync-time mode", function* () {
+		it("should download an attachment on-demand in at-sync-time mode", async function () {
 			Zotero.Sync.Storage.Local.downloadOnSync(Zotero.Libraries.userLibraryID, true);
-			yield downloadOnDemand();
+			await downloadOnDemand();
 		});
 		
 		it("should update a PDF with a blank MIME type", async function () {
@@ -367,6 +417,25 @@ describe("ZoteroPane", function() {
 			assert.equal(attachment.attachmentContentType, 'application/octet-stream');
 			await zp.viewAttachment(attachment.id);
 			assert.equal(attachment.attachmentContentType, 'application/epub+zip');
+		});
+
+		it("should handle Windows paths on macOS/Linux", async function () {
+			if (!Zotero.isMac && !Zotero.isLinux) {
+				this.skip();
+				return;
+			}
+			
+			let file = getTestDataDirectory();
+			file.append('test.pdf');
+			let attachment = await Zotero.Attachments.linkFromFile({ file });
+			attachment.attachmentPath = 'C:\\some\\windows\\path';
+			await attachment.saveTx();
+
+			let stub = sinon.stub(zp, 'showAttachmentNotFoundDialog');
+			await zp.viewAttachment(attachment.id);
+			assert.ok(stub.calledOnce);
+			assert.ok(stub.calledWith(attachment));
+			stub.restore();
 		});
 	})
 	
@@ -571,150 +640,6 @@ describe("ZoteroPane", function() {
 	});
 	
 	
-	describe("#renameSelectedAttachmentsFromParents()", function () {
-		it("should rename a linked file", async function () {
-			var oldFilename = 'old.png';
-			var newFilename = 'Test.png';
-			var file = getTestDataDirectory();
-			file.append('test.png');
-			var tmpDir = await getTempDirectory();
-			var oldFile = OS.Path.join(tmpDir, oldFilename);
-			await OS.File.copy(file.path, oldFile);
-			
-			var item = createUnsavedDataObject('item');
-			item.setField('title', 'Test');
-			await item.saveTx();
-			
-			var attachment = await Zotero.Attachments.linkFromFile({
-				file: oldFile,
-				parentItemID: item.id
-			});
-			await zp.selectItem(attachment.id);
-			
-			await zp.renameSelectedAttachmentsFromParents();
-			assert.equal(attachment.attachmentFilename, newFilename);
-			var path = await attachment.getFilePathAsync();
-			assert.equal(OS.Path.basename(path), newFilename)
-			await OS.File.exists(path);
-		});
-		
-		it("should use unique name for linked file if target name is taken", async function () {
-			var oldFilename = 'old.png';
-			var newFilename = 'Test.png';
-			var uniqueFilename = 'Test 2.png';
-			var file = getTestDataDirectory();
-			file.append('test.png');
-			var tmpDir = await getTempDirectory();
-			var oldFile = OS.Path.join(tmpDir, oldFilename);
-			await OS.File.copy(file.path, oldFile);
-			// Create file with target filename
-			await Zotero.File.putContentsAsync(OS.Path.join(tmpDir, newFilename), '');
-			
-			var item = createUnsavedDataObject('item');
-			item.setField('title', 'Test');
-			await item.saveTx();
-			
-			var attachment = await Zotero.Attachments.linkFromFile({
-				file: oldFile,
-				parentItemID: item.id
-			});
-			await zp.selectItem(attachment.id);
-			
-			await zp.renameSelectedAttachmentsFromParents();
-			assert.equal(attachment.attachmentFilename, uniqueFilename);
-			var path = await attachment.getFilePathAsync();
-			assert.equal(OS.Path.basename(path), uniqueFilename)
-			await OS.File.exists(path);
-		});
-		
-		it("should use unique name for linked file without extension if target name is taken", async function () {
-			var oldFilename = 'old';
-			var newFilename = 'Test.png';
-			var uniqueFilename = 'Test 2.png';
-			var file = getTestDataDirectory();
-			file.append('test.png');
-			var tmpDir = await getTempDirectory();
-			var oldFile = OS.Path.join(tmpDir, oldFilename);
-			await OS.File.copy(file.path, oldFile);
-			// Create file with target filename
-			await Zotero.File.putContentsAsync(OS.Path.join(tmpDir, newFilename), '');
-			
-			var item = createUnsavedDataObject('item');
-			item.setField('title', 'Test');
-			await item.saveTx();
-			
-			var attachment = await Zotero.Attachments.linkFromFile({
-				file: oldFile,
-				parentItemID: item.id
-			});
-			await zp.selectItem(attachment.id);
-			
-			await zp.renameSelectedAttachmentsFromParents();
-			assert.equal(attachment.attachmentFilename, uniqueFilename);
-			var path = await attachment.getFilePathAsync();
-			assert.equal(OS.Path.basename(path), uniqueFilename);
-			await OS.File.exists(path);
-		});
-		
-		it("shouldn't change attachment title if different from filename", async function () {
-			var item = createUnsavedDataObject('item');
-			item.setField('title', 'Title');
-			await item.saveTx();
-			
-			var attachment = await importFileAttachment('test.png', { parentItemID: item.id });
-			attachment.setField('title', 'Title');
-			await attachment.saveTx();
-			await zp.selectItem(attachment.id);
-			
-			await zp.renameSelectedAttachmentsFromParents();
-			assert.equal(attachment.attachmentFilename, 'Title.png');
-			assert.equal(attachment.getField('title'), 'Title');
-		});
-		
-		it("should change attachment title if previously set to the file basename by setAutoAttachmentTitle()", async function () {
-			var item = createUnsavedDataObject('item');
-			item.setField('title', 'Title');
-			await item.saveTx();
-			
-			var attachment = await importFileAttachment('test.png', {
-				parentItemID: item.id,
-				// Use default setAutoAttachmentTitle() behavior -- the file isn't going to be
-				// renamed because autoRenameFiles.fileTypes doesn't match image/, so the title
-				// becomes the filename minus extension, i.e., "test"
-				title: null
-			});
-			assert.equal(attachment.getField('title'), 'test');
-			await zp.selectItem(attachment.id);
-			
-			await zp.renameSelectedAttachmentsFromParents();
-			assert.equal(attachment.attachmentFilename, 'Title.png');
-			// After a manual rename, the title becomes the default for this type
-			assert.equal(attachment.getField('title'), Zotero.getString('file-type-image'));
-		});
-
-		it("should restore an extension when renaming a misnamed file", async function () {
-			let pdfFile = getTestDataDirectory();
-			pdfFile.append('test.pdf');
-			let tmpDir = await getTempDirectory();
-			let tmpFileToImport = OS.Path.join(tmpDir, 'bad name . not an extension');
-			await OS.File.copy(pdfFile.path, tmpFileToImport);
-
-			var item = createUnsavedDataObject('item');
-			item.setField('title', 'Title');
-			await item.saveTx();
-			
-			let attachment = await Zotero.Attachments.importFromFile({
-				file: tmpFileToImport,
-				parentItemID: item.id
-			});
-
-			await zp.selectItem(attachment.id);
-			await zp.renameSelectedAttachmentsFromParents();
-			assert.equal(attachment.attachmentFilename, 'Title.pdf');
-		});
-	});
-	
-	
 	describe("#duplicateSelectedItem()", function () {
 		it("should add reverse relations", async function () {
 			await selectLibrary(win);
@@ -758,7 +683,7 @@ describe("ZoteroPane", function() {
 			});
 		});
 		
-		it("should not copy abstracts", async function() {
+		it("should not copy abstracts", async function () {
 			await selectLibrary(win);
 			var bookItem = await createDataObject('item', { itemType: 'book', title: "Book Title" });
 			bookItem.setField('abstractNote', 'An abstract');
@@ -767,90 +692,109 @@ describe("ZoteroPane", function() {
 			var bookSectionItem = await zp.duplicateAndConvertSelectedItem();
 			assert.isEmpty(bookSectionItem.getField('abstractNote'));
 		});
+		
+		it("should not copy DOIs", async function () {
+			await selectLibrary(win);
+			var bookItem = await createDataObject('item', { itemType: 'book', title: "Book Title" });
+			bookItem.setField('DOI', '10.1515/9783111453750');
+			bookItem.saveTx();
+
+			var bookSectionItem = await zp.duplicateAndConvertSelectedItem();
+			assert.isEmpty(bookSectionItem.getField('DOI'));
+			
+			bookSectionItem.setField('DOI', '10.1515/9783111453750-003');
+			await bookSectionItem.saveTx();
+			bookItem = await zp.duplicateAndConvertSelectedItem();
+			assert.isEmpty(bookItem.getField('DOI'));
+		});
 	});
 	
 	
 	describe("#deleteSelectedItems()", function () {
-		const DELETE_KEY_CODE = 46;
-		
 		afterEach(async function () {
 			await selectLibrary(win);
 		});
-		
-		it("should remove an item from My Publications", function* () {
-			var item = createUnsavedDataObject('item');
-			item.inPublications = true;
-			yield item.saveTx();
-			
-			yield zp.collectionsView.selectByID("P" + userLibraryID);
-			yield waitForItemsLoad(win);
+
+		it("should be called on Delete key", async function () {
+			var item = await createDataObject('item');
 			var iv = zp.itemsView;
-			
-			var selected = iv.selectItem(item.id);
-			assert.ok(selected);
-			
+			iv.selectItem(item.id);
+
 			var tree = doc.getElementById(iv.id);
 			tree.focus();
-			
-			yield Zotero.Promise.delay(1);
-			
-			var promise = waitForDialog();
-			var modifyPromise = waitForItemEvent('modify');
-			
-			var event = new KeyboardEvent(
+
+			var stub = sinon.stub(zp, 'deleteSelectedItems');
+
+			// Unmodified Delete -- force should be false
+			tree.dispatchEvent(new KeyboardEvent(
 				"keypress",
 				{
 					key: 'Delete',
 					code: 'Delete',
-					keyCode: DELETE_KEY_CODE,
+					keyCode: 46,
 					bubbles: true,
-					cancelable: true
+					cancelable: true,
 				}
-			);
-			tree.dispatchEvent(event);
-			yield promise;
-			yield modifyPromise;
-			
+			));
+			assert.isTrue(stub.calledOnce);
+			assert.isFalse(stub.firstCall.args[0]);
+			stub.resetHistory();
+
+			// Modified Delete -- force should be true
+			tree.dispatchEvent(new KeyboardEvent(
+				"keypress",
+				{
+					key: 'Delete',
+					code: 'Delete',
+					keyCode: 46,
+					bubbles: true,
+					cancelable: true,
+					metaKey: Zotero.isMac,
+					shiftKey: !Zotero.isMac,
+				}
+			));
+			assert.isTrue(stub.calledOnce);
+			assert.isTrue(stub.firstCall.args[0]);
+
+			stub.restore();
+		});
+
+		it("should remove an item from My Publications", async function () {
+			var item = createUnsavedDataObject('item');
+			item.inPublications = true;
+			await item.saveTx();
+
+			await zp.collectionsView.selectByID("P" + userLibraryID);
+			await waitForItemsLoad(win);
+			var iv = zp.itemsView;
+
+			var selected = iv.selectItem(item.id);
+			assert.ok(selected);
+
+			var promise = waitForDialog();
+			await zp.deleteSelectedItems();
+			await promise;
+
 			assert.isFalse(item.inPublications);
 			assert.isFalse(item.deleted);
 		});
 		
-		it("should move My Publications item to trash with prompt for modified Delete", function* () {
+		it("should move My Publications item to trash with prompt for modified Delete", async function () {
 			var item = createUnsavedDataObject('item');
 			item.inPublications = true;
-			yield item.saveTx();
-			
-			yield zp.collectionsView.selectByID("P" + userLibraryID);
-			yield waitForItemsLoad(win);
+			await item.saveTx();
+
+			await zp.collectionsView.selectByID("P" + userLibraryID);
+			await waitForItemsLoad(win);
 			var iv = zp.itemsView;
-			
+
 			var selected = iv.selectItem(item.id);
 			assert.ok(selected);
-			
-			var tree = doc.getElementById(iv.id);
-			tree.focus();
-			
-			yield Zotero.Promise.delay(1);
-			
+
 			var promise = waitForDialog();
-			var modifyPromise = waitForItemEvent('modify');
-			
-			var event = new KeyboardEvent(
-				"keypress",
-				{
-					key: 'Delete',
-					code: 'Delete',
-					keyCode: DELETE_KEY_CODE,
-					bubbles: true,
-					cancelable: true,
-					shiftKey: !Zotero.isMac,
-					metaKey: Zotero.isMac,
-				}
-			);
-			tree.dispatchEvent(event);
-			yield promise;
-			yield modifyPromise;
-			
+			await zp.deleteSelectedItems(true);
+			await promise;
+
 			assert.isTrue(item.inPublications);
 			assert.isTrue(item.deleted);
 		});
@@ -860,35 +804,17 @@ describe("ZoteroPane", function() {
 			var title = [...Object.values(search.conditions)]
 				.filter(x => x.condition == 'title' && x.operator == 'contains')[0].value;
 			var item = await createDataObject('item', { title });
-			
+
 			await select(win, search);
 			var iv = zp.itemsView;
-			
+
 			var selected = iv.selectItem(item.id);
 			assert.ok(selected);
-			
-			var tree = doc.getElementById(iv.id);
-			tree.focus();
-			
-			await Zotero.Promise.delay(1);
-			
+
 			var promise = waitForDialog();
-			var modifyPromise = waitForItemEvent('modify');
-			
-			var event = new KeyboardEvent(
-				"keypress",
-				{
-					key: 'Delete',
-					code: 'Delete',
-					keyCode: DELETE_KEY_CODE,
-					bubbles: true,
-					cancelable: true
-				}
-			);
-			tree.dispatchEvent(event);
+			await zp.deleteSelectedItems();
 			await promise;
-			await modifyPromise;
-			
+
 			assert.isTrue(item.deleted);
 		});
 		
@@ -897,35 +823,15 @@ describe("ZoteroPane", function() {
 			var title = [...Object.values(search.conditions)]
 				.filter(x => x.condition == 'title' && x.operator == 'contains')[0].value;
 			var item = await createDataObject('item', { title });
-			
+
 			await select(win, search);
 			var iv = zp.itemsView;
-			
+
 			var selected = iv.selectItem(item.id);
 			assert.ok(selected);
-			
-			var tree = doc.getElementById(iv.id);
-			tree.focus();
-			
-			await Zotero.Promise.delay(1);
-			
-			var modifyPromise = waitForItemEvent('modify');
-			
-			var event = new KeyboardEvent(
-				"keypress",
-				{
-					key: 'Delete',
-					code: 'Delete',
-					keyCode: DELETE_KEY_CODE,
-					metaKey: Zotero.isMac,
-					shiftKey: !Zotero.isMac,
-					bubbles: true,
-					cancelable: true
-				}
-			);
-			tree.dispatchEvent(event);
-			await modifyPromise;
-			
+
+			await zp.deleteSelectedItems(true);
+
 			assert.isTrue(item.deleted);
 		});
 
@@ -958,30 +864,53 @@ describe("ZoteroPane", function() {
 	});
 	
 	describe("#deleteSelectedCollection()", function () {
-		it("should move collection to trash but not descendant items by default", function* () {
-			var collection = yield createDataObject('collection');
-			yield select(win, collection);
-			var item = yield createDataObject('item', { collections: [collection.id] });
+		it("should move collection to trash but not descendant items by default", async function () {
+			var collection = await createDataObject('collection');
+			await select(win, collection);
+			var item = await createDataObject('item', { collections: [collection.id] });
 			var promise = waitForDialog();
-			yield zp.deleteSelectedCollection();
+			await zp.deleteSelectedCollection();
 			assert.isTrue(collection.deleted);
 			assert.isTrue(Zotero.Items.exists(item.id));
 			assert.isFalse(item.deleted);
 		});
 		
-		it("should move to trash collection and descendant items when deleteItems=true", function* () {
-			var collection = yield createDataObject('collection');
-			yield select(win, collection);
-			var item = yield createDataObject('item', { collections: [collection.id] });
+		it("should move to trash collection and descendant items when deleteItems=true", async function () {
+			var collection = await createDataObject('collection');
+			await select(win, collection);
+			var item = await createDataObject('item', { collections: [collection.id] });
 			var promise = waitForDialog();
-			yield zp.deleteSelectedCollection(true);
+			await zp.deleteSelectedCollection(true);
 			assert.isTrue(collection.deleted);
 			assert.isTrue(Zotero.Items.exists(item.id));
 			assert.isTrue(item.deleted);
 		});
 	});
-	
-	
+
+
+	describe("#emptyTrash()", function () {
+		it("should clear the undo/redo history", async function () {
+			// Record an undo entry
+			Zotero.UndoHistory.clear();
+			var collection = await createDataObject('collection', { name: 'Original' });
+			collection.name = 'Renamed';
+			await collection.saveTx({ undoAction: 'undo-action-rename-collection' });
+			assert.isTrue(Zotero.UndoHistory.canUndo());
+
+			// Put something in the trash to empty
+			await createDataObject('item', { deleted: true });
+
+			await selectTrash(win);
+			var promise = waitForDialog();
+			await zp.emptyTrash();
+			await promise;
+
+			assert.isFalse(Zotero.UndoHistory.canUndo());
+			assert.isFalse(Zotero.UndoHistory.canRedo());
+		});
+	});
+
+
 	describe("#setVirtual()", function () {
 		var cv;
 		
@@ -994,23 +923,23 @@ describe("ZoteroPane", function() {
 			return selectLibrary(win);
 		})
 		
-		it("should show a hidden virtual collection in My Library", function* () {
+		it("should show a hidden virtual collection in My Library", async function () {
 			// Create unfiled, duplicate items
 			var title = Zotero.Utilities.randomString();
-			var item1 = yield createDataObject('item', { title });
-			var item2 = yield createDataObject('item', { title });
+			var item1 = await createDataObject('item', { title });
+			var item2 = await createDataObject('item', { title });
 			
 			// Start hidden (tested in collectionTreeViewTest)
 			Zotero.Prefs.set('duplicateLibraries', `{"${userLibraryID}": false}`);
 			Zotero.Prefs.set('unfiledLibraries', `{"${userLibraryID}": false}`);
-			yield cv.refresh();
+			await cv.refresh();
 			
 			// Show Duplicate Items
 			var id = "D" + userLibraryID;
 			assert.isFalse(cv.getRowIndexByID(id));
-			yield zp.setVirtual(userLibraryID, 'duplicates', true, true);
+			await zp.setVirtual(userLibraryID, 'duplicates', true, true);
 			// Duplicate Items should be selected
-			assert.equal(zp.getCollectionTreeRow().id, id);
+			assert.equal(zp.getCollectionTreeRows()[0].id, id);
 			// Should be missing from pref
 			assert.isUndefined(JSON.parse(Zotero.Prefs.get('duplicateLibraries'))[userLibraryID])
 			
@@ -1018,73 +947,73 @@ describe("ZoteroPane", function() {
 			var row = cv.getRowIndexByID(id);
 			assert.ok(row);
 			assert.equal(cv.selection.pivot, row);
-			yield waitForItemsLoad(win);
+			await waitForItemsLoad(win);
 			var iv = zp.itemsView;
 			row = iv.getRowIndexByID(item1.id);
 			assert.isNumber(row);
 			var promise = iv.waitForSelect();
 			clickOnItemsRow(win, iv, row);
 			assert.equal(iv.selection.count, 2);
-			yield promise;
+			await promise;
 			
 			// Show Unfiled Items
 			id = "U" + userLibraryID;
 			assert.isFalse(cv.getRowIndexByID(id));
-			yield zp.setVirtual(userLibraryID, 'unfiled', true, true);
+			await zp.setVirtual(userLibraryID, 'unfiled', true, true);
 			// Unfiled Items should be selected
-			assert.equal(zp.getCollectionTreeRow().id, id);
+			assert.equal(zp.getCollectionTreeRows()[0].id, id);
 			// Should be missing from pref
 			assert.isUndefined(JSON.parse(Zotero.Prefs.get('unfiledLibraries'))[userLibraryID])
 		});
 		
-		it("should expand library if collapsed when showing virtual collection", function* () {
+		it("should expand library if collapsed when showing virtual collection", async function () {
 			// Start hidden (tested in collectionTreeViewTest)
 			Zotero.Prefs.set('duplicateLibraries', `{"${userLibraryID}": false}`);
-			yield cv.refresh();
+			await cv.refresh();
 			
 			var libraryRow = cv.getRowIndexByID(Zotero.Libraries.userLibrary.treeViewID);
 			if (cv.isContainerOpen(libraryRow)) {
-				yield cv.toggleOpenState(libraryRow);
+				await cv.toggleOpenState(libraryRow);
 				cv._saveOpenStates();
 			}
 			
 			// Show Duplicate Items
 			var id = "D" + userLibraryID;
-			yield zp.setVirtual(userLibraryID, 'duplicates', true, true);
+			await zp.setVirtual(userLibraryID, 'duplicates', true, true);
 			
 			// Library should have been expanded and Duplicate Items selected
 			assert.ok(cv.getRowIndexByID(id));
-			assert.equal(zp.getCollectionTreeRow().id, id);
+			assert.equal(zp.getCollectionTreeRows()[0].id, id);
 		});
 		
-		it("should hide a virtual collection in My Library", function* () {
-			yield cv.refresh();
+		it("should hide a virtual collection in My Library", async function () {
+			await cv.refresh();
 			
 			// Hide Duplicate Items
 			var id = "D" + userLibraryID;
-			assert.ok(yield cv.selectByID(id));
-			yield zp.setVirtual(userLibraryID, 'duplicates', false);
+			assert.ok(await cv.selectByID(id));
+			await zp.setVirtual(userLibraryID, 'duplicates', false);
 			assert.isFalse(cv.getRowIndexByID(id));
 			assert.isFalse(JSON.parse(Zotero.Prefs.get('duplicateLibraries'))[userLibraryID])
 			
 			// Hide Unfiled Items
 			id = "U" + userLibraryID;
-			assert.ok(yield cv.selectByID(id));
-			yield zp.setVirtual(userLibraryID, 'unfiled', false);
+			assert.ok(await cv.selectByID(id));
+			await zp.setVirtual(userLibraryID, 'unfiled', false);
 			assert.isFalse(cv.getRowIndexByID(id));
 			assert.isFalse(JSON.parse(Zotero.Prefs.get('unfiledLibraries'))[userLibraryID])
 		});
 		
-		it("should hide a virtual collection in a group", function* () {
-			yield cv.refresh();
+		it("should hide a virtual collection in a group", async function () {
+			await cv.refresh();
 			
-			var group = yield createGroup();
+			var group = await createGroup();
 			var groupRow = cv.getRowIndexByID(group.treeViewID);
 			var rowCount = cv._rows.length;
 			
 			// Make sure group is open
 			if (!cv.isContainerOpen(groupRow)) {
-				yield cv.toggleOpenState(groupRow);
+				await cv.toggleOpenState(groupRow);
 			}
 			
 			// Make sure Duplicate Items is showing
@@ -1092,8 +1021,8 @@ describe("ZoteroPane", function() {
 			assert.ok(cv.getRowIndexByID(id));
 			
 			// Hide Duplicate Items
-			assert.ok(yield cv.selectByID(id));
-			yield zp.setVirtual(group.libraryID, 'duplicates', false);
+			assert.ok(await cv.selectByID(id));
+			await zp.setVirtual(group.libraryID, 'duplicates', false);
 			// Row should have been removed
 			assert.isFalse(cv.getRowIndexByID(id));
 			// Pref should have been updated
@@ -1108,9 +1037,9 @@ describe("ZoteroPane", function() {
 			
 			// Hide Unfiled Items
 			id = "U" + group.libraryID;
-			assert.ok(yield cv.selectByID(id));
+			assert.ok(await cv.selectByID(id));
 			// Hide Unfiled Items
-			yield zp.setVirtual(group.libraryID, 'unfiled', false);
+			await zp.setVirtual(group.libraryID, 'unfiled', false);
 			// Row should have been removed
 			assert.isFalse(cv.getRowIndexByID(id));
 			// Pref should have been updated
@@ -1125,39 +1054,147 @@ describe("ZoteroPane", function() {
 	});
 	
 	describe("#editSelectedCollection()", function () {
-		it("should edit a saved search", function* () {
-			var search = yield createDataObject('search');
-			yield select(win, search);
-			var promise = waitForWindow('chrome://zotero/content/searchDialog.xhtml', function (win) {
-				let searchBox = win.document.getElementById('search-box');
-				var c = searchBox.search.getCondition(
-					searchBox.search.addCondition("title", "contains", "foo")
-				);
-				searchBox.addCondition(c);
-				win.document.querySelector('dialog').acceptDialog();
-			});
-			yield zp.editSelectedCollection();
-			yield promise;
+		async function editSearchAddCondition(search) {
+			await select(win, search);
+			await zp.editSelectedCollection();
+			
+			var deck = doc.getElementById('zotero-advanced-search-pane-deck');
+			assert.equal(deck.state, 'open');
+			assert.equal(deck.selectedSearchType, 'saved');
+			
+			var pane = deck.pane;
+			var searchBox = pane.querySelector('zoterosearch');
+			var c = searchBox.search.getCondition(
+				searchBox.search.addCondition("title", "contains", "foo")
+			);
+			searchBox.rootGroup.addCondition(c);
+			await pane.save();
+		}
+		
+		it("should edit a saved search", async function () {
+			var search = await createDataObject('search');
+			await editSearchAddCondition(search);
 			var conditions = search.getConditions();
 			assert.lengthOf(Object.keys(conditions), 3);
 		});
 		
-		it("should edit a saved search in a group", function* () {
-			var group = yield getGroup();
-			var search = yield createDataObject('search', { libraryID: group.libraryID });
-			yield select(win, search);
-			var promise = waitForWindow('chrome://zotero/content/searchDialog.xhtml', function (win) {
-				let searchBox = win.document.getElementById('search-box');
-				var c = searchBox.search.getCondition(
-					searchBox.search.addCondition("title", "contains", "foo")
-				);
-				searchBox.addCondition(c);
-				win.document.querySelector('dialog').acceptDialog();
-			});
-			yield zp.editSelectedCollection();
-			yield promise;
+		it("should edit a saved search in a group", async function () {
+			var group = await getGroup();
+			var search = await createDataObject('search', { libraryID: group.libraryID });
+			await editSearchAddCondition(search);
 			var conditions = search.getConditions();
 			assert.lengthOf(Object.keys(conditions), 3);
+		});
+	});
+	
+	describe("#buildCollectionContextMenu()", function () {
+		async function selectCollectionRows(ids) {
+			let cv = zp.collectionsView;
+			await cv.selectByID(ids[0]);
+			await waitForItemsLoad(win);
+			for (let id of ids.slice(1)) {
+				cv.selection.toggleSelect(cv.getRowIndexByID(id));
+			}
+			await zp.onCollectionSelected();
+			await zp.itemsView.waitForLoad();
+		}
+
+		afterEach(async function () {
+			await selectLibrary(win);
+		});
+
+		it("should hide New Subcollection and Rename for a multiple-collection selection", async function () {
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection');
+
+			// A single collection shows both single-target actions
+			await selectCollectionRows(["C" + c1.id]);
+			await zp.buildCollectionContextMenu();
+			assert.isFalse(win.document.getElementById('newSubcollection').hidden);
+			assert.isFalse(win.document.getElementById('editSelectedCollection').hidden);
+
+			// Two collections hides them
+			await selectCollectionRows(["C" + c1.id, "C" + c2.id]);
+			await zp.buildCollectionContextMenu();
+			assert.isTrue(win.document.getElementById('newSubcollection').hidden);
+			assert.isTrue(win.document.getElementById('editSelectedCollection').hidden);
+		});
+
+		it("should disable the report for a cross-library collection selection", async function () {
+			let group = await createGroup();
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection', { libraryID: group.libraryID });
+			await createDataObject('item', { collections: [c1.id] });
+			await createDataObject('item', { libraryID: group.libraryID, collections: [c2.id] });
+
+			await zp.collectionsView.expandLibrary(group.libraryID);
+			await selectCollectionRows(["C" + c1.id, "C" + c2.id]);
+			await zp.buildCollectionContextMenu();
+			assert.isTrue(win.document.getElementById('loadReport').disabled);
+
+			await group.eraseTx();
+		});
+	});
+
+	describe("#buildAddItemToCollectionMenu()", function () {
+		var popup;
+		
+		before(function () {
+			popup = doc.getElementById('zotero-add-to-collection-popup');
+		});
+		
+		beforeEach(async function () {
+			// Leave the tree on the library root, so that a collection created later in a test
+			// can't be recorded by the reselection that follows adding a row
+			await selectLibrary(win);
+		});
+		
+		after(async function () {
+			// Don't leave a multiple selection behind for later tests
+			await selectLibrary(win);
+		});
+		
+		it("should record the selected collection as recently used", async function () {
+			var collection = await createDataObject('collection');
+			await zp.collectionsView.selectByID("C" + collection.id);
+			await waitForItemsLoad(win);
+			
+			assert.equal(Zotero.Collections.getRecent()[0], collection);
+		});
+		
+		it("should record the collection added to a multiple selection", async function () {
+			var c1 = await createDataObject('collection', { name: 'AAA recent' });
+			var c2 = await createDataObject('collection', { name: 'ZZZ recent' });
+			var cv = zp.collectionsView;
+			await cv.selectByID("C" + c1.id);
+			await waitForItemsLoad(win);
+			cv.selection.toggleSelect(cv.getRowIndexByID("C" + c2.id));
+			await zp.onCollectionSelected();
+			await zp.itemsView.waitForLoad();
+			
+			assert.equal(Zotero.Collections.getRecent()[0], c2);
+		});
+		
+		it("should offer recently used collections above the full list", async function () {
+			var parent = await createDataObject('collection', { name: 'Parent' });
+			var child = await createDataObject('collection', { name: 'Child', parentID: parent.id });
+			var item = await createDataObject('item', { collections: [parent.id] });
+			
+			Zotero.Collections.addToRecent(parent);
+			Zotero.Collections.addToRecent(child);
+			
+			zp.buildAddItemToCollectionMenu({ target: popup, currentTarget: popup }, [item]);
+			
+			// Recent collections follow New Collection and a separator, by full path
+			var nodes = [...popup.children];
+			var recent = [];
+			for (let node of nodes.slice(nodes.findIndex(n => n.tagName == 'menuseparator') + 1)) {
+				if (node.tagName == 'menuseparator') break;
+				recent.push(node.getAttribute('label'));
+			}
+			assert.include(recent, 'Parent \u203A Child');
+			// The parent already contains the item, so it isn't offered
+			assert.notInclude(recent, 'Parent');
 		});
 	});
 	
@@ -1173,7 +1210,137 @@ describe("ZoteroPane", function() {
 			assert.isTrue(menu.querySelector('.zotero-menuitem-export').hidden);
 			assert.isTrue(menu.querySelector('.zotero-menuitem-create-bibliography').hidden);
 		});
-		
+
+		it("should disable the report when selected items span libraries", async function () {
+			let group = await createGroup();
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection', { libraryID: group.libraryID });
+			let item1 = await createDataObject('item', { collections: [c1.id] });
+			let item2 = await createDataObject('item', { libraryID: group.libraryID, collections: [c2.id] });
+
+			// Cross-library multiple-collection selection -> grouped items view
+			await zp.collectionsView.expandLibrary(group.libraryID);
+			let cv = zp.collectionsView;
+			await cv.selectByID("C" + c1.id);
+			await waitForItemsLoad(win);
+			cv.selection.toggleSelect(cv.getRowIndexByID("C" + c2.id));
+			await zp.onCollectionSelected();
+			await zp.itemsView.waitForLoad();
+
+			let menu = win.document.getElementById('zotero-itemmenu');
+			let report = menu.querySelector('.zotero-menuitem-create-report');
+
+			// Select within the current (grouped) view rather than ZoteroPane.selectItems(),
+			// which would navigate the collection tree and drop the multi-selection
+
+			// Items from a single library: report enabled
+			await zp.itemsView.selectItems([item1.id]);
+			await zp.buildItemContextMenu();
+			assert.isFalse(report.disabled);
+
+			// Items spanning libraries: report disabled
+			await zp.itemsView.selectItems([item1.id, item2.id]);
+			await zp.buildItemContextMenu();
+			assert.isTrue(report.disabled);
+
+			await selectLibrary(win);
+			await group.eraseTx();
+		});
+
+		it("shouldn't offer Remove from Collection when a saved search is also selected", async function () {
+			let collection = await createDataObject('collection');
+			let search = await createDataObject('search');
+			let item = await createDataObject('item', { collections: [collection.id] });
+
+			let cv = zp.collectionsView;
+			let menu = win.document.getElementById('zotero-itemmenu');
+			let removeItems = menu.querySelector('.zotero-menuitem-remove-items');
+			let moveToTrash = menu.querySelector('.zotero-menuitem-move-to-trash');
+
+			await cv.selectByID("C" + collection.id);
+			await waitForItemsLoad(win);
+			await zp.itemsView.selectItems([item.id]);
+			await zp.buildItemContextMenu();
+			assert.isFalse(removeItems.hidden, "Offered for a collection on its own");
+
+			// Items in the saved search needn't be in the collection, so removing
+			// from the collection isn't meaningful
+			cv.selection.toggleSelect(cv.getRowIndexByID("S" + search.id));
+			await zp.onCollectionSelected();
+			await zp.itemsView.waitForLoad();
+			await zp.itemsView.selectItems([item.id]);
+			await zp.buildItemContextMenu();
+			assert.isTrue(removeItems.hidden, "Not offered alongside a saved search");
+			assert.isFalse(moveToTrash.hidden, "Move to Trash is still offered");
+
+			await selectLibrary(win);
+		});
+
+		it("shouldn't open the item context menu on a library header row", async function () {
+			let group = await createGroup();
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection', { libraryID: group.libraryID });
+			await createDataObject('item', { collections: [c1.id] });
+			await createDataObject('item', { libraryID: group.libraryID, collections: [c2.id] });
+
+			// Cross-library multiple-collection selection -> grouped view with headers
+			await zp.collectionsView.expandLibrary(group.libraryID);
+			let cv = zp.collectionsView;
+			await cv.selectByID("C" + c1.id);
+			await waitForItemsLoad(win);
+			cv.selection.toggleSelect(cv.getRowIndexByID("C" + c2.id));
+			await zp.onCollectionSelected();
+			await zp.itemsView.waitForLoad();
+
+			let headerRow = zp.itemsView.getRowIndexByID("L" + Zotero.Libraries.userLibraryID);
+			let headerNode = win.document.getElementById(`${zp.itemsView.id}-row-${headerRow}`);
+			assert.isTrue(headerNode.classList.contains('library-header-row'));
+
+			let spy = sinon.spy(zp, 'buildItemContextMenu');
+			try {
+				await zp.onItemsContextMenuOpen({ target: headerNode, screenX: 0, screenY: 0 });
+				assert.isFalse(spy.called, "Context menu shouldn't be built for a header row");
+			}
+			finally {
+				spy.restore();
+			}
+
+			await selectLibrary(win);
+			await group.eraseTx();
+		});
+
+		it("shouldn't activate a library header row on double-click", async function () {
+			let group = await createGroup();
+			let c1 = await createDataObject('collection');
+			let c2 = await createDataObject('collection', { libraryID: group.libraryID });
+			await createDataObject('item', { collections: [c1.id] });
+			await createDataObject('item', { libraryID: group.libraryID, collections: [c2.id] });
+
+			// Cross-library multiple-collection selection -> grouped view with headers
+			await zp.collectionsView.expandLibrary(group.libraryID);
+			let cv = zp.collectionsView;
+			await cv.selectByID("C" + c1.id);
+			await waitForItemsLoad(win);
+			cv.selection.toggleSelect(cv.getRowIndexByID("C" + c2.id));
+			await zp.onCollectionSelected();
+			await zp.itemsView.waitForLoad();
+
+			let headerRow = zp.itemsView.getRowIndexByID("L" + Zotero.Libraries.userLibraryID);
+			assert.equal(zp.itemsView.getRow(headerRow).type, 'library-header');
+
+			let spy = sinon.spy(zp, 'onItemTreeActivate');
+			try {
+				zp.itemsView.handleActivate(new MouseEvent('dblclick'), [headerRow]);
+				assert.isFalse(spy.called, "Header row shouldn't be activated");
+			}
+			finally {
+				spy.restore();
+			}
+
+			await selectLibrary(win);
+			await group.eraseTx();
+		});
+
 		it("should show “Export Note…” for standalone file attachment with note", async function () {
 			var item1 = await importFileAttachment('test.png');
 			item1.setNote('<p>Foo</p>');
@@ -1198,21 +1365,25 @@ describe("ZoteroPane", function() {
 
 			var userLibraryID = Zotero.Libraries.userLibraryID;
 			await zp.collectionsView.selectByID('T' + userLibraryID);
-			
+
+			// Enable for attachment of item in trash
 			await zp.selectItems([attachment1.id]);
 			await zp.buildItemContextMenu();
 			var menu = win.document.getElementById('zotero-itemmenu');
 			var deleteMenuItem = menu.querySelector('.zotero-menuitem-delete-from-lib');
 			assert.isFalse(deleteMenuItem.disabled);
 
+			// Enable for parent and attachment
 			await zp.selectItems([item1.id, attachment1.id]);
 			await zp.buildItemContextMenu();
 			assert.isFalse(deleteMenuItem.disabled);
 
+			// Disable for non-trashed parent shown as container of trashed attachment
 			item1.deleted = false;
 			attachment1.deleted = true;
 			await item1.saveTx();
 			await attachment1.saveTx();
+			await zp.selectItems([item1.id]);
 			await zp.buildItemContextMenu();
 			assert.isTrue(deleteMenuItem.disabled);
 		});
@@ -1393,9 +1564,9 @@ describe("ZoteroPane", function() {
 				parentItemID: item.id
 			});
 
-			await assert.eventually.isTrue(attachment.fileExists());
+			assert.isTrue(await attachment.fileExists());
 			await OS.File.move(outsideFile, labdFile);
-			await assert.eventually.isFalse(attachment.fileExists());
+			assert.isFalse(await attachment.fileExists());
 
 			let stub = sinon.stub(zp, 'showLinkedFileFoundAutomaticallyDialog')
 				.returns('one');
@@ -1403,7 +1574,7 @@ describe("ZoteroPane", function() {
 			assert.ok(stub.calledOnce);
 			assert.ok(stub.calledWith(attachment, sinon.match.string, 0));
 
-			await assert.eventually.isTrue(attachment.fileExists());
+			assert.isTrue(await attachment.fileExists());
 			assert.equal(attachment.getFilePath(), labdFile);
 			assert.equal(attachment.attachmentPath, 'attachments:test.pdf');
 
@@ -1429,12 +1600,12 @@ describe("ZoteroPane", function() {
 				let attachment1 = await Zotero.Attachments.linkFromFile({ file: outsideFile1 });
 				let attachment2 = await Zotero.Attachments.linkFromFile({ file: outsideFile2 });
 
-				await assert.eventually.isTrue(attachment1.fileExists());
-				await assert.eventually.isTrue(attachment2.fileExists());
+				assert.isTrue(await attachment1.fileExists());
+				assert.isTrue(await attachment2.fileExists());
 				await OS.File.move(outsideFile1, labdFile1);
 				await OS.File.move(outsideFile2, labdFile2);
-				await assert.eventually.isFalse(attachment1.fileExists());
-				await assert.eventually.isFalse(attachment2.fileExists());
+				assert.isFalse(await attachment1.fileExists());
+				assert.isFalse(await attachment2.fileExists());
 
 				let stub = sinon.stub(zp, 'showLinkedFileFoundAutomaticallyDialog')
 					.returns(choice);
@@ -1442,8 +1613,8 @@ describe("ZoteroPane", function() {
 				assert.ok(stub.calledOnce);
 				assert.ok(stub.calledWith(attachment1, sinon.match.string, 1));
 
-				await assert.eventually.isTrue(attachment1.fileExists());
-				await assert.eventually.equal(attachment2.fileExists(), choice === 'all');
+				assert.isTrue(await attachment1.fileExists());
+				assert.equal(await attachment2.fileExists(), choice === 'all');
 				assert.equal(attachment1.getFilePath(), labdFile1);
 				assert.equal(attachment1.attachmentPath, 'attachments:test.pdf');
 				if (choice === 'all') {
@@ -1473,9 +1644,9 @@ describe("ZoteroPane", function() {
 
 			let attachment = await Zotero.Attachments.linkFromFile({ file: outsideFile });
 
-			await assert.eventually.isTrue(attachment.fileExists());
+			assert.isTrue(await attachment.fileExists());
 			await OS.File.move(outsideFile, labdFile);
-			await assert.eventually.isFalse(attachment.fileExists());
+			assert.isFalse(await attachment.fileExists());
 
 			let dialogStub = sinon.stub(zp, 'showLinkedFileFoundAutomaticallyDialog')
 				.returns('one');
@@ -1488,7 +1659,7 @@ describe("ZoteroPane", function() {
 			//assert.ok(existsSpy.calledWith(OS.Path.join(labdSubdir, 'test.pdf')));
 			//assert.notOk(existsSpy.calledWith(OS.Path.join(labdDir, 'test.pdf'))); // Should never get there
 
-			await assert.eventually.isTrue(attachment.fileExists());
+			assert.isTrue(await attachment.fileExists());
 			assert.equal(attachment.getFilePath(), labdFile);
 			assert.equal(attachment.attachmentPath, 'attachments:subdir/test.pdf');
 
@@ -1515,7 +1686,7 @@ describe("ZoteroPane", function() {
 				await attachment.saveTx();
 				attachments.push(attachment);
 
-				await assert.eventually.isFalse(attachment.fileExists());
+				assert.isFalse(await attachment.fileExists());
 			}
 
 			let stub = sinon.stub(zp, 'showLinkedFileFoundAutomaticallyDialog')
@@ -1526,7 +1697,7 @@ describe("ZoteroPane", function() {
 
 			for (let i = 0; i < filenames.length; i++) {
 				let attachment = attachments[i];
-				await assert.eventually.isTrue(attachment.fileExists());
+				assert.isTrue(await attachment.fileExists());
 				assert.equal(attachment.getFilePath(), labdFiles[i]);
 				assert.equal(attachment.attachmentPath, 'attachments:' + OS.Path.join(...filenames[i]));
 			}
@@ -1581,6 +1752,7 @@ describe("ZoteroPane", function() {
 
 		// Focus sequence for Zotero Pane
 		let sequence = [
+			"zotero-tb-search-textbox",
 			"zotero-tb-search-dropmarker",
 			"zotero-tb-add",
 			"tag-selector-actions",
@@ -1592,15 +1764,58 @@ describe("ZoteroPane", function() {
 			"zotero-tb-sync",
 			"zotero-tb-tabs-menu"
 		];
+		beforeEach(async function () {
+			// The focus traversal relies on focus/blur events, which only fire when
+			// the window is active. It's normally active, but can intermittently lose
+			// activation in CI, so try to restore it if needed. (This may not work.)
+			if (Services.focus.activeWindow !== win) {
+				win.focus();
+				await Zotero.Promise.delay(100);
+			}
+
+			// Reset collection search field state
+			let collectionSearchField = doc.getElementById("zotero-collections-search");
+			let collectionSearchButton = doc.getElementById("zotero-tb-collections-search");
+			collectionSearchField.classList.remove("visible", "expanding");
+			collectionSearchField.setAttribute("disabled", true);
+			collectionSearchField.style.visibility = 'hidden';
+			collectionSearchField.style.removeProperty('max-width');
+			collectionSearchField.value = '';
+			collectionSearchButton.style.display = '';
+		});
+
 		it("should shift-tab across the zotero pane", async function () {
-			let searchBox = doc.getElementById('zotero-tb-search-textbox');
-			searchBox.focus();
+			// Start from the Advanced Search button (the last focusable element in the
+			// search field) so the first shift-tab exercises advanced button -> search field
+			let advancedButton = doc.getElementById('zotero-tb-search-advanced-button');
+			advancedButton.focus();
 
 			for (let id of sequence) {
-				doc.activeElement.dispatchEvent(shiftTab);
-				// Wait for collection search to be revealed
+				// Set up focus listener before dispatching the event
+				// to avoid racing against async focus from setTimeout.
+				// Use "focusin" rather than "focus" because the target is a XUL
+				// <search-textbox> whose real focus target is an anonymous inner
+				// <input>; "focus" does not bubble, so a listener on the outer
+				// element would never fire.
+				let focusPromise;
 				if (id === "zotero-collections-search") {
-					await Zotero.Promise.delay(250);
+					focusPromise = waitForDOMEvent(doc.getElementById(id), "focusin");
+				}
+				// Set up hide observer before the shift-tab that blurs collection-search
+				let hidePromise;
+				if (id === "zotero-tb-collection-add") {
+					let field = doc.getElementById("zotero-collections-search");
+					if (field.style.visibility !== 'hidden') {
+						hidePromise = waitForDOMAttributes(field, "style",
+							() => field.style.visibility === 'hidden');
+					}
+				}
+				doc.activeElement.dispatchEvent(shiftTab);
+				if (focusPromise) {
+					await focusPromise;
+				}
+				if (hidePromise) {
+					await hidePromise;
 				}
 				// Some elements don't have id, so use classes to verify they're focused
 				if (doc.activeElement.id) {
@@ -1609,28 +1824,31 @@ describe("ZoteroPane", function() {
 				else {
 					let clases = [...doc.activeElement.classList];
 					assert.include(clases, id);
-				}
-				// Wait for collection search to be hidden for subsequent tests
-				if (id === "zotero-tb-collection-add") {
-					await Zotero.Promise.delay(50);
 				}
 			}
 			doc.activeElement.dispatchEvent(shiftTab);
 			assert.equal(doc.activeElement.className, "tab selected");
 
 			doc.activeElement.dispatchEvent(shiftTab);
-			// One of tab buttons in the sidenav
-			assert.equal(doc.activeElement.getAttribute("role"), "tab");
+			// Toggle Item/Context Pane button
+			assert.equal(doc.activeElement.dataset.action, "toggle-pane");
 		});
 
 		it("should tab across the zotero pane", async function () {
 			win.Zotero_Tabs.moveFocus("current");
-			sequence.reverse();
-			for (let id of sequence) {
-				doc.activeElement.dispatchEvent(tab);
-				// Wait for collection search to be revealed
+			let reversed = [...sequence].reverse();
+			for (let id of reversed) {
+				// Set up focus listener before dispatching the event
+				// to avoid racing against async focus from setTimeout.
+				// See the shift-tab test above for why this listens on "focusin"
+				// rather than "focus".
+				let focusPromise;
 				if (id === "zotero-collections-search") {
-					await Zotero.Promise.delay(250);
+					focusPromise = waitForDOMEvent(doc.getElementById(id), "focusin");
+				}
+				doc.activeElement.dispatchEvent(tab);
+				if (focusPromise) {
+					await focusPromise;
 				}
 				// Some elements don't have id, so use classes to verify they're focused
 				if (doc.activeElement.id) {
@@ -1641,6 +1859,9 @@ describe("ZoteroPane", function() {
 					assert.include(clases, id);
 				}
 			}
+			// Tab from the search field to the Advanced Search button at the end of the field
+			doc.activeElement.dispatchEvent(tab);
+			assert.equal(doc.activeElement.id, "zotero-tb-search-advanced-button");
 		});
 
 		it("should navigate toolbarbuttons with arrows", async function () {
@@ -1692,6 +1913,70 @@ describe("ZoteroPane", function() {
 			assert.equal(parentItem.getAttachments().length, 4);
 			assert.equal(epubAttachment.getField('title'), Zotero.getString('file-type-ebook'));
 		});
+		
+		it("shouldn't set type-based titles when multiple attachments of the same type are added at once", async function () {
+			let parentItem = await createDataObject('item');
+
+			// Add two PDF attachments at once, which will get titles based on their filenames
+			let file = getTestDataDirectory();
+			file.append('test.pdf');
+			let [pdfAttachment1, pdfAttachment2] = await zp.addAttachmentFromDialog(false, parentItem.id, [file.path, file.path]);
+			assert.equal(parentItem.getAttachments().length, 2);
+			assert.equal(pdfAttachment1.getField('title'), 'test');
+			assert.equal(pdfAttachment2.getField('title'), 'test');
+
+			// Add an EPUB attachment, which will get a default title
+			file = getTestDataDirectory();
+			file.append('stub.epub');
+			let [epubAttachment] = await zp.addAttachmentFromDialog(false, parentItem.id, [file.path]);
+			assert.equal(parentItem.getAttachments().length, 3);
+			assert.equal(epubAttachment.getField('title'), Zotero.getString('file-type-ebook'));
+		});
+		
+		it("should select added file attachment", async function () {
+			let parentItem = await createDataObject('item');
+			
+			let file = getTestDataDirectory();
+			file.append('test.pdf');
+			let [pdfAttachment1] = await zp.addAttachmentFromDialog(false, parentItem.id, [file.path]);
+
+			let parentItemIndex = zp.itemsView.getRowIndexByID(parentItem.id);
+			assert.equal(zp.itemsView.selection.focused, parentItemIndex + 1);
+			let selected = zp.itemsView.getSelectedItems()[0];
+			assert.equal(selected.id, pdfAttachment1.id);
+		});
+
+		describe("Linked file renaming", function () {
+			before(() => {
+				Zotero.Prefs.set('autoRenameFiles.linked', true);
+			});
+
+			after(() => {
+				Zotero.Prefs.clear('autoRenameFiles.linked');
+			});
+
+			it("should only rename and change the title of the first PDF attachment", async function () {
+				let testFile = getTestDataDirectory();
+				testFile.append('test.pdf');
+
+				let tempDir = await getTempDirectory();
+				let copy1 = PathUtils.join(tempDir, 'copy1.pdf');
+				let copy2 = PathUtils.join(tempDir, 'copy2.pdf');
+
+				await IOUtils.copy(testFile.path, copy1);
+				await IOUtils.copy(testFile.path, copy2);
+
+				let parentItem = await createDataObject('item', { title: 'Foo' });
+
+				let [attachment1] = await zp.addAttachmentFromDialog(false, parentItem.id, [copy1]);
+				assert.equal(attachment1.getField('title'), Zotero.getString('file-type-pdf'));
+				assert.equal(attachment1.attachmentFilename, 'Foo.pdf');
+
+				let [attachment2] = await zp.addAttachmentFromDialog(false, parentItem.id, [copy2]);
+				assert.equal(attachment2.getField('title'), 'copy2');
+				assert.equal(attachment2.attachmentFilename, 'copy2.pdf');
+			});
+		});
 	});
 
 	describe("#createParentItemsFromSelected()", function () {
@@ -1699,7 +1984,7 @@ describe("ZoteroPane", function() {
 			let parent;
 			let dialogPromise = waitForDialog(async (win) => {
 				parent = await createDataObject('item', { title: 'Book Title' });
-				win.io.dataOut = { parent };
+				win.arguments[0].dataOut = { parent };
 				win.close();
 			}, false, 'chrome://zotero/content/createParentDialog.xhtml');
 			let createParentPromise = zp.createParentItemsFromSelected();
@@ -1759,7 +2044,7 @@ describe("ZoteroPane", function() {
 		});
 	});
 	describe("#changeParentItem", function () {
-		it("should update the parent of selected items", async function() {
+		it("should update the parent of selected items", async function () {
 			// One item has 2 children and the other one - none
 			let oldParent = await createDataObject('item');
 			let newParent = await createDataObject('item');
@@ -1790,7 +2075,7 @@ describe("ZoteroPane", function() {
 			assert.notInclude(oldParent.getAttachments(), attachment.id);
 		});
 
-		it("should allow converting attachments to standalone when applicable", async function() {
+		it("should allow converting attachments to standalone when applicable", async function () {
 			let collection = await createDataObject('collection');
 			let parent = await createDataObject('item', { collections: [collection.id] });
 			var attachment = await importPDFAttachment(parent);
@@ -1926,6 +2211,29 @@ describe("ZoteroPane", function() {
 			// Menu of the library with linked sub-collection should be disabled
 			assert.equal(groupMenu.disabled, true);
 		});
+
+		it("should copy subcollection to library root", async function () {
+			let collectionParent = await createDataObject('collection');
+			let collectionChild = await createDataObject('collection', { parentID: collectionParent.id });
+			let libraryDestination = Zotero.Libraries.get(collectionChild.libraryID);
+
+			let item = await createDataObject('item', { collections: [collectionChild.id] });
+
+			await zp.collectionsView.selectByID("C" + collectionChild.id);
+
+			await zp.copyCollection(libraryDestination);
+			let data = await waitForNotifierEvent("add", "collection");
+			let collectionID = data.ids[0];
+			let newCollection = Zotero.Collections.get(collectionID);
+
+			// Copied collection has the same name as the original
+			assert.equal(newCollection.name, collectionChild.name);
+			// Copied collections contain the same item
+			let items = newCollection.getDescendents(false, 'item').map(item => item.id);
+			assert.sameMembers(items, [item.id]);
+			// Copied collection is a top-level collection
+			assert.notOk(newCollection.parentID);
+		});
 	});
 	describe("#moveCollection", function () {
 		it("should move collection into another collection of the same library", async function () {
@@ -1956,6 +2264,410 @@ describe("ZoteroPane", function() {
 			// Child collection was pulled from under its parent to become a top-level collection
 			let topLevelCollections = Zotero.Collections.getByLibrary(library.id);
 			assert.includeMembers(topLevelCollections, [collectionChild]);
+		});
+	});
+
+
+	describe("Multi-Collection Selection", function () {
+		afterEach(async function () {
+			Zotero.Prefs.clear('recursiveCollections');
+			await selectLibrary(win);
+		});
+
+		async function selectMultipleCollections(collections) {
+			let cv = zp.collectionsView;
+			// Select the first collection
+			await cv.selectByID("C" + collections[0].id);
+			await waitForItemsLoad(win);
+			// Toggle-select additional collections
+			for (let i = 1; i < collections.length; i++) {
+				let row = cv.getRowIndexByID("C" + collections[i].id);
+				cv.selection.toggleSelect(row);
+			}
+			// Wait for the items view to reload with the combined set. The
+			// selection-triggered call is queued ahead of this one in Zotero.serial,
+			// and this one no-ops once the view matches the selection.
+			await zp.onCollectionSelected();
+			await zp.itemsView.waitForLoad();
+		}
+
+		describe("Uncombinable selections", function () {
+			it("should keep only the focused row when Recently Read and a collection are selected together", async function () {
+				let collection = await createDataObject('collection');
+				let cv = zp.collectionsView;
+				// Show and select Recently Read
+				await zp.setVirtual(Zotero.Libraries.userLibraryID, 'recentlyRead', true, true);
+				await waitForItemsLoad(win);
+				// Toggle-select the collection, forming an uncombinable two-row selection
+				cv.selection.toggleSelect(cv.getRowIndexByID("C" + collection.id));
+				await zp.onCollectionSelected();
+
+				// The selection should have been reduced to the focused (collection) row
+				assert.equal(cv.selection.count, 1);
+				let rows = zp.getCollectionTreeRows();
+				assert.lengthOf(rows, 1);
+				assert.isTrue(rows[0].isCollection());
+
+				await zp.setVirtual(Zotero.Libraries.userLibraryID, 'recentlyRead', false);
+			});
+
+			it("should keep only the focused row when a library and a collection are selected together", async function () {
+				let collection = await createDataObject('collection');
+				let cv = zp.collectionsView;
+				// Select the library root, then toggle-select a collection within it
+				await cv.selectByID("L" + Zotero.Libraries.userLibraryID);
+				await waitForItemsLoad(win);
+				cv.selection.toggleSelect(cv.getRowIndexByID("C" + collection.id));
+				await zp.onCollectionSelected();
+
+				// The selection should have been reduced to the focused (collection) row
+				assert.equal(cv.selection.count, 1);
+				let rows = zp.getCollectionTreeRows();
+				assert.lengthOf(rows, 1);
+				assert.isTrue(rows[0].isCollection());
+			});
+		});
+
+		describe("Combinable special views", function () {
+			it("should combine Recently Read across libraries without reducing the selection", async function () {
+				let userLibraryID = Zotero.Libraries.userLibraryID;
+				let groupLibraryID = (await createGroup()).libraryID;
+				let cv = zp.collectionsView;
+
+				// Seed a recently-read item in each library
+				let userItem = await createDataObject('item', { libraryID: userLibraryID });
+				let userAttachment = await importPDFAttachment(userItem);
+				userAttachment.attachmentLastRead = Math.round(Date.now() / 1000);
+				await userAttachment.saveTx();
+				let groupItem = await createDataObject('item', { libraryID: groupLibraryID });
+				let groupAttachment = await importPDFAttachment(groupItem);
+				groupAttachment.attachmentLastRead = Math.round(Date.now() / 1000);
+				await groupAttachment.saveTx();
+
+				// Show Recently Read in both libraries, then select both rows
+				await zp.setVirtual(userLibraryID, 'recentlyRead', true, false);
+				await zp.setVirtual(groupLibraryID, 'recentlyRead', true, false);
+				await cv.selectByID('Y' + userLibraryID);
+				await waitForItemsLoad(win);
+				cv.selection.toggleSelect(cv.getRowIndexByID('Y' + groupLibraryID));
+				await zp.onCollectionSelected();
+				await zp.itemsView.waitForLoad();
+
+				// Both Recently Read rows should remain selected
+				assert.equal(cv.selection.count, 2);
+				let rows = zp.getCollectionTreeRows();
+				assert.lengthOf(rows, 2);
+				assert.isTrue(rows.every(r => r.isRecentlyRead()));
+
+				// The items list should show the recently-read item from each library
+				assert.isNumber(zp.itemsView.getRowIndexByID(userItem.id));
+				assert.isNumber(zp.itemsView.getRowIndexByID(groupItem.id));
+
+				await zp.setVirtual(userLibraryID, 'recentlyRead', false);
+				await zp.setVirtual(groupLibraryID, 'recentlyRead', false);
+				Zotero.Items._lastReadCutoffs.clear();
+			});
+		});
+
+		describe("Select All (Cmd/Ctrl-A)", function () {
+			// Cmd/Ctrl-A is wired to _handleSelectAll() in the tree's keydown handler;
+			// the tests call it directly so they can await its (sometimes async) work.
+
+			it("should select all library roots when a library is selected", async function () {
+				let group = await createGroup();
+				let cv = zp.collectionsView;
+				await cv.selectByID("L" + Zotero.Libraries.userLibraryID);
+				await waitForItemsLoad(win);
+
+				await cv._handleSelectAll();
+				await zp.onCollectionSelected();
+				await zp.itemsView.waitForLoad();
+
+				let rows = zp.getCollectionTreeRows();
+				assert.isAbove(rows.length, 1, "More than one row should be selected");
+				assert.isTrue(rows.every(r => r.isLibrary(true)), "Every selected row should be a library root");
+				let libraryIDs = rows.map(r => r.ref.libraryID);
+				assert.include(libraryIDs, Zotero.Libraries.userLibraryID);
+				assert.include(libraryIDs, group.libraryID);
+
+				await group.eraseTx();
+			});
+
+			it("should select collections sharing a parent with any selected collection", async function () {
+				let cv = zp.collectionsView;
+				// Two parents with their own children. Selecting one child from each
+				// should expand to all children of both parents -- but not deeper
+				// (a subcollection) and not other libraries.
+				let parentA = await createDataObject('collection');
+				let a1 = await createDataObject('collection', { parentID: parentA.id });
+				let a2 = await createDataObject('collection', { parentID: parentA.id });
+				let parentB = await createDataObject('collection');
+				let b1 = await createDataObject('collection', { parentID: parentB.id });
+				let b2 = await createDataObject('collection', { parentID: parentB.id });
+				let sub = await createDataObject('collection', { parentID: a1.id });
+				let group = await createGroup();
+				let other = await createDataObject('collection', { libraryID: group.libraryID });
+
+				// Make the subcollection and the other library's collection visible rows
+				// so their exclusion is actually exercised, not just an absence of rows
+				await cv.expandToCollection(sub.id);
+				await cv.expandToCollection(b1.id);
+				await cv.expandLibrary(group.libraryID);
+				await cv.selectByID("C" + a1.id);
+				await waitForItemsLoad(win);
+				cv.selection.toggleSelect(cv.getRowIndexByID("C" + b1.id));
+				await zp.onCollectionSelected();
+
+				await cv._handleSelectAll();
+				await zp.onCollectionSelected();
+				await zp.itemsView.waitForLoad();
+
+				let rows = zp.getCollectionTreeRows();
+				assert.isTrue(rows.every(r => r.isCollection()), "Every selected row should be a collection");
+				assert.sameMembers(rows.map(r => r.ref), [a1, a2, b1, b2]);
+
+				await group.eraseTx();
+			});
+
+			it("should select Recently Read in all libraries", async function () {
+				let userLibraryID = Zotero.Libraries.userLibraryID;
+				let groupLibraryID = (await createGroup()).libraryID;
+				let cv = zp.collectionsView;
+
+				await zp.setVirtual(userLibraryID, 'recentlyRead', true, false);
+				await zp.setVirtual(groupLibraryID, 'recentlyRead', true, false);
+				// Collapse the group so its Recently Read row isn't in the tree -- Select
+				// All must expand it to reach Recently Read in every library. Do this
+				// before selecting, since collapseLibrary() selects the collapsed library.
+				cv.collapseLibrary(groupLibraryID);
+				assert.isFalse(cv.getRowIndexByID('Y' + groupLibraryID),
+					"Group Recently Read should be hidden before Select All");
+				await cv.selectByID('Y' + userLibraryID);
+				await waitForItemsLoad(win);
+
+				await cv._handleSelectAll();
+				await zp.onCollectionSelected();
+				await zp.itemsView.waitForLoad();
+
+				let rows = zp.getCollectionTreeRows();
+				assert.isTrue(rows.every(r => r.isRecentlyRead()), "Every selected row should be Recently Read");
+				let libraryIDs = rows.map(r => r.ref.libraryID);
+				assert.include(libraryIDs, userLibraryID);
+				assert.include(libraryIDs, groupLibraryID);
+
+				await zp.setVirtual(userLibraryID, 'recentlyRead', false);
+				await zp.setVirtual(groupLibraryID, 'recentlyRead', false);
+			});
+
+			it("should leave a saved-search selection untouched", async function () {
+				let cv = zp.collectionsView;
+				// Saved searches combine fine, so this is a valid manual multi-selection,
+				// but Select All has no useful expansion for them and must not change it
+				let s1 = await createDataObject('search');
+				let s2 = await createDataObject('search');
+				let s3 = await createDataObject('search');
+				await createDataObject('search');
+				await cv.selectByID("S" + s1.id);
+				await waitForItemsLoad(win);
+				cv.selection.toggleSelect(cv.getRowIndexByID("S" + s2.id));
+				cv.selection.toggleSelect(cv.getRowIndexByID("S" + s3.id));
+				await zp.onCollectionSelected();
+				assert.equal(cv.selection.count, 3);
+
+				await cv._handleSelectAll();
+				await zp.onCollectionSelected();
+
+				assert.equal(cv.selection.count, 3, "Select All should not add the fourth search");
+				let rows = zp.getCollectionTreeRows();
+				assert.sameMembers(rows.map(r => r.ref), [s1, s2, s3]);
+			});
+		});
+
+		describe("Items display", function () {
+			it("should show items from multiple selected collections", async function () {
+				let collection1 = await createDataObject('collection');
+				let collection2 = await createDataObject('collection');
+				let item1 = await createDataObject('item', { collections: [collection1.id] });
+				let item2 = await createDataObject('item', { collections: [collection2.id] });
+
+				await selectMultipleCollections([collection1, collection2]);
+
+				let itemsView = zp.itemsView;
+				assert.ok(itemsView.getRowIndexByID(item1.id) !== false, "Item from first collection should be shown");
+				assert.ok(itemsView.getRowIndexByID(item2.id) !== false, "Item from second collection should be shown");
+			});
+
+			it("should show items from subcollections with recursiveCollections", async function () {
+				Zotero.Prefs.set('recursiveCollections', true);
+
+				let collection1 = await createDataObject('collection');
+				let subCollection1 = await createDataObject('collection', { parentID: collection1.id });
+				let collection2 = await createDataObject('collection');
+				let subCollection2 = await createDataObject('collection', { parentID: collection2.id });
+
+				let item1 = await createDataObject('item', { collections: [subCollection1.id] });
+				let item2 = await createDataObject('item', { collections: [subCollection2.id] });
+				let item3 = await createDataObject('item', { collections: [collection1.id] });
+
+				await selectMultipleCollections([collection1, collection2]);
+
+				let itemsView = zp.itemsView;
+				assert.ok(itemsView.getRowIndexByID(item1.id) !== false,
+					"Item from subcollection of first collection should be shown");
+				assert.ok(itemsView.getRowIndexByID(item2.id) !== false,
+					"Item from subcollection of second collection should be shown");
+				assert.ok(itemsView.getRowIndexByID(item3.id) !== false,
+					"Item directly in first collection should be shown");
+			});
+
+			it("should not duplicate items that exist in both selected collections", async function () {
+				let collection1 = await createDataObject('collection');
+				let collection2 = await createDataObject('collection');
+				let item = await createDataObject('item', { collections: [collection1.id, collection2.id] });
+
+				await selectMultipleCollections([collection1, collection2]);
+
+				let itemsView = zp.itemsView;
+				// Count how many times the item appears. Compare the row's ref object
+				// rather than its id: a section header's ref is the library, whose id can
+				// collide with an item id in a fresh database.
+				let count = 0;
+				for (let i = 0; i < itemsView.rowCount; i++) {
+					if (itemsView.getRow(i).ref === item) {
+						count++;
+					}
+				}
+				assert.equal(count, 1, "Item in both collections should appear only once");
+			});
+			
+			it("should group items by library for a cross-library selection", async function () {
+				let group = await createGroup();
+				let collection1 = await createDataObject('collection');
+				let collection2 = await createDataObject('collection', { libraryID: group.libraryID });
+				await createDataObject('item', { collections: [collection1.id] });
+				await createDataObject('item', { libraryID: group.libraryID, collections: [collection2.id] });
+
+				await zp.collectionsView.expandLibrary(group.libraryID);
+				await selectMultipleCollections([collection1, collection2]);
+
+				// The detailed grouping behavior (ordering, header heights, gating) is
+				// covered in collectionViewItemTreeTest; here just confirm that a
+				// cross-library selection produces a library-grouped view
+				assert.isNumber(zp.itemsView.getRowIndexByID("L" + Zotero.Libraries.userLibraryID),
+					"Cross-library selection should show a library header");
+
+				await selectLibrary(win);
+				await group.eraseTx();
+			});
+		});
+
+		describe("#newItem()", function () {
+			it("should add a new item to all selected collections", async function () {
+				let collection1 = await createDataObject('collection');
+				let collection2 = await createDataObject('collection');
+
+				await selectMultipleCollections([collection1, collection2]);
+
+				let item = await zp.newItem(Zotero.ItemTypes.getID('book'), {}, null, true);
+
+				assert.isTrue(item.inCollection(collection1.id),
+					"New item should be in first selected collection");
+				assert.isTrue(item.inCollection(collection2.id),
+					"New item should be in second selected collection");
+			});
+		});
+
+		describe("#duplicateSelectedItem()", function () {
+			it("should add duplicate to the subset of selected collections the original belongs to", async function () {
+				let collection1 = await createDataObject('collection');
+				let collection2 = await createDataObject('collection');
+				let collection3 = await createDataObject('collection');
+				// Item is in collections 1 and 3, not 2
+				let item = await createDataObject('item', { collections: [collection1.id, collection3.id] });
+
+				// Select collection1, which contains the item
+				await select(win, collection1);
+				await zp.itemsView.selectItem(item.id);
+
+				// Temporarily override getCollectionTreeRows to simulate multi-collection selection
+				let cv = zp.collectionsView;
+				let origGetRows = zp.getCollectionTreeRows;
+				let row1 = cv.getRowIndexByID("C" + collection1.id);
+				let row2 = cv.getRowIndexByID("C" + collection2.id);
+				let row3 = cv.getRowIndexByID("C" + collection3.id);
+				zp.getCollectionTreeRows = function () {
+					return [row1, row2, row3].map(index => cv.getRow(index));
+				};
+
+				try {
+					let duplicate = await zp.duplicateSelectedItem();
+
+					// Duplicate should be in collections 1 and 3 (selected + original is there)
+					// but not in collection 2 (selected but original isn't there)
+					assert.isTrue(duplicate.inCollection(collection1.id),
+						"Duplicate should be in collection 1 (selected and original exists)");
+					assert.isFalse(duplicate.inCollection(collection2.id),
+						"Duplicate should not be in collection 2 (selected but original doesn't exist)");
+					assert.isTrue(duplicate.inCollection(collection3.id),
+						"Duplicate should be in collection 3 (selected and original exists)");
+				}
+				finally {
+					zp.getCollectionTreeRows = origGetRows;
+				}
+			});
+		});
+
+		describe("#deleteSelectedCollection()", function () {
+			it("should move all selected collections to trash", async function () {
+				let collection1 = await createDataObject('collection');
+				let collection2 = await createDataObject('collection');
+
+				await selectMultipleCollections([collection1, collection2]);
+
+				let promise = waitForDialog();
+				await zp.deleteSelectedCollection();
+				await promise;
+
+				assert.isTrue(collection1.deleted,
+					"First collection should be in trash");
+				assert.isTrue(collection2.deleted,
+					"Second collection should be in trash");
+			});
+		});
+	});
+
+	describe("Quick search", function () {
+		var origWidth, origHeight;
+
+		before(function () {
+			origWidth = win.outerWidth;
+			origHeight = win.outerHeight;
+		});
+
+		after(function () {
+			win.resizeTo(origWidth, origHeight);
+		});
+
+		it("should keep the Advanced Search button within the items pane when the items pane is squeezed", async function () {
+			await selectLibrary(win);
+			// Narrow enough that the items pane (and its toolbar) is squeezed, but still wide
+			// enough to stay in standard (non-stacked) layout. With the collections pane and a
+			// wide item pane, this leaves the search field too narrow to reach its full width.
+			win.resizeTo(1000, 800);
+			await waitForCallback(() => win.innerWidth <= 1010, 10, 20);
+
+			let container = doc.getElementById('zotero-items-pane-container');
+			let search = doc.getElementById('zotero-tb-search');
+			let advButton = search.querySelector('#zotero-tb-search-advanced-button');
+			assert.ok(advButton, "Advanced Search button exists");
+
+			// Precondition: the field is squeezed below its max width, so the wrapper would
+			// overflow and push the trailing button out if it weren't allowed to shrink
+			assert.isBelow(search.getBoundingClientRect().width, 300,
+				"search field is squeezed below its full width");
+			// The button must stay within the items pane rather than overflowing under the item pane
+			assert.isAtMost(advButton.getBoundingClientRect().right, container.getBoundingClientRect().right,
+				"Advanced Search button's right edge is within the items pane");
 		});
 	});
 })

@@ -23,6 +23,7 @@
     ***** END LICENSE BLOCK *****
 */
 
+const { ZOTERO_CONFIG } = ChromeUtils.importESModule('resource://zotero/config.mjs');
 var { FilePicker } = ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
 
 Zotero_Preferences.Advanced = {	
@@ -51,13 +52,6 @@ Zotero_Preferences.Advanced = {
 		
 		this.onDataDirLoad();
 
-		document.getElementById('fulltext-rebuildIndex').setAttribute('label',
-			Zotero.getString('zotero.preferences.search.rebuildIndex')
-				+ Zotero.getString('punctuation.ellipsis'));
-		document.getElementById('fulltext-clearIndex').setAttribute('label',
-			Zotero.getString('zotero.preferences.search.clearIndex')
-				+ Zotero.getString('punctuation.ellipsis'));
-		
 		this.updateIndexStats();
 		this.updateLocalAPIUI();
 		document.getElementById('zotero-prefpane-advanced-enable-local-api').addEventListener('synctopreference', () => {
@@ -66,8 +60,8 @@ Zotero_Preferences.Advanced = {
 	},
 	
 	
-	updateTranslators: Zotero.Promise.coroutine(function* () {
-		var updated = yield Zotero.Schema.updateFromRepository(Zotero.Schema.REPO_UPDATE_MANUAL);
+	updateTranslators: async function () {
+		var updated = await Zotero.Schema.updateFromRepository(Zotero.Schema.REPO_UPDATE_MANUAL);
 		var button = document.getElementById('updateButton');
 		if (button) {
 			if (updated===-1) {
@@ -79,16 +73,16 @@ Zotero_Preferences.Advanced = {
 			else {
 				var label = Zotero.getString('zotero.preferences.update.error');
 			}
-			button.setAttribute('label', label);
+			button.label = label;
 			
 			if (updated && Zotero_Preferences.Cite) {
-				yield Zotero_Preferences.Cite.refreshStylesList();
+				await Zotero_Preferences.Cite.refreshStylesList();
 			}
 		}
-	}),
+	},
 	
 	
-	migrateDataDirectory: Zotero.Promise.coroutine(function* () {
+	migrateDataDirectory: async function () {
 		var currentDir = Zotero.DataDirectory.dir;
 		var defaultDir = Zotero.DataDirectory.defaultDir;
 		if (currentDir == defaultDir) {
@@ -96,24 +90,23 @@ Zotero_Preferences.Advanced = {
 			return;
 		}
 		
-		Components.utils.import("resource://zotero/config.js")
 		var ps = Services.prompt;
 		
 		// If there's a migration marker, point data directory back to the current location and remove
 		// it to trigger the migration again
 		var marker = PathUtils.join(defaultDir, Zotero.DataDirectory.MIGRATION_MARKER);
-		if (yield IOUtils.exists(marker)) {
+		if (await IOUtils.exists(marker)) {
 			Zotero.Prefs.clear('dataDir');
 			Zotero.Prefs.clear('useDataDir');
-			yield IOUtils.remove(marker);
+			await IOUtils.remove(marker);
 			try {
-				yield IOUtils.remove(PathUtils.join(defaultDir, '.DS_Store'));
+				await IOUtils.remove(PathUtils.join(defaultDir, '.DS_Store'));
 			}
 			catch (e) {}
 		}
 		
 		// ~/Zotero exists and is non-empty
-		if ((yield IOUtils.exists(defaultDir)) && !(yield Zotero.File.directoryIsEmpty(defaultDir))) {
+		if (((await IOUtils.exists(defaultDir))) && !((await Zotero.File.directoryIsEmpty(defaultDir)))) {
 			let buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
 				+ (ps.BUTTON_POS_1) * (ps.BUTTON_TITLE_CANCEL);
 			let index = ps.confirmEx(
@@ -127,7 +120,7 @@ Zotero_Preferences.Advanced = {
 				null, null, null, {}
 			);
 			if (index == 0) {
-				yield Zotero.File.reveal(
+				await Zotero.File.reveal(
 					// Windows opens the directory, which might be confusing here, so open parent instead
 					Zotero.isWin ? PathUtils.parent(defaultDir) : defaultDir
 				);
@@ -138,7 +131,7 @@ Zotero_Preferences.Advanced = {
 		var additionalText = '';
 		if (Zotero.isWin) {
 			try {
-				let numItems = yield Zotero.DB.valueQueryAsync(
+				let numItems = await Zotero.DB.valueQueryAsync(
 					"SELECT COUNT(*) FROM itemAttachments WHERE linkMode IN (?, ?)",
 					[Zotero.Attachments.LINK_MODE_IMPORTED_FILE, Zotero.Attachments.LINK_MODE_IMPORTED_URL]
 				);
@@ -172,10 +165,10 @@ Zotero_Preferences.Advanced = {
 		);
 		
 		if (index == 0) {
-			yield Zotero.DataDirectory.markForMigration(currentDir);
+			await Zotero.DataDirectory.markForMigration(currentDir);
 			Zotero.Utilities.Internal.quitZotero(true);
 		}
-	}),
+	},
 	
 	
 	runIntegrityCheck: async function (button) {
@@ -202,7 +195,7 @@ Zotero_Preferences.Advanced = {
 					
 					if (index == 0) {
 						// Safety first
-						await Zotero.DB.backUpDatabase();
+						await Zotero.DB.backUpDatabase({ force: true });
 						
 						// Fix the errors
 						await Zotero.Schema.integrityCheck(true);
@@ -237,13 +230,6 @@ Zotero_Preferences.Advanced = {
 					return;
 				}
 				
-				try {
-					await Zotero.DB.vacuum();
-				}
-				catch (e) {
-					Zotero.logError(e);
-					ok = false;
-				}
 			}
 			var str = ok ? 'passed' : 'failed';
 			
@@ -310,36 +296,6 @@ Zotero_Preferences.Advanced = {
 		}
 	},
 	
-	
-	resetStyles: async function () {
-		var ps = Services.prompt;
-		
-		var buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
-			+ (ps.BUTTON_POS_1) * (ps.BUTTON_TITLE_CANCEL);
-		
-		var index = ps.confirmEx(null,
-			Zotero.getString('general.warning'),
-			Zotero.getString('zotero.preferences.advanced.resetStyles.changesLost'),
-			buttonFlags,
-			Zotero.getString('zotero.preferences.advanced.resetStyles'),
-			null, null, null, {});
-		
-		if (index == 0) {
-			let button = document.getElementById('reset-styles-button');
-			button.disabled = true;
-			try {
-				await Zotero.Schema.resetStyles()
-				if (Zotero_Preferences.Export) {
-					Zotero_Preferences.Export.populateQuickCopyList();
-				}
-			}
-			finally {
-				button.disabled = false;
-			}
-		}
-	},
-	
-	
 	onDataDirLoad: function () {
 		var currentDir = Zotero.DataDirectory.dir;
 		
@@ -367,23 +323,23 @@ Zotero_Preferences.Advanced = {
 	},
 	
 	
-	dataDirUpdate: Zotero.Promise.coroutine(function* (isCustomSelection) {
+	dataDirUpdate: async function (isCustomSelection) {
 		if (!isCustomSelection && this._usingDefaultDataDir()) return;
 		
 		// This call shows a filepicker if needed, forces a restart if required, and does nothing if
 		// cancel was pressed or value hasn't changed
-		yield Zotero.DataDirectory.choose(
+		await Zotero.DataDirectory.choose(
 			true,
 			!isCustomSelection,
 			() => Zotero.launchURL('https://www.zotero.org/support/zotero_data')
 		);
-	}),
+	},
 	
 	
 	setDataDirInput: async function () {
 		var filefield = document.getElementById('data-dir-path');
 		var path = Zotero.Prefs.get('dataDir');
-		if (path && await IOUtils.exists(path)) {
+		if (path && (await IOUtils.exists(path))) {
 			filefield.style.backgroundImage = 'url(moz-icon://' + Zotero.File.pathToFileURI(path) + '?size=16)';
 			filefield.value = path;
 		}
@@ -422,97 +378,56 @@ Zotero_Preferences.Advanced = {
 		return false;
 	},
 	
-	updateIndexStats: Zotero.Promise.coroutine(function* () {
-		var stats = yield Zotero.Fulltext.getIndexStats();
-		document.getElementById('fulltext-stats-indexed')
-			.setAttribute('value', stats.indexed);
-		document.getElementById('fulltext-stats-partial')
-			.setAttribute('value', stats.partial);
-		document.getElementById('fulltext-stats-unindexed')
-			.setAttribute('value', stats.unindexed);
-		document.getElementById('fulltext-stats-words')
-			.setAttribute('value', stats.words);
-	}),
-	
-	
-	rebuildIndexPrompt: async function () {
-		var buttons = [
-			document.getElementById('fulltext-rebuildIndex'),
-			document.getElementById('fulltext-clearIndex')
-		];
-		buttons.forEach(b => b.disabled = true);
-		
-		var ps = Services.prompt;
-		var buttonFlags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
-			+ ps.BUTTON_POS_1 * ps.BUTTON_TITLE_CANCEL
-			+ ps.BUTTON_POS_2 * ps.BUTTON_TITLE_IS_STRING;
-		
-		var index = ps.confirmEx(null,
-			Zotero.getString('zotero.preferences.search.rebuildIndex'),
-			Zotero.getString('zotero.preferences.search.rebuildWarning',
-				Zotero.getString('zotero.preferences.search.indexUnindexed')),
-			buttonFlags,
-			Zotero.getString('zotero.preferences.search.rebuildIndex'),
-			null,
-			// Position 2 because of https://bugzilla.mozilla.org/show_bug.cgi?id=345067
-			Zotero.getString('zotero.preferences.search.indexUnindexed'),
-			null, {});
-		
-		try {
-			if (index == 0) {
-				await Zotero.Fulltext.rebuildIndex();
-			}
-			else if (index == 2) {
-				await Zotero.Fulltext.rebuildIndex(true)
-			}
-			
-			await this.updateIndexStats();
+	updateIndexStats: async function () {
+		// Stop any pending refresh; we'll reschedule below if indexing is still in progress
+		if (this._indexStatsTimeoutID) {
+			clearTimeout(this._indexStatsTimeoutID);
+			this._indexStatsTimeoutID = null;
 		}
-		catch (e) {
-			Zotero.alert(null, Zotero.getString('general.error'), e);
+		// Bail if the pane is no longer shown (e.g., a scheduled refresh fired after navigating away)
+		let progressBox = document.getElementById('fulltext-stats-progress-box');
+		if (!progressBox) {
+			return;
 		}
-		finally {
-			buttons.forEach(b => b.disabled = false);
-		}
-	},
 
-	clearIndexPrompt: async function () {
-		var buttons = [
-			document.getElementById('fulltext-rebuildIndex'),
-			document.getElementById('fulltext-clearIndex')
-		];
-		buttons.forEach(b => b.disabled = true);
-		
-		var ps = Services.prompt;
-		var buttonFlags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
-			+ ps.BUTTON_POS_1 * ps.BUTTON_TITLE_CANCEL
-			+ ps.BUTTON_POS_2 * ps.BUTTON_TITLE_IS_STRING;
-		
-		var index = ps.confirmEx(null,
-			Zotero.getString('zotero.preferences.search.clearIndex'),
-			Zotero.getString('zotero.preferences.search.clearWarning',
-				Zotero.getString('zotero.preferences.search.clearNonLinkedURLs')),
-			buttonFlags,
-			Zotero.getString('zotero.preferences.search.clearIndex'),
-			null,
-			// Position 2 because of https://bugzilla.mozilla.org/show_bug.cgi?id=345067
-			Zotero.getString('zotero.preferences.search.clearNonLinkedURLs'), null, {});
-		
-		try {
-			if (index == 0) {
-				await Zotero.Fulltext.clearIndex();
-			}
-			else if (index == 2) {
-				await Zotero.Fulltext.clearIndex(true);
-			}
-			
-			await this.updateIndexStats();
+		let stats = await Zotero.FullText.getIndexStats();
+		document.getElementById('fulltext-stats-indexed').textContent = stats.indexed.toLocaleString();
+		document.getElementById('fulltext-stats-partial').textContent = stats.partial.toLocaleString();
+		document.getElementById('fulltext-stats-notes').textContent = stats.notesIndexed.toLocaleString();
+		document.getElementById('fulltext-stats-not-available').textContent = stats.notAvailable.toLocaleString();
+
+		// Indexed + Partial + indexed notes are already what's in the search index, so they're the
+		// bar's numerator. Pending work across the auto-draining queues: extracted content not yet
+		// in the index (remaining), indexable attachments not yet extracted (unindexedQueue), and
+		// notes not yet indexed or edited since their last index update (noteQueue). Show the bar
+		// while anything's pending; otherwise "up to date". Items with no local file or content
+		// aren't counted here -- nothing local can index them -- so "up to date" can sit next to a
+		// nonzero "not available".
+		let inIndex = stats.indexed + stats.partial + stats.notesIndexed;
+		let pending = stats.remaining + stats.unindexedQueue + stats.noteQueue;
+		let total = inIndex + pending;
+		let complete = document.getElementById('fulltext-stats-complete');
+		if (pending > 0 && total > 0) {
+			let progress = document.getElementById('fulltext-stats-progress');
+			progress.max = total;
+			progress.value = inIndex;
+			document.l10n.setAttributes(
+				document.getElementById('fulltext-stats-progress-label'),
+				'fulltext-index-status-indexing',
+				{ indexed: inIndex, total }
+			);
+			progressBox.hidden = false;
+			complete.hidden = true;
+			// While this pane is open, drive the queues actively in small batches rather than
+			// waiting for idle, so they advance as the user watches, then refresh promptly
+			await Zotero.FullText.processAttachmentIndexQueue({ maxTime: 500 });
+			await Zotero.FullText.processAttachmentExtractionQueue({ maxTime: 500 });
+			await Zotero.FullText.processNoteIndexQueue({ maxTime: 500 });
+			this._indexStatsTimeoutID = setTimeout(() => this.updateIndexStats(), 250);
 		}
-		catch (e) {
-			Zotero.alert(null, Zotero.getString('general.error'), e);
-		}
-		finally {
-			buttons.forEach(b => b.disabled = false);
+		else {
+			progressBox.hidden = true;
+			complete.hidden = false;
 		}
 	},
 
@@ -522,24 +437,42 @@ Zotero_Preferences.Advanced = {
 		
 		let checkbox = document.getElementById('zotero-prefpane-advanced-enable-local-api');
 		let availableMessage = document.getElementById('zotero-prefpane-advanced-local-api-available');
+		let authorizationsSection = document.getElementById('zotero-prefpane-advanced-local-api-write-authorizations');
 		let serverDisabledSection = document.getElementById('zotero-prefpane-advanced-server-disabled');
 		
 		if (!serverEnabled) {
 			checkbox.disabled = true;
 			availableMessage.hidden = true;
+			authorizationsSection.hidden = true;
 			serverDisabledSection.hidden = false;
 			return;
 		}
 		
 		checkbox.disabled = false;
 		availableMessage.hidden = !localAPIEnabled;
+		authorizationsSection.hidden = !localAPIEnabled;
 		serverDisabledSection.hidden = true;
 		
 		document.l10n.setArgs(availableMessage, {
 			url: `http://localhost:${Zotero.Server.port}/api/`
 		});
+		
+		if (localAPIEnabled) {
+			this.updateLocalAPIClearAuthorizationsButton();
+		}
 	},
 	
+	async updateLocalAPIClearAuthorizationsButton() {
+		let clearButton = document.getElementById('zotero-prefpane-advanced-local-api-clear');
+		let count = await Zotero.Server.LocalAPI.getAuthorizationCount();
+		clearButton.disabled = count === 0;
+	},
+
+	async clearLocalAPIAuthorizations() {
+		await Zotero.Server.LocalAPI.clearAuthorizations();
+		await this.updateLocalAPIClearAuthorizationsButton();
+	},
+
 	enableServerForLocalAPI() {
 		Zotero.Prefs.set('httpServer.enabled', true);
 		Zotero.Utilities.Internal.quit(true);
@@ -572,7 +505,7 @@ Zotero_Preferences.Attachment_Base_Directory = {
 		}
 		fp.init(window, Zotero.getString('attachmentBasePath.selectDir'), fp.modeGetFolder);
 		fp.appendFilters(fp.filterAll);
-		if (await fp.show() != fp.returnOK) {
+		if ((await fp.show()) != fp.returnOK) {
 			return false;
 		}
 		var newPath = PathUtils.normalize(fp.file);
@@ -592,7 +525,7 @@ Zotero_Preferences.Attachment_Base_Directory = {
 	},
 	
 	
-	changePath: Zotero.Promise.coroutine(function* (basePath) {
+	changePath: async function (basePath) {
 		Zotero.debug(`New base directory is ${basePath}`);
 		
 		if (Zotero.File.directoryContains(Zotero.DataDirectory.dir, basePath)) {
@@ -604,53 +537,42 @@ Zotero_Preferences.Attachment_Base_Directory = {
 			);
 		}
 		
-		// Find all current attachments with relative attachment paths
-		var sql = "SELECT itemID FROM itemAttachments WHERE linkMode=? AND path LIKE ?";
-		var params = [
-			Zotero.Attachments.LINK_MODE_LINKED_FILE,
-			Zotero.Attachments.BASE_PATH_PLACEHOLDER + "%"
-		];
-		var oldRelativeAttachmentIDs = yield Zotero.DB.columnQueryAsync(sql, params);
-		
-		//Find all attachments on the new base path
+		// Find all attachments on the new base path
 		var sql = "SELECT itemID FROM itemAttachments WHERE linkMode=?";
 		var params = [Zotero.Attachments.LINK_MODE_LINKED_FILE];
-		var allAttachments = yield Zotero.DB.columnQueryAsync(sql, params);
+		var allAttachments = await Zotero.DB.columnQueryAsync(sql, params);
 		var newAttachmentPaths = {};
 		var numNewAttachments = 0;
 		var numOldAttachments = 0;
-		for (let i=0; i<allAttachments.length; i++) {
-			let attachmentID = allAttachments[i];
+		for (let attachmentID of allAttachments) {
 			let attachmentPath;
-			let relPath = false
+			let relPath;
 			
 			try {
-				let attachment = yield Zotero.Items.getAsync(attachmentID);
+				let attachment = await Zotero.Items.getAsync(attachmentID);
 				// This will return FALSE for relative paths if base directory
 				// isn't currently set
 				attachmentPath = attachment.getFilePath();
 				// Get existing relative path
 				let storedPath = attachment.attachmentPath;
 				if (storedPath.startsWith(Zotero.Attachments.BASE_PATH_PLACEHOLDER)) {
-					relPath = storedPath.substr(Zotero.Attachments.BASE_PATH_PLACEHOLDER.length);
+					relPath = storedPath.substring(Zotero.Attachments.BASE_PATH_PLACEHOLDER.length);
 					// Use platform-specific slashes, which PathUtils.joinRelative() requires below
 					relPath = Zotero.Attachments.fixPathSlashes(relPath);
+				}
+
+				// If a file with the same relative path exists within the new base directory,
+				// don't touch the attachment, since it will continue to work
+				if (await IOUtils.exists(PathUtils.joinRelative(basePath, relPath))) {
+					Zotero.debug(`${relPath} found within new base path -- skipping`);
+					numNewAttachments++;
+					continue;
 				}
 			}
 			catch (e) {
 				// Don't deal with bad attachment paths. Just skip them.
 				Zotero.debug(e, 2);
 				continue;
-			}
-			
-			// If a file with the same relative path exists within the new base directory,
-			// don't touch the attachment, since it will continue to work
-			if (relPath) {
-				if (yield IOUtils.exists(PathUtils.joinRelative(basePath, relPath))) {
-					Zotero.debug(`${relPath} found within new base path -- skipping`);
-					numNewAttachments++;
-					continue;
-				}
 			}
 			
 			// Files within the new base directory need to be updated to use
@@ -673,7 +595,7 @@ Zotero_Preferences.Attachment_Base_Directory = {
 			}
 		}
 		
-		//Confirm change of the base path
+		// Confirm change of the base path
 		var ps = Services.prompt;
 		
 		var chooseStrPrefix = 'attachmentBasePath.chooseNewPath.';
@@ -729,7 +651,7 @@ Zotero_Preferences.Attachment_Base_Directory = {
 		Zotero.Prefs.set('saveRelativeAttachmentPath', true);
 		// Resave all attachments on base path (so that their paths become relative)
 		// and all other relative attachments (so that their paths become absolute)
-		yield Zotero.Utilities.Internal.forEachChunkAsync(
+		await Zotero.Utilities.Internal.forEachChunkAsync(
 			Object.keys(newAttachmentPaths),
 			100,
 			function (chunk) {
@@ -746,22 +668,22 @@ Zotero_Preferences.Attachment_Base_Directory = {
 							skipDateModifiedUpdate: true
 						});
 					}
-				})
+				});
 			}
 		);
 		
 		return true;
-	}),
+	},
 	
 	
-	clearPath: Zotero.Promise.coroutine(function* () {
+	clearPath: async function () {
 		// Find all current attachments with relative paths
 		var sql = "SELECT itemID FROM itemAttachments WHERE linkMode=? AND path LIKE ?";
 		var params = [
 			Zotero.Attachments.LINK_MODE_LINKED_FILE,
 			Zotero.Attachments.BASE_PATH_PLACEHOLDER + "%"
 		];
-		var relativeAttachmentIDs = yield Zotero.DB.columnQueryAsync(sql, params);
+		var relativeAttachmentIDs = await Zotero.DB.columnQueryAsync(sql, params);
 		
 		// Prompt for confirmation
 		var ps = Services.prompt;
@@ -805,7 +727,7 @@ Zotero_Preferences.Attachment_Base_Directory = {
 		Zotero.debug('Clearing base directory');
 		Zotero.Prefs.set('saveRelativeAttachmentPath', false);
 		
-		yield Zotero.Utilities.Internal.forEachChunkAsync(
+		await Zotero.Utilities.Internal.forEachChunkAsync(
 			relativeAttachmentIDs,
 			100,
 			function (chunk) {
@@ -822,13 +744,13 @@ Zotero_Preferences.Attachment_Base_Directory = {
 		);
 		
 		Zotero.Prefs.set('baseAttachmentPath', '');
-	}),
+	},
 	
 	
 	updateUI: async function () {
 		var filefield = document.getElementById('baseAttachmentPath');
 		var path = Zotero.Prefs.get('baseAttachmentPath');
-		if (path && await IOUtils.exists(path)) {
+		if (path && (await IOUtils.exists(path))) {
 			filefield.style.backgroundImage = 'url(moz-icon://' + Zotero.File.pathToFileURI(path) + '?size=16)';
 			filefield.value = path;
 		}

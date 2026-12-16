@@ -28,6 +28,11 @@
 import { getCSSItemTypeIcon } from 'components/icons';
 
 {
+	const { ItemPaneSectionElementBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneSectionElementBase.mjs",
+		{ global: "current" }
+	);
+
 	class NotesBox extends ItemPaneSectionElementBase {
 		content = MozXULElement.parseXULToFragment(`
 			<collapsible-section data-l10n-id="section-notes" data-pane="notes" extra-buttons="add">
@@ -36,7 +41,6 @@ import { getCSSItemTypeIcon } from 'components/icons';
 		`);
 		
 		init() {
-			this._item = null;
 			this._noteIDs = [];
 			this.initCollapsibleSection();
 			this._section.addEventListener('add', this._handleAdd);
@@ -118,6 +122,10 @@ import { getCSSItemTypeIcon } from 'components/icons';
 					remove.setAttribute("data-l10n-id", 'section-button-remove');
 					row.append(remove);
 				}
+
+				row.addEventListener('dragstart', (event) => {
+					Zotero.Utilities.Internal.onDragItems(event, [id]);
+				});
 
 				body.append(row);
 			}

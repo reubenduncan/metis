@@ -35,12 +35,16 @@ fi
 
 function usage {
 	cat >&2 <<DONE
-Usage: $0 [-d DIR] [-f FILE] -p PLATFORMS [-c CHANNEL] [-d]
+Usage: $0 [-d DIR] [-f FILE] -p PLATFORMS [-a ARCH] [-c CHANNEL] [options]
+
 Options
  -d DIR              build directory to build from (from build_xpi; cannot be used with -f)
  -f FILE             ZIP file to build from (cannot be used with -d)
  -t                  add devtools
  -p PLATFORMS        build for platforms PLATFORMS (m=Mac, w=Windows, l=Linux)
+ -a ARCH             architecture to build (arm64, x64, i686, win32)
+                     * Ignored for Mac (always universal)
+                     * If omitted on Windows/Linux, all standard archs are built
  -c CHANNEL          use update channel CHANNEL
  -e                  enforce signing
  -s                  don't package; only build binaries in staging/ directory
@@ -74,7 +78,8 @@ BUILD_LINUX=0
 PACKAGE=1
 DEVTOOLS=0
 quick_build=0
-while getopts "d:f:p:c:tseq" opt; do
+arch=""
+while getopts "d:f:p:a:c:tseq" opt; do
 	case $opt in
 		d)
 			SOURCE_DIR="$OPTARG"
@@ -83,18 +88,20 @@ while getopts "d:f:p:c:tseq" opt; do
 			ZIP_FILE="$OPTARG"
 			;;
 		p)
-			for i in `seq 0 1 $((${#OPTARG}-1))`
-			do
+			for (( i=0; i<${#OPTARG}; i++ )); do
 				case ${OPTARG:i:1} in
-					m) BUILD_MAC=1;;
-					w) BUILD_WIN=1;;
-					l) BUILD_LINUX=1;;
+					m) BUILD_MAC=1 ;;
+					w) BUILD_WIN=1 ;;
+					l) BUILD_LINUX=1 ;;
 					*)
-						echo "$0: Invalid platform option ${OPTARG:i:1}"
+						echo "$0: Invalid platform option ${OPTARG:i:1}" >&2
 						usage
 						;;
 				esac
 			done
+			;;
+		a)
+			arch="$OPTARG"
 			;;
 		c)
 			UPDATE_CHANNEL="$OPTARG"
@@ -118,31 +125,56 @@ while getopts "d:f:p:c:tseq" opt; do
 	shift $((OPTIND-1)); OPTIND=1
 done
 
+xul_hash_file() {
+	local _platform=$1
+	local _arch=$2
+	
+	case $_platform in
+		m)
+			echo "hash-mac";;
+		
+		w)
+			[[ $_arch == x64 ]] && _arch="win-x64"
+			[[ $_arch == arm64 ]] && _arch="win-arm64"
+			echo "hash-${_arch}";;
+		
+		l)
+			[[ $_arch == x64 ]] && _arch="x86_64"
+			echo "hash-linux-${_arch}";;
+		
+		*)
+			echo "Invalid platform '$_platform'" >&2
+			exit 1
+	esac
+}
+
 function check_xulrunner_hash {
-	platform=$1
-
-	if [ $platform == "m" ]; then
-		platform_hash_file="hash-mac"
-	elif [ $platform == "w" ]; then
-		platform_hash_file="hash-win"
-	elif [ $platform == "l" ]; then
-		platform_hash_file="hash-linux"
-	else
-		echo "Platform parameter incorrect. Acceptable values: m/w/l"
-		exit 1
+	local _platform=$1
+	local _arch=$2
+	
+	local platform_hash_file=$(xul_hash_file "$_platform" "${_arch:-universal}")
+	
+	# TEMP: If previous Windows hash file without architecture is present, force a refresh,
+	# because the Firefox folder might have been changed without the new hash file being
+	# updated, resulting in a broken build (e.g, fx140 using fx128). We'll want to keep this
+	# as long as we're switching back to <=fx128. This isn't an issue on macOS because there's
+	# no architecture and isn't an issue on Linux because the runtime folder names changed.
+	if [[ $_platform = 'w' ]] && [[ -e "$CALLDIR/xulrunner/hash-win" ]]; then
+		echo "Found old hash-win -- forcing redownload"
+		rm "$CALLDIR"/xulrunner/hash-win*
 	fi
-
+	
 	if [ ! -e "$CALLDIR/xulrunner/$platform_hash_file" ]; then
-		echo "xulrunner not found -- downloading"
+		echo "$platform_hash_file not found -- downloading"
 		echo
-		$CALLDIR/scripts/fetch_xulrunner -p $platform
+		$CALLDIR/scripts/fetch_xulrunner -p $_platform ${_arch:+-a $_arch}
 	else
-		recalculated_xulrunner_hash=$("$CALLDIR/scripts/xulrunner_hash" -p $platform)
+		recalculated_xulrunner_hash=$("$CALLDIR/scripts/xulrunner_hash" -p $_platform ${_arch:+-a $_arch})
 		current_xulrunner_hash=$(< "$CALLDIR/xulrunner/$platform_hash_file")
-		if [ "$current_xulrunner_hash" != "$recalculated_xulrunner_hash" ]; then 
+		if [ "$current_xulrunner_hash" != "$recalculated_xulrunner_hash" ]; then
 			echo "xulrunner hashes don't match -- redownloading"
 			echo
-			"$CALLDIR/scripts/fetch_xulrunner" -p $platform
+			"$CALLDIR/scripts/fetch_xulrunner" -p $_platform ${_arch:+-a $_arch}
 			current_xulrunner_hash=$(< "$CALLDIR/xulrunner/$platform_hash_file")
 			if [ "$current_xulrunner_hash" != "$recalculated_xulrunner_hash" ]; then
 				echo "xulrunner hashes don't match after running fetch_xulrunner!"
@@ -152,15 +184,36 @@ function check_xulrunner_hash {
 	fi
 }
 
-#Check if xulrunner and GECKO_VERSION for each platform match
+# Derive platform flags from host if none provided
+if [[ $BUILD_MAC == 0 ]] && [[ $BUILD_WIN == 0 ]] && [[ $BUILD_LINUX == 0 ]]; then
+	case "$(uname -s)" in
+		Darwin)  BUILD_MAC=1 ;;
+		Linux)   BUILD_LINUX=1 ;;
+		CYGWIN*|MINGW*) BUILD_WIN=1 ;;
+	esac
+fi
+
+# Check xulrunner hashes for requested builds
 if [ $BUILD_MAC == 1 ]; then
 	check_xulrunner_hash m
 fi
 if [ $BUILD_WIN == 1 ]; then
-	check_xulrunner_hash w
+	if [[ -n $arch ]]; then
+		check_xulrunner_hash w $(get_canonical_arch w $arch)
+	else
+		for _a in win-x64 win-arm64 win32; do
+			check_xulrunner_hash w "$_a"
+		done
+	fi
 fi
 if [ $BUILD_LINUX == 1 ]; then
-	check_xulrunner_hash l
+	if [[ -n $arch ]]; then
+		check_xulrunner_hash l $(get_canonical_arch l $arch)
+	else
+		for _a in x64 arm64 i686; do
+			check_xulrunner_hash l "$_a"
+		done
+	fi
 fi
 
 
@@ -193,7 +246,7 @@ BUILD_ID=`date +%Y%m%d%H%M%S`
 # Paths to Gecko runtimes
 MAC_RUNTIME_PATH="$CALLDIR/xulrunner/Firefox.app"
 WIN_RUNTIME_PATH_PREFIX="$CALLDIR/xulrunner/firefox-"
-LINUX_RUNTIME_PATH_PREFIX="$CALLDIR/xulrunner/firefox-"
+LINUX_RUNTIME_PATH_PREFIX="$CALLDIR/xulrunner/firefox-linux-"
 
 base_dir="$BUILD_DIR/base"
 app_dir="$BUILD_DIR/base/app"
@@ -221,17 +274,98 @@ set +e
 if [ $BUILD_MAC == 1 ]; then
 	cp -Rp "$MAC_RUNTIME_PATH"/Contents/Resources/browser/omni "$app_dir"
 	unzip -qj "$MAC_RUNTIME_PATH"/Contents/Resources/omni.ja "hyphenation/*" -d "$app_dir"/hyphenation/
-elif [ $BUILD_WIN == 1 ]; then
-	# Non-arch-specific files, so just use 64-bit version
-	cp -Rp "${WIN_RUNTIME_PATH_PREFIX}win-x64"/browser/omni "$app_dir"
-	unzip -qj "${WIN_RUNTIME_PATH_PREFIX}win-x64"/omni.ja "hyphenation/*" -d "$app_dir"/hyphenation/
-elif [ $BUILD_LINUX == 1 ]; then
-	# Non-arch-specific files, so just use 64-bit version
-	cp -Rp "${LINUX_RUNTIME_PATH_PREFIX}x86_64"/browser/omni "$app_dir"
-	unzip -qj "${LINUX_RUNTIME_PATH_PREFIX}x86_64"/omni.ja "hyphenation/*" -d "$app_dir"/hyphenation/
+
+elif [[ $BUILD_WIN == 1 ]]; then
+	# These are non-arch-specific files, so just find a runtime we fetched:
+	#  - If the caller specified -a, that arch is guaranteed present.
+	#  - Otherwise prefer win-x64 → win-arm64 → win32, falling back to the first
+	#    directory that exists under xulrunner/.
+	if [[ -n $arch ]]; then
+		omni_arch=$(get_canonical_arch w $arch)
+	else
+		for cand in win-x64 win-arm64 win32; do
+			[[ -d "${WIN_RUNTIME_PATH_PREFIX}${cand}" ]] && { omni_arch="$cand"; break; }
+		done
+	fi
+	cp -Rp "${WIN_RUNTIME_PATH_PREFIX}${omni_arch}"/browser/omni "$app_dir"
+	unzip -qj "${WIN_RUNTIME_PATH_PREFIX}${omni_arch}"/omni.ja "hyphenation/*" \
+		-d "$app_dir"/hyphenation/
+
+elif [[ $BUILD_LINUX == 1 ]]; then
+	# Same as above
+	if [[ -n $arch ]]; then
+		omni_arch=$(get_canonical_arch l $arch)
+	else
+		for cand in x86_64 arm64 i686; do
+			[[ -d "${LINUX_RUNTIME_PATH_PREFIX}${cand}" ]] && { omni_arch="$cand"; break; }
+		done
+	fi
+	cp -Rp "${LINUX_RUNTIME_PATH_PREFIX}${omni_arch}"/browser/omni "$app_dir"
+	unzip -qj "${LINUX_RUNTIME_PATH_PREFIX}${omni_arch}"/omni.ja "hyphenation/*" \
+		-d "$app_dir"/hyphenation/
 fi
 set -e
 cd $omni_dir
+
+# Remove Firefox files that we don't need
+rm actors/AboutLogins{Parent,Child}.sys.mjs
+rm actors/AboutMessagePreview{Parent,Child}.sys.mjs
+rm actors/AboutNewTab{Parent,Child}.sys.mjs
+rm actors/AboutPocket{Parent,Child}.sys.mjs
+rm actors/AboutPrivateBrowsing{Parent,Child}.sys.mjs
+rm actors/AboutProtections{Parent,Child}.sys.mjs
+rm actors/AboutReader{Parent,Child}.sys.mjs
+rm actors/AboutTabCrashed{Parent,Child}.sys.mjs
+rm actors/AboutWelcome{Parent,Child}.sys.mjs
+rm actors/ASRouter{Parent,Child}.sys.mjs
+rm actors/BackupUI{Parent,Child}.sys.mjs
+rm actors/BlockedSite{Parent,Child}.sys.mjs
+rm actors/BrowserProcessChild.sys.mjs
+rm actors/BrowserTabChild.sys.mjs
+rm actors/ClickHandler{Parent,Child}.sys.mjs
+rm actors/ContentSearch{Parent,Child}.sys.mjs
+rm actors/DecoderDoctor{Parent,Child}.sys.mjs
+rm actors/DOMFullscreen{Parent,Child}.sys.mjs
+rm actors/EncryptedMedia{Parent,Child}.sys.mjs
+rm actors/FormValidation{Parent,Child}.sys.mjs
+rm actors/LinkHandler{Parent,Child}.sys.mjs
+rm actors/MigrationWizard{Parent,Child}.sys.mjs
+rm actors/PageData{Parent,Child}.sys.mjs # Not our PageData actor
+rm actors/PageInfoChild.sys.mjs
+rm actors/PageStyle{Parent,Child}.sys.mjs
+rm actors/Plugin{Parent,Child}.sys.mjs # GMP plugins, which we remove
+rm actors/PointerLock{Parent,Child}.sys.mjs
+#rm actors/RFPHelper{Parent,Child}.sys.mjs
+rm actors/ScreenshotsComponentChild.sys.mjs
+#rm actors/SearchSERPTelemetry{Parent,Child}.sys.mjs
+#rm actors/ShoppingSidebar{Parent,Child}.sys.mjs
+rm actors/SpeechDispatcher{Parent,Child}.sys.mjs
+rm actors/WebRTC{Parent,Child}.sys.mjs
+
+# Keep some essential files from chrome/browser/
+mkdir chrome/browser-fx
+browser_keep=(
+	content/browser/license.html
+	# For web-ext
+	content/browser/parent/ext-browser.js
+	# For spellchecking
+	content/browser/built_in_addons.json
+)
+if [ $BUILD_WIN == 1 ]; then
+	# Windows window controls
+	browser_keep+=(skin/classic/browser/window-controls)
+fi
+for file in "${browser_keep[@]}"; do
+	mkdir -p "$(dirname "chrome/browser-fx/$file")"
+	mv "chrome/browser/$file" "chrome/browser-fx/$file"
+done
+# Delete everything else
+rm -r chrome/browser
+# Move essential files back
+mv chrome/browser-fx chrome/browser
+
+#rm modules/SearchSERPTelemetry.sys.mjs
+
 # Move some Firefox files that would be overwritten out of the way
 mv chrome.manifest chrome.manifest-fx
 mv defaults defaults-fx
@@ -258,7 +392,7 @@ prefs_file=defaults/preferences/zotero.js
 # - network.captive-portal-service.enabled
 #       Disable the captive portal check against Mozilla servers
 # - extensions.systemAddon.update.url
-egrep -v '(network.captive-portal-service.enabled|extensions.systemAddon.update.url)' defaults/preferences/firefox.js > $prefs_file
+grep -E -v '(network.captive-portal-service.enabled|extensions.systemAddon.update.url)' defaults/preferences/firefox.js > $prefs_file
 rm defaults/preferences/firefox.js
 
 # Combine app and "extension" Zotero prefs
@@ -293,7 +427,7 @@ elif [ $BUILD_LINUX == 1 ]; then
 	perl -pi -e 's/pref\("general\.autoScroll", false\);/pref\("general.autoScroll", true);/' $prefs_file
 fi
 
-# Clear list of built-in add-ons
+# Clear list of built-in add-ons, but leave the en-US dictionary
 echo '{"dictionaries": {"en-US": "dictionaries/en-US.dic"}, "system": []}' > chrome/browser/content/browser/built_in_addons.json
 
 # chrome.manifest
@@ -324,6 +458,58 @@ if [ $DEVTOOLS -eq 1 ]; then
 	replace_line 'let command = Services.dirsvc.get\("XREExeF", Ci.nsIFile\).path;' \
 		'let command = Services.dirsvc.get("XREExeF", Ci.nsIFile).path; command = command.replace("zotero-bin", "zotero");' \
 		chrome/devtools/modules/devtools/client/framework/browser-toolbox/Launcher.sys.mjs
+	
+	# Fix source display breaking when switching windows in the Browser Toolbox.
+	# When the user switches which chrome window is being inspected (via the frame
+	# picker), the thread actor's _onWindowReady handler clears all debuggees and
+	# source actors, then re-adds debuggees. But it never calls addAllSources() to
+	# re-emit the existing scripts — it only does that for BFCache navigations.
+	# Since the scripts already exist (they're not new), onNewScript won't fire,
+	# so the debugger's source list stays empty. Fix: also call addAllSources()
+	# after frame switching, just like BFCache.
+	replace_line '_onWindowReady\(\{ isTopLevel, isBFCache \}\)' \
+		'_onWindowReady({ isTopLevel, isBFCache, isFrameSwitching })' \
+		chrome/devtools/modules/devtools/server/actors/thread.js
+	replace_line 'if \(isBFCache\) {' \
+		'if (isBFCache || isFrameSwitching) {' \
+		chrome/devtools/modules/devtools/server/actors/thread.js
+
+	# Suppress "Failed to get the active browserId" error when profile recording starts
+	replace_line 'console\.error\(' \
+		'if (false) console.error(' \
+		chrome/devtools/modules/devtools/shared/performance-new/recording-utils.sys.mjs
+
+	# Stub out profile favicon lookup since we don't have PlacesUtils
+	replace_line 'return getPageFavicons\(pageUrls\);' \
+		'return pageUrls ? pageUrls.map(() => null) : [];' \
+		chrome/devtools/modules/devtools/client/performance-new/shared/background.sys.mjs
+
+	# Use our profilerViewer.xhtml to display profiles.
+	# We can't use basicViewer because that loads Zotero scripts, and profiling
+	# runs in the Browser Toolbox child process, where a second Zotero instance
+	# would collide with the locked database.
+	replace_line 'const contentBrowser = await new Promise\(resolveOnContentBrowserCreated =>' \
+		'if (typeof win.openWebLinkIn !== "function") {
+			const ww = Cc["\@mozilla.org\/embedcomp\/window-watcher;1"].getService(
+				Ci.nsIWindowWatcher
+			);
+			const arg = { uri: urlToLoad };
+			arg.wrappedJSObject = arg;
+			const viewerWin = ww.openWindow(
+				null,
+				"chrome:\/\/zotero\/content\/standalone\/profilerViewer.xhtml",
+				null,
+				"chrome,dialog=no,resizable,centerscreen,scrollbars",
+				arg
+			);
+			return await new Promise(resolve => {
+				viewerWin.addEventListener("load", () => {
+					resolve(viewerWin.document.getElementById("content"));
+					}, { once: true });
+				});
+			}
+			const contentBrowser = await new Promise(resolveOnContentBrowserCreated =>' \
+		chrome/devtools/modules/devtools/client/performance-new/shared/browser.js
 fi
 
 # 5.0.96.3 / 5.0.97-beta.37+ddc7be75c
@@ -376,8 +562,8 @@ replace_line 'handle: function bch_handle\(cmdLine\) {' 'handle: function bch_ha
   ' modules/BrowserContentHandler.sys.mjs
 export CALLDIR && perl -pi -e 'BEGIN { local $/; open $fh, "$ENV{CALLDIR}/assets/commandLineHandler.js"; $replacement = <$fh>; close $fh; } s/\/\/ TEST_OPTIONS_PLACEHOLDER/$replacement/' modules/BrowserContentHandler.sys.mjs
 
-# Prevent color scheme getting reset to 'light' during printing
-replace_line 'new LightweightThemeConsumer\(document\);' '\/\/new LightweightThemeConsumer\(document\);'  chrome/browser/content/browser/browser-init.js
+# Don't try to initialize Places, since we've removed its files
+#replace_line 'this._placesInitialized = true;' 'if (true) return; this._placesInitialized = true;' components/places/PlacesBrowserStartup.sys.mjs
 
 # Move test files to root directory
 if [ $include_tests -eq 1 ]; then
@@ -546,12 +732,66 @@ if [ $BUILD_MAC == 1 ]; then
 	find "$CONTENTSDIR" -depth -type d -name .git -exec rm -rf {} \;
 	find "$CONTENTSDIR" \( -name .DS_Store -or -name update.rdf \) -exec rm -f {} \;
 	
-	# Add Safari App Extension -- this depends on signing but needs to be done before generating
+	# Add Safari extensions -- this depends on signing but needs to be done before generating
 	# the precomplete file
+	#
+	# $SAFARI_APPEX is a stub appex built from the safari-web-extension wrapper project. The web
+	# extension itself comes from $SAFARI_EXT_RESOURCES (a zotero-connectors build/safari
+	# directory), which replaces the stub's placeholder resources here before signing.
+	#
+	# $SAFARI_APP_EXTENSION is an optional prebuilt legacy Safari App Extension, embedded
+	# alongside the web extension for Safari versions that can't load Developer ID web
+	# extensions (supported in Safari 18.4 and later). On Safari versions that can load the
+	# web extension, the SFSafariAppExtensionBundleIdentifiersToReplace key causes it to
+	# replace the App Extension.
 	if [[ $SIGN == 1 ]] && [[ -n "$SAFARI_APPEX" ]] && [[ -d "$SAFARI_APPEX" ]]; then
+		if [[ -z "${SAFARI_EXT_RESOURCES:-}" ]] || [[ ! -f "$SAFARI_EXT_RESOURCES/manifest.json" ]]; then
+			echo "SAFARI_EXT_RESOURCES doesn't contain a web extension -- aborting" 2>&1
+			exit 1
+		fi
+		bundle_identifier=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$APPDIR/Contents/Info.plist")
 		mkdir "$APPDIR/Contents/PlugIns"
-		cp -R $SAFARI_APPEX "$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex"
-		rm -rf "$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex/Contents/Resources/safari/test/"
+		
+		webext_appex="$APPDIR/Contents/PlugIns/ZoteroSafariWebExtension.appex"
+		cp -R "$SAFARI_APPEX" "$webext_appex"
+		appex_resources="$webext_appex/Contents/Resources"
+		rm -rf "$appex_resources"
+		mkdir "$appex_resources"
+		cp -R "$SAFARI_EXT_RESOURCES/." "$appex_resources/"
+		
+		# Show the connector version in Safari
+		connector_version=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['version'])" "$appex_resources/manifest.json")
+		if [[ $connector_version == *999* ]] && [ "$UPDATE_CHANNEL" != "test" ]; then
+			echo "Placeholder connector version $connector_version not allowed for '$UPDATE_CHANNEL' channel -- aborting" 2>&1
+			exit 1
+		fi
+		/usr/libexec/PlistBuddy -c "Set CFBundleShortVersionString $connector_version" \
+			"$webext_appex/Contents/Info.plist"
+		/usr/libexec/PlistBuddy -c "Set CFBundleVersion $connector_version" \
+			"$webext_appex/Contents/Info.plist"
+		
+		# Give the appex the same bundle identifier prefix as the parent app
+		/usr/libexec/PlistBuddy -c "Set CFBundleIdentifier $bundle_identifier.SafariWebExtension" \
+			"$webext_appex/Contents/Info.plist"
+		
+		# Replace the legacy App Extension on Safari versions that can load the web extension
+		/usr/libexec/PlistBuddy -c "Add :NSExtension:SFSafariAppExtensionBundleIdentifiersToReplace array" \
+			"$webext_appex/Contents/Info.plist"
+		/usr/libexec/PlistBuddy -c "Add :NSExtension:SFSafariAppExtensionBundleIdentifiersToReplace:0 string $bundle_identifier.SafariExtension" \
+			"$webext_appex/Contents/Info.plist"
+		
+		# Add legacy Safari App Extension
+		if [[ -n "${SAFARI_APP_EXTENSION:-}" ]]; then
+			if [[ ! -d "$SAFARI_APP_EXTENSION" ]]; then
+				echo "SAFARI_APP_EXTENSION not found at $SAFARI_APP_EXTENSION -- aborting" 2>&1
+				exit 1
+			fi
+			appext_appex="$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex"
+			cp -R "$SAFARI_APP_EXTENSION" "$appext_appex"
+			rm -rf "$appext_appex/Contents/Resources/safari/test"
+			/usr/libexec/PlistBuddy -c "Set CFBundleIdentifier $bundle_identifier.SafariExtension" \
+				"$appext_appex/Contents/Info.plist"
+		fi
 	fi
 	
 	# Copy over removed-files and make a precomplete file
@@ -576,6 +816,7 @@ if [ $BUILD_MAC == 1 ]; then
 		# Sign libraries and updater without entitlements
 		/usr/bin/codesign --force --options runtime --sign "$DEVELOPER_ID" \
 			"$APPDIR/Contents/MacOS/XUL" \
+			"$APPDIR/Contents/MacOS/updater.app/Contents/Frameworks/UpdateSettings.framework" \
 			"$APPDIR/Contents/MacOS/updater.app" \
 			"$APPDIR/Contents/Frameworks/ChannelPrefs.framework"
 		find "$APPDIR/Contents" -name '*.dylib' -print0 | xargs -0 /usr/bin/codesign --force --options runtime --sign "$DEVELOPER_ID"
@@ -586,34 +827,36 @@ if [ $BUILD_MAC == 1 ]; then
 		
 		# Sign .jnilib (Java native shared library) within LibreOffice extension, since notarization
 		# started failing without this. The .jnilib is within a .jar within the .oxt, so we have to
-		# extract both, sign the library, and then update each ZIP.
+		# extract both, sign the libraries, and then update each ZIP.
+		#
+		# TODO: Remove this block once the plugin ships a jna.jar without the macOS native
+		# libraries, which are never loaded (JNA is used only on Windows)
 		pushd "$BUILD_DIR"
 		mkdir libreoffice-repack
 		cd libreoffice-repack
 		unzip -q "$APPDIR/Contents/Resources/integration/libreoffice/Zotero_LibreOffice_Integration.oxt" external_jars/jna.jar
-		unzip -q external_jars/jna.jar com/sun/jna/darwin/libjnidispatch.jnilib
-		/usr/bin/codesign --force --options runtime --sign "$DEVELOPER_ID" com/sun/jna/darwin/libjnidispatch.jnilib
-		zip -u external_jars/jna.jar com/sun/jna/darwin/libjnidispatch.jnilib
+		unzip -q external_jars/jna.jar 'com/sun/jna/darwin*/libjnidispatch.jnilib'
+		/usr/bin/codesign --force --options runtime --sign "$DEVELOPER_ID" com/sun/jna/darwin*/libjnidispatch.jnilib
+		zip -u external_jars/jna.jar com/sun/jna/darwin*/libjnidispatch.jnilib
 		zip -u "$APPDIR/Contents/Resources/integration/libreoffice/Zotero_LibreOffice_Integration.oxt" external_jars/jna.jar
 		cd ..
 		rm -rf libreoffice-repack
 		popd
 		
-		# Sign Safari App Extension
+		# Sign Safari extensions
 		#
-		# Even though it's signed by Xcode, we sign it again to make sure it matches the parent app signature
-		if [ -d "$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex" ]; then
+		# Even though they're signed by Xcode, we sign them again to make sure they match the parent app signature
+		for appex in "$APPDIR"/Contents/PlugIns/*.appex; do
+			if [ ! -d "$appex" ]; then
+				continue
+			fi
 			echo
 			# Extract entitlements, which differ from parent app
-			/usr/bin/codesign -d --entitlements "$BUILD_DIR/safari-entitlements.plist" --xml "$SAFARI_APPEX"
+			/usr/bin/codesign -d --entitlements "$BUILD_DIR/safari-entitlements.plist" --xml "$appex"
 			
-			# Add suffix to appex bundle identifier
-			if [ $UPDATE_CHANNEL == "beta" ] || [ $UPDATE_CHANNEL == "dev" ] || [ $UPDATE_CHANNEL == "source" ]; then
-				perl -pi -e "s/org\.zotero\.SafariExtensionApp\.SafariExtension/org.zotero.SafariExtensionApp.SafariExtension-$UPDATE_CHANNEL/" "$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex/Contents/Info.plist"
-			fi
-			find "$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex/Contents" -name '*.dylib' -exec /usr/bin/codesign --force --options runtime --entitlements "$entitlements_file" --sign "$DEVELOPER_ID" {} \;
-			/usr/bin/codesign --force --options runtime --entitlements "$BUILD_DIR/safari-entitlements.plist" --sign "$DEVELOPER_ID" "$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex"
-		fi
+			find "$appex/Contents" -name '*.dylib' -exec /usr/bin/codesign --force --options runtime --entitlements "$entitlements_file" --sign "$DEVELOPER_ID" {} \;
+			/usr/bin/codesign --force --options runtime --entitlements "$BUILD_DIR/safari-entitlements.plist" --sign "$DEVELOPER_ID" "$appex"
+		done
 		
 		# Sign final app package
 		echo
@@ -621,11 +864,14 @@ if [ $BUILD_MAC == 1 ]; then
 		
 		# Verify app
 		/usr/bin/codesign --verify -vvvv "$APPDIR"
-		# Verify Safari App Extension
-		if [[ -n "$SAFARI_APPEX" ]] && [[ -d "$SAFARI_APPEX" ]]; then
+		# Verify Safari extensions
+		for appex in "$APPDIR"/Contents/PlugIns/*.appex; do
+			if [ ! -d "$appex" ]; then
+				continue
+			fi
 			echo
-			/usr/bin/codesign --verify -vvvv "$APPDIR/Contents/PlugIns/ZoteroSafariExtension.appex"
-		fi
+			/usr/bin/codesign --verify -vvvv "$appex"
+		done
 	fi
 	
 	# Build and notarize disk image
@@ -680,10 +926,15 @@ if [ $BUILD_WIN == 1 ]; then
 	
 	fi
 	
-	for arch in win32 win-x64 win-arm64; do
+	if [[ -n $arch ]]; then
+		archs=("$(get_canonical_arch w $arch)");
+	else
+		archs=(win-x64 win-arm64 win32);
+	fi
+	for arch in "${archs[@]}"; do
 		echo "Building Zotero_$arch"
 		
-		runtime_path="${WIN_RUNTIME_PATH_PREFIX}${arch}"
+		runtime_path="${WIN_RUNTIME_PATH_PREFIX}$arch"
 		
 		# Set up directory
 		APPDIR="$STAGE_DIR/Zotero_$arch"
@@ -861,14 +1112,14 @@ fi
 
 # Linux
 if [ $BUILD_LINUX == 1 ]; then
-	# Skip 32-bit build in tests
-	if [[ "${ZOTERO_TEST:-}" = "1" ]] || [[ "${SKIP_32:-}" = "1" ]]; then
-		archs="x86_64"
+	if [[ -n $arch ]]; then
+		archs=("$(get_canonical_arch l $arch)")
 	else
-		archs="i686 x86_64"
+		archs=(x64 arm64 i686)
 	fi
-	
-	for arch in $archs; do
+	for arch in "${archs[@]}"; do
+		[[ $arch == x64 ]] && arch="x86_64"
+		
 		runtime_path="${LINUX_RUNTIME_PATH_PREFIX}${arch}"
 		
 		# Set up directory
@@ -900,6 +1151,8 @@ if [ $BUILD_LINUX == 1 ]; then
 		mkdir "$APPDIR/integration"
 		cp -RH "$CALLDIR/modules/zotero-libreoffice-integration/install" "$APPDIR/integration/libreoffice"
 		
+		# Firefox includes an 'icons' folder with updater.png, but some Linux distro builds omit it
+		mkdir -p "$APPDIR/icons"
 		# Copy icons
 		cp "$CALLDIR/linux/icons/icon32.png" "$APPDIR/icons/"
 		cp "$CALLDIR/linux/icons/icon64.png" "$APPDIR/icons/"
@@ -922,9 +1175,9 @@ if [ $BUILD_LINUX == 1 ]; then
 		
 		if [ $PACKAGE == 1 ]; then
 			# Create tar
-			rm -f "$DIST_DIR/Zotero-${VERSION}_linux-$arch.tar.bz2"
+			rm -f "$DIST_DIR/Zotero-${VERSION}_linux-$arch.tar.xz"
 			cd "$STAGE_DIR"
-			tar -cjf "$DIST_DIR/Zotero-${VERSION}_linux-$arch.tar.bz2" "Zotero_linux-$arch"
+			tar -cJf "$DIST_DIR/Zotero-${VERSION}_linux-$arch.tar.xz" "Zotero_linux-$arch"
 		fi
 	done
 fi

@@ -23,13 +23,16 @@
     ***** END LICENSE BLOCK *****
 */
 
-var { E10SUtils } = ChromeUtils.import("resource://gre/modules/E10SUtils.jsm");
-var { Subprocess } = ChromeUtils.import("resource://gre/modules/Subprocess.jsm");
-var { RemoteTranslate } = ChromeUtils.import("chrome://zotero/content/RemoteTranslate.jsm");
-var { ContentDOMReference } = ChromeUtils.import("resource://gre/modules/ContentDOMReference.jsm");
+var { Subprocess } = ChromeUtils.importESModule("resource://gre/modules/Subprocess.sys.mjs");
+var { RemoteTranslate } = ChromeUtils.importESModule("chrome://zotero/content/RemoteTranslate.mjs");
 
 var { Zotero } = ChromeUtils.importESModule("chrome://zotero/content/zotero.mjs");
 var { FilePicker } = ChromeUtils.importESModule('chrome://zotero/content/modules/filePicker.mjs');
+var { TranslatorTester } = ChromeUtils.importESModule('chrome://zotero/content/xpcom/translate/testTranslators/translatorTester.mjs');
+var { Test } = ChromeUtils.importESModule('chrome://zotero/content/xpcom/translate/testTranslators/test.mjs');
+var { ZoteroWebTranslationEnvironment } = ChromeUtils.importESModule('chrome://scaffold/content/zoteroWebTranslationEnvironment.mjs');
+
+var { CompletionCopilot, registerCompletion } = ChromeUtils.importESModule('resource://zotero/monacopilot.mjs');
 
 var lazy = {};
 ChromeUtils.defineLazyGetter(lazy, 'shellPathPromise', () => {
@@ -37,36 +40,27 @@ ChromeUtils.defineLazyGetter(lazy, 'shellPathPromise', () => {
 		.then(s => s.trimEnd());
 });
 
-// Fix JSON stringify 2028/2029 "bug"
-// Borrowed from http://stackoverflow.com/questions/16686687/json-stringify-and-u2028-u2029-check
-if (JSON.stringify(["\u2028\u2029"]) !== '["\\u2028\\u2029"]') {
-	JSON.stringify = function (stringify) {
-		return function () {
-			var str = stringify.apply(this, arguments);
-			if (str && str.indexOf('\u2028') != -1) str = str.replace(/\u2028/g, '\\u2028');
-			if (str && str.indexOf('\u2029') != -1) str = str.replace(/\u2029/g, '\\u2029');
-			return str;
-		};
-	}(JSON.stringify);
-}
-
-// To be used elsewhere (e.g. varDump)
-function fix2028(str) {
-	if (str.indexOf('\u2028') != -1) str = str.replace(/\u2028/g, '\\u2028');
-	if (str.indexOf('\u2029') != -1) str = str.replace(/\u2029/g, '\\u2029');
-	return str;
-}
+// Text to display in monaco editors when they are empty
+const CODE_TAB_INFO = `1. Click the "+" toolbar button above to choose a template for the translator.
+2. Use Run detect* and Run do* buttons in the toolbar to run your translator on the URL loaded in the Browser tab.
+3. Use Help → List All Item Types and Help → List All Fields for Item Type for information on the item types and fields your translator can return.`;
+const TESTS_TAB_INFO = ` After the translator is implemented in the Code tab, create tests from the Browser (web translator) and Test Input (import/search translators) tabs.`;
 
 var Scaffold = new function () {
 	var _browser;
 	var _translatorsLoadedPromise;
 	var _translatorProvider = null;
+	var _loadedTranslatorPath = null;
 	var _lastModifiedTime = 0;
 	var _needRebuildTranslatorSuggestions = true;
-
-	this.browser = () => _browser;
+	var _invalidateCodeLenses = null;
+	var _copilot;
+	var _prefsObserverID;
 	
 	var _editors = {};
+
+	var _browserProgressListener = null;
+	var _persistentCookieContext = null;
 
 	var _propertyMap = {
 		'textbox-translatorID': 'translatorID',
@@ -79,10 +73,17 @@ var Scaffold = new function () {
 		'textbox-hidden-prefs': 'hiddenPrefs'
 	};
 
+	/** @type {{
+	 * 		test: Test;
+	 * 		testString: string;
+	 * 		updatedTestString?: string;
+	 * 		status?: string;
+	 * 		previews: ScaffoldItemPreview[];
+	 * }[]} */
+	var _testData = [];
 	var _linesOfMetadata = 15;
 
-	this.onLoad = async function (e) {
-		if (e.target !== document) return;
+	this.handleLoad = async function () {
 		_browser = document.getElementById('browser');
 
 		window.messageManager.addMessageListener('Scaffold:Load', ({ data }) => {
@@ -92,14 +93,23 @@ var Scaffold = new function () {
 		window.messageManager.loadFrameScript('chrome://scaffold/content/content.js', true);
 		
 		let browserUrl = document.getElementById("browser-url");
-		browserUrl.addEventListener('keydown', function (e) {
+		browserUrl.addEventListener('keydown', (e) => {
 			if (e.key == 'Enter') {
-				Zotero.debug('Scaffold: Loading URL in browser: ' + browserUrl.value);
-				_browser.loadURI(Services.io.newURI(browserUrl.value), {
-					triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()
-				});
+				this.loadURLInBrowser();
 			}
 		});
+		// Progress listener to record when the webpage is loaded
+		_browserProgressListener = {
+			QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+			onStateChange(webProgress, request, stateFlags, status) {
+				let done = stateFlags & Ci.nsIWebProgressListener.STATE_STOP;
+				// Hide the spinner when done
+				if (done) {
+					_setBrowserLoadingIndicator(false);
+				}
+			},
+		};
+		_browser.addProgressListener(_browserProgressListener, Ci.nsIWebProgress.NOTIFY_STATE_ALL);
 
 		document.getElementById('tabpanels').addEventListener('select', event => this.handleTabSelect(event));
 		document.getElementById('tabs').addEventListener('mousedown', (event) => {
@@ -151,11 +161,16 @@ var Scaffold = new function () {
 				_editors.importGlobal = monaco;
 				_editors.import = editor;
 			}),
-			codeWin.loadMonaco({ language: 'javascript' }).then(({ monaco, editor }) => {
+			codeWin.loadMonaco({ language: 'javascript', emptyOverlayMessage: CODE_TAB_INFO }).then(({ monaco, editor }) => {
 				_editors.codeGlobal = monaco;
 				_editors.code = editor;
 			}),
-			testsWin.loadMonaco({ language: 'json' }).then(({ monaco, editor }) => {
+			testsWin.loadMonaco({
+				language: 'json',
+				// Tests might contain \u2028/\u2029 - don't pop up a warning
+				unusualLineTerminators: 'off',
+				emptyOverlayMessage: TESTS_TAB_INFO
+			}).then(({ monaco, editor }) => {
 				_editors.testsGlobal = monaco;
 				_editors.tests = editor;
 			}),
@@ -202,6 +217,17 @@ var Scaffold = new function () {
 					this.newTranslator(true);
 				}
 			});
+		}
+		
+		_prefsObserverID = Zotero.Prefs.registerObserver('scaffold.completions.mistralAPIKey', _handleAPIKeyChange);
+		_handleAPIKeyChange();
+	};
+	
+	this.handleUnload = function () {
+		Zotero.Prefs.unregisterObserver(_prefsObserverID);
+		if (_persistentCookieContext) {
+			_persistentCookieContext.dispose();
+			_persistentCookieContext = null;
 		}
 	};
 	
@@ -269,6 +295,8 @@ var Scaffold = new function () {
 		let translatorID = document.getElementById('textbox-translatorID').value;
 		let modifiedTime = Scaffold_Translators.getModifiedTime(translatorID);
 		if (modifiedTime && modifiedTime > _lastModifiedTime) {
+			_lastModifiedTime = modifiedTime;
+			
 			let ps = Services.prompt;
 			let buttonFlags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
 				+ ps.BUTTON_POS_1 * ps.BUTTON_TITLE_IS_STRING;
@@ -282,9 +310,6 @@ var Scaffold = new function () {
 			);
 			if (index == 1) {
 				await this.load(translatorID);
-			}
-			else {
-				_lastModifiedTime = modifiedTime;
 			}
 		}
 		
@@ -320,6 +345,46 @@ var Scaffold = new function () {
 		// this would allow peeking:
 		//   monaco.editor.createModel(tsLib, 'typescript', monaco.Uri.parse(tsLibPath));
 		// but it doesn't currently seem to work
+
+		registerCompletion(monaco, editor, {
+			language: 'javascript',
+			endpoint: 'dummy',
+			async requestHandler({ body }) {
+				if (!_copilot) {
+					return { completion: null };
+				}
+				
+				let metadata = _getMetadataObject();
+				Object.assign(body.completionMetadata, {
+					filename: `${metadata.label}.js [body]`,
+					technologies: ['zotero/translators'],
+					relatedFiles: [
+						{
+							path: 'index.d.ts',
+							content: tsLib
+						},
+						{
+							path: `${metadata.label}.js [metadata]`,
+							content: JSON.stringify(metadata, null, '\t')
+						},
+						metadata.translatorType & Zotero.Translator.TRANSLATOR_TYPES.import && {
+							path: `example_import.${metadata.target || 'dat'}`,
+							content: _getImport()
+						},
+						metadata.translatorType & Zotero.Translator.TRANSLATOR_TYPES.search && {
+							path: `example_search.json`,
+							content: _getImport()
+						},
+						{
+							path: _browser.currentURI.spec,
+							content: await _browser.browsingContext.currentWindowGlobal.getActor('PageData')
+								.sendQuery('documentHTML')
+						}
+					].filter(Boolean)
+				});
+				return _copilot.complete({ body });
+			},
+		});
 	};
 
 	this.initTestsEditor = function () {
@@ -451,51 +516,36 @@ var Scaffold = new function () {
 	};
 
 	this.createTestCodeLensProvider = function (monaco, editor) {
-		let runTestsCommand = editor.addCommand(
+		let runCommand = editor.addCommand(
 			0,
-			(_ctx, testIndices) => {
-				let tests;
-				try {
-					tests = JSON.parse(editor.getValue());
-				}
-				catch (e) {
-					_logOutput('Error parsing tests:\n' + e);
-				}
-
-				if (testIndices) {
-					tests = testIndices.map(index => tests[index]);
-				}
-
-				this.runTests(tests);
+			async (_ctx, testIndices) => {
+				testIndices = testIndices || [..._loadTestsFromPane().keys()];
+				await this.runTests(testIndices);
 			},
 			'');
 
-		let updateTestsCommand = editor.addCommand(
+		let applyUpdatesCommand = editor.addCommand(
 			0,
-			async (_ctx, testIndices) => {
-				testIndices = testIndices || Object.keys(allTests);
-
-				try {
-					var allTests = JSON.parse(editor.getValue());
-				}
-				catch (e) {
-					_logOutput('Error parsing tests:\n' + e);
-					return;
-				}
-
-				let tests = testIndices.map(index => allTests[index]);
-
-				await this.updateTests(tests,
-					(newTest) => {
-						allTests[testIndices.shift()] = newTest;
-					});
-
-				_writeTestsToPane(allTests);
+			(_ctx, testIndices) => {
+				testIndices = testIndices || [..._loadTestsFromPane().keys()];
+				this.updateTests(testIndices);
 			},
 			'');
 
 		return {
+			onDidChange: (callback) => {
+				_invalidateCodeLenses = callback;
+				return { dispose() {} };
+			},
+			
 			provideCodeLenses: (model, _token) => {
+				let testsWithUpdates = new Set();
+				for (let [testIndex, { updatedTestString }] of _testData.entries()) {
+					if (updatedTestString) {
+						testsWithUpdates.add(testIndex);
+					}
+				}
+				
 				let lenses = [];
 
 				let firstChar = {
@@ -504,39 +554,46 @@ var Scaffold = new function () {
 					endLineNumber: 1,
 					endColumn: 1
 				};
-				lenses.push({
-					range: firstChar,
-					command: {
-						id: runTestsCommand,
-						title: 'Run All'
-					}
-				});
-				lenses.push({
-					range: firstChar,
-					command: {
-						id: updateTestsCommand,
-						title: 'Run and Update All'
-					}
-				});
+				if (testsWithUpdates.size) {
+					lenses.push({
+						range: firstChar,
+						command: {
+							id: runCommand,
+							title: 'Run All'
+						}
+					});
+				}
+				
+				if (testsWithUpdates.size) {
+					lenses.push({
+						range: firstChar,
+						command: {
+							id: applyUpdatesCommand,
+							title: 'Apply All Updates'
+						}
+					});
+				}
 
 				for (let [testIndex, range] of _findTestObjectTops(monaco, model).entries()) {
 					lenses.push({
 						range: range,
 						command: {
-							id: runTestsCommand,
+							id: runCommand,
 							title: 'Run',
 							arguments: [[testIndex]]
 						}
 					});
 
-					lenses.push({
-						range: range,
-						command: {
-							id: updateTestsCommand,
-							title: 'Run and Update',
-							arguments: [[testIndex]]
-						}
-					});
+					if (testsWithUpdates.has(testIndex)) {
+						lenses.push({
+							range: range,
+							command: {
+								id: applyUpdatesCommand,
+								title: 'Apply Updates',
+								arguments: [[testIndex]]
+							}
+						});
+					}
 				}
 
 				return { lenses, dispose() {} };
@@ -647,6 +704,8 @@ var Scaffold = new function () {
 		document.getElementById('checkbox-export').checked = false;
 		document.getElementById('checkbox-web').checked = true;
 		document.getElementById('checkbox-search').checked = false;
+		// Use a sample regex as a default target
+		document.getElementById("textbox-target").value = "^https?://www\\.example\\.org/";
 
 		_editors.code.setValue('');
 		_editors.tests.setValue('');
@@ -655,6 +714,10 @@ var Scaffold = new function () {
 
 		document.getElementById('textbox-label').focus();
 		_showTab('metadata');
+		
+		_lastModifiedTime = new Date().getTime();
+		_loadedTranslatorPath = null;
+		
 		_updateTitle();
 	};
 
@@ -680,41 +743,34 @@ var Scaffold = new function () {
 		// No translator was selected in the dialog.
 		if (!translator) return false;
 
-		for (var id in _propertyMap) {
+		for (let id in _propertyMap) {
 			document.getElementById(id).value = translator[_propertyMap[id]] || "";
 		}
 
-		//Strip JSON metadata
-		var code = await _translatorProvider.getCodeForTranslator(translator);
-		var lastUpdatedIndex = code.indexOf('"lastUpdated"');
-		var header = code.substr(0, lastUpdatedIndex + 50);
-		var m = /^\s*{[\S\s]*?}\s*?[\r\n]+/.exec(header);
-		var fixedCode = code.substr(m[0].length);
-		// adjust the first line number when there are an unusual number of metadata lines
-		_linesOfMetadata = m[0].split('\n').length;
-		// load tests into test editing pane
-		_loadTestsFromTranslator(fixedCode);
-		// clear selection
+		let rawCode = await _translatorProvider.getCodeForTranslator(translator);
+		let { metadata, code, testCases } = _splitTranslator(rawCode);
+		// Adjust the first line number
+		_linesOfMetadata = metadata.split('\n').length;
+		
+		// Convert whitespace to tabs
+		_editors.code.setValue(code);
+		// Then go to line 1
+		_editors.code.setPosition({ lineNumber: 1, column: 1 });
+		
+		// We don't use _writeTestsToPane here because we want to avoid _stringifyTests,
+		// which assumes valid test data and will choke on/incorrectly "fix"
+		// weird inputs that the user might want to fix manually.
+		_writeToEditor(_editors.tests, testCases);
+		// Clear selection
 		_editors.tests.setSelection({
 			startLineNumber: 1,
 			endLineNumber: 1,
 			startColumn: 1,
 			endColumn: 1
 		});
-
 		// Set up the test running pane
 		this.populateTests();
 
-		// remove tests from the translator code before loading into the code editor
-		var testStart = fixedCode.indexOf("/** BEGIN TEST CASES **/");
-		var testEnd = fixedCode.indexOf("/** END TEST CASES **/");
-		if (testStart !== -1 && testEnd !== -1) fixedCode = fixedCode.substr(0, testStart) + fixedCode.substr(testEnd + 23);
-		
-		// Convert whitespace to tabs
-		_editors.code.setValue(normalizeWhitespace(fixedCode.trimEnd()));
-		// Then go to line 1
-		_editors.code.setPosition({ lineNumber: 1, column: 1 });
-		
 		// Set Test Input editor language based on translator metadata
 		let language = 'plaintext';
 		if (translator.translatorType & Zotero.Translator.TRANSLATOR_TYPES.import) {
@@ -757,6 +813,7 @@ var Scaffold = new function () {
 			if (mod) type -= mod;
 		}
 
+		_loadedTranslatorPath = translator.path;
 		_lastModifiedTime = new Date().getTime();
 		
 		Zotero.Prefs.set('scaffold.lastTranslatorID', translator.translatorID);
@@ -844,6 +901,19 @@ var Scaffold = new function () {
 			return;
 		}
 		
+		let newPath = _translatorProvider.getSavePath(metadata);
+		if (_loadedTranslatorPath && newPath !== _loadedTranslatorPath) {
+			try {
+				await Zotero.File.removeIfExists(_loadedTranslatorPath);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+			_loadedTranslatorPath = newPath;
+			
+			_logOutput(`Renamed to ${PathUtils.filename(newPath)}.`);
+		}
+		
 		await _translatorProvider.save(metadata, code);
 		
 		if (updateZotero) {
@@ -909,28 +979,52 @@ var Scaffold = new function () {
 		else {
 			codeTabBroadcaster.setAttribute('disabled', true);
 		}
+		
+		if (tab == 'tests') {
+			this.handleTestingListboxSelect();
+		}
 	};
 
-	this.handleTestSelect = function (event) {
-		let selected = event.target.selectedItems[0];
-		if (!selected) return;
+	this.handleTestingContextMenuShowing = function () {
+		let listbox = document.getElementById('testing-listbox');
+		let selectedItems = Array.from(listbox.selectedItems);
+		if (!selectedItems.length) return;
+		let selectedIndices = selectedItems.map(item => listbox.getIndexOfItem(item));
 
-		let editImport = document.getElementById('testing_editImport');
-		let openURL = document.getElementById('testing_openURL');
-		if (selected.dataset.testType == 'web') {
-			editImport.setAttribute('disabled', true);
-			openURL.removeAttribute('disabled');
+		let editImport = document.getElementById('testing-editImport');
+		let openURL = document.getElementById('testing-openURL');
+		let applyUpdates = document.getElementById('testing-applyUpdates');
+		if (selectedItems.length > 1) {
+			editImport.disabled = true;
+			openURL.disabled = true;
 		}
 		else {
-			editImport.removeAttribute('disabled');
-			openURL.setAttribute('disabled', true);
+			let { test } = _testData[selectedIndices[0]];
+			editImport.disabled = test.type === 'web';
+			openURL.disabled = test.type !== 'web';
 		}
+		applyUpdates.disabled = selectedIndices.some(idx => !_testData[idx].updatedTestString);
+	};
+	
+	this.handleTestingListboxSelect = function () {
+		let listbox = document.querySelector('#testing-listbox');
+		let itemPreviews = document.querySelector('#item-previews');
+		let previews = [];
+		for (let item of listbox.selectedItems) {
+			let index = listbox.getIndexOfItem(item);
+			let testData = _testData[index];
+			previews.push(...testData.previews);
+		}
+		itemPreviews.setPreviews(previews);
+	};
+	
+	this.handleTestingListboxDblClick = function () {
+		this.runSelectedTests();
 	};
 
 	// Add special keydown handling for the editors
 	this.addEditorKeydownHandlers = function (editor) {
 		let doc = editor.getDomNode().ownerDocument;
-		let tabbox = document.getElementById("left-tabbox");
 		// On shift-tab from the start of the first line, tab out of the editor.
 		// Use capturing listener, since Shift-Tab keydown events do not propagate to the document.
 		doc.addEventListener("keydown", (event) => {
@@ -1002,6 +1096,35 @@ var Scaffold = new function () {
 		}
 	};
 
+	/**
+	 * Load the typed URL in the browser tab.
+	 */
+	this.loadURLInBrowser = async function () {
+		let url = document.getElementById("browser-url").value;
+		Zotero.debug('Scaffold: Loading URL in browser: ' + url);
+
+		_setBrowserLoadingIndicator(true);
+
+		_browser.fixupAndLoadURIString(url, {
+			triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()
+		});
+	};
+
+	/**
+	 * Check if there is a webpage loaded in the browser tab when translator type is 'web'.
+	 * If not, alert the user and navigate to the browser tab.
+	 * @returns {boolean} True if a webpage is loaded for web translators, false otherwise.
+	 */
+	this.ensureWebpageLoadedIfNeeded = function () {
+		if (_browser.currentURI.spec == 'about:blank' && document.getElementById('checkbox-web').checked) {
+			Services.prompt.alert(null, "Webpage Not Loaded", "You need to load a webpage in the Browser tab first.");
+			_showTab('browser');
+			document.getElementById('browser-url').focus();
+			return false;
+		}
+		return true;
+	};
+
 	/*
 	 * run translator
 	 */
@@ -1032,6 +1155,9 @@ var Scaffold = new function () {
 				functionToRun += 'Search';
 			}
 			else {
+				// If no function can be properly run, alert the user
+				// if the translator type is web and no webpage is loaded
+				if (!this.ensureWebpageLoadedIfNeeded()) return;
 				_logOutput('No appropriate detect/do function to run');
 				return;
 			}
@@ -1044,11 +1170,13 @@ var Scaffold = new function () {
 		if (functionToRun.endsWith('Export')) {
 			let numItems = Zotero.getActiveZoteroPane().getSelectedItems().length;
 			_logOutput(`Exporting ${numItems} item${numItems == 1 ? '' : 's'} selected in library`);
-			_run(functionToRun, input, _selectItems, () => {}, _getTranslatorsHandler(functionToRun), _myExportDone);
+			await _run(functionToRun, input, _selectItems, () => {}, _getTranslatorsHandler(functionToRun), _myExportDone);
 		}
 		else {
-			_run(functionToRun, input, _selectItems, _myItemDone, _getTranslatorsHandler(functionToRun));
+			await _run(functionToRun, input, _selectItems, _myItemDone, _getTranslatorsHandler(functionToRun));
 		}
+		
+		_logOutput('Done');
 	};
 
 	/*
@@ -1166,6 +1294,7 @@ var Scaffold = new function () {
 	 * Test target regular expression against document URL and log the result
 	 */
 	this.logTargetRegex = async function () {
+		if (!this.ensureWebpageLoadedIfNeeded()) return;
 		_logOutput(_testTargetRegex(_browser));
 	};
 	
@@ -1188,12 +1317,11 @@ var Scaffold = new function () {
 	/*
 	 * called to select items
 	 */
-	function _selectItems(obj, itemList) {
+	function _selectItems(obj, itemList, callback) {
 		var io = { dataIn: itemList, dataOut: null };
 		window.openDialog("chrome://scaffold/content/select.xhtml",
 			"_blank", "chrome,modal,centerscreen,resizable=yes", io);
-
-		return io.dataOut;
+		callback(io.dataOut);
 	}
 
 	/*
@@ -1213,19 +1341,9 @@ var Scaffold = new function () {
 	/*
 	 * logs item output
 	 */
-	function _myItemDone(obj, item) {
-		delete item.id;
-		if (Array.isArray(item.attachments)) {
-			for (let attachment of item.attachments) {
-				if (attachment.document) {
-					attachment.mimeType = 'text/html';
-					attachment.url = attachment.document.location?.href;
-					delete attachment.document;
-				}
-				delete attachment.complete;
-			}
-		}
-		_logOutput("Returned item:\n" + Zotero_TranslatorTester._generateDiff(item, _sanitizeItemForDisplay(item)));
+	function _myItemDone(obj, jsonItem) {
+		let itemPreviews = document.querySelector('#item-previews');
+		itemPreviews.addItemPair(jsonItem, null);
 	}
 
 	/*
@@ -1268,7 +1386,7 @@ var Scaffold = new function () {
 		var output = document.getElementById('output');
 
 		if (typeof string != "string") {
-			string = fix2028(Zotero.Utilities.varDump(string));
+			string = Zotero.Utilities.varDump(string);
 		}
 
 		// Put off actually building the log message and appending it to the console until the next animation frame
@@ -1383,30 +1501,39 @@ var Scaffold = new function () {
 	/*
 	 * loads the translator's tests from the translator code
 	 */
-	function _loadTestsFromTranslator(code) {
+	function _splitTranslator(code) {
+		let metadata = code.substr(0, code.indexOf('"lastUpdated"') + 50)
+			.match(/^\s*\{[\S\s]*?}\s*?[\r\n]+/)[0];
+		code = code.substring(metadata.length);
+
 		var testStart = code.indexOf("/** BEGIN TEST CASES **/");
 		var testEnd = code.indexOf("/** END TEST CASES **/");
+
+		let testCases;
 		if (testStart !== -1 && testEnd !== -1) {
-			code = code.substring(testStart + 24, testEnd);
+			testCases = code.substring(testStart + 24, testEnd);
+			code = code.substring(0, testStart).trimEnd();
+		}
+		else {
+			testCases = 'var testCases = [];';
 		}
 
-		code = code.replace(/var testCases = /, '').trim();
+		testCases = testCases.replace(/^\s*var testCases = /, '').trim();
 		// The JSON parser doesn't like final semicolons
-		if (code.lastIndexOf(';') == code.length - 1) {
-			code = code.slice(0, -1);
+		if (testCases.endsWith(';')) {
+			testCases = testCases.slice(0, -1);
 		}
 
 		try {
-			var testObject = JSON.parse(code);
+			testCases = JSON.stringify(JSON.parse(testCases), null, '\t');
 		}
 		catch (e) {
-			testObject = [];
+			Zotero.logError(e);
 		}
-
-		// We don't use _writeTestsToPane here because we want to avoid _stringifyTests,
-		// which assumes valid test data and will choke on/incorrectly "fix"
-		// weird inputs that the user might want to fix manually.
-		_writeToEditor(_editors.tests, JSON.stringify(testObject, null, "\t"));
+		
+		code = normalizeWhitespace(code);
+		
+		return { metadata, code, testCases };
 	}
 
 	/*
@@ -1414,7 +1541,8 @@ var Scaffold = new function () {
 	 */
 	function _loadTestsFromPane() {
 		try {
-			return JSON.parse(_editors.tests.getValue().trim() || '[]');
+			return JSON.parse(_editors.tests.getValue().trim() || '[]')
+				.map(test => new Test(test));
 		}
 		catch (e) {
 			return null;
@@ -1439,183 +1567,6 @@ var Scaffold = new function () {
 		_writeToEditor(_editors.tests, _stringifyTests(tests));
 	}
 	
-	function _confirmCreateExpectedFailTest() {
-		return Services.prompt.confirm(null,
-			'Detection Failed',
-			'Add test ensuring that detection always fails on this page?');
-	}
-
-	/**
-	 * Mimics most of the behavior of Zotero.Item#fromJSON. Most importantly,
-	 * extracts valid fields from item.extra and inserts invalid fields into
-	 * item.extra.
-	 *
-	 * For example,
-	 *   { itemType: 'journalArticle', extra: 'DOI: foo' }
-	 * becomes
-	 *   { itemType: 'journalArticle', DOI: 'foo' }
-	 * and
-	 *   { itemType: 'book', DOI: 'foo' }
-	 * becomes
-	 *   { itemType: 'book', extra: 'DOI: foo' }
-	 *
-	 * @param {any} item
-	 * @return {any}
-	 */
-	function _sanitizeItemForDisplay(item) {
-		// try to convert to JSON and back to get rid of undesirable undeletable elements; this may fail
-		try {
-			item = JSON.parse(JSON.stringify(item));
-		}
-		catch (e) {}
-		
-		let itemTypeID = Zotero.ItemTypes.getID(item.itemType);
-		
-		var setFields = new Set();
-		var { itemType, fields: extraFields, /* creators: extraCreators, */ extra }
-			= Zotero.Utilities.Internal.extractExtraFields(
-				item.extra || '',
-				null,
-				Object.keys(item)
-					// TEMP until we move creator lines to real creators
-					.concat('creators')
-			);
-		// If a different item type was parsed out of Extra, use that instead
-		if (itemType && item.itemType != itemType) {
-			item.itemType = itemType;
-			itemTypeID = Zotero.ItemTypes.getID(itemType);
-		}
-		
-		for (let [field, value] of extraFields) {
-			item[field] = value;
-			setFields.add(field);
-			extraFields.delete(field);
-		}
-		
-		for (let [field, val] of Object.entries(item)) {
-			switch (field) {
-				case 'itemType':
-				case 'accessDate':
-				case 'creators':
-				case 'attachments':
-				case 'notes':
-				case 'seeAlso':
-					break;
-
-				case 'extra':
-					// We set this later
-					delete item[field];
-					break;
-
-				case 'tags':
-					item[field] = Zotero.Translate.Base.prototype._cleanTags(val);
-					break;
-
-				// Item fields
-				default: {
-					let fieldID = Zotero.ItemFields.getID(field);
-					if (!fieldID) {
-						if (typeof val == 'string') {
-							extraFields.set(field, val);
-							break;
-						}
-						delete item[field];
-						continue;
-					}
-					// Convert to base-mapped field if necessary, so that setFields has the base-mapped field
-					// when it's checked for values from getUsedFields() below
-					let origFieldID = fieldID;
-					let origField = field;
-					fieldID = Zotero.ItemFields.getFieldIDFromTypeAndBase(itemTypeID, fieldID) || fieldID;
-					if (origFieldID != fieldID) {
-						field = Zotero.ItemFields.getName(fieldID);
-					}
-					if (!Zotero.ItemFields.isValidForType(fieldID, itemTypeID)) {
-						extraFields.set(field, val);
-						delete item[field];
-						continue;
-					}
-					if (origFieldID != fieldID) {
-						item[field] = item[origField];
-						delete item[origField];
-					}
-					setFields.add(field);
-				}
-			}
-		}
-		
-		if (extraFields.size) {
-			for (let field of setFields.keys()) {
-				let baseField;
-				if (Zotero.ItemFields.isBaseField(field)) {
-					baseField = field;
-				}
-				else if (Zotero.ItemFields.isValidForType(Zotero.ItemFields.getID(field), itemTypeID)) {
-					let baseFieldID = Zotero.ItemFields.getBaseIDFromTypeAndField(itemTypeID, field);
-					if (baseFieldID) {
-						baseField = baseFieldID;
-					}
-				}
-
-				if (baseField) {
-					let mappedFieldNames = Zotero.ItemFields.getTypeFieldsFromBase(baseField, true);
-					for (let mappedField of mappedFieldNames) {
-						if (extraFields.has(mappedField)) {
-							extraFields.delete(mappedField);
-						}
-					}
-				}
-			}
-			
-			//
-			// Deduplicate remaining Extra fields
-			//
-			// For each invalid-for-type base field, remove any mapped fields with the same value
-			let baseFields = [];
-			for (let field of extraFields.keys()) {
-				if (Zotero.ItemFields.getID(field) && Zotero.ItemFields.isBaseField(field)) {
-					baseFields.push(field);
-				}
-			}
-			for (let baseField of baseFields) {
-				let value = extraFields.get(baseField);
-				let mappedFieldNames = Zotero.ItemFields.getTypeFieldsFromBase(baseField, true);
-				for (let mappedField of mappedFieldNames) {
-					if (extraFields.has(mappedField) && extraFields.get(mappedField) === value) {
-						extraFields.delete(mappedField);
-					}
-				}
-			}
-			
-			// Remove Type-mapped fields from Extra, since 'Type' is mapped to Item Type by citeproc-js
-			// and Type values mostly aren't going to be useful for item types without a Type-mapped field.
-			let typeFieldNames = Zotero.ItemFields.getTypeFieldsFromBase('type', true)
-				.concat('audioFileType');
-			for (let typeFieldName of typeFieldNames) {
-				if (extraFields.has(typeFieldName)) {
-					extraFields.delete(typeFieldName);
-				}
-			}
-		}
-		
-		if (extra || extraFields.size) {
-			item.extra = Zotero.Utilities.Internal.combineExtraFields(extra, extraFields);
-		}
-		
-		return item;
-	}
-	
-	/* sanitizes all items in a test
-	 */
-	function _sanitizeItemsInTest(test) {
-		if (test.items && typeof test.items != 'string' && test.items.length) {
-			for (var i = 0, n = test.items.length; i < n; i++) {
-				test.items[i] = Zotero_TranslatorTester._sanitizeItem(test.items[i]);
-			}
-		}
-		return test;
-	}
-	
 	/* stringifies an array of tests
 	 * Output is the same as JSON.stringify (with pretty print), except that
 	 * Zotero.Item objects are stringified in a deterministic manner (mostly):
@@ -1626,6 +1577,10 @@ var Scaffold = new function () {
 	 *   * Some fields, like those inside creator objects, notes, etc. are not sorted
 	 */
 	function _stringifyTests(value, level) {
+		if (value instanceof Test) {
+			value = value.toJSON();
+		}
+		
 		function processRow(key, value) {
 			let val = _stringifyTests(value, level + 1);
 			if (val === undefined) return undefined;
@@ -1730,19 +1685,24 @@ var Scaffold = new function () {
 	this.saveTestFromCurrent = async function (type) {
 		_logOutput(`Creating ${type} test...`);
 
+		if (type === 'web') {
+			if (!this.ensureWebpageLoadedIfNeeded()) return;
+		}
+
 		try {
 			let test = await this.constructTestFromCurrent(type);
 			_writeTestsToPane([..._loadTestsFromPane(), test]);
 		}
 		catch (e) {
+			Zotero.logError(e);
 			_logOutput('Creation failed');
 			return;
 		}
 
 		_showTab('tests');
-		let listBox = document.getElementById('testing-listbox');
-		listBox.selectedIndex = listBox.getRowCount() - 1;
-		listBox.focus();
+		let listbox = document.getElementById('testing-listbox');
+		listbox.selectedIndex = listbox.getRowCount() - 1;
+		listbox.focus();
 	};
 
 	this.constructTestFromCurrent = async function (type) {
@@ -1751,66 +1711,55 @@ var Scaffold = new function () {
 			|| (type === "import" && !document.getElementById('checkbox-import').checked)
 			|| (type === "search" && !document.getElementById('checkbox-search').checked)) {
 			_logOutput(`Translator does not support ${type} tests`);
-			return Promise.reject(new Error());
+			throw new Error();
 		}
 
 		if (type == 'export') {
-			return Promise.reject(new Error(`Test of type export cannot be created`));
+			throw new Error(`Test of type export cannot be created`);
 		}
 
 		let input = await _getInput(type);
-
-		if (type == "web") {
-			let translate = new RemoteTranslate({ disableErrorReporting: true });
-			try {
-				await translate.setBrowser(_browser);
-				await translate.setTranslatorProvider(_translatorProvider);
-				translate.setTranslator(_getTranslatorFromPane());
-				translate.setHandler("debug", _debug);
-				translate.setHandler("error", _error);
-				translate.setHandler("newTestDetectionFailed", _confirmCreateExpectedFailTest);
-				let newTest = await translate.newTest();
-				if (!newTest) {
-					throw new Error('Creation failed');
-				}
-				newTest = _sanitizeItemsInTest(newTest);
-				return newTest;
-			}
-			finally {
-				translate.dispose();
-			}
+		if (input === _browser) {
+			input = _getCurrentURI(_browser);
 		}
-		else if (type == "import" || type == "search") {
-			let test = { type, input: input, items: [] };
-
-			// TranslatorTester doesn't handle these correctly, so we do it manually
-			return new Promise(
-				resolve => _run(`do${type == 'import' ? 'Import' : 'Search'}`, input, null, function (obj, item) {
-					if (item) {
-						test.items.push(Zotero_TranslatorTester._sanitizeItem(item));
-					}
-				}, null, function () {
-					resolve(test);
-				})
+		
+		let testDraft = new Test({ type, input, items: [] });
+		let [{ updatedTest: test }] = await Array.fromAsync(
+			this.runTestsInternal([testDraft])
+		);
+		
+		// If we didn't get an item the first time, try again with defer: true
+		if (!test) {
+			testDraft.defer = true;
+			let [{ updatedTest }] = await Array.fromAsync(
+				this.runTestsInternal([testDraft])
 			);
+			test = updatedTest;
 		}
-
-		return Promise.reject(new Error('Invalid type: ' + type));
+		
+		// But give up after that
+		if (!test) {
+			if (Services.prompt.confirm(
+				null,
+				'Detection Failed',
+				`Add test ensuring that detection always fails on this ${type === 'web' ? 'page' : 'input'}?`
+			)) {
+				testDraft.detectedItemType = false;
+				testDraft.defer = false;
+				return testDraft.toJSON();
+			}
+			else {
+				throw new Error('Not creating expected-fail test');
+			}
+		}
+		
+		return test.toJSON();
 	};
 
 	/*
 	 * populate tests pane and url options in browser pane
 	 */
 	this.populateTests = function () {
-		function wrapWithHBox(elem, { flex, pack, width } = {}) {
-			let hbox = document.createXULElement('hbox');
-			hbox.append(elem);
-			if (flex !== undefined) hbox.setAttribute('flex', flex);
-			if (pack !== undefined) hbox.setAttribute('pack', pack);
-			if (width !== undefined) hbox.style.width = width + 'px';
-			return hbox;
-		}
-
 		let tests = _loadTestsFromPane();
 		let validateTestsBroadcaster = document.getElementById('validate-tests');
 		if (tests === null) {
@@ -1821,62 +1770,108 @@ var Scaffold = new function () {
 			validateTestsBroadcaster.removeAttribute('disabled');
 		}
 
-		let browserURL = document.getElementById("browser-url");
-		let currentURL = browserURL.value;
-		// browserURL.removeAllItems();
-		browserURL.value = currentURL;
+		let listbox = document.getElementById("testing-listbox");
 
-		let listBox = document.getElementById("testing-listbox");
-		let count = listBox.getRowCount();
-		let oldStatuses = {};
-		for (let i = 0; i < count; i++) {
-			let item = listBox.getItemAtIndex(i);
-			let [, statusCell] = item.children;
-			oldStatuses[item.dataset.testString] = statusCell.textContent;
-		}
-
-		let testIndex = 0;
-		for (let test of tests) {
+		for (let [testIndex, test] of tests.entries()) {
 			let testString = _stringifyTests(test, 1);
+			let testData = _testData[testIndex];
+			if (!testData || testData.testString !== testString) {
+				_testData[testIndex] = testData = {
+					test,
+					testString,
+					previews: [],
+				};
+			}
+			testData.test = test;
+			testData.testString = testString;
+			// Remove updatedTestString if updates have been applied
+			if (testData.updatedTestString === testString) {
+				delete testData.updatedTestString;
+			}
+			let needsUpdate = !!testData.updatedTestString;
 
-			// try to reuse old rows
-			let item = testIndex < count
-				? listBox.getItemAtIndex(testIndex)
+			let item = testIndex < listbox.getRowCount()
+				? listbox.getItemAtIndex(testIndex)
 				: document.createXULElement('richlistitem');
-
 			item.replaceChildren();
+
+			let inputCell = document.createXULElement('hbox');
+			inputCell.classList.add('cell', 'col-input');
 
 			let input = document.createXULElement('label');
 			input.append(getTestLabel(test));
-			item.appendChild(wrapWithHBox(input, { flex: 1 }));
+			inputCell.append(input);
+			item.append(inputCell);
 
-			let status = document.createXULElement('label');
-			status.append(oldStatuses[testString] || 'Not run');
-			item.appendChild(wrapWithHBox(status, { width: 150 }));
+			let statusCell = document.createXULElement('hbox');
+			statusCell.classList.add('cell', 'col-status');
+			statusCell.classList.toggle('needs-update', needsUpdate);
+			let statusLabel = document.createXULElement('label');
+			statusLabel.classList.add('status');
 
-			let defer = document.createXULElement('checkbox');
-			defer.checked = test.defer;
-			defer.disabled = true;
-			item.appendChild(wrapWithHBox(defer, { pack: 'center', width: 75 }));
-
-			item.dataset.testString = testString;
-			item.dataset.testType = test.type;
-
-			if (testIndex >= count) {
-				listBox.appendChild(item);
+			let statusText = _testData.find(test => test.testString === testString)?.status ?? '';
+			if (needsUpdate) {
+				let totalStats = { added: 0, removed: 0 };
+				for (let preview of testData.previews) {
+					let statsHere = preview.diffStats;
+					totalStats.added += statsHere.added;
+					totalStats.removed += statsHere.removed;
+				}
+	
+				let textElem = document.createElement('span');
+				textElem.classList.add('text');
+				textElem.textContent = statusText;
+				let addedElem = document.createElement('span');
+				addedElem.classList.add('added');
+				addedElem.textContent = `+${totalStats.added}`;
+				let removedElem = document.createElement('span');
+				removedElem.classList.add('removed');
+				removedElem.textContent = `-${totalStats.removed}`;
+	
+				statusLabel.replaceChildren(textElem, addedElem, removedElem);
+			}
+			else {
+				statusLabel.textContent = statusText;
 			}
 
-			// if (test.type == 'web') {
-			// 	browserURL.appendItem(test.url);
-			// }
+			statusCell.append(statusLabel);
+			let updateButton = document.createXULElement('toolbarbutton');
+			updateButton.classList.add('update');
+			updateButton.setAttribute('tooltiptext', 'Update Test');
+			updateButton.addEventListener('command', () => this.updateTests([testIndex]));
+			statusCell.append(updateButton);
+			item.append(statusCell);
 
-			testIndex++;
-		}
+			let deferCell = document.createXULElement('hbox');
+			deferCell.classList.add('cell', 'col-defer');
+			let defer = document.createXULElement('checkbox');
+			if (typeof test.defer === 'number' && test.defer) {
+				defer.setAttribute('indeterminate', 'true');
+			}
+			else {
+				defer.checked = test.defer;
+			}
+			defer.setAttribute('native', 'true');
+			defer.addEventListener('command', () => {
+				test.defer = defer.checked;
+				_writeTestsToPane(tests);
+			});
+			deferCell.append(defer);
+			item.append(deferCell);
 
-		// remove old rows that we didn't reuse
-		while (listBox.getItemAtIndex(testIndex)) {
-			listBox.getItemAtIndex(testIndex).remove();
+			if (!item.parentElement) {
+				listbox.append(item);
+			}
 		}
+		
+		// Remove unused _testData entries and listbox rows
+		_testData = _testData.slice(0, tests.length);
+		while (listbox.getRowCount() > tests.length) {
+			listbox.getItemAtIndex(listbox.getRowCount() - 1).remove();
+		}
+		
+		// Update UI that depends on the selection
+		this.handleTestingListboxSelect();
 	};
 
 	/*
@@ -1887,7 +1882,7 @@ var Scaffold = new function () {
 		var indicesToRemove = [...listbox.selectedItems].map(item => listbox.getIndexOfItem(item));
 
 		let tests = _loadTestsFromPane();
-		indicesToRemove.forEach(i => tests.splice(i, 1));
+		tests = tests.filter((_, i) => !indicesToRemove.includes(i));
 		_writeTestsToPane(tests);
 
 		this.populateTests();
@@ -1899,8 +1894,7 @@ var Scaffold = new function () {
 	 */
 	this.editImportFromTest = function () {
 		var listbox = document.getElementById("testing-listbox");
-		var item = listbox.selectedItems[0];
-		var test = JSON.parse(item.dataset.testString);
+		var { test } = _testData[listbox.selectedIndex];
 		if (test.input === undefined) {
 			_logOutput("Can't edit input of a non-import/search test.");
 		}
@@ -1922,14 +1916,12 @@ var Scaffold = new function () {
 	 */
 	this.copyToClipboard = function () {
 		var listbox = document.getElementById("testing-listbox");
-		var item = listbox.selectedItems[0];
-		var url = item.getElementsByTagName("label")[0].getAttribute("value");
-		var test = JSON.parse(item.dataset.testString);
-		var urlOrData = (test.input !== undefined) ? test.input : url;
-		if (typeof urlOrData !== 'string') {
-			urlOrData = JSON.stringify(urlOrData, null, '\t');
+		var { test } = _testData[listbox.selectedIndex];
+		var input = test.input; // URL or input object
+		if (typeof input !== 'string') {
+			input = JSON.stringify(input, null, '\t');
 		}
-		Zotero.Utilities.Internal.copyTextToClipboard(urlOrData);
+		Zotero.Utilities.Internal.copyTextToClipboard(input);
 	};
 	
 	/**
@@ -1939,8 +1931,8 @@ var Scaffold = new function () {
 	**/
 	this.openURL = function (openExternally) {
 		var listbox = document.getElementById("testing-listbox");
-		var item = listbox.selectedItems[0];
-		var url = item.getElementsByTagName("label")[0].textContent;
+		var { test } = _testData[listbox.selectedIndex];
+		var url = test.url;
 		if (openExternally) {
 			Zotero.launchURL(url);
 		}
@@ -1951,110 +1943,131 @@ var Scaffold = new function () {
 			_showTab('browser');
 		}
 	};
+	
+	this.runTests = async function (testIndices) {
+		let itemPreviews = document.querySelector('#item-previews');
+		let testDatas = testIndices.map(index => _testData[index]);
 
-	this.runTests = function (tests, callback) {
-		callback = callback || (() => {});
+		for (let testData of testDatas) {
+			testData.status = 'Running';
+			delete testData.updatedTestString;
+		}
+		this.populateTests();
 
+		let numTests = testDatas.length;
+		let testIndex = 0;
+		_logOutput(`Running ${numTests} ${Zotero.Utilities.pluralize(numTests, 'test')}`);
+		for await (let { test, status, reason, updatedTest } of this.runTestsInternal(testDatas.map(d => d.test))) {
+			let statusText;
+			let needsUpdate = false;
+			
+			let logPrefix = `Test ${testIndex + 1}/${numTests}: `;
+			if (status === 'success') {
+				statusText = 'Succeeded';
+				_logOutput(logPrefix + statusText);
+			}
+			else {
+				statusText = reason;
+				needsUpdate = !!updatedTest;
+				_logOutput(logPrefix + statusText);
+			}
+
+			// Create previews as long as we got new item data,
+			// even if there weren't substantive changes
+			let previews = [];
+			if (Array.isArray(test.items) && Array.isArray(updatedTest?.items)) {
+				for (let i = 0; i < test.items.length || i < updatedTest.items.length; i++) {
+					let preItem = i < test.items.length ? test.items[i] : {};
+					let postItem = i < updatedTest.items.length ? updatedTest.items[i] : {};
+					previews.push(itemPreviews.createPreviewForItemPair(preItem, postItem));
+				}
+			}
+
+			let testData = testDatas[testIndex];
+			testData.status = statusText;
+			testData.previews = previews;
+			if (needsUpdate) {
+				testData.updatedTestString = _stringifyTests(updatedTest.toJSON(), 1);
+			}
+			else {
+				delete testData.updatedTestString;
+			}
+			this.populateTests();
+
+			testIndex++;
+		}
+		
+		_invalidateCodeLenses?.();
+	};
+
+	this.runSelectedTests = async function () {
+		let listbox = document.getElementById('testing-listbox');
+		let selectedItems = [...listbox.selectedItems];
+		await this.runTests(
+			[...selectedItems].map(item => listbox.getIndexOfItem(item))
+		);
+	};
+
+	this.runTestsInternal = async function* (tests) {
 		_clearOutput();
 
-		let testsByType = {
-			import: [],
-			export: [],
-			web: [],
-			search: []
-		};
-
-		for (let test of tests) {
-			testsByType[test.type].push(test);
+		let rememberCookies = document.getElementById('checkbox-remember-cookies').checked;
+		let cookieContext;
+		if (rememberCookies) {
+			if (!_persistentCookieContext) {
+				_persistentCookieContext = Zotero.HTTP.newCookieContext();
+			}
+			cookieContext = _persistentCookieContext;
+		}
+		else {
+			cookieContext = Zotero.HTTP.newCookieContext();
 		}
 
-		let rememberCookies = document.getElementById('checkbox-remember-cookies').checked;
+		let tester = new TranslatorTester(_getTranslatorFromPane(), {
+			translatorProvider: _translatorProvider,
+			cookieSandbox: cookieContext.id,
+			debug: _logOutput,
+			webTranslationEnvironment: new ZoteroWebTranslationEnvironment(),
+		});
 
-		for (let [type, testsOfType] of Object.entries(testsByType)) {
-			if (testsOfType.length) {
-				let tester = new Zotero_TranslatorTester(
-					_getTranslatorFromPane(),
-					type,
-					_debug,
-					_translatorProvider
-				);
-				if (!rememberCookies) {
-					tester.setCookieSandbox(new Zotero.CookieSandbox());
-				}
-				tester.setTests(testsOfType);
-				tester.runTests(callback);
+		try {
+			for (let test of tests) {
+				yield { test, ...await tester.run(test) };
+			}
+		}
+		finally {
+			if (!rememberCookies) {
+				cookieContext.dispose();
 			}
 		}
 	};
-	
-	/*
-	 * Run selected test(s)
-	 */
-	this.runSelectedTests = function () {
-		var listbox = document.getElementById("testing-listbox");
-		var items = listbox.selectedItems;
-		if (!items || items.length == 0) return; // No action if nothing selected
-		var tests = [];
-		for (let item of items) {
-			item.getElementsByTagName("label")[1].textContent = "Running";
-			var test = JSON.parse(item.dataset.testString);
-			test["ui-item"] = ContentDOMReference.get(item);
-			tests.push(test);
+
+	this.updateTests = function (testIndices) {
+		let tests = _loadTestsFromPane();
+		for (let testIndex of testIndices) {
+			let testData = _testData[testIndex];
+			let updatedTestString = testData.updatedTestString;
+			if (!updatedTestString) {
+				continue;
+			}
+			
+			let updatedTest = JSON.parse(updatedTestString);
+			tests[testIndex] = updatedTest;
+			testData.test = new Test(updatedTest);
+			testData.testString = _stringifyTests(updatedTest, 1);
+			delete testData.updatedTestString;
+			testData.status = 'Updated';
 		}
-
-		this.runTests(tests, (obj, test, status, message) => {
-			ContentDOMReference.resolve(test["ui-item"]).getElementsByTagName("label")[1].textContent = message;
-		});
-	};
-
-	this.updateTests = function (tests, testUpdatedCallback) {
-		_clearOutput();
-
-		var updater = new TestUpdater(tests);
-		return new Promise(resolve => updater.updateTests(
-			testUpdatedCallback,
-			resolve
-		));
+		_writeTestsToPane(tests);
+		_logOutput('Tests updated.');
 	};
 	
-	/*
-	 * Update selected test(s)
-	 */
 	this.updateSelectedTests = async function () {
-		var listbox = document.getElementById("testing-listbox");
-		var items = [...listbox.selectedItems];
-		if (!items || items.length == 0) return; // No action if nothing selected
-		var itemIndices = items.map(item => listbox.getIndexOfItem(item));
-		var tests = [];
-		for (let item of items) {
-			item.getElementsByTagName("label")[1].textContent = "Updating";
-			var test = JSON.parse(item.dataset.testString);
-			tests.push(test);
-		}
-
-		var testsDone = 0;
-		await this.updateTests(tests,
-			(newTest) => {
-				let message;
-				// Assume sequential. TODO: handle this properly via test ID of some sort
-				if (newTest) {
-					message = "Test updated";
-					items[testsDone].dataset.testString = _stringifyTests(newTest, 1);
-					tests[testsDone] = newTest;
-				}
-				else {
-					message = "Update failed";
-				}
-				items[testsDone].getElementsByTagName("label")[1].textContent = message;
-				testsDone++;
-			});
-
-		let allTests = _loadTestsFromPane();
-		for (let [i, test] of Object.entries(tests)) {
-			allTests[itemIndices[i]] = test;
-		}
-		_writeTestsToPane(allTests);
-		_logOutput("Tests updated.");
+		let listbox = document.getElementById('testing-listbox');
+		let selectedItems = [...listbox.selectedItems];
+		this.updateTests(
+			[...selectedItems].map(item => listbox.getIndexOfItem(item))
+		);
 	};
 
 	this.populateLinterMenu = function () {
@@ -2079,111 +2092,6 @@ var Scaffold = new function () {
 		tabBox.selectedIndex = tabNumber - 1;
 	};
 	
-	var TestUpdater = function (tests) {
-		this.testsToUpdate = tests.slice();
-		this.numTestsTotal = this.testsToUpdate.length;
-		this.newTests = [];
-	};
-	
-	TestUpdater.prototype.updateTests = function (testDoneCallback, doneCallback) {
-		this.testDoneCallback = testDoneCallback || function () { /* no-op */ };
-		this.doneCallback = doneCallback || function () { /* no-op */ };
-		
-		this._updateTests();
-	};
-	
-	TestUpdater.prototype._updateTests = async function () {
-		if (!this.testsToUpdate.length) {
-			this.doneCallback(this.newTests);
-			return;
-		}
-		
-		var test = this.testsToUpdate.shift();
-		_logOutput("Updating test " + (this.numTestsTotal - this.testsToUpdate.length));
-		
-		if (test.type == 'web') {
-			_logOutput("Loading web page from " + test.url);
-			
-			const { HiddenBrowser } = ChromeUtils.import("chrome://zotero/content/HiddenBrowser.jsm");
-			let browser = new HiddenBrowser({
-				docShell: { allowMetaRedirects: true }
-			});
-			try {
-				await browser.load(test.url, {
-					requireSuccessfulStatus: true
-				});
-
-				if (test.defer) {
-					_logOutput("Waiting " + (Zotero_TranslatorTester.DEFER_DELAY / 1000)
-						+ " second(s) for page content to settle");
-					await Zotero.Promise.delay(Zotero_TranslatorTester.DEFER_DELAY);
-				}
-				else {
-					// Wait just a bit for things to settle
-					await Zotero.Promise.delay(1000);
-				}
-
-				if (browser.currentURI.spec != test.url) {
-					_logOutput("Page URL differs from test. Will be updated. " + browser.currentURI.spec);
-				}
-
-				let translate = new RemoteTranslate({ disableErrorReporting: true });
-				try {
-					await translate.setBrowser(browser);
-					await translate.setTranslatorProvider(_translatorProvider);
-					translate.setTranslator(_getTranslatorFromPane());
-					translate.setHandler("debug", _debug);
-					translate.setHandler("error", _error);
-					translate.setHandler("newTestDetectionFailed", _confirmCreateExpectedFailTest);
-					
-					let newTest = await translate.newTest();
-					newTest = _sanitizeItemsInTest(newTest);
-					if (test.defer) {
-						newTest.defer = true;
-					}
-					
-					this.newTests.push(newTest);
-					this.testDoneCallback(newTest);
-					this._updateTests();
-				}
-				finally {
-					translate.dispose();
-				}
-			}
-			catch (e) {
-				Zotero.logError(e);
-				this.newTests.push(false);
-				this.testDoneCallback(false);
-				this._updateTests();
-			}
-			finally {
-				if (browser) browser.destroy();
-			}
-		}
-		else {
-			test.items = [];
-
-			const methods = {
-				import: 'doImport',
-				export: 'doExport', // not supported, will error
-				search: 'doSearch'
-			};
-
-			// Re-runs the test.
-			// TranslatorTester doesn't handle these correctly, so we do it manually
-			_run(methods[test.type], test.input, null, (obj, item) => {
-				if (item) {
-					test.items.push(Zotero_TranslatorTester._sanitizeItem(item));
-				}
-			}, null, () => {
-				if (!test.items.length) test = false;
-				this.newTests.push(test);
-				this.testDoneCallback(test);
-				this._updateTests();
-			});
-		}
-	};
-
 	/*
 	 * Normalize whitespace to the Zotero norm of tabs
 	 */
@@ -2198,6 +2106,23 @@ var Scaffold = new function () {
 	 */
 	function _clearOutput() {
 		document.getElementById('output').value = '';
+		let itemPreviews = document.querySelector('#item-previews');
+		itemPreviews.clearPreviews();
+	}
+
+	/**
+	 * Toggle the indicator of browser loading by hiding the load button
+	 * and displaying the spinner, or vice versa.
+	 */
+	function _setBrowserLoadingIndicator(isLoading) {
+		if (isLoading) {
+			document.getElementById("load-url-button").hidden = true;
+			document.getElementById("browser-loading").setAttribute("status", "animate");
+		}
+		else {
+			document.getElementById("load-url-button").hidden = false;
+			document.getElementById("browser-loading").removeAttribute("status");
+		}
 	}
 
 	/*
@@ -2282,7 +2207,7 @@ var Scaffold = new function () {
 
 		let eslintPath = getDefaultESLintPath();
 
-		while (!await IOUtils.exists(eslintPath)) {
+		while (!(await IOUtils.exists(eslintPath))) {
 			let ps = Services.prompt;
 			let buttonFlags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
 				+ ps.BUTTON_POS_1 * ps.BUTTON_TITLE_IS_STRING
@@ -2358,7 +2283,9 @@ var Scaffold = new function () {
 			return JSON.parse(lintOutput);
 		}
 		catch (e) {
-			Zotero.logError(e);
+			if (!(e instanceof SyntaxError)) {
+				Zotero.logError(e);
+			}
 		}
 		return [];
 	}
@@ -2445,8 +2372,20 @@ var Scaffold = new function () {
 		
 		document.title = title;
 	}
+	
+	function _handleAPIKeyChange() {
+		let apiKey = Zotero.Prefs.get('scaffold.completions.mistralAPIKey');
+		if (apiKey) {
+			_copilot = new CompletionCopilot(apiKey, {
+				provider: 'mistral',
+				model: 'codestral'
+			});
+		}
+		else {
+			_copilot = null;
+		}
+	}
 };
 
-window.addEventListener("load", function (e) {
-	Scaffold.onLoad(e);
-}, false);
+window.addEventListener('load', e => e.target === document && Scaffold.handleLoad(e));
+window.addEventListener('unload', e => e.target === document && Scaffold.handleUnload(e));

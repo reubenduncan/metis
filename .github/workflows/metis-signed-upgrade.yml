@@ -1,0 +1,107 @@
+name: Metis signed release upgrade
+run-name: Signed ${{ inputs.target }} upgrade from ${{ inputs.previous_release }} to ${{ inputs.candidate_release }}
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Signed package to verify
+        type: choice
+        required: true
+        options:
+          - macos-arm64
+          - windows-x64
+          - firefox
+      previous_release:
+        description: GitHub release tag for the installed version
+        type: string
+        required: true
+      candidate_release:
+        description: GitHub release tag for the version under test
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  signed-upgrade:
+    runs-on: ${{ fromJSON('{"macos-arm64":"macos-15","windows-x64":"windows-2025","firefox":"ubuntu-24.04"}')[inputs.target] }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: metis
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Initialize the pinned desktop citation bundles
+        if: inputs.target != 'firefox'
+        working-directory: .
+        run: git submodule update --init --depth 1 styles chrome/content/zotero/locale/csl
+      - name: Download the two signed release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+          PREVIOUS_RELEASE: ${{ inputs.previous_release }}
+          CANDIDATE_RELEASE: ${{ inputs.candidate_release }}
+        run: |
+          if [[ -z "$PREVIOUS_RELEASE" || -z "$CANDIDATE_RELEASE" || "$PREVIOUS_RELEASE" == "$CANDIDATE_RELEASE" ]]; then
+            echo "Provide two different release tags."
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/tags/$CANDIDATE_RELEASE" ]]; then
+            echo "Run the workflow from the tag used to build the candidate."
+            exit 1
+          fi
+          case "$TARGET" in
+            macos-arm64) pattern='Metis-*-arm64.dmg'; extension=dmg ;;
+            windows-x64) pattern='Metis-*-x64-setup.exe'; extension=exe ;;
+            firefox) pattern='*.xpi'; extension=xpi ;;
+            *) exit 1 ;;
+          esac
+          previous="$RUNNER_TEMP/previous.$extension"
+          candidate="$RUNNER_TEMP/candidate.$extension"
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --output "$previous" -- "$PREVIOUS_RELEASE"
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --output "$candidate" -- "$CANDIDATE_RELEASE"
+          printf 'METIS_PREVIOUS_ARTIFACT=%s\nMETIS_CANDIDATE_ARTIFACT=%s\n' "$previous" "$candidate" >> "$GITHUB_ENV"
+      - run: npm ci
+      - name: Locate Windows SDK SignTool
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $signTool = Get-ChildItem "$sdkBin\10.*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (!$signTool) { throw 'Windows SDK SignTool was not found.' }
+          "METIS_WIN_SIGNTOOL=$($signTool.FullName)" >> $env:GITHUB_ENV
+      - name: Verify the signed desktop upgrade
+        if: inputs.target != 'firefox'
+        shell: bash
+        run: node desktop/native-upgrade.mjs "$METIS_PREVIOUS_ARTIFACT" "$METIS_CANDIDATE_ARTIFACT"
+      - name: Start a disposable Firefox test database
+        if: inputs.target == 'firefox'
+        shell: bash
+        run: |
+          container=$(docker run -d --rm --publish 127.0.0.1::5432 --env POSTGRES_DB=metis \
+            --env POSTGRES_USER=metis --env POSTGRES_PASSWORD=metis_local_test postgres:17)
+          printf 'METIS_RELEASE_DB_CONTAINER=%s\n' "$container" >> "$GITHUB_ENV"
+          for _ in {1..30}; do
+            if docker exec "$container" pg_isready -h 127.0.0.1 -U metis -d metis; then
+              address=$(docker port "$container" 5432/tcp)
+              printf 'DATABASE_URL=postgresql://metis:metis_local_test@%s/metis\n' "$address" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$container"
+          exit 1
+      - name: Verify the signed Firefox upgrade
+        if: inputs.target == 'firefox'
+        shell: bash
+        run: npm run test:connector:firefox:signed -- "$METIS_CANDIDATE_ARTIFACT" "$METIS_PREVIOUS_ARTIFACT"
+      - name: Stop the Firefox test database
+        if: always() && env.METIS_RELEASE_DB_CONTAINER != ''
+        shell: bash
+        run: docker stop "$METIS_RELEASE_DB_CONTAINER"

@@ -1,20 +1,20 @@
 describe("Zotero.File", function () {
 	describe("#getContentsAsync()", function () {
-		it("should handle an empty file", function* () {
+		it("should handle an empty file", async function () {
 			var path = OS.Path.join(getTestDataDirectory().path, "empty");
-			assert.equal((yield Zotero.File.getContentsAsync(path)), "");
+			assert.equal(((await Zotero.File.getContentsAsync(path))), "");
 		})
 		
-		it("should handle an extended character", function* () {
-			var contents = yield Zotero.File.getContentsAsync(
+		it("should handle an extended character", async function () {
+			var contents = await Zotero.File.getContentsAsync(
 				OS.Path.join(getTestDataDirectory().path, "charsets", "utf8.txt")
 			);
 			assert.lengthOf(contents, 3);
 			assert.equal(contents, "A\u72acB");
 		})
 		
-		it("should handle an extended Windows-1252 character", function* () {
-			var contents = yield Zotero.File.getContentsAsync(
+		it("should handle an extended Windows-1252 character", async function () {
+			var contents = await Zotero.File.getContentsAsync(
 				OS.Path.join(getTestDataDirectory().path, "charsets", "windows1252.txt"),
 				"windows-1252"
 			);
@@ -22,8 +22,8 @@ describe("Zotero.File", function () {
 			assert.equal(contents, "\u201C\u00E9\u201D");
 		})
 		
-		it("should handle a GBK character", function* () {
-			var contents = yield Zotero.File.getContentsAsync(
+		it("should handle a GBK character", async function () {
+			var contents = await Zotero.File.getContentsAsync(
 				OS.Path.join(getTestDataDirectory().path, "charsets", "gbk.txt"),
 				"gbk"
 			);
@@ -31,16 +31,16 @@ describe("Zotero.File", function () {
 			assert.equal(contents, "这是一个测试文件。");
 		})
 		
-		it("should handle an invalid character", function* () {
-			var contents = yield Zotero.File.getContentsAsync(
+		it("should handle an invalid character", async function () {
+			var contents = await Zotero.File.getContentsAsync(
 				OS.Path.join(getTestDataDirectory().path, "charsets", "invalid.txt")
 			);
 			assert.lengthOf(contents, 3);
 			assert.equal(contents, "A" + Zotero.File.REPLACEMENT_CHARACTER + "B");
 		})
 		
-		it("should respect maxLength", function* () {
-			var contents = yield Zotero.File.getContentsAsync(
+		it("should respect maxLength", async function () {
+			var contents = await Zotero.File.getContentsAsync(
 				OS.Path.join(getTestDataDirectory().path, "test.txt"),
 				false,
 				6
@@ -49,8 +49,8 @@ describe("Zotero.File", function () {
 			assert.equal(contents, "Zotero");
 		});
 		
-		it("should get a file from a file: URI", function* () {
-			var contents = yield Zotero.File.getContentsAsync(
+		it("should get a file from a file: URI", async function () {
+			var contents = await Zotero.File.getContentsAsync(
 				OS.Path.toFileURI(OS.Path.join(getTestDataDirectory().path, "test.txt"))
 			);
 			assert.isTrue(contents.startsWith('Zotero'));
@@ -60,8 +60,8 @@ describe("Zotero.File", function () {
 	describe("#getBinaryContentsAsync()", function () {
 		var magicPNG = ["89", "50", "4e", "47", "0d", "0a", "1a", "0a"].map(x => parseInt(x, 16));
 		
-		it("should return a binary string", function* () {
-			var contents = yield Zotero.File.getBinaryContentsAsync(
+		it("should return a binary string", async function () {
+			var contents = await Zotero.File.getBinaryContentsAsync(
 				OS.Path.join(getTestDataDirectory().path, "test.png")
 			);
 			assert.isAbove(contents.length, magicPNG.length);
@@ -81,8 +81,8 @@ describe("Zotero.File", function () {
 			}
 		});
 		
-		it("should respect maxLength", function* () {
-			var contents = yield Zotero.File.getBinaryContentsAsync(
+		it("should respect maxLength", async function () {
+			var contents = await Zotero.File.getBinaryContentsAsync(
 				OS.Path.join(getTestDataDirectory().path, "test.png"),
 				magicPNG.length
 			);
@@ -119,16 +119,16 @@ describe("Zotero.File", function () {
 			assert.equal(destContents.substr(0, 4), '%PDF');
 		});
 		
-		it("should save via .tmp file", function* () {
-			var tmpDir = yield getTempDirectory();
+		it("should save via .tmp file", async function () {
+			var tmpDir = await getTempDirectory();
 			var destFile = OS.Path.join(tmpDir, 'test.txt')
 			var tmpFile = destFile + ".tmp";
-			yield Zotero.File.putContentsAsync(tmpFile, 'A');
-			assert.isTrue(yield OS.File.exists(tmpFile));
-			yield Zotero.File.putContentsAsync(destFile, 'B');
-			assert.isFalse(yield OS.File.exists(tmpFile));
+			await Zotero.File.putContentsAsync(tmpFile, 'A');
+			assert.isTrue(await OS.File.exists(tmpFile));
+			await Zotero.File.putContentsAsync(destFile, 'B');
+			assert.isFalse(await OS.File.exists(tmpFile));
 			// Make sure .tmp file was deleted
-			assert.isFalse(yield OS.File.exists(tmpFile + '.tmp'));
+			assert.isFalse(await OS.File.exists(tmpFile + '.tmp'));
 		});
 	});
 	
@@ -181,26 +181,26 @@ describe("Zotero.File", function () {
 	
 	
 	describe("#getClosestDirectory()", function () {
-		it("should return directory for file that exists", function* () {
-			var tmpDir = yield getTempDirectory();
-			var closest = yield Zotero.File.getClosestDirectory(tmpDir);
+		it("should return directory for file that exists", async function () {
+			var tmpDir = await getTempDirectory();
+			var closest = await Zotero.File.getClosestDirectory(tmpDir);
 			assert.equal(closest, tmpDir);
 		});
 		
-		it("should return parent directory for missing file", function* () {
-			var tmpDir = yield getTempDirectory();
-			var closest = yield Zotero.File.getClosestDirectory(OS.Path.join(tmpDir, 'a'));
+		it("should return parent directory for missing file", async function () {
+			var tmpDir = await getTempDirectory();
+			var closest = await Zotero.File.getClosestDirectory(OS.Path.join(tmpDir, 'a'));
 			assert.equal(closest, tmpDir);
 		});
 		
-		it("should find an existing directory three levels up from a missing file", function* () {
-			var tmpDir = yield getTempDirectory();
-			var closest = yield Zotero.File.getClosestDirectory(OS.Path.join(tmpDir, 'a', 'b', 'c'));
+		it("should find an existing directory three levels up from a missing file", async function () {
+			var tmpDir = await getTempDirectory();
+			var closest = await Zotero.File.getClosestDirectory(OS.Path.join(tmpDir, 'a', 'b', 'c'));
 			assert.equal(closest, tmpDir);
 		});
 		
-		it("should return false for a path that doesn't exist at all", function* () {
-			assert.isFalse(yield Zotero.File.getClosestDirectory('/a/b/c'));
+		it("should return false for a path that doesn't exist at all", async function () {
+			assert.isFalse(await Zotero.File.getClosestDirectory('/a/b/c'));
 		});
 	});
 	
@@ -220,31 +220,74 @@ describe("Zotero.File", function () {
 	});
 	
 	
+	describe("#isAPFS()", function () {
+		it("should return true on macOS for the temp directory", function () {
+			if (!Zotero.isMac) this.skip();
+			assert.isTrue(Zotero.File.isAPFS(Zotero.getTempDirectory().path));
+		});
+
+		it("should return false on non-Mac platforms", function () {
+			if (Zotero.isMac) this.skip();
+			assert.isFalse(Zotero.File.isAPFS(Zotero.getTempDirectory().path));
+		});
+	});
+
+	describe("#copyFile()", function () {
+		it("should copy a file", async function () {
+			let tmpDir = await getTempDirectory();
+			let source = OS.Path.join(tmpDir, "source.txt");
+			let target = OS.Path.join(tmpDir, "target.txt");
+			await Zotero.File.putContentsAsync(source, "Hello world");
+
+			await Zotero.File.copyFile(source, target);
+
+			assert.isTrue(await OS.File.exists(target));
+			assert.equal(await Zotero.File.getContentsAsync(target), "Hello world");
+		});
+
+		it("should copy a file to a different directory", async function () {
+			let tmpDir = await getTempDirectory();
+			let subDir = OS.Path.join(tmpDir, "sub");
+			await OS.File.makeDir(subDir);
+			let source = OS.Path.join(tmpDir, "source.txt");
+			let target = OS.Path.join(subDir, "target.txt");
+			await Zotero.File.putContentsAsync(source, "Hello world");
+
+			await Zotero.File.copyFile(source, target);
+
+			assert.isTrue(await OS.File.exists(target));
+			assert.equal(await Zotero.File.getContentsAsync(target), "Hello world");
+			// Source should still exist
+			assert.isTrue(await OS.File.exists(source));
+		});
+	});
+
+
 	describe("#copyDirectory()", function () {
-		it("should copy all files within a directory", function* () {
+		it("should copy all files within a directory", async function () {
 			var tmpDir = Zotero.getTempDirectory().path;
 			var tmpCopyDir = OS.Path.join(tmpDir, "copyDirectory")
 			var source = OS.Path.join(tmpCopyDir, "1");
 			var target = OS.Path.join(tmpCopyDir, "2");
-			yield OS.File.makeDir(source, {
+			await OS.File.makeDir(source, {
 				from: tmpDir
 			});
 			
-			yield Zotero.File.putContentsAsync(OS.Path.join(source, "A"), "Test 1");
-			yield Zotero.File.putContentsAsync(OS.Path.join(source, "B"), "Test 2");
+			await Zotero.File.putContentsAsync(OS.Path.join(source, "A"), "Test 1");
+			await Zotero.File.putContentsAsync(OS.Path.join(source, "B"), "Test 2");
 			
-			yield OS.File.removeDir(target, {
+			await OS.File.removeDir(target, {
 				ignoreAbsent: true
 			});
 			
-			yield Zotero.File.copyDirectory(source, target);
+			await Zotero.File.copyDirectory(source, target);
 			
 			assert.equal(
-				(yield Zotero.File.getContentsAsync(OS.Path.join(target, "A"))),
+				((await Zotero.File.getContentsAsync(OS.Path.join(target, "A")))),
 				"Test 1"
 			);
 			assert.equal(
-				(yield Zotero.File.getContentsAsync(OS.Path.join(target, "B"))),
+				((await Zotero.File.getContentsAsync(OS.Path.join(target, "B")))),
 				"Test 2"
 			);
 		})
@@ -283,7 +326,16 @@ describe("Zotero.File", function () {
 			var tmpPath = await getTempDirectory();
 			var destPath = OS.Path.join(tmpPath, 'missing');
 			var linkPath = OS.Path.join(tmpPath, 'link');
-			await OS.File.unixSymLink(destPath, linkPath);
+			var isSymlink = false;
+			try {
+				await OS.File.unixSymLink(destPath, linkPath);
+				isSymlink = Zotero.File.pathToFile(linkPath).isSymlink();
+			}
+			catch (e) {}
+			if (!isSymlink) {
+				// Symlink couldn't be created or isn't visible as one (e.g., on CIFS)
+				this.skip();
+			}
 			
 			assert.throws(() => Zotero.File.createDirectoryIfMissing(linkPath), /^Broken symlink/);
 		});
@@ -298,7 +350,16 @@ describe("Zotero.File", function () {
 			var tmpPath = await getTempDirectory();
 			var destPath = OS.Path.join(tmpPath, 'missing');
 			var linkPath = OS.Path.join(tmpPath, 'link');
-			await OS.File.unixSymLink(destPath, linkPath);
+			var isSymlink = false;
+			try {
+				await OS.File.unixSymLink(destPath, linkPath);
+				isSymlink = Zotero.File.pathToFile(linkPath).isSymlink();
+			}
+			catch (e) {}
+			if (!isSymlink) {
+				// Symlink couldn't be created or isn't visible as one (e.g., on CIFS)
+				this.skip();
+			}
 			
 			var e = await getPromiseError(Zotero.File.createDirectoryIfMissingAsync(linkPath));
 			assert.ok(e);
@@ -336,19 +397,19 @@ describe("Zotero.File", function () {
 	});
 	
 	describe("#zipDirectory()", function () {
-		it("should compress a directory recursively", function* () {
+		it("should compress a directory recursively", async function () {
 			var tmpPath = Zotero.getTempDirectory().path;
 			var path = OS.Path.join(tmpPath, Zotero.Utilities.randomString());
-			yield OS.File.makeDir(path, { unixMode: 0o755 });
-			yield Zotero.File.putContentsAsync(OS.Path.join(path, '.zotero-ft-cache'), '');
-			yield Zotero.File.putContentsAsync(OS.Path.join(path, 'a.txt'), 'A');
+			await OS.File.makeDir(path, { unixMode: 0o755 });
+			await Zotero.File.putContentsAsync(OS.Path.join(path, '.zotero-ft-cache'), '');
+			await Zotero.File.putContentsAsync(OS.Path.join(path, 'a.txt'), 'A');
 			// Create subdirectory
 			var subPath = OS.Path.join(path, 'sub');
-			yield OS.File.makeDir(subPath, { unixMode: 0o755 });
-			yield Zotero.File.putContentsAsync(OS.Path.join(subPath, 'b.txt'), 'B');
+			await OS.File.makeDir(subPath, { unixMode: 0o755 });
+			await Zotero.File.putContentsAsync(OS.Path.join(subPath, 'b.txt'), 'B');
 			
 			var zipFile = OS.Path.join(tmpPath, 'test.zip');
-			yield Zotero.File.zipDirectory(path, zipFile);
+			await Zotero.File.zipDirectory(path, zipFile);
 			
 			var zr = Components.classes["@mozilla.org/libjar/zip-reader;1"]
 				.createInstance(Components.interfaces.nsIZipReader);
@@ -442,7 +503,7 @@ describe("Zotero.File", function () {
 	
 	
 	describe("#checkFileAccessError()", function () {
-		it("should catch OS.File access-denied errors", function* () {
+		it("should catch OS.File access-denied errors", async function () {
 			// We can't modify a real OS.File.Error, but we also don't do an instanceof check in
 			// checkFileAccessError, so just set the expected properties.
 			var e = {
@@ -469,7 +530,7 @@ describe("Zotero.File", function () {
 
 		before(async function () {
 			// Real HTTP server
-			Components.utils.import("resource://zotero-unit/httpd.js");
+			var { HttpServer } = ChromeUtils.importESModule("chrome://remote/content/server/httpd.sys.mjs");;
 			port = 16213;
 			httpd = new HttpServer();
 			baseURL = `http://127.0.0.1:${port}`;
@@ -489,7 +550,7 @@ describe("Zotero.File", function () {
 		});
 
 		after(function* () {
-			var defer = new Zotero.Promise.defer();
+			var defer = Zotero.Promise.defer();
 			httpd.stop(() => defer.resolve());
 			yield defer.promise;
 		});
@@ -505,10 +566,9 @@ describe("Zotero.File", function () {
 		it("should concurrently download three large files", async function () {
 			const url = `${baseURL}/file1.txt`;
 			
-			var { ConcurrentCaller } = ChromeUtils.import("resource://zotero/concurrentCaller.js");
+			const { ConcurrentCaller } = ChromeUtils.importESModule("resource://zotero/concurrentCaller.mjs");
 			var caller = new ConcurrentCaller({
 				numConcurrent: 3,
-				Promise: Zotero.Promise,
 			});
 
 			let failed = false;

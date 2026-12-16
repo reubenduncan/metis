@@ -70,10 +70,10 @@ const xpcomFilesLocal = [
 	'annotations',
 	'api',
 	'attachments',
-	'browserDownload',
+	'attachmentReadObserver',
+	'browserRequest',
 	'cite',
 	'citeprocRsBridge',
-	'cookieSandbox',
 	'data/library',
 	'data/libraries',
 	'data/dataObject',
@@ -105,16 +105,21 @@ const xpcomFilesLocal = [
 	'feedReader',
 	'fileDragDataProvider',
 	'fulltext',
+	'httpIntegrationClient',
 	'id',
 	'integration',
 	'locale',
 	'locateManager',
 	'mime',
 	'notifier',
+	'undoHistory',
 	'fileHandlers',
+	'osKeyStore',
 	'plugins',
-	'pluginAPI/itemTreeManager',
+	'pluginAPI/menuManager',
 	'pluginAPI/itemPaneManager',
+	'pluginAPI/itemTreeManager',
+	'sdt',
 	'reader',
 	'progressQueue',
 	'progressQueueDialog',
@@ -124,8 +129,12 @@ const xpcomFilesLocal = [
 	'retractions',
 	'router',
 	'schema',
-	'server',
-	'server_integration',
+	'server/server',
+	'server/server_integration',
+	'server/server_connector',
+	'server/server_connectorIntegration',
+	'server/server_localAPI',
+	'server/saveSession',
 	'session',
 	'streamer',
 	'style',
@@ -141,43 +150,35 @@ const xpcomFilesLocal = [
 	'storage',
 	'storage/storageEngine',
 	'storage/storageLocal',
+	'storage/fileChangeWatcher',
 	'storage/storageRequest',
 	'storage/storageResult',
 	'storage/storageUtilities',
-	'storage/streamListener',
 	'storage/zfs',
 	'storage/webdav',
 	'syncedSettings',
-	'timeline',
 	'uri',
 	'users',
 	'translation/translate_item',
 	'translation/translators',
-	'connector/httpIntegrationClient',
-	'connector/server_connector',
-	'connector/server_connectorIntegration',
-	'localAPI/server_localAPI',
 ];
 
-Components.utils.import("resource://gre/modules/ComponentUtils.jsm");
-const { CommandLineOptions } = ChromeUtils.importESModule("chrome://zotero/content/modules/commandLineOptions.mjs");
+import { CommandLineOptions } from "chrome://zotero/content/modules/commandLineOptions.mjs";
 
 var instanceID = (new Date()).getTime();
 var isFirstLoadThisSession = true;
 var zContext = null;
 var initCallbacks = [];
 
-// Components.utils.import('resource://zotero/require.js');
+// Cu.import('resource://zotero/require.js');
 // Not using Cu.import here since we don't want the require module to be cached
 // for includes within ZoteroPane or other code, where we want the window instance available to modules.
 Components.classes["@mozilla.org/moz/jssubscript-loader;1"]
 	.getService(Components.interfaces.mozIJSSubScriptLoader)
 	.loadSubScript('resource://zotero/require.js');
 
-var ZoteroContext = function() {}
+var ZoteroContext = function () {}
 ZoteroContext.prototype = {
-	require,
-	
 	/**
 	 * Shuts down Zotero, calls a callback (that may return a promise),
 	 * then reinitializes Zotero. Returns a promise that is resolved
@@ -185,12 +186,12 @@ ZoteroContext.prototype = {
 	 */
 	reinit: function (cb, options = {}) {
 		Services.obs.notifyObservers(zContext.Zotero, "zotero-before-reload");
-		return zContext.Zotero.shutdown().then(function() {
+		return zContext.Zotero.shutdown().then(function () {
 			// Unregister custom protocol handler
 			Services.io.unregisterProtocolHandler('zotero');
 			
 			return cb ? cb() : false;
-		}).finally(function() {
+		}).finally(function () {
 			makeZoteroContext();
 			var o = {};
 			Object.assign(o, CommandLineOptions);
@@ -200,16 +201,13 @@ ZoteroContext.prototype = {
 	}
 };
 
-const { XPCOMUtils } = ChromeUtils.import(
-	"resource://gre/modules/XPCOMUtils.jsm"
-);
-XPCOMUtils.defineLazyModuleGetters(ZoteroContext.prototype, {
-	setTimeout: "resource://gre/modules/Timer.jsm",
-	clearTimeout: "resource://gre/modules/Timer.jsm",
-	setInterval: "resource://gre/modules/Timer.jsm",
-	clearInterval: "resource://gre/modules/Timer.jsm",
-	requestIdleCallback: "resource://gre/modules/Timer.jsm",
-	cancelIdleCallback: "resource://gre/modules/Timer.jsm",
+ChromeUtils.defineESModuleGetters(ZoteroContext.prototype, {
+	setTimeout: "resource://gre/modules/Timer.sys.mjs",
+	clearTimeout: "resource://gre/modules/Timer.sys.mjs",
+	setInterval: "resource://gre/modules/Timer.sys.mjs",
+	clearInterval: "resource://gre/modules/Timer.sys.mjs",
+	requestIdleCallback: "resource://gre/modules/Timer.sys.mjs",
+	cancelIdleCallback: "resource://gre/modules/Timer.sys.mjs",
 });
 
 /**
@@ -233,10 +231,27 @@ function makeZoteroContext() {
 		for(var key in zContext.Zotero) delete zContext.Zotero[key];
 	} else {
 		zContext = new ZoteroContext();
-		zContext.Zotero = function() {};
+		zContext.Zotero = function () {};
 
-		// Override Date prototype to follow Zotero configured locale #3880
-		subscriptLoader.loadSubScript("chrome://zotero/content/dateOverrides.js");
+		// Override Date prototype to follow Zotero configured locale (#3880).
+		// Patch this module scope, every open chrome window, and each chrome
+		// window opened in the future. Each require loader sandbox is patched
+		// separately in require.js.
+		let dateOverridesURL = "chrome://zotero/content/dateOverrides.js";
+		subscriptLoader.loadSubScript(dateOverridesURL);
+		for (let win of Services.wm.getEnumerator(null)) {
+			subscriptLoader.loadSubScript(dateOverridesURL, win);
+		}
+		Services.ww.registerNotification({
+			observe(subject, topic) {
+				if (topic !== 'domwindowopened') {
+					return;
+				}
+				subject.addEventListener('load', () => {
+					subscriptLoader.loadSubScript(dateOverridesURL, subject);
+				}, { once: true });
+			}
+		});
 	}
 	
 	// Load zotero.js first
@@ -280,6 +295,27 @@ function makeZoteroContext() {
 		}
 	}
 	
+	// Load platform-specific FileChangeWatcher backend
+	{
+		let os = Services.appinfo.OS;
+		let backendFile = os == "Darwin" ? "storage/fileChangeWatcher_fsevents"
+			: os == "WINNT" ? "storage/fileChangeWatcher_rdcw"
+			: os == "Linux" ? "storage/fileChangeWatcher_inotify"
+			: null;
+		if (backendFile) {
+			try {
+				subscriptLoader.loadSubScript(
+					"chrome://zotero/content/xpcom/" + backendFile + ".js", zContext, "utf-8"
+				);
+			}
+			catch (e) {
+				dump("Error loading " + backendFile + ".js\n\n");
+				dump(e + "\n\n");
+				Components.utils.reportError("Error loading " + backendFile + ".js");
+			}
+		}
+	}
+
 	// Load RDF files into Zotero.RDF.AJAW namespace (easier than modifying all of the references)
 	const rdfXpcomFiles = [
 		'rdf/init',
@@ -299,7 +335,7 @@ function makeZoteroContext() {
 	
 	// add connector-related properties
 	zContext.Zotero.instanceID = instanceID;
-	zContext.Zotero.__defineGetter__("isFirstLoadThisSession", function() { return isFirstLoadThisSession; });
+	zContext.Zotero.__defineGetter__("isFirstLoadThisSession", function () { return isFirstLoadThisSession; });
 };
 
 /**

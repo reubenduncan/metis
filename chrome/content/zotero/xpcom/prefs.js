@@ -22,7 +22,7 @@
 	
 	***** END LICENSE BLOCK *****
 */
-Zotero.Prefs = new function() {
+Zotero.Prefs = new function () {
 	// Privileged methods
 	this.get = get;
 	this.set = set;
@@ -41,10 +41,12 @@ Zotero.Prefs = new function() {
 		if (Zotero.addShutdownListener) {
 			Zotero.addShutdownListener(this.unregister.bind(this));
 		}
+		
+		this._checkUserJS();
 
 		// Process pref version updates
 		var fromVersion = this.get('prefVersion');
-		var toVersion = 13;
+		var toVersion = 22;
 		if (!fromVersion) {
 			this.set('prefVersion', toVersion);
 		}
@@ -148,11 +150,96 @@ Zotero.Prefs = new function() {
 					case 13:
 						Zotero.Prefs.clear('ui.popup.disable_autohide', true);
 						break;
+					
+					// Convert from `reader.customThemes` pref to `readerCustomThemes` synced setting
+					case 14: {
+						// Store the pref in a closure and clear it. Migrate to synced setting when ready.
+						// try/catch block to prevent migration from failing if the JSON is invalid
+						try {
+							let readerCustomThemes = JSON.parse(this.get('reader.customThemes') ?? '[]');
+							if (readerCustomThemes?.length) {
+								Zotero.initializationPromise.then(() => {
+									Zotero.SyncedSettings.set(Zotero.Libraries.userLibraryID, 'readerCustomThemes', readerCustomThemes);
+								});
+							}
+						}
+						finally {
+							this.clear('reader.customThemes');
+						}
+						break;
+					}
+					
+					case 15: {
+						// If classic citation dialog was used before the redesigned citation dialog was implemented,
+						// set new dialog's last used mode to "library"
+						if (this.get('integration.useClassicAddCitationDialog')) {
+							this.set('integration.citationDialogLastUsedMode', 'library');
+							this.clear('integration.useClassicAddCitationDialog');
+						}
+						// pref citationDialogLastClosedMode was renamed to citationDialogLastUsedMode
+						// when the dialog was in beta. If the old pref is found, migrate and clear it
+						let lastClosed = this.get('integration.citationDialogLastClosedMode');
+						if (lastClosed) {
+							this.set('integration.citationDialogLastUsedMode', lastClosed);
+							this.clear('integration.citationDialogLastClosedMode');
+						}
+						break;
+					}
+					
+					// Clear removed 'reopenPanesOnRestart' pref
+					// (Panes are no longer reopened on restart)
+					case 16:
+						this.clear('reopenPanesOnRestart');
+						break;
+					
+					case 17: {
+						if (this.get('autoRenameFiles')) {
+							// If the user has `autoRenameFiles` enabled, show a banner informing that file names are now kept in sync
+							this.set('autoRenameFiles.bannerShown', false);
+						}
+						let attachmentRenameTemplate = this.get('attachmentRenameTemplate');
+						if (this.prefHasUserValue('attachmentRenameTemplate')) {
+							// If the user has a custom template, reset `autoRenameFiles.done` so that the "Rename Files Now" button appears in preferences
+							Zotero.initializationPromise.then(() => {
+								Zotero.SyncedSettings.set(Zotero.Libraries.userLibraryID, 'attachmentRenameTemplate', attachmentRenameTemplate);
+								this.set('autoRenameFiles.done', false);
+							});
+						}
+						break;
+					}
+					
+					case 19:
+						Zotero.Prefs.clear('firstRunGuidanceShown.z7Banner');
+						break;
+					
+					case 20:
+						// QuickFormat dialog no longer exists -- replaced with `.citationDialog`
+						this.clear("firstRunGuidanceShown.quickFormat");
+						break;
+					
+					case 21:
+						this.set('firstRunGuidanceShown.readAloud', false);
+						break;
+
+					// downloadPDFViaBrowser.* -> browserRequest.*;
+					// module was generalized to handle more than PDF downloads
+					case 22:
+						if (this.prefHasUserValue('downloadPDFViaBrowser.onLoadTimeout')) {
+							this.set('browserRequest.onLoadTimeout',
+								this.get('downloadPDFViaBrowser.onLoadTimeout'));
+							this.clear('downloadPDFViaBrowser.onLoadTimeout');
+						}
+						if (this.prefHasUserValue('downloadPDFViaBrowser.downloadTimeout')) {
+							this.set('browserRequest.timeout',
+								this.get('downloadPDFViaBrowser.downloadTimeout'));
+							this.clear('downloadPDFViaBrowser.downloadTimeout');
+						}
+						break;
 				}
 			}
 			this.set('prefVersion', toVersion);
 		}
-	}
+	};
 	
 	
 	/**
@@ -273,7 +360,7 @@ Zotero.Prefs = new function() {
 	
 	// Handlers for some Zotero preferences
 	var _handlers = [
-		[ "automaticScraperUpdates", function(val) {
+		[ "automaticScraperUpdates", function (val) {
 			if (val){
 				Zotero.Schema.updateFromRepository(1);
 			}
@@ -287,18 +374,20 @@ Zotero.Prefs = new function() {
 		["uiDensity", function () {
 			Zotero.UIProperties.setAll();
 		}],
-		["recursiveCollections", function() {
-			Zotero.getActiveZoteroPane().itemsView.refreshAndMaintainSelection();
-		}],
-		[ "layout", function(val) {
+		[ "layout", function (val) {
 			Zotero.getActiveZoteroPane().updateLayout();
 		}],
-		[ "note.fontSize", function(val) {
+		[ "note.fontSize", function (val) {
 			if (val < 6) {
 				Zotero.Prefs.set('note.fontSize', 11);
 			}
 		}],
-		[ "sync.autoSync", function(val) {
+		[ "note.tabFontSize", function (val) {
+			if (val < 6) {
+				Zotero.Prefs.set('note.tabFontSize', 11);
+			}
+		}],
+		[ "sync.autoSync", function (val) {
 			if (val) {
 				Zotero.Sync.EventListeners.AutoSyncListener.register();
 				Zotero.Sync.EventListeners.IdleListener.register();
@@ -317,7 +406,7 @@ Zotero.Prefs = new function() {
 				Zotero.logError(e);
 			}
 		}],
-		[ "search.quicksearch-mode", function(val) {
+		[ "search.quicksearch-mode", function (val) {
 			var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
 						.getService(Components.interfaces.nsIWindowMediator);
 			var enumerator = wm.getEnumerator("navigator:browser");
@@ -334,7 +423,7 @@ Zotero.Prefs = new function() {
 				Zotero.updateQuickSearchBox(win.document);
 			}
 		}],
-		[ "cite.useCiteprocRs", function(val) {
+		[ "cite.useCiteprocRs", function (val) {
 			val && Zotero.CiteprocRs.init();
 		}]
 	];
@@ -368,10 +457,14 @@ Zotero.Prefs = new function() {
 			return;
 		}
 		
-		var obs = _observers[data];
-		for (var i=0; i<obs.length; i++) {
+		var observersForPref = _observers[data];
+		for (let observer of observersForPref) {
+			if (Zotero.Debug.enabled && Zotero.Utilities.Internal.isObjectLeakingWindow(observer)) {
+				Zotero.warn(`Pref observer for '${data}' belongs to leaked window`);
+			}
+			
 			try {
-				obs[i](this.get(data, true));
+				observer(this.get(data, true));
 			}
 			catch (e) {
 				Zotero.debug("Error while executing preference observer handler for " + data);
@@ -426,7 +519,9 @@ Zotero.Prefs = new function() {
 		const prefKeys = {
 			duplicates: 'duplicateLibraries',
 			unfiled: 'unfiledLibraries',
-			retracted: 'retractedLibraries'
+			recentlyRead: 'recentlyReadLibraries',
+			retracted: 'retractedLibraries',
+			publications: 'publications'
 		};
 		let prefKey = prefKeys[type];
 		if (!prefKey) {
@@ -459,7 +554,9 @@ Zotero.Prefs = new function() {
 		const prefKeys = {
 			duplicates: 'duplicateLibraries',
 			unfiled: 'unfiledLibraries',
-			retracted: 'retractedLibraries'
+			recentlyRead: 'recentlyReadLibraries',
+			retracted: 'retractedLibraries',
+			publications: 'publications'
 		};
 		let prefKey = prefKeys[type];
 		if (!prefKey) {
@@ -509,5 +606,54 @@ Zotero.Prefs = new function() {
 
 			return `{{ ${[field, truncate, prefix, suffix].filter(f => f !== null).join(' ')} }}`;
 		});
+	};
+
+	/**
+	 * Preferences set in <profile>/user.js override prefs.js, so they can't
+	 * be changed via the UI and may be hard to locate and remove. Warn if
+	 * user.js contains user_pref() directives.
+	 */
+	this._checkUserJS = async function () {
+		let userJSPath = PathUtils.join(Zotero.Profile.dir, 'user.js');
+		let userJS;
+		try {
+			userJS = await Zotero.File.getContentsAsync(userJSPath);
+		}
+		catch {
+			return;
+		}
+		
+		const DISALLOWED_PREF_RE = /^\s*user_pref\s*\(\s*['"]extensions\.zotero\.fileHandler\..+$/g;
+		
+		let updatedUserJS = userJS
+			.split('\n')
+			.filter((prefLine) => {
+				if (DISALLOWED_PREF_RE.test(prefLine)) {
+					Zotero.debug('user.js contains disallowed pref: ' + prefLine);
+					return false;
+				}
+				return true;
+			})
+			.join('\n');
+		
+		if (updatedUserJS === userJS) {
+			return;
+		}
+		
+		try {
+			await Zotero.File.putContentsAsync(userJSPath, updatedUserJS);
+
+			Zotero.alert(null,
+				Zotero.getString('general-error'),
+				Zotero.getString('userjs-pref-warning')
+			);
+			Services.startup.quit(
+				Components.interfaces.nsIAppStartup.eAttemptQuit
+				| Components.interfaces.nsIAppStartup.eRestart
+			);
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
 	};
 };

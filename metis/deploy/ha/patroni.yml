@@ -1,0 +1,36 @@
+etcd3:
+  hosts: [witness-a:2379, witness-b:2379, witness-c:2379]
+bootstrap:
+  dcs:
+    ttl: 20
+    loop_wait: 2
+    retry_timeout: 4
+    primary_start_timeout: 0
+    primary_stop_timeout: 8
+    check_timeline: true
+    synchronous_mode: quorum
+    synchronous_mode_strict: true
+    synchronous_node_count: 1
+    postgresql:
+      use_pg_rewind: true
+      parameters:
+        synchronous_commit: "on"
+        shared_buffers: 32MB
+        max_connections: 60
+  initdb:
+    - data-checksums
+    - encoding: UTF8
+    - auth-host: scram-sha-256
+    - auth-local: peer
+  pg_hba:
+    - local all all peer
+    - host replication replicator all scram-sha-256
+    - host all all all scram-sha-256
+postgresql:
+  listen: 0.0.0.0:5432
+  bin_dir: /usr/lib/postgresql/17/bin
+  data_dir: /var/lib/postgresql/data/pgdata
+  parameters:
+    unix_socket_directories: /tmp
+restapi:
+  listen: 0.0.0.0:8008

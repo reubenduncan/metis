@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "同步">
 <!ENTITY zotero.preferences.sync.username "用户名:">
 <!ENTITY zotero.preferences.sync.password "密码:">
-<!ENTITY zotero.preferences.sync.syncServer "数据同步">
-<!ENTITY zotero.preferences.sync.setUpSync "启用同步">
-<!ENTITY zotero.preferences.sync.unlinkAccount "退出账户…">
 <!ENTITY zotero.preferences.sync.createAccount "创建账户">
 <!ENTITY zotero.preferences.sync.lostPassword "忘记密码?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "自动同步">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "文件同步">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "网址:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "“我的文库”附件同步方式：">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "使用 Zotero 云存储同步群组文献库中的附件">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "下载文件">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "在同步时">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "在需要时">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "验证服务器">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "使用 Zotero 云存储即代表您接受其">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "条款和条件">
 <!ENTITY zotero.preferences.sync.librariesToSync "要同步的文献库">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "选择文献库…">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "同步">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "引用">
 <!ENTITY zotero.preferences.cite.wordProcessors "文档编辑软件">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "使用经典版“添加引注”对话框">
 <!ENTITY zotero.preferences.styleEditor "样式编辑器">
 <!ENTITY zotero.preferences.stylePreview "样式预览">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "标题">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "最后更新">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "获取更多样式…">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "保存到 Zotero (地址栏图标)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "聚焦文库窗格">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "检查数据库完整性">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "重置转换器和样式…">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "重置转换器…">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "重置样式…">
 
 <!ENTITY zotero.preferences.configEditor "设置编辑器">

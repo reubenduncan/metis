@@ -39,6 +39,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 		}
 	});
 	Zotero.defineProperty(this, 'syncInProgress', { get: () => _syncInProgress });
+	Zotero.defineProperty(this, 'backgroundSync', { get: () => _backgroundSync });
 	Zotero.defineProperty(this, 'lastSyncStatus', { get: () => _lastSyncStatus });
 	
 	Zotero.defineProperty(this, 'RESET_MODE_FROM_SERVER', { value: 1 });
@@ -59,21 +60,21 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	var _apiKey = options.apiKey;
 	Zotero.defineProperty(this, 'apiKey', { set: val => _apiKey = val });
 	
-	Components.utils.import("resource://zotero/concurrentCaller.js");
+	const { ConcurrentCaller } = ChromeUtils.importESModule("resource://zotero/concurrentCaller.mjs");
 	this.caller = new ConcurrentCaller({
 		numConcurrent: 4,
 		stopOnError,
 		logger: msg => Zotero.debug(msg),
-		onError: e => Zotero.logError(e),
-		Promise: Zotero.Promise
+		onError: e => Zotero.logError(e)
 	});
 	
 	var _enabled = false;
 	var _autoSyncTimer;
 	var _delaySyncUntil;
-	var _delayPromises = [];
+	var _delayPromises = new Set();
 	var _firstInSession = true;
 	var _syncInProgress = false;
+	var _backgroundSync = false;
 	var _queuedSyncOptions = [];
 	var _stopping = false;
 	var _canceller;
@@ -117,13 +118,13 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	this.sync = Zotero.serial(function (options = {}) {
 		return this._sync(options);
 	});
-	
-	
-	this._sync = Zotero.Promise.coroutine(function* (options) {
+
+
+	this._sync = async function (options) {
 		// Clear message list
 		_errors = [];
 		_tooltipMessages = [];
-		
+
 		// Shouldn't be possible because of serial()
 		if (_syncInProgress) {
 			let msg = Zotero.getString('sync.error.syncInProgress');
@@ -132,12 +133,17 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			return false;
 		}
 		_syncInProgress = true;
+		_backgroundSync = !!options.background;
 		_stopping = false;
+
+		// Reset remote-change tracking for this sync; the undo stack is
+		// cleared lazily at the end only if remote mutations were applied.
+		Zotero.Sync.Data.Local.resetRemoteChangesApplied();
 		
 		try {
-			yield Zotero.Notifier.trigger('start', 'sync', []);
+			await Zotero.Notifier.trigger('start', 'sync', []);
 			
-			let apiKey = yield _getAPIKey();
+			let apiKey = await _getAPIKey();
 			if (!apiKey) {
 				throw new Zotero.Error("API key not set", Zotero.Error.ERROR_API_KEY_NOT_SET);
 			}
@@ -154,22 +160,14 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				this.setSyncStatus(Zotero.getString('sync.status.waiting'));
 				let delay = _delaySyncUntil - new Date();
 				Zotero.debug(`Waiting ${delay} ms to sync`);
-				yield Zotero.Promise.delay(delay);
+				await Zotero.Promise.delay(delay);
 			}
 			
 			// If paused, wait until we're done
-			while (true) {
-				if (_delayPromises.some(p => p.isPending())) {
-					this.setSyncStatus(Zotero.getString('sync.status.waiting'));
-					Zotero.debug("Syncing is paused -- waiting to sync");
-					yield Zotero.Promise.all(_delayPromises);
-					// If more were added, continue
-					if (_delayPromises.some(p => p.isPending())) {
-						continue;
-					}
-					_delayPromises = [];
-				}
-				break;
+			while (_delayPromises.size) {
+				this.setSyncStatus(Zotero.getString('sync.status.waiting'));
+				Zotero.debug("Syncing is paused -- waiting to sync");
+				await Promise.all(_delayPromises);
 			}
 			
 			// purgeDataObjects() starts a transaction, so if there's an active one then show a
@@ -179,18 +177,18 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			while (Zotero.DB.inTransaction()) {
 				this.setSyncStatus(Zotero.getString('sync.status.waiting'));
 				Zotero.debug("Transaction in progress -- waiting to sync");
-				yield Zotero.DB.waitForTransaction('sync');
+				await Zotero.DB.waitForTransaction('sync');
 				_stopCheck();
 			}
 			
 			this.setSyncStatus(Zotero.getString('sync.status.preparing'));
 			
 			let client = this.getAPIClient({ apiKey });
-			let keyInfo = yield this.checkAccess(client, options);
+			let keyInfo = await this.checkAccess(client, options);
 			
 			_stopCheck();
 			
-			let emptyLibraryContinue = yield this.checkEmptyLibrary(keyInfo);
+			let emptyLibraryContinue = await this.checkEmptyLibrary(keyInfo);
 			if (!emptyLibraryContinue) {
 				Zotero.debug("Syncing cancelled because user library is empty");
 				return false;
@@ -199,11 +197,12 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			let wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
 				.getService(Components.interfaces.nsIWindowMediator);
 			let lastWin = wm.getMostRecentWindow("navigator:browser");
-			let ok = yield Zotero.Sync.Data.Local.checkUser(
+			let ok = await Zotero.Sync.Data.Local.checkUser(
 				lastWin,
 				keyInfo.userID,
 				keyInfo.username,
-				keyInfo.displayName
+				keyInfo.displayName,
+				keyInfo.emails
 			);
 			if (!ok) {
 				Zotero.debug("User cancelled sync on username mismatch");
@@ -230,11 +229,11 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 					}
 				}.bind(this),
 				background: !!options.background,
-				firstInSession: _firstInSession,
+				firstInSession: options.firstInSession,
 				resetMode: options.resetMode
 			};
 			
-			var librariesToSync = options.libraries = yield this.checkLibraries(
+			var librariesToSync = options.libraries = await this.checkLibraries(
 				client,
 				options,
 				keyInfo,
@@ -260,7 +259,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			for (let libraryID of librariesToSync) {
 				let library = Zotero.Libraries.get(libraryID);
 				if (!library.getDataLoaded('item')) {
-					yield library.waitForDataLoad('item');
+					await library.waitForDataLoad('item');
 				}
 			}
 			
@@ -276,7 +275,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 					// TODO: Back off and/or nicer error
 					throw new Error("Too many sync attempts -- stopping");
 				}
-				let nextLibraries = yield _doDataSync(librariesToSync, engineOptions);
+				let nextLibraries = await _doDataSync(librariesToSync, engineOptions);
 				// Remove failed libraries from the successful set
 				Zotero.Utilities.arrayDiff(librariesToSync, nextLibraries).forEach(libraryID => {
 					successfulLibraries.delete(libraryID);
@@ -285,7 +284,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				_stopCheck();
 				
 				// Run file sync on all allowed libraries that passed the last data sync
-				librariesToSync = yield _doFileSync(
+				librariesToSync = await _doFileSync(
 					nextLibraries.filter(libraryID => fileLibrariesToSync.has(libraryID)),
 					engineOptions
 				);
@@ -297,7 +296,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				_stopCheck();
 				
 				// Run full-text sync on all allowed libraries that haven't failed a data sync
-				librariesToSync = yield _doFullTextSync(
+				librariesToSync = await _doFullTextSync(
 					[...successfulLibraries].filter(libraryID => fullTextLibrariesToSync.has(libraryID)),
 					engineOptions
 				);
@@ -328,32 +327,39 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			}
 		}
 		finally {
-			yield this.end(options);
-			
+			await this.end(options);
+
+			// Clear undo history if this iteration applied remote changes.
+			// Done before any restart/queued recursive call so the inner
+			// sync's reset doesn't lose the decision made here.
+			if (Zotero.Sync.Data.Local.remoteChangesApplied) {
+				Zotero.UndoHistory.clear();
+			}
+
 			if (options.restartSync) {
 				delete options.restartSync;
 				Zotero.debug("Restarting sync");
-				yield this._sync(options);
+				await this._sync(options);
 				return;
 			}
 			// If an auto-sync was queued while a sync was ongoing, start again with its options
 			else if (_queuedSyncOptions.length) {
 				Zotero.debug("Restarting sync");
-				yield this._sync(JSON.parse(_queuedSyncOptions.shift()));
+				await this._sync(JSON.parse(_queuedSyncOptions.shift()));
 				return;
 			}
-			
+
 			Zotero.debug("Done syncing");
 			Zotero.Notifier.trigger('finish', 'sync', librariesToSync || []);
 		}
-	});
+	};
 	
 	
 	/**
 	 * Check key for current user info and return access info
 	 */
-	this.checkAccess = Zotero.Promise.coroutine(function* (client, options={}) {
-		var json = yield client.getKeyInfo(options);
+	this.checkAccess = async function (client, options={}) {
+		var json = await client.getKeyInfo(options);
 		Zotero.debug(json);
 		if (!json) {
 			throw new Zotero.Error("API key not set", Zotero.Error.ERROR_API_KEY_INVALID);
@@ -365,17 +371,17 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 		if (!json.access) throw new Error("'access' not found in key response");
 		
 		return json;
-	});
+	};
 
 
 	// Prompt if library empty and there is no userID stored
-	this.checkEmptyLibrary = Zotero.Promise.coroutine(function* (keyInfo) {
+	this.checkEmptyLibrary = async function (keyInfo) {
 		let library = Zotero.Libraries.userLibrary;
 		let feeds = Zotero.Feeds.getAll();
 		let userID = Zotero.Users.getCurrentUserID();
 
 		if (!userID) {
-			let hasItems = yield library.hasItems();
+			let hasItems = await library.hasItems();
 			if (!hasItems && feeds.length <= 0 && !Zotero.resetDataDir) {
 				let ps = Services.prompt;
 				let index = ps.confirmEx(
@@ -414,13 +420,13 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			}
 		}
 		return true;
-	});
+	};
 	
 	
 	/**
 	 * @return {Promise<Integer[]> - IDs of libraries to sync
 	 */
-	this.checkLibraries = Zotero.Promise.coroutine(function* (client, options, keyInfo, libraries = []) {
+	this.checkLibraries = async function (client, options, keyInfo, libraries = []) {
 		var access = keyInfo.access;
 		
 		var syncAllLibraries = !libraries || !libraries.length;
@@ -468,7 +474,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				throw new Error("Full group access is currently required");
 			}
 			
-			let remoteGroupVersions = yield client.getGroupVersions(keyInfo.userID);
+			let remoteGroupVersions = await client.getGroupVersions(keyInfo.userID);
 			let remoteGroupIDs = Object.keys(remoteGroupVersions).map(id => parseInt(id));
 			let skippedGroups = Zotero.Sync.Data.Local.getSkippedGroups();
 			
@@ -590,7 +596,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			let removedLibraryIDs = [];
 			for (let group of removedGroups) {
 				removedLibraryIDs.push(group.libraryID);
-				yield group.eraseTx();
+				await group.eraseTx();
 			}
 			libraries = Zotero.Utilities.arrayDiff(libraries, removedLibraryIDs);
 			
@@ -599,14 +605,14 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				keptLibraryIDs.push(group.libraryID);
 				group.editable = false;
 				group.archived = true;
-				yield group.saveTx();
+				await group.saveTx();
 			}
 			libraries = Zotero.Utilities.arrayDiff(libraries, keptLibraryIDs);
 		}
 		
 		// Update metadata and permissions on missing or outdated groups
 		for (let groupID of groupsToDownload) {
-			let info = yield client.getGroup(groupID);
+			let info = await client.getGroup(groupID);
 			if (!info) {
 				throw new Error("Group " + groupID + " not found");
 			}
@@ -617,7 +623,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				let { editable, filesEditable } = Zotero.Groups.getPermissionsFromJSON(
 					info.data, keyInfo.userID
 				);
-				let keepGoing = yield Zotero.Sync.Data.Local.checkLibraryForAccess(
+				let keepGoing = await Zotero.Sync.Data.Local.checkLibraryForAccess(
 					null, group.libraryID, editable, filesEditable
 				);
 				// User chose to skip library
@@ -633,7 +639,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			group.version = info.version;
 			group.archived = false;
 			group.fromJSON(info.data, Zotero.Users.getCurrentUserID());
-			yield group.saveTx();
+			await group.saveTx();
 			
 			// Add group to library list
 			libraries.push(group.libraryID);
@@ -644,7 +650,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 		Zotero.debug(libraries);
 		
 		return [...new Set(libraries)];
-	});
+	};
 	
 	
 	/**
@@ -655,7 +661,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	 * @param {Boolean} skipUpdateLastSyncTime
 	 * @return {Integer[]} - Array of libraryIDs that completed successfully
 	 */
-	var _doDataSync = Zotero.Promise.coroutine(function* (libraries, options, skipUpdateLastSyncTime) {
+	var _doDataSync = async function (libraries, options, skipUpdateLastSyncTime) {
 		var successfulLibraries = [];
 		for (let libraryID of libraries) {
 			_stopCheck();
@@ -665,7 +671,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				opts.libraryID = libraryID;
 				
 				_currentEngine = new Zotero.Sync.Data.Engine(opts);
-				yield _currentEngine.start();
+				await _currentEngine.start();
 				_currentEngine = null;
 				successfulLibraries.push(libraryID);
 			}
@@ -693,17 +699,20 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 		// Update last-sync time if any libraries synced
 		// TEMP: Do we want to show updated time if some libraries haven't synced?
 		if (!libraries.length || successfulLibraries.length) {
-			yield Zotero.Sync.Data.Local.updateLastSyncTime();
+			await Zotero.Sync.Data.Local.updateLastSyncTime();
 		}
 		return successfulLibraries;
-	}.bind(this));
+	}.bind(this);
 	
 	
 	/**
 	 * @return {Integer[]} - Array of libraries that need data syncing again
 	 */
-	var _doFileSync = Zotero.Promise.coroutine(function* (libraries, options) {
+	var _doFileSync = async function (libraries, options) {
 		Zotero.debug("Starting file syncing");
+		// Drain file change events and run the modification check on the changed files across
+		// all libraries
+		await Zotero.Sync.Storage.FileChangeWatcher.snapshot();
 		var resyncLibraries = []
 		for (let libraryID of libraries) {
 			_stopCheck();
@@ -737,7 +746,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 					}
 					tries--;
 					_currentEngine = new Zotero.Sync.Storage.Engine(opts);
-					let results = yield _currentEngine.start();
+					let results = await _currentEngine.start();
 					_currentEngine = null;
 					if (results.syncRequired) {
 						resyncLibraries.push(libraryID);
@@ -774,13 +783,13 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			Zotero.debug("Libraries to resync: " + resyncLibraries.join(", "));
 		}
 		return resyncLibraries;
-	}.bind(this));
+	}.bind(this);
 	
 	
 	/**
 	 * @return {Integer[]} - Array of libraries that need data syncing again
 	 */
-	var _doFullTextSync = Zotero.Promise.coroutine(function* (libraries, options) {
+	var _doFullTextSync = async function (libraries, options) {
 		if (!Zotero.Prefs.get("sync.fulltext.enabled")) return [];
 		
 		Zotero.debug("Starting full-text syncing");
@@ -794,7 +803,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				opts.libraryID = libraryID;
 				
 				_currentEngine = new Zotero.Sync.Data.FullTextEngine(opts);
-				yield _currentEngine.start();
+				await _currentEngine.start();
 				_currentEngine = null;
 			}
 			catch (e) {
@@ -821,7 +830,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			Zotero.debug("Libraries to resync: " + resyncLibraries.join(", "));
 		}
 		return resyncLibraries;
-	}.bind(this));
+	}.bind(this);
 	
 	
 	/**
@@ -845,13 +854,13 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	/**
 	 * Download a single file on demand (not within a sync process)
 	 */
-	this.downloadFile = Zotero.Promise.coroutine(function* (item, requestCallbacks) {
+	this.downloadFile = async function (item, requestCallbacks) {
 		if (Zotero.HTTP.browserIsOffline()) {
 			Zotero.debug("Browser is offline", 2);
 			return false;
 		}
 		
-		var apiKey = yield _getAPIKey();
+		var apiKey = await _getAPIKey();
 		if (!apiKey) {
 			Zotero.debug("API key not set -- skipping download");
 			return false;
@@ -876,7 +885,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			throw new Error("Not a stored file attachment");
 		}
 		
-		if (yield item.getFilePathAsync()) {
+		if (await item.getFilePathAsync()) {
 			Zotero.debug("File already exists -- replacing");
 		}
 		
@@ -898,7 +907,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				: [onStart]
 		});
 		return request.start();
-	});
+	};
 	
 	
 	this.stop = function () {
@@ -913,14 +922,51 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	}
 	
 	
-	this.end = Zotero.Promise.coroutine(function* (options) {
+	this.end = async function (options) {
 		_syncInProgress = false;
-		yield this.checkErrors(_errors, options);
+		_backgroundSync = false;
+		await this.checkErrors(_errors, options);
 		if (!options.restartSync) {
-			this.updateIcons(_errors);
+			let showOnSyncButton = !options.background
+				&& _errors.length
+				&& _errors[0].showOnSyncButton;
+			// Don't show the error icon for errors that will be shown on
+			// the sync button
+			this.updateIcons(showOnSyncButton ? [] : _errors);
+
+			if (!options.background && _errors.length) {
+				// Trigger dialog button immediately for some errors
+				// (e.g., long tag fixer)
+				if (_errors[0].dialogButtonImmediate) {
+					let maybePromise = _errors[0].dialogButtonCallback();
+					if (maybePromise && maybePromise.then) {
+						await maybePromise;
+					}
+				}
+				// Show the error panel anchored to the sync button
+				else if (showOnSyncButton) {
+					let win = Services.wm.getMostRecentWindow("navigator:browser");
+					if (win) {
+						let doc = win.document;
+						let syncButton = doc.getElementById('zotero-tb-sync');
+						let panel = this.updateErrorPanel(doc, _errors);
+						panel.openPopup(syncButton, "after_end", 0, 0, false, false);
+					}
+				}
+				// Auto-open the error panel for other foreground errors
+				else {
+					let win = Services.wm.getMostRecentWindow("navigator:browser");
+					if (win) {
+						let icon = win.document.getElementById('zotero-tb-sync-error');
+						if (icon && !icon.hidden) {
+							icon.click();
+						}
+					}
+				}
+			}
 		}
 		_errors = [];
-	});
+	};
 	
 	
 	/**
@@ -1043,11 +1089,9 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	 * @return {Function} - Resolve function
 	 */
 	this.delayIndefinite = function () {
-		var resolve;
-		var promise = new Zotero.Promise(function () {
-			resolve = arguments[0];
-		});
-		_delayPromises.push(promise);
+		let { resolve, promise } = Zotero.Promise.defer();
+		_delayPromises.add(promise);
+		promise.then(() => _delayPromises.delete(promise));
 		return resolve;
 	};
 	
@@ -1108,69 +1152,30 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	}
 	
 	
-	this.checkErrors = Zotero.Promise.coroutine(function* (errors, options = {}) {
+	this.checkErrors = async function (errors, options = {}) {
 		for (let e of errors) {
-			let handled = yield this.checkError(e, options);
+			let handled = await this.checkError(e, options);
 			if (handled) {
 				break;
 			}
 		}
-	});
+	};
 	
 	
-	this.checkError = Zotero.Promise.coroutine(function* (e, options = {}) {
+	this.checkError = async function (e, options = {}) {
 		if (e.name && e.name == 'Zotero Error') {
 			switch (e.error) {
 				case Zotero.Error.ERROR_API_KEY_NOT_SET:
 				case Zotero.Error.ERROR_API_KEY_INVALID:
-					// TODO: the setTimeout() call below should just simulate a click on the sync error icon
-					// instead of creating its own dialog, but updateIcons() doesn't yet provide full control
-					// over dialog title and primary button text/action, which is why this version of the
-					// dialog is a bit uglier than the manual click version
-					// TODO: localize (=>done) and combine with below (=>?)
-					var msg = Zotero.getString('sync.error.invalidLogin.text');
-					e.message = msg;
-					e.dialogButtonText = Zotero.getString('sync.openSyncPreferences');
+					e.message = Zotero.ftl.formatValueSync('account-not-logged-in-text');
+					e.dialogButtonText = Zotero.ftl.formatValueSync('account-log-in');
 					e.dialogButtonCallback = function () {
-						var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
-								.getService(Components.interfaces.nsIWindowMediator);
-						var win = wm.getMostRecentWindow("navigator:browser");
-						win.ZoteroPane.openPreferences("zotero-prefpane-sync");
+						Zotero.Utilities.Internal.openPreferences(
+							"zotero-prefpane-account",
+							{ action: 'logIn' }
+						);
 					};
-					
-					// Manual click
-					if (!options.background) {
-						setTimeout(function () {
-							var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
-										.getService(Components.interfaces.nsIWindowMediator);
-							var win = wm.getMostRecentWindow("navigator:browser");
-							
-							var ps = Services.prompt;
-							var buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
-												+ (ps.BUTTON_POS_1) * (ps.BUTTON_TITLE_CANCEL);
-							if (e.error == Zotero.Error.ERROR_API_KEY_NOT_SET) {
-								var title = Zotero.getString('sync.error.usernameNotSet');
-								var msg = Zotero.getString('sync.error.usernameNotSet.text');
-							}
-							else {
-								var title = Zotero.getString('sync.error.invalidLogin');
-								var msg = Zotero.getString('sync.error.invalidLogin.text');
-							}
-							var index = ps.confirmEx(
-								win,
-								title,
-								msg,
-								buttonFlags,
-								Zotero.getString('sync.openSyncPreferences'),
-								null, null, null, {}
-							);
-							
-							if (index == 0) {
-								Zotero.Utilities.Internal.openPreferences("zotero-prefpane-sync");
-								return;
-							}
-						}, 1);
-					}
+					e.showOnSyncButton = true;
 					break;
 			}
 		}
@@ -1195,13 +1200,13 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 					if (data && data.tag !== undefined) {
 						// Show long tag fixer and handle result
 						e.dialogButtonText = Zotero.getString('general.fix');
-						e.dialogButtonCallback = Zotero.Promise.coroutine(function* () {
+						e.dialogButtonCallback = async function () {
 							var wm = Components.classes["@mozilla.org/appshell/window-mediator;1"]
 							   .getService(Components.interfaces.nsIWindowMediator);
 							var lastWin = wm.getMostRecentWindow("navigator:browser");
 							
 							// Open long tag fixer for library we're syncing
-							let oldTagIDs = yield Zotero.Tags.getLongTagsInLibrary(object.libraryID);
+							let oldTagIDs = await Zotero.Tags.getLongTagsInLibrary(object.libraryID);
 							
 							for (let oldTagID of oldTagIDs) {
 								let oldTag = Zotero.Tags.getName(oldTagID);
@@ -1217,11 +1222,11 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 								if (!dataOut.result) {
 									return;
 								}
-								const itemIDs = yield Zotero.Tags.getTagItems(object.libraryID, oldTagID);
+								const itemIDs = await Zotero.Tags.getTagItems(object.libraryID, oldTagID);
 
 								switch (dataOut.result.op) {
 									case 'split':
-										yield Zotero.DB.executeTransaction(async function () {
+										await Zotero.DB.executeTransaction(async function () {
 											for (let itemID of itemIDs) {
 												let item = await Zotero.Items.getAsync(itemID);
 												let tagType = item.getTagType(oldTag);
@@ -1236,7 +1241,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 										break;
 									
 									case 'edit':
-										yield Zotero.DB.executeTransaction(async function () {
+										await Zotero.DB.executeTransaction(async function () {
 											for (let itemID of itemIDs) {
 												let item = await Zotero.Items.getAsync(itemID);
 												item.replaceTag(oldTag, dataOut.result.tag);
@@ -1246,13 +1251,14 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 										break;
 									
 									case 'delete':
-										yield Zotero.Tags.removeFromLibrary(object.libraryID, oldTagID);
+										await Zotero.Tags.removeFromLibrary(object.libraryID, oldTagID);
 										break;
 								}
 							}
 							
 							options.restartSync = true;
-						});
+						};
+						e.dialogButtonImmediate = true;
 					}
 					else {
 						// Note too long
@@ -1296,14 +1302,6 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 						};
 					}
 				}
-				
-				// If not a background sync, show dialog immediately
-				if (!options.background && e.dialogButtonCallback) {
-					let maybePromise = e.dialogButtonCallback();
-					if (maybePromise && maybePromise.then) {
-						yield maybePromise;
-					}
-				}
 			}
 		}
 		// Show warning for unknown data that couldn't be saved
@@ -1338,7 +1336,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 				e.errorType = 'ignore';
 			}
 		}
-	});
+	};
 	
 	
 	/**
@@ -1488,7 +1486,7 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 			}
 			var content = doc.createXULElement('vbox');
 			var buttons = doc.createXULElement('hbox');
-			buttons.pack = 'end';
+			buttons.id = 'zotero-sync-error-panel-buttons';
 			box.appendChild(label);
 			box.appendChild(content);
 			box.appendChild(buttons);
@@ -1539,15 +1537,9 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 					var buttonCallback = e.dialogButtonCallback;
 				}
 				
-				// eslint-disable-next-line no-inner-declarations
+				 
 				function addEventHandlers(button, cb) {
 					button.addEventListener("click", () => {
-						cb();
-						panel.hidePopup();
-					});
-
-					button.addEventListener("keydown", (event) => {
-						if (event.key !== ' ' && event.key !== 'Enter') return;
 						cb();
 						panel.hidePopup();
 					});
@@ -1652,9 +1644,9 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	}
 
 
-	this.createAPIKeyFromCredentials = Zotero.Promise.coroutine(function* (username, password) {
+	this.createAPIKeyFromCredentials = async function (username, password) {
 		var client = this.getAPIClient();
-		var json = yield client.createAPIKeyFromCredentials(username, password);
+		var json = await client.createAPIKeyFromCredentials(username, password);
 		if (!json) {
 			return false;
 		}
@@ -1664,19 +1656,56 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 		if (!json.username) throw new Error("username not found in key response");
 		if (!json.access) throw new Error("'access' not found in key response");
 
-		yield Zotero.Sync.Data.Local.setAPIKey(json.key);
+		await Zotero.Sync.Data.Local.setAPIKey(json.key);
 
 		return json;
-	})
+	}
 
 
-	this.deleteAPIKey = Zotero.Promise.coroutine(function* (){
+	this.startLoginSession = async function () {
+		let client = this.getAPIClient();
+		let userID = Zotero.Users.getCurrentUserID();
+		return client.createLoginSession(userID || undefined);
+	}
+
+
+	this.checkLoginSession = async function (sessionToken, result) {
+		if (!result) {
+			let client = this.getAPIClient();
+			result = await client.checkLoginSession(sessionToken);
+		}
+		// Polling returns { status: "completed", ... }
+		// Streaming returns { event: "loginComplete", ... }
+		if (result.status == "completed" || result.event == "loginComplete") {
+			if (!result.apiKey) throw new Error("apiKey not found in session response");
+			if (!result.userID) throw new Error("userID not found in session response");
+			if (!result.username) throw new Error("username not found in session response");
+			await Zotero.Sync.Data.Local.setAPIKey(result.apiKey);
+		}
+		return result;
+	}
+
+
+	this.cancelLoginSession = async function (sessionToken) {
+		try {
+			let client = this.getAPIClient();
+			await client.cancelLoginSession(sessionToken);
+		}
+		catch (e) {
+			Zotero.debug("Failed to cancel login session: " + e, 2);
+		}
+	}
+
+
+	this.deleteAPIKey = async function () {
 		this.resetStorageController('zfs');
-		var apiKey = yield Zotero.Sync.Data.Local.getAPIKey();
+		var apiKey = await Zotero.Sync.Data.Local.getAPIKey();
 		var client = this.getAPIClient({apiKey});
-		yield Zotero.Sync.Data.Local.setAPIKey();
-		yield client.deleteAPIKey();
-	})
+		// Remove streaming subscription before clearing the key
+		await Zotero.Streamer.removeSyncSubscription();
+		await Zotero.Sync.Data.Local.setAPIKey();
+		await client.deleteAPIKey();
+	}
 	
 	
 	function _addTooltipMessage(msg) {
@@ -1736,10 +1765,10 @@ Zotero.Sync.Runner_Module = function (options = {}) {
 	}
 	
 	
-	var _getAPIKey = Zotero.Promise.method(function () {
+	var _getAPIKey = function () {
 		// Set as .apiKey on Runner in tests or set in login manager
 		return _apiKey || Zotero.Sync.Data.Local.getAPIKey()
-	})
+	}
 	
 	
 	function _stopCheck() {

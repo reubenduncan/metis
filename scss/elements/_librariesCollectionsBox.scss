@@ -41,18 +41,9 @@ libraries-collections-box {
 					width: 16px;
 				}
 			}
-
-			toolbarbutton {
-				margin-inline-start: auto;
-				border-radius: 2px;
-				& > image {
-					visibility: hidden;
-				}
-			}
-
-			&:is(:hover, :focus-within) toolbarbutton > image {
-				visibility: visible;
-			}
+			
+			@include contains-toolbarbutton-aligned-to-row;
+			@include contains-toolbarbutton-show-on-hover;
 		}
 	}
 

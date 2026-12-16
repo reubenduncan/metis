@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "Más">
 <!ENTITY zotero.toolbar.lookup.label "Añadir elemento(s) por identificador">
 <!ENTITY zotero.toolbar.removeItem.label "Eliminar elemento...">
-<!ENTITY zotero.toolbar.newLibrary.label "Nueva biblioteca">
 <!ENTITY zotero.toolbar.newGroup "Nuevo grupo...">
 <!ENTITY zotero.toolbar.newSubcollection.label "Nueva subcolección...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "Nueva búsqueda guardada...">
 <!ENTITY zotero.toolbar.emptyTrash.label "Vaciar la papelera">
 <!ENTITY zotero.toolbar.tagSelector.label "Mostar/ocultar el selector de etiquetas">
 <!ENTITY zotero.toolbar.actions.label "Acciones">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "Importar desde el portapapeles">
 <!ENTITY zotero.toolbar.export.label "Exportar biblioteca...">
 <!ENTITY zotero.toolbar.rtfScan.label "Escaneo RTF">
-<!ENTITY zotero.toolbar.timeline.label "Crear una cronografía">
 <!ENTITY zotero.toolbar.preferences.label "Preferencias...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "Soporte y documentación">
 <!ENTITY zotero.toolbar.about.label "Acerca de Zotero">
-<!ENTITY zotero.toolbar.advancedSearch "Búsqueda avanzada">
 <!ENTITY zotero.toolbar.openURL.label "Buscar">
 <!ENTITY zotero.toolbar.openURL.tooltip "Encontrar a través de su biblioteca local">
 
@@ -137,7 +133,7 @@
 <!ENTITY zotero.tagSelector.deleteTag "Borrar etiqueta...">
 <!ENTITY zotero.tagSelector.splitTag "Dividir...">
 
-<!ENTITY zotero.tagColorChooser.title "Escoje un color y posición de la etiqueta">
+<!ENTITY zotero.tagColorChooser.title "Elige un color y una posición para la etiqueta">
 <!ENTITY zotero.tagColorChooser.color "Color:">
 <!ENTITY zotero.tagColorChooser.position "Posición:">
 <!ENTITY zotero.tagColorChooser.setColor "Establecer color">
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "Preferencias del documento">
 <!ENTITY zotero.integration.addEditCitation.title "Añadir/Editar cita">
 <!ENTITY zotero.integration.editBibliography.title "Editar bibliografía">
-<!ENTITY zotero.integration.quickFormatDialog.title "Formato rápido de cita">
 
 <!ENTITY zotero.progress.title "Progreso">
 

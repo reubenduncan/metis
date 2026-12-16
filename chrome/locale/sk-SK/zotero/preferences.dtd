@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Synchronizácia">
 <!ENTITY zotero.preferences.sync.username "Meno používateľa:">
 <!ENTITY zotero.preferences.sync.password "Heslo:">
-<!ENTITY zotero.preferences.sync.syncServer "Synchronizácia dát">
-<!ENTITY zotero.preferences.sync.setUpSync "Nastaviť synchronizáciu">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Odpojiť účet...">
 <!ENTITY zotero.preferences.sync.createAccount "Vytvoriť nový účet">
 <!ENTITY zotero.preferences.sync.lostPassword "Stratené heslo?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Synchronizovať automaticky">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Synchronizácia súborov">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Na synchronizáciu príloh v Mojej knižnici použiť">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Prílohy v skupinových knižniciach synchronizovať prostredníctvom Úložiska Zotero">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Stiahnuť súbory">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "počas synchronizácie">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "podľa potreby">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Overiť server">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Používaním Úložiska Zotero súhlasíte s uvedenými">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "pravidlami a podmienkami">
 <!ENTITY zotero.preferences.sync.librariesToSync "Synchronizovať knižnice">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Zvoliť knižnice...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Synchronizovať">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Citovanie">
 <!ENTITY zotero.preferences.cite.wordProcessors "Textové editory">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Použiť klasické okno pridávania citácií">
 <!ENTITY zotero.preferences.styleEditor "Editor štýlov">
 <!ENTITY zotero.preferences.stylePreview "Ukážka štýlov">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Názov">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Aktualizované">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Získať ďalšie štýly...">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Uložiť do Zotera (ikona v lište pre adresu)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Tabla knižníc Focus">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Skontrolovať integritu databázy">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Obnoviť konvertory a štýly...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Obnoviť konvertory...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Obnoviť citačné štýly...">
 
 <!ENTITY zotero.preferences.configEditor "Editor konfigurácie">

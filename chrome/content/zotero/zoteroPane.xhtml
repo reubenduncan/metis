@@ -64,6 +64,7 @@
 		Services.scriptloader.loadSubScript("chrome://zotero/content/titlebar.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/platformKeys.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/editMenuOverlay.js", this);
+		Services.scriptloader.loadSubScript("chrome://zotero/content/browserWindowShim.js", this);
 		
 		// Mozilla scripts
 		Services.scriptloader.loadSubScript("chrome://global/content/globalOverlay.js", this);
@@ -81,7 +82,6 @@
 		Services.scriptloader.loadSubScript("chrome://zotero/content/contextPane.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/fileInterface.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/reportInterface.js", this);
-		Services.scriptloader.loadSubScript("chrome://zotero/content/timelineInterface.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/progressQueueDialog.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/lookup.js", this);
 		Services.scriptloader.loadSubScript("chrome://zotero/content/locateMenu.js", this);
@@ -102,18 +102,20 @@
 		<command id="cmd_zotero_import" oncommand="Zotero_File_Interface.showImportWizard();"/>
 		<command id="cmd_zotero_importFromClipboard" oncommand="Zotero_File_Interface.importFromClipboard();"/>
 		<command id="cmd_zotero_exportLibrary" oncommand="Zotero_File_Interface.exportFile();"/>
-		<command id="cmd_zotero_advancedSearch" oncommand="ZoteroPane_Local.openAdvancedSearchWindow();"/>
+		<command id="cmd_zotero_advancedSearch" oncommand="ZoteroPane.toggleAdvancedSearchState('open');"/>
 		<command id="cmd_zotero_copyCitation"
 				 oncommand="ZoteroPane_Local.copySelectedItemsToClipboard(true);"
 				 disabled="true"/>
 		<command id="cmd_zotero_copyBibliography"
 				 oncommand="ZoteroPane_Local.copySelectedItemsToClipboard();"
 				 disabled="true"/>
+		<command id="cmd_zotero_copyAnnotation"
+				 oncommand="ZoteroPane_Local.copySelectedItemsToClipboard();"
+				 disabled="true"/>
 		<command id="cmd_zotero_createTimeline" oncommand="Zotero_Timeline_Interface.loadTimeline();"/>
 		<command id="cmd_zotero_rtfScan" oncommand="window.openDialog('chrome://zotero/content/rtfScan.xhtml', 'rtfScan', 'chrome,centerscreen')"/>
-		<command id="cmd_zotero_newCollection" oncommand="ZoteroPane_Local.newCollection(ZoteroPane_Local.getSelectedCollection()?.key)"/>
+		<command id="cmd_zotero_newCollection" oncommand="ZoteroPane_Local.newCollection(ZoteroPane_Local.getSelectedCollections()[0]?.key)"/>
 		<command id="cmd_zotero_newFeed_fromURL" oncommand="ZoteroPane_Local.newFeedFromURL()"/>
-		<command id="cmd_zotero_newSavedSearch" oncommand="ZoteroPane_Local.newSearch()"/>
 		<command id="cmd_zotero_addByIdentifier" oncommand="Zotero_Lookup.showPanel()"/>
 		<command id="cmd_zotero_newStandaloneFileAttachment" oncommand="ZoteroPane.addAttachmentFromDialog()"/>
 		<command id="cmd_zotero_newStandaloneLinkedFileAttachment" oncommand="ZoteroPane.addAttachmentFromDialog(true)"/>
@@ -122,6 +124,9 @@
 		<command id="cmd_zotero_newChildURLAttachment" oncommand="ZoteroPane.addAttachmentFromURI(true, ZoteroPane.getSelectedItems()[0].id)"/>
 		<command id="cmd_zotero_newStandaloneNote" oncommand="ZoteroPane_Local.newNote(event.shiftKey);"/>
 		<command id="cmd_zotero_newChildNote" oncommand="ZoteroPane_Local.newChildNote(event.shiftKey);"/>
+        <command id="cmd_zotero_selectAll" oncommand="ZoteroPane.selectAll();"/>
+		
+		<command id="cmd_zotero_showTabsMenu" oncommand="Zotero_Tabs.showTabsMenu()"/>
 	</commandset>
 
 	<commandset id="macCommandSet"> <!-- was mainCommandSet -->
@@ -172,6 +177,9 @@
 				modifiers="accel,shift"/>
 		<key id="key_back"/>
 		<key id="key_forward"/>
+		<key id="key_showTabsMenu"
+				command="cmd_zotero_showTabsMenu"
+				modifiers="accel"/>
 	</keyset>
 
 	<keyset id="editMenuKeys">
@@ -226,14 +234,15 @@
 				<menubar id="main-menubar"
 				style="border:0px;padding:0px;margin:0px;-moz-appearance:none">		
 					<!-- File menu -->
-					<menu id="fileMenu" label="&fileMenu.label;" accesskey="&fileMenu.accesskey;"
-							onpopupshowing="ZoteroStandalone.onFileMenuOpen()">
-						<menupopup id="menu_FilePopup">
+					<menu id="fileMenu" label="&fileMenu.label;" accesskey="&fileMenu.accesskey;">
+						<menupopup id="menu_FilePopup"
+									onpopupshowing="ZoteroStandalone.onFileMenuOpen(event)">
 							<menu id="menu_newItem" class="menu-type-library" label="&zotero.toolbar.newItem.label;">
 								<menupopup id="menu_NewItemPopup"
 										onpopupshowing="ZoteroStandalone.buildNewItemMenu()"/>
 							</menu>
 							<menuitem
+								id="menu_addByIdentifier"
 								class="menu-type-library"
 								data-l10n-id="menu-add-by-identifier"
 								command="cmd_zotero_addByIdentifier"
@@ -242,7 +251,7 @@
 									id="menu_attachmentAdd"
 									class="menu-type-library"
 									data-l10n-id="menu-add-attachment">
-								<menupopup onpopupshowing="ZoteroPane.updateAddAttachmentMenu(this)">
+								<menupopup onpopupshowing="ZoteroPane.updateAddAttachmentMenu(event, this)">
 									<menuitem
 										data-l10n-id="menu-add-standalone-file-attachment"
 										command="cmd_zotero_newStandaloneFileAttachment"
@@ -270,7 +279,7 @@
 									id="menu_noteAdd"
 									class="menu-type-library"
 									data-l10n-id="menu-new-note">
-								<menupopup onpopupshowing="ZoteroPane_Local.updateNewNoteMenu()">
+								<menupopup onpopupshowing="ZoteroPane_Local.updateNewNoteMenu(event, this)">
 									<menuitem
 										data-l10n-id="menu-new-standalone-note"
 										command="cmd_zotero_newStandaloneNote"
@@ -285,19 +294,15 @@
 							<menuitem id="menu_newCollection" class="menu-type-library"
 									data-l10n-id="menu-new-collection"
 									command="cmd_zotero_newCollection"/>
-							<menu id="menu_libraryAdd"
-									class="menu-type-library"
-									label="&zotero.toolbar.newLibrary.label;">
-								<menupopup id="menu_libraryAddPopup">
-									<menuitem id="menu_groupAdd" label="&zotero.toolbar.newGroup;" oncommand="ZoteroPane_Local.newGroup()"/>
-									<menu id="menu_feedAddMenu" label="&zotero.toolbar.feeds.new;">
-										<menupopup>
-											<menuitem id="menu_feedAddFromURL" label="&zotero.toolbar.feeds.new.fromURL;" 
-												command="cmd_zotero_newFeed_fromURL"/>
-											<menuitem id="menu_feedAddFromOPML" label="&zotero.toolbar.feeds.new.fromOPML;" 
-												oncommand="ZoteroPane_Local.importFeedsFromOPML()"/>
-										</menupopup>
-									</menu>
+							<menuitem id="menu_groupAdd" class="menu-type-library"
+									label="&zotero.toolbar.newGroup;"
+									oncommand="ZoteroPane_Local.newGroup()"/>
+							<menu id="menu_feedAddMenu" class="menu-type-library" label="&zotero.toolbar.feeds.new;">
+								<menupopup>
+									<menuitem id="menu_feedAddFromURL" label="&zotero.toolbar.feeds.new.fromURL;" 
+										command="cmd_zotero_newFeed_fromURL"/>
+									<menuitem id="menu_feedAddFromOPML" label="&zotero.toolbar.feeds.new.fromOPML;" 
+										oncommand="ZoteroPane_Local.importFeedsFromOPML()"/>
 								</menupopup>
 							</menu>
 							<menuitem
@@ -309,7 +314,7 @@
 							<menuitem
 								id="menu_importFromEPUB"
 								class="menu-type-reader epub"
-								data-l10n-id="pdfReader-import-from-epub"
+								data-l10n-id="reader-import-from-epub"
 								oncommand="ZoteroStandalone.currentReader.importFromEPUB()"
 							/>
 							<menuseparator class="menu-type-reader pdf"/>
@@ -317,12 +322,12 @@
 									label="&zotero.general.saveAs;"
 									oncommand="ZoteroStandalone.currentReader.export()"/>
 							<menuseparator class="menu-type-reader pdf"/>
-							<menuitem data-l10n-id="menu-print" class="menu-type-reader" oncommand="ZoteroStandalone.currentReader.print()"/>
-							<menuitem label="&zotero.items.menu.showInLibrary;" class="menu-type-reader" oncommand="ZoteroStandalone.currentReader.showInLibrary()"/>
+							<menuitem id="menu_print" data-l10n-id="menu-print" class="menu-type-reader" oncommand="ZoteroStandalone.currentReader.print()"/>
+							<menuitem id="menu_showInLibrary" label="&zotero.items.menu.showInLibrary;" class="menu-type-reader menu-type-note" oncommand="ZoteroPane.showInLibrary()"/>
 							<menuseparator/>
 							<menuitem id="menu_close" class="menu-type-library" label="&closeCmd.label;" key="key_close"
 									accesskey="&closeCmd.accesskey;" command="cmd_close"/>
-							<menuitem id="menu_close_tab" class="menu-type-reader" label="&closeCmd.label;" key="key_close"
+							<menuitem id="menu_close_tab" class="menu-type-reader menu-type-note" label="&closeCmd.label;" key="key_close"
 									accesskey="&closeCmd.accesskey;" oncommand="Zotero_Tabs.close()"/>
 							<menuseparator class="menu-type-library"/>
 							<menuitem id="menu_showFile"
@@ -351,9 +356,8 @@
 					</menu>
 					
 					<menu id="edit-menu" data-l10n-id="menu-edit">
-						<!-- goUpdateGlobalEditMenuItems(true) is necessary to update Edit menu when contenteditable is focused -->
 						<menupopup id="menu_EditPopup"
-									onpopupshowing="ZoteroStandalone.updateQuickCopyOptions();goUpdateGlobalEditMenuItems(true)">
+									onpopupshowing="ZoteroStandalone.onEditMenuOpen(event)">
 							<menuitem id="menu_undo"
 									key="key_undo"
 									command="cmd_undo" data-l10n-id="text-action-undo"/>
@@ -387,6 +391,11 @@
 									command="cmd_zotero_copyBibliography"
 									key="key_copyBibliography"
 									hidden="true"/>
+							<menuitem id="menu_copyAnnotation"
+									data-l10n-id="menu-edit-copy-annotation"
+									command="cmd_zotero_copyAnnotation"
+									key="key_copyBibliography"
+									hidden="true"/>
 							<menuitem id="menu_paste"
 									key="key_paste"
 									command="cmd_paste" data-l10n-id="text-action-paste"/>
@@ -396,26 +405,30 @@
 							<menuseparator/>
 							<menuitem id="menu_selectAll"
 									key="key_selectAll"
-									command="cmd_selectAll" data-l10n-id="text-action-select-all"/>
+									command="cmd_zotero_selectAll" data-l10n-id="text-action-select-all"/>
 							<menuseparator class="menu-type-reader pdf"/>
 							<menuitem
-									id="edit-menuitem-rotate-left"
+									id="menu_rotateLeft"
 									class="menu-type-reader pdf"
 									label="&zotero.pdfReader.rotatePageLeft;"
 									oncommand="ZoteroStandalone.currentReader.rotatePageLeft()"
 							/>
 							<menuitem
-									id="edit-menuitem-rotate-right"
+									id="menu_rotateRight"
 									class="menu-type-reader pdf"
 									label="&zotero.pdfReader.rotatePageRight;"
 									oncommand="ZoteroStandalone.currentReader.rotatePageRight()"
 							/>
 							<menuseparator/>
-							<menuitem id="menu_find" label="&findCmd.label;"
+							<menuitem id="menu_find" class="menu-type-library" label="&findCmd.label;"
 									key="key_find" accesskey="&findCmd.accesskey;"
 									command="cmd_find"/>
+							<menuitem id="menu_find_reader" class="menu-type-reader" label="&findCmd.label;"
+									key="key_find" accesskey="&findCmd.accesskey;"
+									oncommand="ZoteroStandalone.currentReader.toggleFindPopup({ open: true });"/>
 							<menuitem id="menu_advancedSearch"
-									label="&zotero.toolbar.advancedSearch;"
+									data-l10n-id="menuitem-advanced-search"
+									key="key_advancedSearch"
 									command="cmd_zotero_advancedSearch"/>
 							<menuseparator hidden="true" id="textfieldDirection-separator"/>
 							<menuitem id="textfieldDirection-swap"
@@ -430,9 +443,9 @@
 					
 					<menu id="view-menu"
 							label="&viewMenu.label;"
-							accesskey="&viewMenu.accesskey;"
-							onpopupshowing="ZoteroStandalone.onViewMenuOpen()">
-						<menupopup id="menu_viewPopup">
+							accesskey="&viewMenu.accesskey;">
+						<menupopup id="menu_viewPopup"
+									onpopupshowing="ZoteroStandalone.onViewMenuOpen(event)">
 							<menuitem
 								id="view-menuitem-hand-tool"
 								class="menu-type-reader pdf"
@@ -555,14 +568,6 @@
 									oncommand="ZoteroStandalone.currentReader.toggleVerticalSplit()"
 							/>
 							<menuseparator class="menu-type-reader"/>
-							<menuitem
-									id="view-menuitem-use-dark-mode-for-content"
-									class="menu-type-reader"
-									type="checkbox"
-									data-l10n-id="reader-use-dark-mode-for-content"
-									oncommand="Zotero.Prefs.set('reader.contentDarkMode', !Zotero.Prefs.get('reader.contentDarkMode'))"
-							/>
-							<menuseparator class="menu-type-reader"/>
 							<menu id="layout-menu" label="&layout.label;">
 								<menupopup oncommand="ZoteroStandalone.onViewMenuItemClick(event)">
 									<menuitem
@@ -620,8 +625,7 @@
 									<menuitem id="view-menuitem-font-size-reset" label="&zotero.general.reset;"/>
 								</menupopup>
 							</menu>
-							<menu id="note-font-size-menu"
-									label="&noteFontSize.label;">
+							<menu id="note-font-size-menu" data-l10n-id="menu-view-note-font-size">
 								<!-- TODO: Maybe switch to Bigger/Smaller once we can update without restarting -->
 								<!--<menupopup oncommand="ZoteroStandalone.onViewMenuItemClick(event)">
 									<menuitem id="view-menuitem-note-font-size-bigger" label="&zotero.general.bigger;"/>
@@ -649,6 +653,28 @@
 										oncommand="ZoteroStandalone.onViewMenuItemClick(event); event.stopPropagation();"/>
 								</menupopup>
 							</menu>
+							<menu id="note-tab-font-size-menu" data-l10n-id="menu-view-note-tab-font-size">
+								<menupopup oncommand="ZoteroStandalone.updateNoteTabFontSize(event)">
+									<menuitem label="11" type="checkbox"/>
+									<menuitem label="12" type="checkbox"/>
+									<menuitem label="13" type="checkbox"/>
+									<menuitem label="14" type="checkbox"/>
+									<menuitem label="15" type="checkbox"/>
+									<menuitem label="16" type="checkbox"/>
+									<menuitem label="18" type="checkbox"/>
+									<menuitem label="24" type="checkbox"/>
+									<menuitem label="36" type="checkbox"/>
+									<menuitem label="48" type="checkbox"/>
+									<menuitem label="64" type="checkbox"/>
+									<menuitem label="72" type="checkbox"/>
+									<menuitem label="96" type="checkbox"/>
+									<menuseparator/>
+									<menuitem
+										id="view-menuitem-note-tab-font-size-reset"
+										label="&zotero.general.reset;"
+										oncommand="ZoteroStandalone.onViewMenuItemClick(event); event.stopPropagation();"/>
+								</menupopup>
+							</menu>
 							<menuseparator class="menu-type-library" />
 							<menu id="column-picker-submenu"
 								  class="menu-type-library"
@@ -669,6 +695,18 @@
 								oncommand="ZoteroStandalone.onViewMenuItemClick(event)"
 								type="checkbox"
 							/>
+							<menuitem id="view-menuitem-hide-context-annotation-rows"
+								class="menu-type-library"
+								data-l10n-id="menu-view-hide-context-annotation-rows"
+								oncommand="ZoteroStandalone.onViewMenuItemClick(event)"
+								type="checkbox"
+							/>
+							<menuseparator/>
+							<menuitem id="show-tabs-menu"
+								data-l10n-id="menu-show-tabs-menu"
+								command="cmd_zotero_showTabsMenu"
+								key="key_showTabsMenu"
+							/>
 						</menupopup>
 					</menu>
 					
@@ -676,10 +714,9 @@
 						id="go-menu"
 						class="menu-type-reader"
 						label="&goMenu.label;"
-						accesskey="&goMenu.accesskey;"
-						onpopupshowing="ZoteroStandalone.onGoMenuOpen()"
-					>
-						<menupopup id="menu_goPopup">
+						accesskey="&goMenu.accesskey;">
+						<menupopup id="menu_goPopup"
+									onpopupshowing="ZoteroStandalone.onGoMenuOpen(event)">
 							<menuitem
 								id="go-menuitem-first-page"
 								class="menu-type-reader pdf epub"
@@ -709,7 +746,7 @@
 					</menu>
 					
 					<menu id="toolsMenu" label="&toolsMenu.label;" accesskey="&toolsMenu.accesskey;">
-						<menupopup id="menu_ToolsPopup">
+						<menupopup id="menu_ToolsPopup" onpopupshowing="ZoteroStandalone.onToolsMenuOpen(event)">
 							<menuitem id="menu_rtfScan" class="menu-type-library" label="&zotero.toolbar.rtfScan.label;"
 									command="cmd_zotero_rtfScan"/>
 							<menuseparator class="menu-type-library"/>
@@ -736,6 +773,9 @@
 									<menuitem
 											id="file-menuitem-convert-to-stored"
 											label="&convertToStored.label;"/>
+									<menuitem
+											id="file-menuitem-normalize-attachment-titles"
+											data-l10n-id="menu-normalize-attachment-titles"/>
 								</menupopup>
 							</menu>
 						</menupopup>
@@ -758,7 +798,7 @@
 					<menu id="helpMenu"
 							label="&helpMenu.label;"
 							accesskey="&helpMenu.accesskey;">
-						<menupopup id="menu_HelpPopup">
+						<menupopup id="menu_HelpPopup" onpopupshowing="ZoteroStandalone.onHelpMenuOpen(event)">
 							<menuitem id="menu_openHelp"
 									  oncommand="ZoteroStandalone.openHelp();"
 									  label="&productHelp.label;"
@@ -850,25 +890,9 @@
 		<div xmlns="http://www.w3.org/1999/xhtml" id="tab-bar-container" />
 		<hbox id="zotero-tabs-toolbar" class="zotero-toolbar" align="center">
 			<toolbarbutton id="zotero-tb-tabs-menu" class="zotero-tb-button" tabindex="-1" data-l10n-id="zotero-toolbar-tabs-menu" type="panel"
-				oncommand="if (this.disabled) { event.preventDefault(); return; } Zotero_Tabs.showTabsMenu(this)"/>
+				oncommand="if (this.disabled) { event.preventDefault(); return; } Zotero_Tabs.showTabsMenu(undefined, this)"/>
 			<div xmlns="http://www.w3.org/1999/xhtml" class="zotero-tb-separator"></div>
-			<panel id="zotero-tabs-menu-panel" type="arrow" 
-					onpopuphiding="Zotero_Tabs.handleTabsMenuHiding(event)"
-					onpopupshowing="Zotero_Tabs.handleTabsMenuShowing(event)"
-					onpopupshown="Zotero_Tabs.handleTabsMenuShown(event)"
-					onkeydown="Zotero_Tabs.handleTabsMenuKeyPress(event)"
-					tabindex="-1"
-					>
-				<vbox id="zotero-tabs-menu-wrapper">
-					<html:input id="zotero-tabs-menu-filter" 
-						oninput="Zotero_Tabs.handleTabsMenuFilterInput(event, this)"
-						onfocus="Zotero_Tabs.resetFocusIndex()"
-						tabindex="0"
-						data-l10n-id="zotero-tabs-menu-filter"
-					/>
-					<vbox id="zotero-tabs-menu-list" tooltip="html-tooltip"></vbox>
-				</vbox>
-			</panel>
+			<panel id="zotero-tabs-menu-panel" type="arrow" animate="false" is="tabs-menu-panel" tabindex="-1"></panel>
 
 			<hbox id="zotero-pq-buttons">
 			</hbox>
@@ -879,7 +903,7 @@
 				We put this here, but it can be used wherever
 				Zotero.Sync.Runner.updateErrorPanel() puts it
 			-->
-			<panel id="zotero-sync-error-panel" type="arrow" onpopupshown="
+			<panel id="zotero-sync-error-panel" type="arrow" animate="false" onpopupshown="
 			const buttons = this.getElementsByTagName('button');
 			if (buttons[0]) {
 				buttons[0].focus();
@@ -911,13 +935,14 @@
 			<menuitem class="zotero-menuitem-sync"/>
 			<menuseparator/>
 			<menuitem class="zotero-menuitem-new-collection" data-l10n-id="menu-new-collection"/>
-			<menuitem class="zotero-menuitem-new-saved-search" label="&zotero.toolbar.newSavedSearch.label;"/>
 			<menuitem class="zotero-menuitem-new-collection" label="&zotero.toolbar.newSubcollection.label;"/>
 			<menuitem class="zotero-menuitem-refresh-feed"/>
 			<menuseparator/>
 			<menuitem class="zotero-menuitem-show-duplicates" label="&zotero.toolbar.duplicate.label;"/>
 			<menuitem class="zotero-menuitem-show-unfiled" label="&zotero.collections.showUnfiledItems;"/>
+			<menuitem class="zotero-menuitem-show-recently-read" data-l10n-id="collections-menu-show-recently-read"/>
 			<menuitem class="zotero-menuitem-show-retracted" label="&zotero.collections.showRetractedItems;"/>
+			<menuitem class="zotero-menuitem-show-publications" data-l10n-id="show-publications-menuitem" />
 			<menuitem class="zotero-menuitem-edit-collection"/>
 			<menu class="menu-iconic zotero-menuitem-move-collection">
 				<menupopup id="zotero-move-collection-popup" onpopupshowing="ZoteroPane_Local.buildMoveCollectionMenu(event)">
@@ -939,6 +964,7 @@
 				</menupopup>
 			</menu>
 			<menuitem class="zotero-menuitem-delete-collection"/>
+			<menuitem class="zotero-menuitem-clear-all-last-read" data-l10n-id="collections-menu-clear-all-last-read"/>
 			<menuitem class="zotero-menuitem-move-to-trash"/>
 			<menuseparator/>
 			<menuitem class="zotero-menuitem-export"/>
@@ -977,7 +1003,7 @@
 				</menupopup>
 			</menu>
 			<menuseparator/>
-			<menuitem class="menuitem-iconic zotero-menuitem-find-pdf" oncommand="ZoteroPane.findFilesForSelectedItems()"/>
+			<menuitem class="menuitem-iconic zotero-menuitem-find-file" oncommand="ZoteroPane.findFilesForSelectedItems()"/>
 			<menuseparator/>
 			<menuitem class="menuitem-iconic zotero-menuitem-toggle-read-item" oncommand="ZoteroPane_Local.toggleSelectedItemsRead();"/>
 			<menuitem class="menuitem-iconic zotero-menuitem-change-top-level-item" data-l10n-id="item-menu-change-parent-item" oncommand="ZoteroPane_Local.changeParentItem();"/>
@@ -991,6 +1017,7 @@
 			<menuitem class="menuitem-iconic zotero-menuitem-move-to-trash" oncommand="ZoteroPane_Local.deleteSelectedItems(true, true);"/>
 			<menuitem class="menuitem-iconic zotero-menuitem-delete-from-lib" oncommand="ZoteroPane_Local.deleteSelectedItems(false, true)"/>
 			<menuitem class="menuitem-iconic zotero-menuitem-merge-items" label="&zotero.items.menu.mergeItems;" oncommand="ZoteroPane_Local.mergeSelectedItems();"/>
+			<menuitem class="menuitem-iconic zotero-menuitem-relate-items" data-l10n-id="item-menu-relate-items" oncommand="ZoteroPane_Local.relateSelectedItems();"/>
 			<menuseparator/>
 			<menuitem class="menuitem-iconic zotero-menuitem-export" oncommand="Zotero_File_Interface.exportItems();"/>
 			<menuitem class="menuitem-iconic zotero-menuitem-create-bibliography" oncommand="Zotero_File_Interface.bibliographyFromItems();"/>
@@ -999,55 +1026,22 @@
 			<menuitem class="menuitem-iconic zotero-menuitem-retrieve-metadata" oncommand="ZoteroPane.recognizeSelected();"/>
 			<menuitem class="menuitem-iconic zotero-menuitem-unrecognize" label="&zotero.items.menu.unrecognize;" oncommand="ZoteroPane.unrecognizeSelected()"/>
 			<menuitem class="menuitem-iconic zotero-menuitem-create-parent" oncommand="ZoteroPane_Local.createParentItemsFromSelected();"/>
-			<menuitem class="menuitem-iconic zotero-menuitem-rename-from-parent" oncommand="ZoteroPane_Local.renameSelectedAttachmentsFromParents()"/>
 			<menuitem class="menuitem-iconic zotero-menuitem-reindex" oncommand="ZoteroPane_Local.reindexItem();"/>
-		</menupopup>
-
-		<!-- Context pane -->
-		<menupopup id="context-pane-add-child-note-button-popup">
-			<menuitem id="context-pane-add-child-note" label="&zotero.context.addChildNote;"/>
-			<menuitem id="context-pane-add-child-note-from-annotations" label="&zotero.context.addChildNoteFromAnnotations;"/>
-		</menupopup>
-
-		<menupopup id="context-pane-add-standalone-note-button-popup">
-			<menuitem id="context-pane-add-standalone-note" label="&zotero.context.addStandaloneNote;"/>
-			<menuitem id="context-pane-add-standalone-note-from-annotations" label="&zotero.context.addStandaloneNoteFromAnnotations;"/>
-		</menupopup>
-		
-		<menupopup id="context-pane-list-popup">
-			<menuitem id="context-pane-list-show-in-library" label="&zotero.items.menu.showInLibrary;"/>
-			<menuitem id="context-pane-list-edit-in-window" label="&zotero.context.editInWindow;"/>
-			<menuseparator/>
-			<menuitem id="context-pane-list-move-to-trash" label="&zotero.general.moveToTrash;"/>
 		</menupopup>
 
 		<!-- Tag Selector -->
 		<menupopup id="tag-menu">
-			<menuitem label="&zotero.tagSelector.assignColor;"
+			<menuitem id="assign-color-tag" label="&zotero.tagSelector.assignColor;"
 				oncommand="ZoteroPane.tagSelector.openColorPickerWindow(); event.stopPropagation();"/>
-			<menuitem label="&zotero.tagSelector.renameTag;"
+			<menuitem id="rename-tag" label="&zotero.tagSelector.renameTag;"
 				oncommand="ZoteroPane.tagSelector.openRenamePrompt(); event.stopPropagation();"/>
 			<menuitem id="split-tag" label="&zotero.tagSelector.splitTag;"
 				oncommand="ZoteroPane.tagSelector.openTagSplitterWindow(event)"/>
-			<menuitem label="&zotero.tagSelector.deleteTag;"
+			<menuitem id="delete-tag" label="&zotero.tagSelector.deleteTag;"
 				oncommand="ZoteroPane.tagSelector.openDeletePrompt(); event.stopPropagation();"/>
 		</menupopup>
 		<menupopup id="tag-selector-view-settings-menu"
-			onpopupshowing="
-				document.getElementById('show-automatic').setAttribute('checked', ZoteroPane.tagSelector.showAutomatic);
-				document.getElementById('display-all-tags').setAttribute('checked', ZoteroPane.tagSelector.displayAllTags);
-				document.getElementById('num-selected').label = ZoteroPane.tagSelector.label;
-				(async function () {
-					var libraryID = ZoteroPane.tagSelector.libraryID;
-					var library = Zotero.Libraries.get(libraryID);
-					var enabled = false;
-					if (library.editable) {
-						if ((await Zotero.Tags.getAutomaticInLibrary(libraryID)).length) {
-							enabled = true;
-						}
-					}
-					document.getElementById('delete-automatic-tags').disabled = !enabled;
-				})();">
+			onpopupshowing="ZoteroPane.updateTagSelectorViewSettingsMenu();">
 			<menuitem id="num-selected" disabled="true"/>
 			<menuitem id="deselect-all" label="&zotero.tagSelector.clearAll;"
 				oncommand="ZoteroPane.tagSelector.deselectAll();;"/>
@@ -1093,35 +1087,26 @@
 						<label>&zotero.general.loading;</label>
 					</div>
 					<deck id="tabs-deck">
-						<vbox id="zotero-pane"
+						<tab-content id="zotero-pane"
 							onkeydown="ZoteroPane_Local.handleKeyDown(event, this.id)"
 							onkeyup="ZoteroPane_Local.handleKeyUp(event, this.id)"
 							onkeypress="ZoteroPane_Local.handleKeyPress(event)">
 							
 							<vbox id="post-upgrade-container" class="banner-container" collapsed="true" role="status">
 								<html:div id="post-upgrade-banner" class="banner">
-									<html:div id="post-upgrade-centered">
-										<html:div
-												data-l10n-id="post-upgrade-message"
-												data-l10n-args='{"version": "7"}'>
-											<html:a
-												data-l10n-name="new-features-link"
-												id="post-upgrade-new-features-link"
-												class="link"
-												onclick="Zotero.launchURL(ZOTERO_CONFIG.NEW_FEATURES_URL)"
-												tabindex="0"
-											/>
-										</html:div>
-										<html:div>•</html:div>
-										<html:div data-l10n-id="post-upgrade-density"/>
-										<radiogroup
-											id="post-upgrade-density"
-											orient="horizontal"
-											oncommand="Zotero.Prefs.set('uiDensity', this.value)"
-										>
-											<radio value="comfortable" data-l10n-id="menu-ui-density-comfortable"/>
-											<radio value="compact" data-l10n-id="menu-ui-density-compact"/>
-										</radiogroup>
+									<html:div
+											id="post-upgrade-message"
+											data-l10n-id="post-upgrade-message">
+										<html:span
+											id="post-upgrade-appver"
+											data-l10n-name="post-upgrade-appver"/>
+										<html:a
+											id="post-upgrade-new-features-link"
+											data-l10n-name="new-features-link"
+											class="link"
+											onclick="Zotero.launchURL(this.href)"
+											tabindex="0"
+										/>
 									</html:div>
 									<html:div id="post-upgrade-buttons">
 										<button
@@ -1145,12 +1130,14 @@
 									<html:div class="spacer"/>
 									<html:a id="sync-reminder-disable" class="link"/>
 									<html:a id="sync-reminder-remind" class="link"/>
-									<label is="text-link" id="sync-reminder-close" class="close-link">×</label>
+									<html:div role="button" id="sync-reminder-close" class="close-btn" data-l10n-id="banner-close-button">
+										<html:span class="icon" />
+									</html:div>
 								</html:div>
 							</vbox>
 							
-							<vbox id="mac-word-plugin-install-warning" class="banner-container" collapsed="true" role="status">
-								<html:div class="banner">
+							<vbox id="mac-word-plugin-install-container" class="banner-container" collapsed="true" role="status">
+								<html:div id="mac-word-plugin-install-banner" class="banner">
 									<html:div class="message" data-l10n-id="mac-word-plugin-install-message" />
 									<button
 										id="mac-word-plugin-install-action"
@@ -1170,7 +1157,9 @@
 								<html:div id="retracted-items-banner" class="banner">
 									<html:div id="retracted-items-message" class="message"/>
 									<label is="text-link" id="retracted-items-link"/>
-									<label is="text-link" id="retracted-items-close" class="close-link">×</label>
+									<html:div role="button" id="retracted-items-close" class="close-btn" data-l10n-id="banner-close-button">
+										<html:span class="icon" />
+									</html:div>
 								</html:div>
 							</vbox>
 
@@ -1180,10 +1169,22 @@
 									<html:a id="architecture-warning-action" data-l10n-id="architecture-warning-action" class="link" />
 									<html:div class="spacer" />
 									<label is="text-link" id="architecture-warning-remind" data-l10n-id="general-remind-me-later" />
-									<label is="text-link" id="architecture-warning-close" class="close-link">×</label>
+									<html:div role="button" id="architecture-warning-close" class="close-btn" data-l10n-id="banner-close-button">
+										<html:span class="icon" />
+									</html:div>
 								</html:div>
 							</vbox>
 
+							<vbox id="file-renaming-banner-container" class="banner-container" collapsed="true" role="status">
+								<html:div id="file-renaming-banner" class="banner">
+									<html:div id="file-renaming-message" class="message" data-l10n-id="file-renaming-banner-message" />
+									<html:a id="file-renaming-documentation-link" data-l10n-id="file-renaming-banner-documentation-link" class="link" />
+									<html:div class="spacer" />
+									<html:div role="button" id="file-renaming-banner-close" class="close-btn" data-l10n-id="banner-close-button">
+										<html:span class="icon" />
+									</html:div>
+								</html:div>
+							</vbox>
 							
 							<hbox id="zotero-trees" flex="1">
 								<vbox id="zotero-collections-pane" zotero-persist="width">
@@ -1261,7 +1262,8 @@
 													onmousedown="Zotero_Lookup.handleToolbarButtonMouseDown(event)"
 												/>
 												
-												<panel id="zotero-lookup-panel" type="arrow"
+												<panel id="zotero-lookup-panel" type="arrow" animate="false"
+														noautohide="true"
 														onpopupshown="Zotero_Lookup.onShown(event)"
 														onpopuphidden="Zotero_Lookup.onHidden(event)"
 														onfocusout="Zotero_Lookup.onFocusOut(event)"
@@ -1294,7 +1296,7 @@
 														data-l10n-id="toolbar-add-attachment"
 														type="menu"
 														wantdropmarker="true">
-													<menupopup onpopupshowing="ZoteroPane.updateAddAttachmentMenu(this)">
+													<menupopup onpopupshowing="ZoteroPane.updateAddAttachmentMenu(event, this)">
 														<menuitem
 															data-l10n-id="menu-add-standalone-file-attachment"
 															command="cmd_zotero_newStandaloneFileAttachment"
@@ -1324,7 +1326,7 @@
 														type="menu"
 														tabindex="-1"
 														wantdropmarker="true">
-													<menupopup onpopupshowing="ZoteroPane.updateNewNoteMenu()">
+													<menupopup onpopupshowing="ZoteroPane.updateNewNoteMenu(event, this)">
 														<menuitem
 															data-l10n-id="menu-new-standalone-note"
 															command="cmd_zotero_newStandaloneNote"
@@ -1342,9 +1344,19 @@
 														onkeydown="ZoteroPane_Local.handleSearchKeypress(this, event)"
 														oninput="ZoteroPane_Local.handleSearchInput(this, event)"
 														oncommand="ZoteroPane_Local.search()"/>
+												
+												<!-- Stacked mode only: Toggle Item Pane button -->
+												<toolbarbutton
+													id="zotero-tb-toggle-item-pane-stacked"
+													class="zotero-tb-button"
+													tabindex="-1"
+													data-l10n-id="toggle-item-pane"
+													oncommand="ZoteroPane.toggleItemPane()"
+												/>
 											</hbox>
 											
 										</toolbar>
+										<advanced-search-deck id="zotero-advanced-search-pane-deck"/>
 										<hbox id="zotero-items-pane" class="virtualized-table-container" flex="1" clickthrough="never">
 											<html:div id="zotero-items-tree"></html:div>
 										</hbox>
@@ -1361,7 +1373,7 @@
 									<item-pane id="zotero-item-pane" zotero-persist="width height"/>
 								</box>
 							</hbox>
-						</vbox>
+						</tab-content>
 					</deck>
 		
 					<splitter id="zotero-context-splitter"

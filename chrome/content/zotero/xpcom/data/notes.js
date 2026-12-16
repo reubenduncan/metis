@@ -24,27 +24,220 @@
 */
 
 
-Zotero.Notes = new function() {
+Zotero.Notes = new function () {
 	this.AUTO_SYNC_DELAY = 15;
 	// Keep in sync with utilities_item.js::noteToTitle() in zotero/utilities
-	this.__defineGetter__("MAX_TITLE_LENGTH", function() { return 120; });
+	this.__defineGetter__("MAX_TITLE_LENGTH", function () { return 120; });
 	this.__defineGetter__("defaultNote", function () { return '<div class="zotero-note znv1"></div>'; });
 	this.__defineGetter__("notePrefix", function () { return '<div class="zotero-note znv1">'; });
 	this.__defineGetter__("noteSuffix", function () { return '</div>'; });
 	
 	this._editorInstances = [];
 	this._downloadInProgressPromise = null;
+
+	/**
+	 * Open note in tab or window
+	 * @param {number} itemID
+	 * @param {Object} location - Not implemented yet
+	 * @param {Object} options
+	 * @returns {Promise<Zotero.EditorInstance | null>} Instance of Zotero.EditorInstance for the note.
+	 * If the note tab is opened in background (unloaded), returns null.
+	 */
+	this.open = async function (itemID, location, { title, tabIndex, tabID, openInBackground, openInWindow, allowDuplicate, preventJumpback, parentItemKey } = {}) {
+		let { libraryID } = Zotero.Items.getLibraryAndKeyFromID(itemID);
+		let library = Zotero.Libraries.get(libraryID);
+		let win = Zotero.getMainWindow();
+
+		if (!win) {
+			openInWindow = true;
+		}
+
+		// Never duplicate when opening in window
+		if (openInWindow) {
+			allowDuplicate = false;
+		}
+
+		await library.waitForDataLoad('item');
+
+		let item = Zotero.Items.get(itemID);
+		if (!item) {
+			throw new Error('Item does not exist');
+		}
+
+		// Instance of EditorInstance
+		let editorInstance;
+		// Instance of note-editor CE
+		let noteEditor;
+
+		if (!allowDuplicate) {
+			if (openInWindow) {
+				editorInstance = this._editorInstances.find(r => r.itemID === itemID && r.viewMode === 'window');
+			}
+			else {
+				editorInstance = this._editorInstances.find(r => r.itemID === itemID && r.viewMode === 'tab');
+			}
+		}
+
+		if (win && !openInWindow && !allowDuplicate && !editorInstance) {
+			let existingTabID = win.Zotero_Tabs.getTabIDByItemID(itemID);
+			if (existingTabID) {
+				win.Zotero_Tabs.select(existingTabID, false, { location });
+				// Wait for the note editor to load
+				let timeout = 3000;
+				for (let i = 0; i < timeout; i += 100) {
+					editorInstance = this._editorInstances.find(r => r.itemID === itemID && r.viewMode === 'tab');
+					if (editorInstance) {
+						return editorInstance;
+					}
+					await new Promise(resolve => setTimeout(resolve, 100));
+				}
+				if (!editorInstance) {
+					throw new Error('Timed out waiting for note editor to load');
+				}
+			}
+		}
+
+		if (editorInstance) {
+			if (openInWindow) {
+				editorInstance.focus();
+			}
+			else {
+				win.Zotero_Tabs.select(editorInstance.tabID, true);
+			}
+			
+			if (location) {
+				// TODO: implement this
+				editorInstance.navigate(location);
+			}
+			return editorInstance;
+		}
+
+		if (openInWindow) {
+			let name = null;
+		
+			if (itemID) {
+				// Create a name for this window so we can focus it later
+				name = 'zotero-note-' + itemID;
+			}
+
+			let io = { itemID, parentItemKey, location, _initPromise: Zotero.Promise.defer() };
+			Services.ww.openWindow(
+				win,
+				'chrome://zotero/content/note.xhtml',
+				name,
+				'chrome,resizable,centerscreen,dialog=no',
+				io
+			);
+			await io._initPromise.promise;
+			noteEditor = io.noteEditor;
+		}
+		else {
+			let id;
+			let container;
+			let select = !openInBackground;
+			if (tabID) {
+				id = tabID;
+				container = win.document.getElementById(tabID);
+				noteEditor = container.querySelector('note-editor.note-tab');
+			}
+ 			else {
+				({ id, container } = win.Zotero_Tabs.add({
+					id: tabID,
+					type: 'note-unloaded',
+					title,
+					index: tabIndex,
+					data: {
+						itemID,
+					},
+					select,
+					preventJumpback,
+				}));
+			}
+
+			if (openInBackground) {
+				return null;
+			}
+
+			if (!noteEditor) {
+				noteEditor = win.document.createXULElement('note-editor');
+				noteEditor.classList.add('note-tab');
+				container.appendChild(noteEditor);
+
+				noteEditor.mode = item.isEditable() ? 'edit' : 'view';
+				noteEditor.viewMode = 'tab';
+				noteEditor.item = item;
+				noteEditor.tabID = id;
+				noteEditor._id('links-container').hidden = true;
+
+				container.addEventListener('tab-bottom-placeholder-resize', (event) => {
+					this.setBottomPlaceholderHeight(noteEditor, event.detail.height);
+				});
+
+				container.addEventListener('tab-context-pane-toggle', (event) => {
+					this.setContextPaneOpen(noteEditor, event.detail.open);
+				});
+
+				container.addEventListener('tab-selection-change', (event) => {
+					if (event.detail.selected) {
+						this._updateLayout();
+					}
+				});
+			}
+
+			if (select) {
+				this._updateLayout();
+				noteEditor.focus();
+			}
+		}
+		await noteEditor._initPromise;
+		return noteEditor._editorInstance;
+	};
+
+	this.setBottomPlaceholderHeight = function (noteEditor, height) {
+		noteEditor.setBottomPlaceholderHeight(height);
+	};
+
+	this.toggleSidebar = function (_open) {
+		// TODO: Implement this once the note editor supports side bar
+	};
+
+	this.setSidebarWidth = function () {
+		// TODO: Implement this once the note editor supports side bar
+	};
+
+	this.setContextPaneOpen = function (noteEditor, open) {
+		noteEditor.setContextPaneOpen(open);
+	};
+
+	this._updateLayout = function () {
+		let win = Zotero.getMainWindow();
+		win.ZoteroContextPane.update();
+		let { sidebarState } = win.Zotero_Tabs.updateSidebarLayout();
+		this.toggleSidebar(sidebarState.open);
+		this.setSidebarWidth(sidebarState.width);
+	};
+
+	this.getByTabID = function (tabID) {
+		if (!tabID) {
+			return null;
+		}
+		let editorInstance = this._editorInstances.find(x => x.tabID === tabID);
+		if (editorInstance) {
+			return editorInstance;
+		}
+		return null;
+	};
 	
-	this.noteToTitle = function(text) {
+	this.noteToTitle = function (text) {
 		Zotero.debug(`Zotero.Note.noteToTitle() is deprecated -- use Zotero.Utilities.Item.noteToTitle() instead`);
 		return Zotero.Utilities.Item.noteToTitle(text);
 	};
 	
-	this.registerEditorInstance = function(instance) {
+	this.registerEditorInstance = function (instance) {
 		this._editorInstances.push(instance);
 	};
 	
-	this.unregisterEditorInstance = async function(instance) {
+	this.unregisterEditorInstance = async function (instance) {
 		// Make sure the editor instance is not unregistered while
 		// Zotero.Notes.updateUser is in progress, otherwise the
 		// instance might not get the`disableSaving` flag set
@@ -126,7 +319,7 @@ Zotero.Notes = new function() {
 		this.replaceAllItemKeys(item, new Map([[fromItemKey, toItemKey]]));
 	};
 
-	this.getExportableNote = async function(item) {
+	this.getExportableNote = async function (item) {
 		if (!item.isNote()) {
 			throw new Error('Item is not a note');
 		}

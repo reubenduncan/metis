@@ -27,7 +27,7 @@
 /*
  * Constructor for Item object
  */
-Zotero.Item = function(itemTypeOrID) {
+Zotero.Item = function (itemTypeOrID) {
 	if (arguments[1] || arguments[2]) {
 		throw ("Zotero.Item constructor only takes one parameter");
 	}
@@ -50,6 +50,7 @@ Zotero.Item = function(itemTypeOrID) {
 	this._attachmentSyncedModificationTime = null;
 	this._attachmentSyncedHash = null;
 	this._attachmentLastProcessedModificationTime = null;
+	this._attachmentLastRead = null;
 	
 	// loadCreators
 	this._creators = [];
@@ -97,36 +98,38 @@ Zotero.extendClass(Zotero.DataObject, Zotero.Item);
 
 Zotero.Item.prototype._objectType = 'item';
 Zotero.defineProperty(Zotero.Item.prototype, 'ContainerObjectsClass', {
-	get: function() { return Zotero.Collections; }
+	get: function () { return Zotero.Collections; }
 });
 
 Zotero.Item.prototype._dataTypes = Zotero.Item._super.prototype._dataTypes.concat([
+	// Load creators/tags/annotations before itemData. _loadItemData() updates the cached display
+	// title, which needs that data for some item types.
 	'creators',
+	'tags',
+	'annotation',
 	'itemData',
 	'note',
-	'annotation',
 	'annotationDeferred',
 	'childItems',
 //	'relatedItems', // TODO: remove
-	'tags',
 	'collections',
 	'relations'
 ]);
 
 Zotero.defineProperty(Zotero.Item.prototype, 'id', {
-	get: function() { return this._id; },
-	set: function(val) { return this.setField('id', val); }
+	get: function () { return this._id; },
+	set: function (val) { return this.setField('id', val); }
 });
 Zotero.defineProperty(Zotero.Item.prototype, 'itemID', {
-	get: function() {
+	get: function () {
 		Zotero.debug("Item.itemID is deprecated -- use Item.id");
 		return this._id;
 	},
 	enumerable: false
 });
 
-for (let name of ['libraryID', 'key', 'dateAdded', 'dateModified', 'version', 'synced',
-		'createdByUserID', 'lastModifiedByUserID']) {
+for (let name of ['libraryID', 'key', 'dateAdded', 'dateModified', 'version', 'clientVersion',
+		'synced', 'createdByUserID', 'lastModifiedByUserID']) {
 	let prop = '_' + name;
 	Zotero.defineProperty(Zotero.Item.prototype, name, {
 		get: function () { return this[prop]; },
@@ -135,27 +138,27 @@ for (let name of ['libraryID', 'key', 'dateAdded', 'dateModified', 'version', 's
 }
 
 Zotero.defineProperty(Zotero.Item.prototype, 'itemTypeID', {
-	get: function() { return this._itemTypeID; }
+	get: function () { return this._itemTypeID; }
 });
 Zotero.defineProperty(Zotero.Item.prototype, 'itemType', {
-	get: function() { return Zotero.ItemTypes.getName(this._itemTypeID); }
+	get: function () { return Zotero.ItemTypes.getName(this._itemTypeID); }
 });
 
 // .parentKey and .parentID defined in dataObject.js, but create aliases
 Zotero.defineProperty(Zotero.Item.prototype, 'parentItemID', {
-	get: function() { return this.parentID; },
-	set: function(val) { return this.parentID = val; }
+	get: function () { return this.parentID; },
+	set: function (val) { return this.parentID = val; }
 });
 Zotero.defineProperty(Zotero.Item.prototype, 'parentItemKey', {
-	get: function() { return this.parentKey; },
-	set: function(val) { return this.parentKey = val; }
+	get: function () { return this.parentKey; },
+	set: function (val) { return this.parentKey = val; }
 });
 Zotero.defineProperty(Zotero.Item.prototype, 'parentItem', {
-	get: function() { return Zotero.Items.get(this.parentID) || undefined; },
+	get: function () { return Zotero.Items.get(this.parentID) || undefined; },
 });
 Zotero.defineProperty(Zotero.Item.prototype, 'topLevelItem', {
 	get: function () {
-		var item = this; // eslint-disable-line consistent-this
+		var item = this;  
 		var parentItem;
 		while ((parentItem = item.parentItem)) {
 			item = parentItem;
@@ -165,13 +168,13 @@ Zotero.defineProperty(Zotero.Item.prototype, 'topLevelItem', {
 });
 
 Zotero.defineProperty(Zotero.Item.prototype, 'firstCreator', {
-	get: function() { return this._firstCreator; }
+	get: function () { return this._firstCreator; }
 });
 Zotero.defineProperty(Zotero.Item.prototype, 'sortCreator', {
-	get: function() { return this._sortCreator; }
+	get: function () { return this._sortCreator; }
 });
 Zotero.defineProperty(Zotero.Item.prototype, 'relatedItems', {
-	get: function() { return this._getRelatedItems(); }
+	get: function () { return this._getRelatedItems(); }
 });
 
 Zotero.defineProperty(Zotero.Item.prototype, 'treeViewID', {
@@ -180,12 +183,12 @@ Zotero.defineProperty(Zotero.Item.prototype, 'treeViewID', {
 	}
 });
 
-Zotero.Item.prototype.getID = function() {
+Zotero.Item.prototype.getID = function () {
 	Zotero.debug('Item.getID() is deprecated -- use Item.id');
 	return this._id;
 }
 
-Zotero.Item.prototype.getType = function() {
+Zotero.Item.prototype.getType = function () {
 	Zotero.debug('Item.getType() is deprecated -- use Item.itemTypeID');
 	return this._itemTypeID;
 }
@@ -203,7 +206,7 @@ Zotero.Item.prototype._set = function () {
 	throw new Error("_set is not valid for items");
 }
 
-Zotero.Item.prototype._setParentKey = function() {
+Zotero.Item.prototype._setParentKey = function () {
 	if (!this.isNote() && !this.isAttachment() && !this.isAnnotation()) {
 		throw new Error("_setParentKey() can only be called on items of type 'note', 'attachment', or 'annotation'");
 	}
@@ -231,7 +234,7 @@ Object.assign(Zotero.Item.prototype, Zotero.DataObjectUtilities.itemTreeMockProp
  *   (e.g. 'label' for 'publisher' in 'audioRecording')
  * @return {String} Value as string or empty string if value is not present
  */
-Zotero.Item.prototype.getField = function(field, unformatted, includeBaseMapped) {
+Zotero.Item.prototype.getField = function (field, unformatted, includeBaseMapped) {
 	if (field != 'id') this._disabledCheck();
 	
 	//Zotero.debug('Requesting field ' + field + ' for item ' + this._id, 4);
@@ -315,7 +318,7 @@ Zotero.Item.prototype.getExtraField = function (fieldName) {
  * @param	{Boolean}				asNames
  * @return	{Integer[]|String[]}
  */
-Zotero.Item.prototype.getUsedFields = function(asNames) {
+Zotero.Item.prototype.getUsedFields = function (asNames) {
 	this._requireData('itemData');
 	
 	return Object.keys(this._itemData)
@@ -328,7 +331,7 @@ Zotero.Item.prototype.getUsedFields = function(asNames) {
 /*
  * Populate basic item data from a database row
  */
-Zotero.Item.prototype.loadFromRow = function(row, reload) {
+Zotero.Item.prototype.loadFromRow = function (row, reload) {
 	// If necessary or reloading, set the type and reinitialize this._itemData
 	if (reload || (!this._itemTypeID && row.itemTypeID)) {
 		this.setType(row.itemTypeID, true);
@@ -338,7 +341,7 @@ Zotero.Item.prototype.loadFromRow = function(row, reload) {
 	this._finalizeLoadFromRow(row);
 }
 
-Zotero.Item.prototype._parseRowData = function(row) {
+Zotero.Item.prototype._parseRowData = function (row) {
 	var primaryFields = this.ObjectsClass.primaryFields;
 	for (let i=0; i<primaryFields.length; i++) {
 		let col = primaryFields[i];
@@ -361,6 +364,7 @@ Zotero.Item.prototype._parseRowData = function(row) {
 			case 'attachmentSyncedModificationTime':
 			case 'attachmentSyncedHash':
 			case 'attachmentLastProcessedModificationTime':
+			case 'attachmentLastRead':
 			case 'createdByUserID':
 			case 'lastModifiedByUserID':
 				break;
@@ -371,6 +375,7 @@ Zotero.Item.prototype._parseRowData = function(row) {
 			
 			// Integer or 0
 			case 'version':
+			case 'clientVersion':
 				val = val ? parseInt(val) : 0;
 				break;
 			
@@ -413,7 +418,7 @@ Zotero.Item.prototype._parseRowData = function(row) {
 	}
 }
 
-Zotero.Item.prototype._finalizeLoadFromRow = function(row) {
+Zotero.Item.prototype._finalizeLoadFromRow = function (row) {
 	this._loaded.primaryData = true;
 	this._clearChanged('primaryData');
 	this._clearChanged('attachmentData');
@@ -421,10 +426,20 @@ Zotero.Item.prototype._finalizeLoadFromRow = function(row) {
 }
 
 
+Zotero.Item.prototype._clearChanged = function (dataType) {
+	Zotero.DataObject.prototype._clearChanged.call(this, dataType);
+	// setType stores the old type under the 'itemType' alias, which the base
+	// primaryData clearing misses (it matches 'itemTypeID'), so clear it here
+	if (!dataType || dataType === 'primaryData') {
+		delete this._previousData.itemType;
+	}
+}
+
+
 /*
  * Set or change the item's type
  */
-Zotero.Item.prototype.setType = function(itemTypeID, loadIn) {
+Zotero.Item.prototype.setType = function (itemTypeID, loadIn) {
 	if (itemTypeID == this._itemTypeID) {
 		return true;
 	}
@@ -438,6 +453,14 @@ Zotero.Item.prototype.setType = function(itemTypeID, loadIn) {
 	if (oldItemTypeID) {
 		if (loadIn) {
 			throw new Error('Cannot change type in loadIn mode');
+		}
+		
+		// Disallow changing between regular items, attachments, notes, and annotations
+		let oldName = Zotero.ItemTypes.getName(oldItemTypeID);
+		let newName = Zotero.ItemTypes.getName(itemTypeID);
+		let isSpecialType = name => name == 'attachment' || name == 'note' || name == 'annotation';
+		if (isSpecialType(oldName) || isSpecialType(newName)) {
+			throw new Error(`Cannot change item type from '${oldName}' to '${newName}'`);
 		}
 		
 		// Changing the item type can affect fields and creators, so they need to be loaded
@@ -636,7 +659,7 @@ Zotero.Item.prototype.getFieldsNotInType = function (itemTypeID, allowBaseConver
  *
  * Field can be passed as fieldID or fieldName
  */
-Zotero.Item.prototype.setField = function(field, value, loadIn) {
+Zotero.Item.prototype.setField = function (field, value, loadIn) {
 	this._disabledCheck();
 	
 	if (value === undefined) {
@@ -868,6 +891,217 @@ Zotero.Item.prototype.setField = function(field, value, loadIn) {
 	return true;
 }
 
+/**
+ * Override to correctly resolve item data fields via _itemData[fieldID]
+ */
+Zotero.Item.prototype._getUndoData = function () {
+	let skipFields = Zotero.DataObject.UNDO_SKIP_FIELDS;
+	let fields = {};
+
+	// Fields tracked via _previousData
+	for (let field of Object.keys(this._previousData)) {
+		if (skipFields.has(field)) continue;
+		// 'itemType' is a derived name, not directly settable -- handled below as itemTypeID
+		if (field === 'itemType') continue;
+		// Collections are an array but need explicit undo tracking
+		if (field === 'collections') {
+			fields[field] = {
+				old: this._previousData[field],
+				new: this._collections
+			};
+			continue;
+		}
+		if (field === 'note') {
+			fields[field] = {
+				old: this._previousData[field],
+				new: this._noteText
+			};
+			continue;
+		}
+		if (field === 'relations') {
+			fields[field] = {
+				old: this._previousData[field],
+				new: this._relations.map(r => [...r])
+			};
+			continue;
+		}
+		if (typeof this._previousData[field] === 'object' && this._previousData[field] !== null) {
+			continue;
+		}
+
+		let fieldID = Zotero.ItemFields.getID(field);
+		if (fieldID) {
+			// Item data field -- new value is in _itemData.
+			// After a type change, lost fields are no longer in _itemData.
+			let newValue = this._itemData[fieldID];
+			fields[field] = {
+				old: this._previousData[field],
+				new: newValue !== undefined ? newValue : false
+			};
+		}
+		else {
+			// Primary data field -- new value is on the instance property
+			fields[field] = {
+				old: this._previousData[field],
+				new: this['_' + field]
+			};
+		}
+	}
+
+	// Detect item type change and store with numeric IDs
+	if (this._changed.primaryData && this._changed.primaryData.itemTypeID
+			&& this._previousData.itemType) {
+		fields.itemTypeID = {
+			old: Zotero.ItemTypes.getID(this._previousData.itemType),
+			new: this._itemTypeID
+		};
+	}
+
+	// Fields tracked via _changedData (e.g. deleted, tags)
+	for (let field of Object.keys(this._changedData)) {
+		if (skipFields.has(field)) continue;
+		if (field === 'deleted') {
+			fields[field] = {
+				old: this._deleted,
+				new: this._changedData[field]
+			};
+		}
+		else if (field === 'tags') {
+			fields[field] = {
+				old: this._tags,
+				new: this._changedData[field]
+			};
+		}
+	}
+
+	// Creators tracked via _changed.creators
+	if (this._changed.creators) {
+		// Old creators were saved in _previousData.creators by _markFieldChange
+		let oldCreators = this._previousData.creators || {};
+		let newCreators = {};
+		for (let i = 0; i < this._creators.length; i++) {
+			newCreators[i] = Object.assign({}, this._creators[i]);
+		}
+		fields.creators = {
+			old: oldCreators,
+			new: newCreators
+		};
+	}
+
+	if (!Object.keys(fields).length) return null;
+
+	return {
+		objectType: this._objectType,
+		id: this._id,
+		libraryID: this._libraryID,
+		key: this._key,
+		fields
+	};
+};
+
+
+/**
+ * @see Zotero.DataObject.prototype._undoFieldMatches
+ *
+ * Mirrors how _getUndoData() (above) captures each item field, and reuses the
+ * canonical change-detection helpers so the staleness check and save-time
+ * change detection stay in agreement.
+ */
+Zotero.Item.prototype._undoFieldMatches = function (field, recorded) {
+	switch (field) {
+		case 'collections':
+			return !Zotero.DataObjectUtilities._collectionsChanged(this._collections, recorded);
+
+		case 'tags':
+			if (!Array.isArray(recorded)) {
+				return this._tags === recorded;
+			}
+			return !Zotero.DataObjectUtilities._tagsChanged(this._tags, recorded);
+
+		case 'relations':
+			return this._undoRelationsMatch(recorded);
+
+		case 'creators':
+			return this._undoCreatorsMatch(recorded);
+
+		case 'note':
+			return this._noteText === recorded;
+
+		case 'itemTypeID':
+			return this._itemTypeID === recorded;
+	}
+
+	let fieldID = Zotero.ItemFields.getID(field);
+	if (fieldID) {
+		return this._undoItemDataMatches(fieldID, recorded);
+	}
+	// Primary scalar field (e.g. dateAdded) -- defer to the base implementation
+	return Zotero.DataObject.prototype._undoFieldMatches.call(this, field, recorded);
+};
+
+
+/**
+ * Compare a recorded item-data value against the live one. An empty field reads
+ * back as false, null, undefined, or '' depending on the path, so treat all of
+ * those as equal -- like setField()'s own change check -- to avoid mistaking an
+ * unchanged value for an external edit.
+ *
+ * @param {Integer} fieldID
+ * @param {*} recorded
+ * @return {Boolean}
+ */
+Zotero.Item.prototype._undoItemDataMatches = function (fieldID, recorded) {
+	let current = this._itemData ? this._itemData[fieldID] : undefined;
+	let emptyCurrent = current === undefined || current === null || current === false || current === '';
+	let emptyRecorded = recorded === undefined || recorded === null || recorded === false || recorded === '';
+	if (emptyCurrent || emptyRecorded) {
+		return emptyCurrent === emptyRecorded;
+	}
+	return current === recorded;
+};
+
+
+/**
+ * Index-keyed creator comparison (reordering counts as a change), against the
+ * { index -> creatorData } shape _getUndoData() records.
+ *
+ * @param {Object} recorded
+ * @return {Boolean}
+ */
+Zotero.Item.prototype._undoCreatorsMatch = function (recorded) {
+	recorded = recorded || {};
+	if (this._creators.length !== Object.keys(recorded).length) {
+		return false;
+	}
+	for (let i = 0; i < this._creators.length; i++) {
+		if (!Zotero.Creators.equals(this._creators[i], recorded[i])) {
+			return false;
+		}
+	}
+	return true;
+};
+
+
+/**
+ * Order-independent comparison of the flat [predicate, object] pair arrays
+ * _getUndoData() records for relations.
+ *
+ * @param {Array} recorded
+ * @return {Boolean}
+ */
+Zotero.Item.prototype._undoRelationsMatch = function (recorded) {
+	if (!Array.isArray(recorded)) {
+		return false;
+	}
+	let current = this._relations.map(r => [...r]);
+	if (current.length !== recorded.length) {
+		return false;
+	}
+	let key = pair => pair[0] + "\t" + pair[1];
+	return Zotero.Utilities.arrayEquals(current.map(key).sort(), recorded.map(key).sort());
+};
+
+
 /*
  * Get the title for an item for display in the interface
  *
@@ -894,6 +1128,7 @@ Zotero.Item.prototype.updateDisplayTitle = function () {
 	var itemTypeLetter = Zotero.ItemTypes.getID('letter');
 	var itemTypeInterview = Zotero.ItemTypes.getID('interview');
 	var itemTypeCase = Zotero.ItemTypes.getID('case');
+	let itemTypeAnnotation = Zotero.ItemTypes.getID('annotation');
 	
 	var creatorTypeAuthor = Zotero.CreatorTypes.getID('author');
 	var creatorTypeRecipient = Zotero.CreatorTypes.getID('recipient');
@@ -988,6 +1223,33 @@ Zotero.Item.prototype.updateDisplayTitle = function () {
 			title = '[' + strParts.join(', ') + ']';
 		}
 	}
+	else if (itemTypeID == itemTypeAnnotation) {
+		// Build annotation title from text and comment
+		let parserUtils = Cc["@mozilla.org/parserutils;1"].getService(Ci.nsIParserUtils);
+		let plainText = parserUtils.convertToPlainText(this.annotationText || "", Ci.nsIDocumentEncoder.OutputRaw, 0);
+		let plainComment = parserUtils.convertToPlainText(this.annotationComment || "", Ci.nsIDocumentEncoder.OutputRaw, 0);
+		let maxComponentLength = 50;
+		// "{Annotation-Text}"
+		if (["highlight", "underline"].includes(this.annotationType)) {
+			title = `“${plainText.slice(0, maxComponentLength)}`;
+			if (plainText.length > maxComponentLength) {
+				title += '…';
+			}
+			title += '”';
+		}
+		// "{Annotation-Text}" Comment
+		if (this.annotationComment) {
+			if (title.length) title += ' ';
+			title += `${plainComment.slice(0, maxComponentLength)}`;
+			if (plainComment.length > maxComponentLength) {
+				title += '…';
+			}
+		}
+		// If no comment or text exists: "Ink annotation"/"Image annotation"
+		if (!title.length) {
+			title = Zotero.getString(`reader-${this.annotationType}-annotation`);
+		}
+	}
 	
 	this._displayTitle = title;
 };
@@ -998,8 +1260,11 @@ Zotero.Item.prototype.updateDisplayTitle = function () {
  * @returns {String} title for the tab of this item
  */
 Zotero.Item.prototype.getTabTitle = async function () {
-	if (!this.isAttachment()) {
-		throw new Error("Can only get tab title for attachments");
+	if (!this.isAttachment() && !this.isNote()) {
+		throw new Error("Can only get tab title for attachments and notes");
+	}
+	if (this.isNote()) {
+		return this.getDisplayTitle();
 	}
 	let type = Zotero.Prefs.get('tabs.title.reader');
 	let readerTitle = this.getDisplayTitle();
@@ -1048,13 +1313,13 @@ Zotero.Item.prototype.getTabTitle = async function () {
 /*
  * Returns the number of creators for this item
  */
-Zotero.Item.prototype.numCreators = function() {
+Zotero.Item.prototype.numCreators = function () {
 	this._requireData('creators');
 	return this._creators.length;
 }
 
 
-Zotero.Item.prototype.hasCreatorAt = function(pos) {
+Zotero.Item.prototype.hasCreatorAt = function (pos) {
 	this._requireData('creators');
 	return !!this._creators[pos];
 }
@@ -1200,7 +1465,7 @@ Zotero.Item.prototype.setCreators = function (data, options = {}) {
 /*
  * Remove a creator and shift others down
  */
-Zotero.Item.prototype.removeCreator = function(orderIndex, allowMissing) {
+Zotero.Item.prototype.removeCreator = function (orderIndex, allowMissing) {
 	var creatorData = this.getCreator(orderIndex);
 	if (!creatorData && !allowMissing) {
 		throw new Error('No creator exists at position ' + orderIndex);
@@ -1235,7 +1500,7 @@ Zotero.Item.prototype.removeCreator = function(orderIndex, allowMissing) {
 for (let name of ['inPublications']) {
 	let prop = '_' + name;
 	Zotero.defineProperty(Zotero.Item.prototype, name, {
-		get: function() {
+		get: function () {
 			if (!this.id) {
 				return false;
 			}
@@ -1244,7 +1509,7 @@ for (let name of ['inPublications']) {
 			}
 			this._requireData('primaryData');
 		},
-		set: function(val) {
+		set: function (val) {
 			val = !!val;
 			
 			if (this[prop] == val) {
@@ -1291,13 +1556,13 @@ Zotero.Item.prototype.addRelatedItem = function (item) {
 /**
  * @param {Zotero.Item}
  */
-Zotero.Item.prototype.removeRelatedItem = Zotero.Promise.coroutine(function* (item) {
+Zotero.Item.prototype.removeRelatedItem = async function (item) {
 	if (!(item instanceof Zotero.Item)) {
 		throw new Error("'item' must be a Zotero.Item");
 	}
 	
 	return this.removeRelation(Zotero.Relations.relatedItemPredicate, Zotero.URI.getItemURI(item));
-});
+};
 
 
 /**
@@ -1341,14 +1606,14 @@ Zotero.Item.prototype.isEditable = function (op = 'edit') {
 	return true;
 };
 
-Zotero.Item.prototype._initSave = Zotero.Promise.coroutine(function* (env) {
+Zotero.Item.prototype._initSave = async function (env) {
 	if (!this.itemTypeID) {
 		throw new Error("Item type must be set before saving");
 	}
 	return Zotero.Item._super.prototype._initSave.apply(this, arguments);
-})
+}
 
-Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
+Zotero.Item.prototype._saveData = async function (env) {
 	Zotero.DB.requireTransaction();
 	
 	var isNew = env.isNew;
@@ -1399,7 +1664,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			
 			let sql = "INSERT INTO items (" + env.sqlColumns.join(", ") + ") "
 				+ "VALUES (" + env.sqlValues.map(() => "?").join() + ")";
-			yield Zotero.DB.queryAsync(sql, env.sqlValues);
+			await Zotero.DB.queryAsync(sql, env.sqlValues);
 			
 			if (!env.options.skipNotifier) {
 				Zotero.Notifier.queue('add', 'item', itemID, env.notifierData, env.options.notifierQueue);
@@ -1408,7 +1673,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		else {
 			let sql = "UPDATE items SET " + env.sqlColumns.join("=?, ") + "=? WHERE itemID=?";
 			env.sqlValues.push(parseInt(itemID));
-			yield Zotero.DB.queryAsync(sql, env.sqlValues);
+			await Zotero.DB.queryAsync(sql, env.sqlValues);
 			
 			if (!env.options.skipNotifier) {
 				Zotero.Notifier.queue('modify', 'item', itemID, env.notifierData, env.options.notifierQueue);
@@ -1435,45 +1700,37 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			if (!createdByUserID && isNew) {
 				createdByUserID = Zotero.Users.getCurrentUserID();
 			}
-			// TEMP: For now, don't update lastModifiedByUserID -- we may want to start doing this
-			// before we start showing a last-modified-by name in the UI so that it updates
-			// immediately rather than waiting until a sync happens, but we should figure out if we
-			// want all changes to count and make sure the dataserver follows the same behavior.
-			//
-			//if (!lastModifiedByUserID && !isNew) {
-			//	lastModifiedByUserID = Zotero.Users.getCurrentUserID();
-			//}
+			if (!lastModifiedByUserID && !isNew && !options.skipDateModifiedUpdate) {
+				lastModifiedByUserID = Zotero.Users.getCurrentUserID();
+			}
 		}
 		if (createdByUserID || lastModifiedByUserID) {
-			try {
-				let sql = "REPLACE INTO groupItems VALUES (?, ?, ?)";
-				yield Zotero.DB.queryAsync(
-					sql,
-					[
-						itemID,
-						createdByUserID || null,
-						lastModifiedByUserID || null
-					]
-				);
+			let sql;
+			let params;
+			// If only updating lastModifiedByUserID, preserve existing
+			// createdByUserID
+			if (!createdByUserID && lastModifiedByUserID) {
+				sql = "INSERT INTO groupItems VALUES (?, NULL, ?) "
+					+ "ON CONFLICT(itemID) DO UPDATE "
+					+ "SET lastModifiedByUserID=?";
+				params = [itemID, lastModifiedByUserID, lastModifiedByUserID];
 			}
-			// TODO: Use schema update step to add username to users table if group library
-			// and no current name
+			else {
+				sql = "REPLACE INTO groupItems VALUES (?, ?, ?)";
+				params = [itemID, createdByUserID || null, lastModifiedByUserID || null];
+			}
+			try {
+				await Zotero.DB.queryAsync(sql, params);
+			}
+			// TODO: Use schema update step to add username to users table
+			// if group library and no current name
 			catch (e) {
-				let username = yield Zotero.DB.valueQueryAsync(
+				let username = await Zotero.DB.valueQueryAsync(
 					"SELECT value FROM settings WHERE setting='account' AND key='username'"
 				);
 				if (username) {
-					yield Zotero.Users.setCurrentName(username);
-					
-					let sql = "REPLACE INTO groupItems VALUES (?, ?, ?)";
-					yield Zotero.DB.queryAsync(
-						sql,
-						[
-							itemID,
-							createdByUserID || null,
-							lastModifiedByUserID || null
-						]
-					);
+					await Zotero.Users.setCurrentName(username);
+					await Zotero.DB.queryAsync(sql, params);
 				}
 				else {
 					Zotero.logError("Current username not found -- not setting group item user");
@@ -1489,7 +1746,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		let del = [];
 		
 		let valueSQL = "SELECT valueID FROM itemDataValues WHERE value=?";
-		let insertValueSQL = "INSERT INTO itemDataValues VALUES (?,?)";
+		let insertValueSQL = "INSERT INTO itemDataValues (valueID, value, valueNormalized) VALUES (?,?,?)";
 		let replaceSQL = "REPLACE INTO itemData VALUES (?,?,?)";
 		
 		for (let fieldID in this._changed.itemData) {
@@ -1505,22 +1762,31 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			if (Zotero.ItemFields.getID('accessDate') == fieldID
 					&& (this.getField(fieldID)) == 'CURRENT_TIMESTAMP') {
 				value = Zotero.DB.transactionDateTime;
+				// The undo snapshot captured the unresolved sentinel as this
+				// field's 'new' value. Replace it with the timestamp we're
+				// actually writing so staleness detection can compare against
+				// the stored value once the item reloads it
+				if (env.undoData && env.undoData.fields.accessDate
+						&& env.undoData.fields.accessDate.new === 'CURRENT_TIMESTAMP') {
+					env.undoData.fields.accessDate.new = value;
+				}
 			}
 			
-			let valueID = yield Zotero.DB.valueQueryAsync(valueSQL, [value], { debug: true })
+			let valueID = await Zotero.DB.valueQueryAsync(valueSQL, [value], { debug: true })
 			if (!valueID) {
 				valueID = Zotero.ID.get('itemDataValues');
-				yield Zotero.DB.queryAsync(insertValueSQL, [valueID, value], { debug: false });
+				let valueNormalized = Zotero.Utilities.Internal.normalizeForSearchStorage(value);
+				await Zotero.DB.queryAsync(insertValueSQL, [valueID, value, valueNormalized], { debug: false });
 			}
 			
-			yield Zotero.DB.queryAsync(replaceSQL, [itemID, fieldID, valueID], { debug: false });
+			await Zotero.DB.queryAsync(replaceSQL, [itemID, fieldID, valueID], { debug: false });
 		}
 		
 		// Delete blank fields
 		if (del.length) {
 			sql = 'DELETE from itemData WHERE itemID=? AND '
 				+ 'fieldID IN (' + del.map(() => '?').join() + ')';
-			yield Zotero.DB.queryAsync(sql, [itemID].concat(del));
+			await Zotero.DB.queryAsync(sql, [itemID].concat(del));
 		}
 	}
 	
@@ -1542,7 +1808,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			// If no creator in this position, just remove the item-creator association
 			if (!creatorData) {
 				let sql = "DELETE FROM itemCreators WHERE itemID=? AND orderIndex=?";
-				yield Zotero.DB.queryAsync(sql, [itemID, orderIndex]);
+				await Zotero.DB.queryAsync(sql, [itemID, orderIndex]);
 				Zotero.Prefs.set('purge.creators', true);
 				continue;
 			}
@@ -1550,7 +1816,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			let previousCreatorID = !isNew && this._previousData.creators[orderIndex]
 				? this._previousData.creators[orderIndex].id
 				: false;
-			let newCreatorID = yield Zotero.Creators.getIDFromData(creatorData, true);
+			let newCreatorID = await Zotero.Creators.getIDFromData(creatorData, true);
 			
 			// If there was previously a creator at this position and it's different from
 			// the new one, the old one might need to be purged.
@@ -1560,7 +1826,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			
 			let sql = "INSERT OR REPLACE INTO itemCreators "
 				+ "(itemID, creatorID, creatorTypeID, orderIndex) VALUES (?, ?, ?, ?)";
-			yield Zotero.DB.queryAsync(
+			await Zotero.DB.queryAsync(
 				sql,
 				[
 					itemID,
@@ -1584,7 +1850,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		
 		// Make sure parent is a regular item
 		if (parentItemID) {
-			let parentItem = yield Zotero.Items.getAsync(parentItemID);
+			let parentItem = await Zotero.Items.getAsync(parentItemID);
 			if (!parentItem.isRegularItem()) {
 				// Allow embedded-image attachments under notes
 				if (this.isEmbeddedImageAttachment()) {
@@ -1679,9 +1945,9 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			// where it existed previously and add parent instead
 			if (!oldParentKey) {
 				let sql = "SELECT collectionID FROM collectionItems WHERE itemID=?";
-				let changedCollections = yield Zotero.DB.columnQueryAsync(sql, this.id);
+				let changedCollections = await Zotero.DB.columnQueryAsync(sql, this.id);
 				if (changedCollections.length) {
-					let parentItem = yield this.ObjectsClass.getByLibraryAndKeyAsync(
+					let parentItem = await this.ObjectsClass.getByLibraryAndKeyAsync(
 						this.libraryID, parentItemKey
 					);
 					for (let i=0; i<changedCollections.length; i++) {
@@ -1698,7 +1964,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 							);
 						}
 					}
-					yield parentItem.save({
+					await parentItem.save({
 						skipDateModifiedUpdate: true,
 						skipEditCheck: env.options.skipEditCheck
 					});
@@ -1736,7 +2002,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			// If undeleting, remove any merge-tracking relations
 			let predicate = Zotero.Relations.replacedItemPredicate;
 			let thisURI = Zotero.URI.getItemURI(this);
-			let mergeItems = yield Zotero.Relations.getByPredicateAndObject(
+			let mergeItems = await Zotero.Relations.getByPredicateAndObject(
 				'item', predicate, thisURI
 			);
 			for (let mergeItem of mergeItems) {
@@ -1749,7 +2015,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 				}
 				
 				mergeItem.removeRelation(predicate, thisURI);
-				yield mergeItem.save({
+				await mergeItem.save({
 					skipDateModifiedUpdate: true,
 					skipEditCheck: env.options.skipEditCheck
 				});
@@ -1757,7 +2023,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			
 			sql = "DELETE FROM deletedItems WHERE itemID=?";
 		}
-		yield Zotero.DB.queryAsync(sql, itemID);
+		await Zotero.DB.queryAsync(sql, itemID);
 		
 		// Refresh trash
 		if (!env.options.skipNotifier) {
@@ -1782,7 +2048,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		else {
 			sql = "DELETE FROM publicationsItems WHERE itemID=?";
 		}
-		yield Zotero.DB.queryAsync(sql, itemID);
+		await Zotero.DB.queryAsync(sql, itemID);
 	}
 	
 	// Collections
@@ -1809,7 +2075,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			let sql = "DELETE FROM collectionItems WHERE itemID=? AND collectionID IN ("
 				+ toRemove.join(',')
 				+ ")";
-			yield Zotero.DB.queryAsync(sql, this.id);
+			await Zotero.DB.queryAsync(sql, this.id);
 			
 			for (let i=0; i<toRemove.length; i++) {
 				let collectionID = toRemove[i];
@@ -1843,7 +2109,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		let type = Zotero.ItemTypes.getName(itemTypeID);
 		let Type = type[0].toUpperCase() + type.substr(1);
 		let sql = "UPDATE item" + Type + "s SET parentItemID=? WHERE itemID=?";
-		yield Zotero.DB.queryAsync(sql, [parentItemID, this.id]);
+		await Zotero.DB.queryAsync(sql, [parentItemID, this.id]);
 	}
 	
 	// There's no reload for parentKey, so clear it here
@@ -1873,7 +2139,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			this._noteTitle ? this._noteTitle : ''
 		];
 		let sql = "SELECT COUNT(*) FROM itemNotes WHERE itemID=?";
-		if (yield Zotero.DB.valueQueryAsync(sql, itemID)) {
+		if (await Zotero.DB.valueQueryAsync(sql, itemID)) {
 			sql = "UPDATE itemNotes SET parentItemID=?, note=?, title=? WHERE itemID=?";
 			params.push(itemID);
 		}
@@ -1882,8 +2148,13 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 					+ "(itemID, parentItemID, note, title) VALUES (?,?,?,?)";
 			params.unshift(itemID);
 		}
-		yield Zotero.DB.queryAsync(sql, params);
-		
+		await Zotero.DB.queryAsync(sql, params);
+
+		// Flag the note as edited since its last full-text index update rather than re-indexing it
+		// on every auto-save while typing. The background queue re-indexes it, and searches match
+		// the flagged note from its cached text in the meantime.
+		await Zotero.FullText.flagNoteStale(itemID, noteText);
+
 		if (parentItemID) {
 			reloadParentChildItems[parentItemID] = true;
 		}
@@ -1905,13 +2176,13 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		let sql = "";
 		let cols = [
 			'parentItemID', 'linkMode', 'contentType', 'charsetID', 'path', 'syncState',
-			'storageModTime', 'storageHash', 'lastProcessedModificationTime'
+			'storageModTime', 'storageHash', 'lastProcessedModificationTime', 'lastRead'
 		];
 		// TODO: Replace with UPSERT after SQLite 3.24.0
 		if (isNew) {
 			sql = "INSERT INTO itemAttachments "
 				+ "(itemID, " + cols.join(", ") + ") "
-				+ "VALUES (?,?,?,?,?,?,?,?,?,?)";
+				+ "VALUES (?,?,?,?,?,?,?,?,?,?,?)";
 		}
 		else {
 			sql = "UPDATE itemAttachments SET " + cols.join("=?, ") + "=? WHERE itemID=?";
@@ -1926,6 +2197,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		let storageModTime = this.attachmentSyncedModificationTime;
 		let storageHash = this.attachmentSyncedHash;
 		let lastProcessedModificationTime = this.attachmentLastProcessedModificationTime;
+		let lastRead = this.attachmentLastRead;
 		
 		if (linkMode == Zotero.Attachments.LINK_MODE_LINKED_FILE && libraryType != 'user') {
 			throw new Error("Linked files can only be added to user library");
@@ -1941,6 +2213,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			storageModTime !== undefined ? storageModTime : null,
 			storageHash || null,
 			lastProcessedModificationTime || null,
+			lastRead || null,
 		];
 		if (isNew) {
 			params.unshift(itemID);
@@ -1948,11 +2221,22 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		else {
 			params.push(itemID);
 		}
-		yield Zotero.DB.queryAsync(sql, params);
+		await Zotero.DB.queryAsync(sql, params);
 		
 		// Clear cached child attachments of the parent
 		if (!isNew && parentItemID) {
 			reloadParentChildItems[parentItemID] = true;
+		}
+		
+		// Save attachmentLastRead to a synced setting if this is a group item
+		if (libraryType == 'group' && lastRead !== undefined) {
+			let id = this._getLastReadSettingKey();
+			if (lastRead === null) {
+				await Zotero.SyncedSettings.clear(Zotero.Libraries.userLibraryID, id);
+			}
+			else {
+				await Zotero.SyncedSettings.set(Zotero.Libraries.userLibraryID, id, lastRead);
+			}
 		}
 	}
 	
@@ -1989,9 +2273,9 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		let isExternal = this._getLatestField('annotationIsExternal');
 		
 		let sql = "REPLACE INTO itemAnnotations "
-			+ "(itemID, parentItemID, type, authorName, text, comment, color, pageLabel, sortIndex, position, isExternal) "
-			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-		yield Zotero.DB.queryAsync(
+			+ "(itemID, parentItemID, type, authorName, text, textNormalized, comment, commentNormalized, color, pageLabel, sortIndex, position, isExternal) "
+			+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+		await Zotero.DB.queryAsync(
 			sql,
 			[
 				itemID,
@@ -1999,7 +2283,9 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 				typeID,
 				authorName || null,
 				text || null,
+				Zotero.Utilities.Internal.normalizeForSearchStorage(text),
 				comment || null,
+				Zotero.Utilities.Internal.normalizeForSearchStorage(comment),
 				color || Zotero.Annotations.DEFAULT_COLOR,
 				pageLabel || null,
 				sortIndex,
@@ -2010,6 +2296,11 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		
 		// Clear cached child items of the parent attachment
 		reloadParentChildItems[parentItemID] = true;
+
+		// Reload display title of annotations
+		if (this.isAnnotation()) {
+			this.updateDisplayTitle();
+		}
 		
 		// Mark cache image for deletion when image or ink annotation position (or ink color) changes
 		if (!isNew && (
@@ -2039,11 +2330,11 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 			
 			let sql = "SELECT IFNULL(MAX(orderIndex)+1, 0) FROM collectionItems "
 				+ "WHERE collectionID=?";
-			let orderIndex = yield Zotero.DB.valueQueryAsync(sql, collectionID);
+			let orderIndex = await Zotero.DB.valueQueryAsync(sql, collectionID);
 			
 			sql = "INSERT OR IGNORE INTO collectionItems "
 				+ "(collectionID, itemID, orderIndex) VALUES (?, ?, ?)";
-			yield Zotero.DB.queryAsync(sql, [collectionID, this.id, orderIndex]);
+			await Zotero.DB.queryAsync(sql, [collectionID, this.id, orderIndex]);
 			
 			if (!env.options.skipNotifier) {
 				Zotero.Notifier.queue(
@@ -2080,11 +2371,11 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 		
 		for (let i=0; i<toAdd.length; i++) {
 			let tag = toAdd[i];
-			let tagID = yield Zotero.Tags.create(tag.tag);
+			let tagID = await Zotero.Tags.create(tag.tag);
 			let tagType = tag.type ? tag.type : 0;
 			// "OR REPLACE" allows changing type
 			let sql = "INSERT OR REPLACE INTO itemTags (itemID, tagID, type) VALUES (?, ?, ?)";
-			yield Zotero.DB.queryAsync(sql, [this.id, tagID, tagType]);
+			await Zotero.DB.queryAsync(sql, [this.id, tagID, tagType]);
 			
 			let notifierData = {};
 			notifierData[this.id + '-' + tagID] = {
@@ -2105,7 +2396,7 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 				let tagID = Zotero.Tags.getID(tag.tag);
 				let tagType = tag.type ? tag.type : 0;
 				let sql = "DELETE FROM itemTags WHERE itemID=? AND tagID=? AND type=?";
-				yield Zotero.DB.queryAsync(sql, [this.id, tagID, tagType]);
+				await Zotero.DB.queryAsync(sql, [this.id, tagID, tagType]);
 				let notifierData = {};
 				notifierData[this.id + '-' + tagID] = {
 					libraryID: this.libraryID,
@@ -2127,22 +2418,22 @@ Zotero.Item.prototype._saveData = Zotero.Promise.coroutine(function* (env) {
 	if (reloadParentChildItems) {
 		for (let parentItemID in reloadParentChildItems) {
 			// Keep in sync with Zotero.Items.trash()
-			let parentItem = yield this.ObjectsClass.getAsync(parseInt(parentItemID));
-			yield parentItem.reload(['primaryData', 'childItems'], true);
+			let parentItem = await this.ObjectsClass.getAsync(parseInt(parentItemID));
+			await parentItem.reload(['primaryData', 'childItems'], true);
 			parentItem.clearBestAttachmentState();
 		}
 	}
 	
 	Zotero.DB.requireTransaction();
-});
+};
 
-Zotero.Item.prototype._finalizeSave = Zotero.Promise.coroutine(function* (env) {
+Zotero.Item.prototype._finalizeSave = async function (env) {
 	if (!env.skipCache) {
 		// Always reload primary data. DataObject.reload() only reloads changed data types, so
 		// it won't reload, say, dateModified and firstCreator if only creator data was changed
 		// and not primaryData.
-		yield this.loadPrimaryData(true);
-		yield this.reload();
+		await this.loadPrimaryData(true);
+		await this.reload();
 		// If new, there's no other data we don't have, so we can mark everything as loaded
 		if (env.isNew) {
 			this._markAllDataTypeLoadStates(true);
@@ -2150,10 +2441,10 @@ Zotero.Item.prototype._finalizeSave = Zotero.Promise.coroutine(function* (env) {
 	}
 	
 	return env.isNew ? this.id : true;
-});
+};
 
 
-Zotero.Item.prototype.isRegularItem = function() {
+Zotero.Item.prototype.isRegularItem = function () {
 	return !(this.isNote() || this.isAttachment() || this.isAnnotation());
 }
 
@@ -2163,7 +2454,7 @@ Zotero.Item.prototype.isTopLevelItem = function () {
 }
 
 
-Zotero.Item.prototype.numChildren = function(includeTrashed) {
+Zotero.Item.prototype.numChildren = function (includeTrashed) {
 	return this.numNotes(includeTrashed) + this.numAttachments(includeTrashed);
 }
 
@@ -2171,16 +2462,32 @@ Zotero.Item.prototype.numChildren = function(includeTrashed) {
 /**
  * @return	{String|FALSE}	 Key of the parent item for an attachment or note, or FALSE if none
  */
-Zotero.Item.prototype.getSourceKey = function() {
+Zotero.Item.prototype.getSourceKey = function () {
 	Zotero.debug("Zotero.Item.prototype.getSource() is deprecated -- use .parentKey");
 	return this._parentKey;
 }
 
 
-Zotero.Item.prototype.setSourceKey = function(sourceItemKey) {
+Zotero.Item.prototype.setSourceKey = function (sourceItemKey) {
 	Zotero.debug("Zotero.Item.prototype.setSourceKey() is deprecated -- use .parentKey");
 	return this.parentKey = sourceItemKey;
 }
+
+
+/**
+ * Determine whether the item or any of its ancestors is in the trash
+ *
+ * @return {Boolean}
+ */
+Zotero.Item.prototype.isInTrash = function () {
+	if (this.deleted) {
+		return true;
+	}
+	if (this.isTopLevelItem()) {
+		return false;
+	}
+	return this.parentItem.isInTrash();
+};
 
 
 ////////////////////////////////////////////////////////
@@ -2193,7 +2500,7 @@ Zotero.Item.prototype.setSourceKey = function(sourceItemKey) {
 /**
 * Determine if an item is a note
 **/
-Zotero.Item.prototype.isNote = function() {
+Zotero.Item.prototype.isNote = function () {
 	return Zotero.ItemTypes.getName(this.itemTypeID) == 'note';
 }
 
@@ -2203,7 +2510,7 @@ Zotero.Item.prototype.isNote = function() {
 *
 * Note: This can only be called on saved notes and attachments
 **/
-Zotero.Item.prototype.updateNote = function(text) {
+Zotero.Item.prototype.updateNote = function (text) {
 	throw ('updateNote() removed -- use setNote() and save()');
 }
 
@@ -2215,7 +2522,7 @@ Zotero.Item.prototype.updateNote = function(text) {
  * @param	{Boolean}	includeEmbedded		Include notes embedded in attachments
  * @return	{Integer}
  */
-Zotero.Item.prototype.numNotes = function(includeTrashed, includeEmbedded) {
+Zotero.Item.prototype.numNotes = function (includeTrashed, includeEmbedded) {
 	this._requireData('childItems');
 	var notes = Zotero.Items.get(this.getNotes(includeTrashed));
 	var num = notes.length;
@@ -2233,7 +2540,7 @@ Zotero.Item.prototype.numNotes = function(includeTrashed, includeEmbedded) {
  *
  * @return	{String}
  */
-Zotero.Item.prototype.getNoteTitle = function() {
+Zotero.Item.prototype.getNoteTitle = function () {
 	if (!this.isNote() && !this.isAttachment()) {
 		throw ("getNoteTitle() can only be called on notes and attachments");
 	}
@@ -2245,7 +2552,7 @@ Zotero.Item.prototype.getNoteTitle = function() {
 };
 
 
-Zotero.Item.prototype.hasNote = Zotero.Promise.coroutine(function* () {
+Zotero.Item.prototype.hasNote = async function () {
 	if (!this.isNote() && !this.isAttachment()) {
 		throw new Error("hasNote() can only be called on notes and attachments");
 	}
@@ -2260,11 +2567,11 @@ Zotero.Item.prototype.hasNote = Zotero.Promise.coroutine(function* () {
 	
 	var sql = "SELECT COUNT(*) FROM itemNotes WHERE itemID=? "
 				+ "AND note!='' AND note!=?";
-	var hasNote = !!(yield Zotero.DB.valueQueryAsync(sql, [this._id, Zotero.Notes.defaultNote]));
+	var hasNote = !!((await Zotero.DB.valueQueryAsync(sql, [this._id, Zotero.Notes.defaultNote])));
 	
 	this._hasNote = hasNote;
 	return hasNote;
-});
+};
 
 
 Zotero.defineProperty(Zotero.Item.prototype, 'note', {
@@ -2277,7 +2584,7 @@ Zotero.defineProperty(Zotero.Item.prototype, 'note', {
 /**
  * Get the text of an item note
  **/
-Zotero.Item.prototype.getNote = function() {
+Zotero.Item.prototype.getNote = function () {
 	if (!this.isNote() && !this.isAttachment()) {
 		throw new Error("getNote() can only be called on notes and attachments "
 			+ `(${this.libraryID}/${this.key} is a ${Zotero.ItemTypes.getName(this.itemTypeID)})`);
@@ -2300,7 +2607,7 @@ Zotero.Item.prototype.getNote = function() {
 *
 * Note: This can only be called on notes and attachments
 **/
-Zotero.Item.prototype.setNote = function(text) {
+Zotero.Item.prototype.setNote = function (text) {
 	if (!this.isNote() && !this.isAttachment()) {
 		throw ("updateNote() can only be called on notes and attachments");
 	}
@@ -2345,7 +2652,7 @@ Zotero.Item.prototype.setNote = function(text) {
  * @param	{Boolean}	includeEmbedded		Include embedded attachment notes
  * @return	{Integer[]}						Array of itemIDs
  */
-Zotero.Item.prototype.getNotes = function(includeTrashed) {
+Zotero.Item.prototype.getNotes = function (includeTrashed) {
 	if (this.isNote()) {
 		throw new Error("getNotes() cannot be called on items of type 'note'");
 	}
@@ -2396,14 +2703,14 @@ Zotero.Item.prototype.getNotes = function(includeTrashed) {
 /**
 * Determine if an item is an attachment
 **/
-Zotero.Item.prototype.isAttachment = function() {
+Zotero.Item.prototype.isAttachment = function () {
 	return Zotero.ItemTypes.getName(this.itemTypeID) == 'attachment';
 }
 
 /**
  * @return {Boolean}
  */
-Zotero.Item.prototype.isImportedAttachment = function() {
+Zotero.Item.prototype.isImportedAttachment = function () {
 	if (!this.isAttachment()) {
 		return false;
 	}
@@ -2419,7 +2726,7 @@ Zotero.Item.prototype.isImportedAttachment = function() {
 /**
  * @return {Boolean}
  */
-Zotero.Item.prototype.isStoredFileAttachment = function() {
+Zotero.Item.prototype.isStoredFileAttachment = function () {
 	if (!this.isAttachment()) {
 		return false;
 	}
@@ -2429,7 +2736,7 @@ Zotero.Item.prototype.isStoredFileAttachment = function() {
 /**
  * @return {Boolean}
  */
-Zotero.Item.prototype.isWebAttachment = function() {
+Zotero.Item.prototype.isWebAttachment = function () {
 	if (!this.isAttachment()) {
 		return false;
 	}
@@ -2443,7 +2750,7 @@ Zotero.Item.prototype.isWebAttachment = function() {
 /**
  * @return {Boolean}
  */
-Zotero.Item.prototype.isFileAttachment = function() {
+Zotero.Item.prototype.isFileAttachment = function () {
 	if (!this.isAttachment()) {
 		return false;
 	}
@@ -2453,14 +2760,14 @@ Zotero.Item.prototype.isFileAttachment = function() {
 /**
  * @return {Boolean}
  */
-Zotero.Item.prototype.isLinkedFileAttachment = function() {
+Zotero.Item.prototype.isLinkedFileAttachment = function () {
 	return this.isAttachment() && this.attachmentLinkMode == Zotero.Attachments.LINK_MODE_LINKED_FILE;
 }
 
 /**
  * @return {Boolean}
  */
-Zotero.Item.prototype.isEmbeddedImageAttachment = function() {
+Zotero.Item.prototype.isEmbeddedImageAttachment = function () {
 	return this.isAttachment() && this.attachmentLinkMode == Zotero.Attachments.LINK_MODE_EMBEDDED_IMAGE;
 }
 
@@ -2540,12 +2847,15 @@ Zotero.Item.prototype.numNonHTMLFileAttachments = function () {
 };
 
 
-Zotero.Item.prototype.numFileAttachmentsWithContentType = function (contentType) {
+Zotero.Item.prototype.getFileAttachmentsWithContentType = function (contentType) {
 	this._requireData('childItems');
-	return this.getAttachments()
-		.map(itemID => Zotero.Items.get(itemID))
-		.filter(item => item.isFileAttachment() && item.attachmentContentType == contentType)
-		.length;
+	return Zotero.Items.get(this.getAttachments())
+		.filter(item => item.isFileAttachment() && item.attachmentContentType == contentType);
+};
+
+
+Zotero.Item.prototype.numFileAttachmentsWithContentType = function (contentType) {
+	return this.getFileAttachmentsWithContentType(contentType).length;
 };
 
 
@@ -2562,6 +2872,22 @@ Zotero.Item.prototype.getFile = function () {
 		return Zotero.File.pathToFile(path);
 	}
 	return false;
+}
+
+
+/**
+ * Check whether a stored file's filename contains a directory path -- a forward slash (never
+ * valid in a filename) or a Windows absolute path (drive-letter or UNC prefix). Bare
+ * backslashes are technically valid on Linux/macOS and present in existing filenames (e.g.,
+ * LaTeX in titles), so they're allowed here.
+ *
+ * @param {String} filename
+ * @return {Boolean}
+ */
+function filenameContainsPath(filename) {
+	return filename.includes('/')
+		|| /^[a-zA-Z]:[\\/]/.test(filename)
+		|| filename.startsWith('\\\\');
 }
 
 
@@ -2603,6 +2929,13 @@ Zotero.Item.prototype.getFilePath = function () {
 		}
 		// Strip "storage:"
 		path = path.substr(8);
+		
+		// A stored file's path is just a filename, so a directory path means it's invalid
+		if (filenameContainsPath(path)) {
+			Zotero.logError("Invalid stored-file attachment filename '" + path + "'");
+			this._updateAttachmentStates(false);
+			return false;
+		}
 		
 		// Ignore .zotero* files that were relinked before we started blocking them
 		if (path.startsWith(".zotero")) {
@@ -2667,7 +3000,7 @@ Zotero.Item.prototype.getFilePath = function () {
  * @return {Promise<String|false>} - A promise for either the absolute path of the attachment
  *                                   or false for invalid paths or if the file doesn't exist
  */
-Zotero.Item.prototype.getFilePathAsync = Zotero.Promise.coroutine(function* () {
+Zotero.Item.prototype.getFilePathAsync = async function () {
 	if (!this.isAttachment()) {
 		throw new Error("getFilePathAsync() can only be called on attachment items");
 	}
@@ -2698,6 +3031,13 @@ Zotero.Item.prototype.getFilePathAsync = Zotero.Promise.coroutine(function* () {
 		// Strip "storage:"
 		path = path.substr(8);
 		
+		// A stored file's path is just a filename, so a directory path means it's invalid
+		if (filenameContainsPath(path)) {
+			Zotero.logError("Invalid stored-file attachment filename '" + path + "'");
+			this._updateAttachmentStates(false);
+			return false;
+		}
+		
 		// Ignore .zotero* files that were relinked before we started blocking them
 		if (path.startsWith(".zotero")) {
 			Zotero.debug("Ignoring attachment file " + path, 2);
@@ -2709,7 +3049,7 @@ Zotero.Item.prototype.getFilePathAsync = Zotero.Promise.coroutine(function* () {
 			OS.Path.normalize(Zotero.Attachments.getStorageDirectory(this).path), path
 		);
 		
-		if (!(yield OS.File.exists(path))) {
+		if (!((await OS.File.exists(path)))) {
 			Zotero.debug("Attachment file '" + path + "' not found", 2);
 			this._updateAttachmentStates(false);
 			return false;
@@ -2727,7 +3067,7 @@ Zotero.Item.prototype.getFilePathAsync = Zotero.Promise.coroutine(function* () {
 			this._updateAttachmentStates(false);
 			return false;
 		}
-		if (!(yield OS.File.exists(path))) {
+		if (!((await OS.File.exists(path)))) {
 			Zotero.debug("Attachment file '" + path + "' not found", 2);
 			this._updateAttachmentStates(false);
 			return false;
@@ -2753,12 +3093,12 @@ Zotero.Item.prototype.getFilePathAsync = Zotero.Promise.coroutine(function* () {
 		}
 		
 		// If valid, convert this to a regular string
-		yield Zotero.DB.queryAsync(
+		await Zotero.DB.queryAsync(
 			"UPDATE itemAttachments SET path=? WHERE itemID=?",
 			[file.leafName, this._id]
 		);
 		
-		if (!(yield OS.File.exists(file.path))) {
+		if (!((await OS.File.exists(file.path)))) {
 			Zotero.debug("Attachment file '" + file.path + "' not found", 2);
 			this._updateAttachmentStates(false);
 			return false;
@@ -2770,7 +3110,7 @@ Zotero.Item.prototype.getFilePathAsync = Zotero.Promise.coroutine(function* () {
 	}
 	
 	// NOTE: Test for platform slashes before changing to IOUtils.exists()
-	if (!(yield OS.File.exists(path))) {
+	if (!((await OS.File.exists(path)))) {
 		Zotero.debug("Attachment file '" + path + "' not found", 2);
 		this._updateAttachmentStates(false);
 		return false;
@@ -2779,7 +3119,7 @@ Zotero.Item.prototype.getFilePathAsync = Zotero.Promise.coroutine(function* () {
 	this._updateAttachmentStates(true);
 	
 	return path;
-});
+};
 
 
 /**
@@ -2805,7 +3145,7 @@ Zotero.Item.prototype._updateAttachmentStates = function (exists) {
 	}
 	
 	try {
-		var item = this.ObjectsClass.getByLibraryAndKey(this.libraryID, parentKey);
+		var parentItem = this.ObjectsClass.getByLibraryAndKey(this.libraryID, parentKey);
 	}
 	catch (e) {
 		if (e instanceof Zotero.Exception.UnloadedDataException) {
@@ -2815,16 +3155,18 @@ Zotero.Item.prototype._updateAttachmentStates = function (exists) {
 		}
 		throw e;
 	}
-	if (!item) {
+	if (!parentItem) {
 		Zotero.logError(`Attachment parent ${this.libraryID}/${parentKey} doesn't exist`);
 		return;
 	}
 
-	if (!this.deleted && item._bestAttachmentState?.key && this.key === item._bestAttachmentState.key) {
-		item._bestAttachmentState.exists = exists;
+	if (!this.deleted
+			&& parentItem._bestAttachmentState?.key
+			&& this.key === parentItem._bestAttachmentState.key) {
+		parentItem._bestAttachmentState.exists = exists;
 	}
 	else {
-		item.clearBestAttachmentState();
+		parentItem.clearBestAttachmentState();
 	}
 };
 
@@ -2838,7 +3180,7 @@ Zotero.Item.prototype.getFilename = function () {
 /**
  * Asynchronous check for file existence
  */
-Zotero.Item.prototype.fileExists = Zotero.Promise.coroutine(function* () {
+Zotero.Item.prototype.fileExists = async function () {
 	if (!this.isAttachment()) {
 		throw new Error("Zotero.Item.fileExists() can only be called on attachment items");
 	}
@@ -2852,8 +3194,8 @@ Zotero.Item.prototype.fileExists = Zotero.Promise.coroutine(function* () {
 		return false;
 	}
 	
-	return !!(yield this.getFilePathAsync());
-});
+	return !!((await this.getFilePathAsync()));
+};
 
 
 /**
@@ -2868,15 +3210,25 @@ Zotero.Item.prototype.fileExistsCached = function () {
 /**
  * Rename file associated with an attachment
  *
- * @param {String} newName
- * @param {Boolean} [overwrite=false] - Overwrite file if one exists
- * @param {Boolean} [unique=false] - Add suffix to create unique filename if necessary
- * @return {Number|false} -- true - Rename successful
- *                           -1 - Destination file exists; use _force_ to overwrite
- *                           -2 - Error renaming
- *                           false - Attachment file not found
+ * @param {String} newName - The new name for the file
+ * @param {Object} [options={}] - Options for renaming the file
+ * @param {Boolean} [options.overwrite=false] - Overwrite file if one exists
+ * @param {Boolean} [options.unique=false] - Add suffix to create unique filename if necessary
+ * @param {Boolean} [options.updateTitle=false] - Also update the attachment item title if currently matches filename
+ * @param {Object} [options.out={}] - Output object for additional information about the operation
+ * @return {Number|Boolean} - Returns:
+ *                          - true: Rename successful
+ *                          - -1: Destination file exists; use _force_ to overwrite
+ *                          - -2: Error renaming
+ *                          - false: Attachment file not found
  */
-Zotero.Item.prototype.renameAttachmentFile = async function (newName, overwrite = false, unique = false) {
+Zotero.Item.prototype.renameAttachmentFile = async function (newName, options = { overwrite: false, unique: false, updateTitle: false, out: {} }, ...rest) {
+	if (typeof options === 'boolean') {
+		Zotero.debug("Zotero.Item.renameAttachmentFile() now takes an options object as a second argument -- update your code", 2);
+		options = { overwrite: options, unique: rest[0], updateTitle: false, out: {} };
+	}
+	let { overwrite, unique, updateTitle, out = {} } = options;
+
 	var origPath = await this.getFilePathAsync();
 	if (!origPath) {
 		Zotero.debug("Attachment file not found in renameAttachmentFile()", 2);
@@ -2884,22 +3236,13 @@ Zotero.Item.prototype.renameAttachmentFile = async function (newName, overwrite 
 	}
 	
 	try {
-		let origName = PathUtils.filename(origPath);
-		if (this.isStoredFileAttachment()) {
-			var origModDate = (await OS.File.stat(origPath)).lastModificationDate;
-		}
+		let origFilename = PathUtils.filename(origPath);
 		
 		// No change
-		if (origName === newName) {
+		if (origFilename === newName) {
 			Zotero.debug("Filename has not changed");
+			out.noChange = true;
 			return true;
-		}
-		
-		// Update mod time and clear hash so the file syncs
-		// TODO: use an integer counter instead of mod time for change detection
-		// Update mod time first, because it may fail for read-only files on Windows
-		if (this.isStoredFileAttachment()) {
-			await OS.File.setDates(origPath, null, null);
 		}
 		
 		newName = await Zotero.File.rename(
@@ -2917,26 +3260,26 @@ Zotero.Item.prototype.renameAttachmentFile = async function (newName, overwrite 
 		
 		await this.relinkAttachmentFile(destPath);
 		
-		if (this.isStoredFileAttachment()) {
-			this.attachmentSyncedHash = null;
-			this.attachmentSyncState = "to_upload";
-			await this.saveTx({ skipAll: true });
+		if (updateTitle) {
+			// Update title if it matches the old filename
+			const ext = Zotero.File.getExtension(origPath);
+			let origFilenameNoExt = origFilename;
+			if (ext.length && origFilename.endsWith(ext)) {
+				origFilenameNoExt = origFilename.substring(0, origFilename.length - ext.length - 1);
+			}
+			
+			let origTitle = this.getField('title');
+			if (origTitle === origFilename || origTitle === origFilenameNoExt) {
+				this.setField('title', newName);
+				out.titleUpdated = true;
+				await this.saveTx();
+			}
 		}
 		
 		return true;
 	}
 	catch (e) {
 		Zotero.logError(e);
-		
-		// Restore original modification date in case we managed to change it
-		if (this.isStoredFileAttachment()) {
-			try {
-				OS.File.setDates(origPath, null, origModDate);
-			} catch (e) {
-				Zotero.debug(e, 2);
-			}
-		}
-		
 		return -2;
 	}
 };
@@ -2944,12 +3287,10 @@ Zotero.Item.prototype.renameAttachmentFile = async function (newName, overwrite 
 
 /**
  * @param {string} path  File path
- * @param {Boolean} [skipItemUpdate] Don't update attachment item mod time, so that item doesn't
- *     sync. Used when a file needs to be renamed to be accessible but the user doesn't have
- *     access to modify the attachment metadata. This also allows a save when the library is
- *     read-only.
+ * @param {Boolean} [skipItemUpdate] Don't mark item as unsynced. Used when a file needs to be
+ *     renamed to be accessible but the user doesn't have access to modify the attachment metadata.
  */
-Zotero.Item.prototype.relinkAttachmentFile = Zotero.Promise.coroutine(function* (path, skipItemUpdate) {
+Zotero.Item.prototype.relinkAttachmentFile = async function (path, skipItemUpdate) {
 	if (path instanceof Components.interfaces.nsIFile) {
 		Zotero.debug("WARNING: Zotero.Item.prototype.relinkAttachmentFile() now takes an absolute "
 			+ "file path instead of an nsIFile");
@@ -2980,13 +3321,13 @@ Zotero.Item.prototype.relinkAttachmentFile = Zotero.Promise.coroutine(function* 
 		// If file with same name already exists in the storage directory,
 		// move it out of the way
 		let backupCreated = false;
-		if (yield OS.File.exists(newPath)) {
+		if (await OS.File.exists(newPath)) {
 			backupCreated = true;
-			yield OS.File.move(newPath, newPath + ".bak");
+			await OS.File.move(newPath, newPath + ".bak");
 		}
 		// Create storage directory if necessary
-		else if (!(yield OS.File.exists(storageDir))) {
-			yield Zotero.Attachments.createDirectoryForItem(this);
+		else if (!((await OS.File.exists(storageDir)))) {
+			await Zotero.Attachments.createDirectoryForItem(this);
 		}
 		
 		let newFile;
@@ -2996,7 +3337,7 @@ Zotero.Item.prototype.relinkAttachmentFile = Zotero.Promise.coroutine(function* 
 		catch (e) {
 			// Restore backup file if copying failed
 			if (backupCreated) {
-				yield OS.File.move(newPath + ".bak", newPath);
+				await OS.File.move(newPath + ".bak", newPath);
 			}
 			throw e;
 		}
@@ -3004,7 +3345,7 @@ Zotero.Item.prototype.relinkAttachmentFile = Zotero.Promise.coroutine(function* 
 		
 		// Delete backup file
 		if (backupCreated) {
-			yield OS.File.remove(newPath + ".bak");
+			await OS.File.remove(newPath + ".bak");
 		}
 	}
 	else {
@@ -3014,7 +3355,7 @@ Zotero.Item.prototype.relinkAttachmentFile = Zotero.Promise.coroutine(function* 
 		if (fileName != newName) {
 			Zotero.debug("Renaming file '" + fileName + "' to '" + newName + "'");
 			try {
-				yield IOUtils.move(path, newPath, { noOverwrite: true });
+				await IOUtils.move(path, newPath, { noOverwrite: true });
 			}
 			catch (e) {
 				if (DOMException.isInstance(e)
@@ -3031,25 +3372,25 @@ Zotero.Item.prototype.relinkAttachmentFile = Zotero.Promise.coroutine(function* 
 	
 	this.attachmentPath = newPath;
 	
-	yield this.saveTx({
+	await this.saveTx({
 		skipDateModifiedUpdate: true,
-		skipClientDateModifiedUpdate: skipItemUpdate,
+		skipSyncedUpdate: skipItemUpdate,
 		skipEditCheck: skipItemUpdate
 	});
 	
 	this._updateAttachmentStates(true);
-	yield Zotero.Notifier.trigger('refresh', 'item', this.id);
+	await Zotero.Notifier.trigger('refresh', 'item', this.id);
 	
 	return true;
-});
+};
 
 
-Zotero.Item.prototype.deleteAttachmentFile = Zotero.Promise.coroutine(function* () {
-	if (!this.isImportedAttachment()) {
+Zotero.Item.prototype.deleteAttachmentFile = async function () {
+	if (!this.isStoredFileAttachment()) {
 		throw new Error("deleteAttachmentFile() can only be called on imported attachment items");
 	}
 	
-	var path = yield this.getFilePathAsync();
+	var path = await this.getFilePathAsync();
 	if (!path) {
 		Zotero.debug(`File not found for item ${this.libraryKey} in deleteAttachmentFile()`, 2);
 		return false;
@@ -3057,23 +3398,23 @@ Zotero.Item.prototype.deleteAttachmentFile = Zotero.Promise.coroutine(function* 
 	
 	Zotero.debug("Deleting attachment file for item " + this.libraryKey);
 	try {
-		yield Zotero.File.removeIfExists(path);
+		await Zotero.File.removeIfExists(path);
 		this.attachmentSyncState = "to_download";
-		yield this.saveTx({ skipAll: true });
+		await this.saveTx({ skipAll: true });
 		return true;
 	}
 	catch (e) {
 		Zotero.logError(e);
 		return false;
 	}
-});
+};
 
 
 
 /*
  * Return a file:/// URL path to files and snapshots
  */
-Zotero.Item.prototype.getLocalFileURL = function() {
+Zotero.Item.prototype.getLocalFileURL = function () {
 	if (!this.isAttachment()) {
 		throw ("getLocalFileURL() can only be called on attachment items");
 	}
@@ -3085,7 +3426,7 @@ Zotero.Item.prototype.getLocalFileURL = function() {
 }
 
 
-Zotero.Item.prototype.getAttachmentLinkMode = function() {
+Zotero.Item.prototype.getAttachmentLinkMode = function () {
 	Zotero.debug("getAttachmentLinkMode() deprecated -- use .attachmentLinkMode");
 	return this.attachmentLinkMode;
 }
@@ -3097,13 +3438,13 @@ Zotero.Item.prototype.getAttachmentLinkMode = function() {
  * (e.g. Zotero.Attachments.LINK_MODE_LINKED_FILE)
  */
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentLinkMode', {
-	get: function() {
+	get: function () {
 		if (!this.isAttachment()) {
 			return undefined;
 		}
 		return this._attachmentLinkMode;
 	},
-	set: function(val) {
+	set: function (val) {
 		if (!this.isAttachment()) {
 			throw (".attachmentLinkMode can only be set for attachment items");
 		}
@@ -3141,13 +3482,13 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentLinkMode', {
 });
 
 
-Zotero.Item.prototype.getAttachmentMIMEType = function() {
+Zotero.Item.prototype.getAttachmentMIMEType = function () {
 	Zotero.debug("getAttachmentMIMEType() deprecated -- use .attachmentContentType");
 	return this.attachmentContentType;
 };
 
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentMIMEType', {
-	get: function() {
+	get: function () {
 		Zotero.debug(".attachmentMIMEType deprecated -- use .attachmentContentType");
 		return this.attachmentContentType;
 	},
@@ -3158,13 +3499,13 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentMIMEType', {
  * Content type of an attachment (e.g. 'text/plain')
  */
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentContentType', {
-	get: function() {
+	get: function () {
 		if (!this.isAttachment()) {
 			return undefined;
 		}
 		return this._attachmentContentType;
 	},
-	set: function(val) {
+	set: function (val) {
 		if (!this.isAttachment()) {
 			throw (".attachmentContentType can only be set for attachment items");
 		}
@@ -3205,7 +3546,7 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentReaderType', {
 });
 
 
-Zotero.Item.prototype.getAttachmentCharset = function() {
+Zotero.Item.prototype.getAttachmentCharset = function () {
 	Zotero.debug("getAttachmentCharset() deprecated -- use .attachmentCharset");
 	return this.attachmentCharset;
 }
@@ -3215,13 +3556,13 @@ Zotero.Item.prototype.getAttachmentCharset = function() {
  * Character set of an attachment
  */
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentCharset', {
-	get: function() {
+	get: function () {
 		if (!this.isAttachment()) {
 			return undefined;
 		}
 		return this._attachmentCharset
 	},
-	set: function(val) {
+	set: function (val) {
 		if (!this.isAttachment()) {
 			throw (".attachmentCharset can only be set for attachment items");
 		}
@@ -3273,6 +3614,13 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentFilename', {
 		if (prefixedPath) {
 			return prefixedPath[1].split('/').pop();
 		}
+		// Some ancient libraries have relative paths ('../.../foo.pdf') with no 'storage:' prefix,
+		// which fall through to PathUtils.filename() and throw NS_ERROR_FILE_UNRECOGNIZED_PATH, so
+		// resolve stored-file leaves as strings regardless of prefix. PathUtils.filename() below is
+		// for linked files, whose paths are genuine absolute paths.
+		if (this.isStoredFileAttachment()) {
+			return path.split(/[/\\]/).pop();
+		}
 		return PathUtils.filename(path);
 	},
 	set: function (val) {
@@ -3301,13 +3649,13 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentFilename', {
  * Can be set as absolute path or prefixed string ("storage:foo.pdf")
  */
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentPath', {
-	get: function() {
+	get: function () {
 		if (!this.isAttachment()) {
 			return undefined;
 		}
 		return this._attachmentPath;
 	},
-	set: function(val) {
+	set: function (val) {
 		if (!this.isAttachment()) {
 			throw new Error(".attachmentPath can only be set for attachment items");
 		}
@@ -3353,6 +3701,10 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentPath', {
 				}
 				val = 'storage:' + PathUtils.filename(val);
 			}
+			// getValidFileName() should be used elsewhere to strip backslashes
+			if (filenameContainsPath(val.substr(8))) {
+				throw new Error(`Stored-file filename cannot contain a directory path -- got '${val}'`);
+			}
 		}
 		
 		if (val == this.attachmentPath) {
@@ -3369,13 +3721,13 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentPath', {
 
 
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentSyncState', {
-	get: function() {
+	get: function () {
 		if (!this.isAttachment()) {
 			return undefined;
 		}
 		return this._attachmentSyncState;
 	},
-	set: function(val) {
+	set: function (val) {
 		if (!this.isAttachment()) {
 			throw new Error("attachmentSyncState can only be set for attachment items");
 		}
@@ -3489,6 +3841,49 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentSyncedHash', {
 });
 
 
+Zotero.defineProperty(Zotero.Item.prototype, 'attachmentLastRead', {
+	get() {
+		if (!this.isAttachment()) {
+			return undefined;
+		}
+		return this._attachmentLastRead;
+	},
+	
+	set(val) {
+		if (!this.isAttachment()) {
+			throw new Error('attachmentLastRead can only be set for attachment items');
+		}
+		if (!this.libraryID) {
+			throw new Error('Item not in library');
+		}
+		if (this.libraryID != Zotero.Libraries.userLibraryID && !this.library.isGroup) {
+			throw new Error('attachmentLastRead can only be set on items in My Library and groups');
+		}
+
+		if (val !== null && typeof val != 'number') {
+			throw new Error('attachmentLastRead must be a number');
+		}
+		if (val !== null && val != parseInt(val)) {
+			throw new Error('attachmentLastRead must be an integer timestamp in seconds');
+		}
+
+		let lastReadItem = Zotero.Items.get(this.library.lastReadItemInSession);
+		if (!lastReadItem || lastReadItem.attachmentLastRead < val) {
+			this.library.lastReadItemInSession = this.id;
+		}
+		
+		if (val == this._attachmentLastRead) {
+			return;
+		}
+		if (!this._changed.attachmentData) {
+			this._changed.attachmentData = {};
+		}
+		this._changed.attachmentData.lastRead = true;
+		this._attachmentLastRead = val;
+	}
+});
+
+
 //
 // PDF attachment properties
 //
@@ -3569,20 +3964,44 @@ Zotero.Item.prototype.setAttachmentLastPageIndex = async function (val) {
 	
 	var id = this._getLastPageIndexSettingKey();
 	if (val === null) {
-		return Zotero.SyncedSettings.clear(id);
+		return Zotero.SyncedSettings.clear(Zotero.Libraries.userLibraryID, id);
+	}
+	return Zotero.SyncedSettings.set(Zotero.Libraries.userLibraryID, id, val);
+};
+
+
+Zotero.Item.prototype.getAttachmentLastReadAloudPosition = function () {
+	if (!this.isFileAttachment()) {
+		throw new Error("getAttachmentLastReadAloudPosition() can only be called on file attachments");
+	}
+
+	var id = this._getLastReadAloudPositionSettingKey();
+	return Zotero.SyncedSettings.get(Zotero.Libraries.userLibraryID, id);
+};
+
+Zotero.Item.prototype.setAttachmentLastReadAloudPosition = async function (val) {
+	if (!this.isFileAttachment()) {
+		throw new Error("setAttachmentLastReadAloudPosition() can only be called on file attachments");
+	}
+
+	var id = this._getLastReadAloudPositionSettingKey();
+	if (val === null) {
+		return Zotero.SyncedSettings.clear(Zotero.Libraries.userLibraryID, id);
 	}
 	return Zotero.SyncedSettings.set(Zotero.Libraries.userLibraryID, id, val);
 };
 
 
 /**
- * Get the key for the item's pageIndex synced setting
+ * Get the key for a synced setting related to this item
  *
- * E.g., 'lastPageIndex_u_ABCD2345' or 'lastPageIndex_g123_ABCD2345'
+ * @param {String} prefix
+ * @param {Boolean} [ignoreInvalid=false]
+ * @return {String | false}
  */
-Zotero.Item.prototype._getLastPageIndexSettingKey = function (ignoreInvalid) {
-	var library = Zotero.Libraries.get(this.libraryID);
-	var id = 'lastPageIndex_';
+Zotero.Item.prototype._getSettingKey = function (prefix, ignoreInvalid = false) {
+	var library = this.library;
+	var id = prefix + '_';
 	switch (library.libraryType) {
 		case 'user':
 			id += 'u';
@@ -3593,7 +4012,7 @@ Zotero.Item.prototype._getLastPageIndexSettingKey = function (ignoreInvalid) {
 			break;
 		
 		default:
-			var msg = `Can't get last page index key for ${library.libraryType} item`;
+			var msg = `Can't get ${prefix} key for ${library.libraryType} item`;
 			if (ignoreInvalid) {
 				Zotero.logError(msg);
 				return false;
@@ -3602,6 +4021,55 @@ Zotero.Item.prototype._getLastPageIndexSettingKey = function (ignoreInvalid) {
 	}
 	id += "_" + this.key;
 	return id;
+};
+
+
+/**
+ * Get the key for the item's lastPageIndex synced setting
+ *
+ * E.g., 'lastPageIndex_u_ABCD2345' or 'lastPageIndex_g123_ABCD2345'
+ *
+ * @param {Boolean} [ignoreInvalid=false]
+ * @return {String | false}
+ */
+Zotero.Item.prototype._getLastPageIndexSettingKey = function (ignoreInvalid = false) {
+	return this._getSettingKey('lastPageIndex', ignoreInvalid);
+};
+
+
+/**
+ * Get the key for the item's lastReadAloudPosition synced setting
+ *
+ * E.g., 'lastReadAloudPosition_u_ABCD2345' or 'lastReadAloudPosition_g123_ABCD2345'
+ *
+ * @param {Boolean} [ignoreInvalid=false]
+ * @return {String | false}
+ */
+Zotero.Item.prototype._getLastReadAloudPositionSettingKey = function (ignoreInvalid = false) {
+	return this._getSettingKey('lastReadAloudPosition', ignoreInvalid);
+};
+
+
+/**
+ * Get the key for the item's lastRead synced setting
+ *
+ * E.g., 'lastRead_g123_ABCD2345' in a group library.
+ * If this item is in a non-group library and ignoreInvalid isn't true, throws.
+ *
+ * @param {Boolean} [ignoreInvalid=false]
+ * @return {String | false}
+ */
+Zotero.Item.prototype._getLastReadSettingKey = function (ignoreInvalid = false) {
+	let library = this.library;
+	if (!library.isGroup) {
+		let msg = `Can't get lastRead key for ${library.libraryType} item`;
+		if (ignoreInvalid) {
+			Zotero.logError(msg);
+			return false;
+		}
+		throw new Error(msg);
+	}
+	return this._getSettingKey('lastRead', ignoreInvalid);
 };
 
 
@@ -3615,7 +4083,7 @@ Zotero.Item.prototype._getLastPageIndexSettingKey = function (ignoreInvalid) {
  *                                     or undefined if no file
  */
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentModificationTime', {
-	get: Zotero.Promise.coroutine(function* () {
+	get: async function () {
 		if (!this.isFileAttachment()) {
 			return undefined;
 		}
@@ -3624,12 +4092,22 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentModificationTime', {
 			return undefined;
 		}
 		
-		var path = yield this.getFilePathAsync();
+		var path = await this.getFilePath();
 		if (!path) {
 			return undefined;
 		}
 		
-		var fmtime = ((yield OS.File.stat(path)).lastModificationDate).getTime();
+		var fmtime;
+		try {
+			({ lastModified: fmtime } = await IOUtils.stat(path));
+		}
+		catch (e) {
+			if (DOMException.isInstance(e) && e.name == 'NotFoundError') {
+				Zotero.debug(`Attachment file ${path} not found -- can't get modification time`, 2);
+				return undefined;
+			}
+			throw e;
+		}
 		
 		if (fmtime < 1) {
 			Zotero.debug("File mod time " + fmtime + " is less than 1 -- interpreting as 1", 2);
@@ -3637,7 +4115,7 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentModificationTime', {
 		}
 		
 		return fmtime;
-	})
+	}
 });
 
 
@@ -3650,7 +4128,7 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentModificationTime', {
  * @return {Promise<String>} - MD5 hash of file as hex string
  */
 Zotero.defineProperty(Zotero.Item.prototype, 'attachmentHash', {
-	get: Zotero.Promise.coroutine(function* () {
+	get: async function () {
 		if (!this.isAttachment()) {
 			return undefined;
 		}
@@ -3659,13 +4137,13 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentHash', {
 			return undefined;
 		}
 		
-		var path = yield this.getFilePathAsync();
+		var path = await this.getFilePathAsync();
 		if (!path) {
 			return undefined;
 		}
 		
 		return Zotero.Utilities.Internal.md5Async(path);
-	})
+	}
 });
 
 
@@ -3702,9 +4180,9 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentText', {
 		if (Zotero.Fulltext.isCachedMIMEType(contentType)) {
 			// If no cache file or not fully indexed, get text on-demand
 			let cacheFile = Zotero.Fulltext.getItemCacheFile(this);
-			if (!cacheFile.exists() || !await Zotero.FullText.isFullyIndexed(this)) {
+			if (!cacheFile.exists() || !(await Zotero.FullText.isFullyIndexed(this))) {
 				// Use processor cache file if it exists
-				let processorCacheFile = Zotero.FullText.getItemProcessorCacheFile(this).path;
+				let processorCacheFile = Zotero.FullText.getSyncedContentCacheFile(this).path;
 				if (await OS.File.exists(processorCacheFile)) {
 					let json = await Zotero.File.getContentsAsync(processorCacheFile);
 					let data = JSON.parse(json);
@@ -3723,11 +4201,6 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentText', {
 			else {
 				str = await Zotero.File.getContentsAsync(cacheFile);
 			}
-		}
-		
-		else if (contentType == 'text/html') {
-			str = await Zotero.File.getContentsAsync(path);
-			str = Zotero.Utilities.unescapeHTML(str);
 		}
 		
 		else if (contentType == 'text/plain') {
@@ -3780,7 +4253,7 @@ Zotero.defineProperty(Zotero.Item.prototype, 'attachmentDataURI', {
  * @param	{Boolean}	includeTrashed		Include trashed child items
  * @return	{Integer[]}						Array of itemIDs
  */
-Zotero.Item.prototype.getAttachments = function(includeTrashed) {
+Zotero.Item.prototype.getAttachments = function (includeTrashed) {
 	if (this.isAttachment()) {
 		throw new Error("getAttachments() cannot be called on attachment items");
 	}
@@ -3821,17 +4294,17 @@ Zotero.Item.prototype.getAttachments = function(includeTrashed) {
  *
  * @return {Promise<Zotero.Item|FALSE>} - A promise for attachment item or FALSE if none
  */
-Zotero.Item.prototype.getBestAttachment = Zotero.Promise.coroutine(function* () {
+Zotero.Item.prototype.getBestAttachment = async function () {
 	if (!this.isRegularItem()) {
-		throw ("getBestAttachment() can only be called on regular items");
+		throw new Error(`getBestAttachment() can only be called on regular items. Called on ${this.attachmentContentType}`);
 	}
-	var attachments = yield this.getBestAttachments();
+	var attachments = await this.getBestAttachments();
 	let bestAttachment = attachments ? attachments[0] : false;
 	if (bestAttachment) {
 		this._bestAttachmentState = { key: bestAttachment.key, ...(this._bestAttachmentState || {}) };
 	}
 	return bestAttachment;
-});
+};
 
 
 /**
@@ -3841,9 +4314,13 @@ Zotero.Item.prototype.getBestAttachment = Zotero.Promise.coroutine(function* () 
  *
  * @return {Promise<Zotero.Item[]>} - A promise for an array of Zotero items
  */
-Zotero.Item.prototype.getBestAttachments = Zotero.Promise.coroutine(function* () {
+Zotero.Item.prototype.getBestAttachments = async function () {
 	if (!this.isRegularItem()) {
 		throw new Error("getBestAttachments() can only be called on regular items");
+	}
+	
+	if (!this.numAttachments()) {
+		return [];
 	}
 	
 	var url = this.getField('url');
@@ -3855,9 +4332,9 @@ Zotero.Item.prototype.getBestAttachments = Zotero.Promise.coroutine(function* ()
 		+ `WHERE parentItemID=? AND linkMode NOT IN (${Zotero.Attachments.LINK_MODE_LINKED_URL}) `
 		+ "AND IA.itemID NOT IN (SELECT itemID FROM deletedItems) "
 		+ "ORDER BY contentType='application/pdf' DESC, value=? DESC, dateAdded ASC";
-	var itemIDs = yield Zotero.DB.columnQueryAsync(sql, [this.id, url]);
-	return this.ObjectsClass.get(itemIDs);
-});
+	var itemIDs = await Zotero.DB.columnQueryAsync(sql, [this.id, url]);
+	return await this.ObjectsClass.getAsync(itemIDs);
+};
 
 
 
@@ -3871,7 +4348,7 @@ Zotero.Item.prototype.getBestAttachmentState = async function () {
 	if (this._bestAttachmentState !== null && this._bestAttachmentState.type) {
 		return this._bestAttachmentState;
 	}
-	var item = this.isAttachment() && this.isTopLevelItem()
+	var item = !this.isRegularItem()
 		? this
 		: await this.getBestAttachment();
 	if (!item) {
@@ -3947,7 +4424,7 @@ Zotero.Item.prototype._getDefaultTitleForAttachmentContentType = function () {
 };
 
 
-Zotero.Item.prototype.setAutoAttachmentTitle = function ({ ignoreAutoRenamePrefs } = {}) {
+Zotero.Item.prototype.setAutoAttachmentTitle = function ({ forceFirstOfType } = {}) {
 	if (!this.isAttachment()) {
 		throw new Error("setAutoAttachmentTitle() can only be called on attachment items");
 	}
@@ -3957,10 +4434,13 @@ Zotero.Item.prototype.setAutoAttachmentTitle = function ({ ignoreAutoRenamePrefs
 	
 	// If this is the only attachment of its type on the parent item and the
 	// file is being renamed, give it a default title ("PDF", "Webpage", etc.)
-	let isFirstOfType = this.parentItemID
-		&& this.parentItem.numFileAttachmentsWithContentType(this.attachmentContentType) <= 1;
-	let isBeingRenamed = ignoreAutoRenamePrefs || Zotero.Attachments.shouldAutoRenameAttachment(this);
-	if (isFirstOfType && isBeingRenamed) {
+	let isFirstOfType = forceFirstOfType === undefined
+		? (this.parentItemID
+			&& this.parentItem.getFileAttachmentsWithContentType(this.attachmentContentType)
+				.every(item => item === this)
+		)
+		: forceFirstOfType;
+	if (isFirstOfType) {
 		let defaultTitle = this._getDefaultTitleForAttachmentContentType();
 		if (defaultTitle !== null) {
 			this.setField('title', defaultTitle);
@@ -3976,6 +4456,22 @@ Zotero.Item.prototype.setAutoAttachmentTitle = function ({ ignoreAutoRenamePrefs
 		if (title) {
 			this.setField('title', title);
 		}
+	}
+};
+
+
+Zotero.Item.prototype.getItemLastRead = function () {
+	if (this.isAttachment()) {
+		return this.attachmentLastRead;
+	}
+	else {
+		let max = null;
+		for (let attachment of Zotero.Items.get(this.getAttachments(false))) {
+			if (!max || attachment.attachmentLastRead > max) {
+				max = attachment.attachmentLastRead;
+			}
+		}
+		return max;
 	}
 };
 
@@ -4045,11 +4541,30 @@ for (let name of ['type', 'authorName', 'text', 'comment', 'color', 'pageLabel',
 					}
 					break;
 				
-				case 'sortIndex':
-					if (!/^(\d{5}\|\d{6}\|\d{5}|\d{5}\|\d{8}|\d{8})$/.test(value)) {
+				case 'sortIndex': {
+					let parentItem = this.parentItem;
+					if (parentItem?.isPDFAttachment()) {
+						if (!/^\d{5}\|\d{6}\|\d{5}$/.test(value)) {
+							throw new Error(`Invalid sortIndex '${value}'`);
+						}
+					}
+					else if (parentItem?.isEPUBAttachment()) {
+						if (!/^\d{5}\|\d{8}$/.test(value)) {
+							throw new Error(`Invalid sortIndex '${value}' for EPUB annotation`);
+						}
+					}
+					// TODO: Use isSnapshotAttachment() once that matches all annotatable HTML attachments
+					else if (parentItem?.attachmentContentType === 'text/html') {
+						if (!/^\d{7,8}$/.test(value)) {
+							throw new Error(`Invalid sortIndex '${value}' for HTML annotation`);
+						}
+					}
+					// Otherwise, allow any supported sortIndex format
+					else if (!/^(\d{5}\|\d{6}\|\d{5}|\d{5}\|\d{8}|\d{7,8})$/.test(value)) {
 						throw new Error(`Invalid sortIndex '${value}'`);
 					}
 					break;
+				}
 				
 				case 'isExternal':
 					if (typeof value != 'boolean') {
@@ -4099,7 +4614,7 @@ for (let name of ['position']) {
  *
  * @return {Boolean}
  **/
-Zotero.Item.prototype.isAnnotation = function() {
+Zotero.Item.prototype.isAnnotation = function () {
 	return Zotero.ItemTypes.getName(this.itemTypeID) == 'annotation';
 }
 
@@ -4109,7 +4624,7 @@ Zotero.Item.prototype.isAnnotation = function() {
  *
  * @return {Boolean}
  **/
-Zotero.Item.prototype.isAnnotationSupportingImage = function() {
+Zotero.Item.prototype.isAnnotationSupportingImage = function () {
 	return this.isAnnotation() && ['image', 'ink'].includes(this._getLatestField('annotationType'));
 }
 
@@ -4146,9 +4661,10 @@ Zotero.Item.prototype.numAnnotations = function (includeTrashed) {
  * Returns child annotations for an attachment item
  *
  * @param {Boolean} [includeTrashed=false] - Include annotations in trash
+ * @param {Boolean} [asIDs=false] - Return ids of annotations instead of Zotero.Item objects
  * @return {Zotero.Item[]}
  */
-Zotero.Item.prototype.getAnnotations = function (includeTrashed) {
+Zotero.Item.prototype.getAnnotations = function (includeTrashed, asIDs) {
 	if (!this.isFileAttachment()) {
 		throw new Error("getAnnotations() can only be called on file attachments");
 	}
@@ -4162,6 +4678,7 @@ Zotero.Item.prototype.getAnnotations = function (includeTrashed) {
 	var cacheKey = 'with' + (includeTrashed ? '' : 'out') + 'Trashed';
 	
 	if (this._annotations[cacheKey]) {
+		if (asIDs) return this._annotations[cacheKey];
 		return Zotero.Items.get([...this._annotations[cacheKey]]);
 	}
 	
@@ -4172,6 +4689,7 @@ Zotero.Item.prototype.getAnnotations = function (includeTrashed) {
 	}
 	var ids = rows.map(row => row.itemID);
 	this._annotations[cacheKey] = ids;
+	if (asIDs) return ids;
 	return Zotero.Items.get(ids);
 };
 
@@ -4355,7 +4873,7 @@ Zotero.Item.prototype.replaceTag = function (oldTag, newTag) {
  * @param {String} tagName
  * @return {Boolean} - True if the tag was removed; false if the item didn't have the tag
  */
-Zotero.Item.prototype.removeTag = function(tagName) {
+Zotero.Item.prototype.removeTag = function (tagName) {
 	this._requireData('tags');
 	var oldTags = this._getLatestField('tags');
 	var newTags = oldTags.filter(tagData => tagData.tag !== tagName);
@@ -4373,7 +4891,7 @@ Zotero.Item.prototype.removeTag = function(tagName) {
  *
  * A separate save() is required to update the database.
  */
-Zotero.Item.prototype.removeAllTags = function() {
+Zotero.Item.prototype.removeAllTags = function () {
 	this._requireData('tags');
 	this.setTags([]);
 }
@@ -4524,7 +5042,7 @@ Zotero.Item.prototype.inCollection = function (collectionID) {
  *
  * @param {Boolean} deleted
  */
-Zotero.DataObject.prototype.setDeleted = Zotero.Promise.coroutine(function* (deleted) {
+Zotero.DataObject.prototype.setDeleted = async function (deleted) {
 	if (!this.id) {
 		throw new Error("Cannot update deleted state of unsaved item");
 	}
@@ -4534,7 +5052,7 @@ Zotero.DataObject.prototype.setDeleted = Zotero.Promise.coroutine(function* (del
 	if (this._changedData.deleted !== undefined) {
 		delete this._changedData.deleted;
 	}
-});
+};
 
 
 /**
@@ -4546,7 +5064,7 @@ Zotero.DataObject.prototype.setDeleted = Zotero.Promise.coroutine(function* (del
  *
  * @param {Boolean} inPublications
  */
-Zotero.DataObject.prototype.setPublications = Zotero.Promise.coroutine(function* (inPublications) {
+Zotero.DataObject.prototype.setPublications = async function (inPublications) {
 	if (!this.id) {
 		throw new Error("Cannot update publications state of unsaved item");
 	}
@@ -4556,10 +5074,10 @@ Zotero.DataObject.prototype.setPublications = Zotero.Promise.coroutine(function*
 	if (this._changed.inPublications) {
 		delete this._changed.inPublications;
 	}
-});
+};
 
 
-Zotero.Item.prototype.getImageSrc = function() {
+Zotero.Item.prototype.getImageSrc = function () {
 	let itemType = this.getItemTypeIconName();
 	return Zotero.ItemTypes.getImageSrc(itemType);
 }
@@ -4989,14 +5507,14 @@ Zotero.Item.prototype.moveToLibrary = async function (libraryID, onSkippedAttach
 };
 
 
-Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
+Zotero.Item.prototype._eraseData = async function (env) {
 	Zotero.DB.requireTransaction();
 	
 	// Remove item from parent collections
 	var parentCollectionIDs = this._collections;
 	for (let parentCollectionID of parentCollectionIDs) {
-		let parentCollection = yield Zotero.Collections.getAsync(parentCollectionID);
-		yield parentCollection.removeItem(
+		let parentCollection = await Zotero.Collections.getAsync(parentCollectionID);
+		await parentCollection.removeItem(
 			this.id,
 			{
 				skipEditCheck: env.options.skipEditCheck
@@ -5006,7 +5524,7 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
 	
 	var parentItem = this.parentKey;
 	parentItem = parentItem
-		? (yield this.ObjectsClass.getByLibraryAndKeyAsync(this.libraryID, parentItem))
+		? ((await this.ObjectsClass.getByLibraryAndKeyAsync(this.libraryID, parentItem)))
 		: null;
 	
 	if (parentItem && !env.options.skipParentRefresh) {
@@ -5020,7 +5538,7 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
 		if (linkMode != Zotero.Attachments.LINK_MODE_LINKED_URL) {
 			try {
 				let file = Zotero.Attachments.getStorageDirectory(this);
-				yield OS.File.removeDir(file.path, {
+				await OS.File.removeDir(file.path, {
 					ignoreAbsent: true,
 					ignorePermissions: true
 				});
@@ -5034,24 +5552,33 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
 		if (this.isFileAttachment()) {
 			// Delete child annotations
 			let sql = "SELECT itemID FROM itemAnnotations WHERE parentItemID=?";
-			let toDelete = yield Zotero.DB.columnQueryAsync(sql, [this.id]);
+			let toDelete = await Zotero.DB.columnQueryAsync(sql, [this.id]);
 			for (let i = 0; i < toDelete.length; i++) {
-				let obj = yield this.ObjectsClass.getAsync(toDelete[i]);
-				yield obj.erase({
+				let obj = await this.ObjectsClass.getAsync(toDelete[i]);
+				await obj.erase({
 					skipParentRefresh: true,
 					skipEditCheck: env.options.skipEditCheck
 				});
 			}
 			
-			// Delete last page index
+			// Delete synced settings linked to this attachment
 			//
 			// Getting a key is optional so that the deletion doesn't fail if the attachment
 			// exists in a type of library where it doesn't belong, most likely if a plugin created
 			// one and we didn't properly prevent it:
 			// https://forums.zotero.org/discussion/93453/unsubscribe-rss-feed-fail
-			let id = this._getLastPageIndexSettingKey(true);
-			if (id) {
-				yield Zotero.SyncedSettings.clear(Zotero.Libraries.userLibraryID, id);
+			
+			let ids = [
+				this._getLastPageIndexSettingKey(true),
+				this._getLastReadAloudPositionSettingKey(true),
+				// Last Read, stored as a synced setting on the user library for group items
+				this.library.isGroup && this._getLastReadSettingKey(),
+			];
+			for (let id of ids) {
+				if (!id) {
+					continue;
+				}
+				await Zotero.SyncedSettings.clear(Zotero.Libraries.userLibraryID, id);
 			}
 		}
 		
@@ -5061,7 +5588,7 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
 	// Delete cached file for image and ink annotations
 	else if (this.isAnnotation()) {
 		if (this.isAnnotationSupportingImage()) {
-			yield Zotero.Annotations.removeCacheImage(this);
+			await Zotero.Annotations.removeCacheImage(this);
 		}
 	}
 	// Regular item
@@ -5069,10 +5596,10 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
 		// Delete child items
 		let sql = "SELECT itemID FROM itemNotes WHERE parentItemID=?1 UNION "
 			+ "SELECT itemID FROM itemAttachments WHERE parentItemID=?1";
-		let toDelete = yield Zotero.DB.columnQueryAsync(sql, [this.id]);
+		let toDelete = await Zotero.DB.columnQueryAsync(sql, [this.id]);
 		for (let i=0; i<toDelete.length; i++) {
-			let obj = yield this.ObjectsClass.getAsync(toDelete[i]);
-			yield obj.erase({
+			let obj = await this.ObjectsClass.getAsync(toDelete[i]);
+			await obj.erase({
 				skipParentRefresh: true,
 				skipEditCheck: env.options.skipEditCheck
 			});
@@ -5085,12 +5612,12 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
 	}
 	
 	// Remove related-item relations pointing to this item
-	var relatedItems = yield Zotero.Relations.getByPredicateAndObject(
+	var relatedItems = await Zotero.Relations.getByPredicateAndObject(
 		'item', Zotero.Relations.relatedItemPredicate, Zotero.URI.getItemURI(this)
 	);
 	for (let relatedItem of relatedItems) {
 		relatedItem.removeRelatedItem(this);
-		yield relatedItem.save({
+		await relatedItem.save({
 			skipDateModifiedUpdate: true,
 			skipEditCheck: env.options.skipEditCheck
 		});
@@ -5098,21 +5625,25 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
 	
 	// Clear fulltext cache
 	if (this.isAttachment()) {
-		yield Zotero.Fulltext.clearItemWords(this.id);
+		await Zotero.Fulltext.clearItemWords(this.id);
 		//Zotero.Fulltext.clearItemContent(this.id);
 	}
+	// Clear the note content index (notes and attachments can both have itemNotes rows)
+	if (this.isNote() || this.isAttachment()) {
+		await Zotero.FullText.clearNoteIndex(this.id);
+	}
 	
-	yield Zotero.DB.queryAsync('DELETE FROM items WHERE itemID=?', this.id);
+	await Zotero.DB.queryAsync('DELETE FROM items WHERE itemID=?', this.id);
 	
 	if (parentItem && !env.options.skipParentRefresh) {
-		yield parentItem.reload(['primaryData', 'childItems'], true);
+		await parentItem.reload(['primaryData', 'childItems'], true);
 		parentItem.clearBestAttachmentState();
 	}
 	
 	Zotero.Prefs.set('purge.items', true);
 	Zotero.Prefs.set('purge.creators', true);
 	Zotero.Prefs.set('purge.tags', true);
-});
+};
 
 
 /**
@@ -5124,6 +5655,7 @@ Zotero.Item.prototype._eraseData = Zotero.Promise.coroutine(function* (env) {
  */
 Zotero.Item.prototype.fromJSON = function (json, options = {}) {
 	var strict = !!options.strict;
+	var migrateExtra = !strict;
 	
 	if (!json.itemType && !this._itemTypeID) {
 		throw new Error("itemType property not provided");
@@ -5139,28 +5671,33 @@ Zotero.Item.prototype.fromJSON = function (json, options = {}) {
 	
 	var isValidForType = {};
 	var setFields = new Set();
-	var { itemType, fields: extraFields, creators: extraCreators, extra } =
-		Zotero.Utilities.Internal.extractExtraFields(
-			json.extra || '',
-			this,
-			Object.keys(json)
-				// TEMP until we move creator lines to real creators
-				.concat('creators')
-		);
-	// If a different item type was parsed out of Extra, use that instead
-	if (itemType && json.itemType != itemType) {
-		itemTypeID = Zotero.ItemTypes.getID(itemType);
-		this.setType(itemTypeID);
+	
+	var extraFields = new Map();
+	var extraCreators = [];
+	var extra = json.extra || '';
+	// Transfer valid fields from Extra to regular fields
+	if (migrateExtra) {
+		let itemType;
+		({ itemType, fields: extraFields, creators: extraCreators, extra } =
+			Zotero.Utilities.Internal.extractExtraFields(
+				extra,
+				this,
+				Object.keys(json)
+					// TEMP until we move creator lines to real creators
+					.concat('creators')
+			));
+		// If a different item type was parsed out of Extra, use that instead
+		if (itemType && json.itemType != itemType) {
+			itemTypeID = Zotero.ItemTypes.getID(itemType);
+			this.setType(itemTypeID);
+		}
+		for (let [field, value] of extraFields) {
+			this.setField(field, value);
+			setFields.add(field);
+			extraFields.delete(field);
+		}
 	}
 	var invalidFieldLogLines = new Map();
-	
-	// Transfer valid fields from Extra to regular fields
-	// Currently disabled
-	/*for (let [field, value] of extraFields) {
-		this.setField(field, value);
-		setFields.add(field);
-		extraFields.delete(field);
-	}*/
 	
 	for (let field in json) {
 		let val = json[field];
@@ -5209,6 +5746,22 @@ Zotero.Item.prototype.fromJSON = function (json, options = {}) {
 				val = Zotero.Date.dateToSQL(d, true);
 			}
 			this[field] = val;
+			break;
+		
+		case 'lastRead':
+			if (this.libraryID != Zotero.Libraries.userLibraryID) {
+				Zotero.logError(`Discarding invalid ${field} '${val}' for item ${this.libraryKey} (not in user library)`);
+				continue;
+			}
+			if (val) {
+				let i = parseInt(val);
+				if (!Number.isInteger(i)) {
+					Zotero.logError(`Discarding invalid ${field} '${val}' for item ${this.libraryKey}`);
+					continue;
+				}
+				val = i;
+			}
+			this.attachmentLastRead = val;
 			break;
 		
 		case 'creators':
@@ -5323,18 +5876,9 @@ Zotero.Item.prototype.fromJSON = function (json, options = {}) {
 	// https://github.com/zotero/zotero/issues/1504#issuecomment-572415083
 	if (!strict && extraFields.size) {
 		for (let field of setFields.keys()) {
-			let baseField;
-			if (Zotero.ItemFields.isBaseField(field)) {
-				baseField = field;
-			}
-			else {
-				let baseFieldID = Zotero.ItemFields.getBaseIDFromTypeAndField(itemTypeID, field);
-				if (baseFieldID) {
-					baseField = baseFieldID;
-				}
-			}
-			if (baseField) {
-				let mappedFieldNames = Zotero.ItemFields.getTypeFieldsFromBase(baseField, true);
+			let baseFieldID = Zotero.ItemFields.getBaseIDFromTypeAndField(itemTypeID, field);
+			if (baseFieldID) {
+				let mappedFieldNames = Zotero.ItemFields.getTypeFieldsFromBase(baseFieldID, true);
 				for (let mappedField of mappedFieldNames) {
 					if (extraFields.has(mappedField)) {
 						extraFields.delete(mappedField);
@@ -5447,6 +5991,14 @@ Zotero.Item.prototype.fromJSON = function (json, options = {}) {
 			this[field] = !!json[field];
 		}
 	});
+
+	// Clear lastRead if not present in JSON
+	if (this.isAttachment()
+			&& this.libraryID == Zotero.Libraries.userLibraryID
+			&& !json.lastRead
+			&& this.attachmentLastRead) {
+		this.attachmentLastRead = null;
+	}
 }
 
 
@@ -5497,6 +6049,10 @@ Zotero.Item.prototype.toJSON = function (options = {}) {
 			}
 			else if (linkMode != Zotero.Attachments.LINK_MODE_LINKED_URL) {
 				obj.filename = this.attachmentFilename;
+			}
+			
+			if (this.libraryID == Zotero.Libraries.userLibraryID && this.attachmentLastRead) {
+				obj.lastRead = this.attachmentLastRead;
 			}
 			
 			if (this.isStoredFileAttachment() && !options.skipStorageProperties) {
@@ -5555,7 +6111,7 @@ Zotero.Item.prototype.toJSON = function (options = {}) {
 		
 		// Collections
 		if (this.isTopLevelItem()) {
-			obj.collections = this.getCollections().map(function (id) {
+			obj.collections = this.getCollections(true).map(function (id) {
 				var { libraryID, key } = this.ContainerObjectsClass.getLibraryAndKeyFromID(id);
 				if (!key) {
 					throw new Error("Collection " + id + " not found for item " + this.libraryKey);
@@ -5596,12 +6152,6 @@ Zotero.Item.prototype.toJSON = function (options = {}) {
 
 
 Zotero.Item.prototype.toResponseJSON = function (options = {}) {
-	// Default to showing synced storage properties, since that's what the API does, and this function
-	// is generally used to emulate the API
-	if (options.syncedStorageProperties === undefined) {
-		options.syncedStorageProperties = true;
-	}
-	
 	var json = this.constructor._super.prototype.toResponseJSON.call(this, options);
 	
 	// creatorSummary
@@ -5632,6 +6182,15 @@ Zotero.Item.prototype.toResponseJSON = function (options = {}) {
 		};
 	}
 	
+	// When the caller wants the current storage properties from the file on disk
+	// (syncedStorageProperties: false), they're only available asynchronously, so add null
+	// placeholders here to keep their place in the JSON and let toResponseJSONAsync() fill
+	// them in
+	if (this.isStoredFileAttachment() && !options.skipStorageProperties && !options.syncedStorageProperties) {
+		json.data.mtime = null;
+		json.data.md5 = null;
+	}
+	
 	return json;
 };
 
@@ -5644,12 +6203,13 @@ Zotero.Item.prototype.toResponseJSONAsync = async function (options = {}) {
 				return (await IOUtils.stat(path)).size;
 			}
 			catch (e) {
-				if (e.name != 'NotFoundError') {
+				if (e.name != 'NotFoundError'
+						&& !(e.name == 'OperationError' && e.message.includes('NS_ERROR_FILE_UNRECOGNIZED_PATH'))) {
 					throw e;
 				}
 			}
 		}
-		return undefined
+		return undefined;
 	}
 	
 	let json = this.toResponseJSON(options);
@@ -5667,6 +6227,12 @@ Zotero.Item.prototype.toResponseJSONAsync = async function (options = {}) {
 	else if (this.isImportedAttachment()) {
 		json.links.enclosure.length = await getFileSize(this);
 	}
+	
+	if (this.isStoredFileAttachment() && !options.skipStorageProperties) {
+		json.data.mtime = await this.attachmentModificationTime ?? null;
+		json.data.md5 = await this.attachmentHash ?? null;
+	}
+	
 	return json;
 };
 
@@ -5701,6 +6267,7 @@ Zotero.Item.prototype.migrateExtraFields = function () {
 	};
 	
 	try {
+		// Keep in sync with the pre-migration check in Zotero.Schema.migrateExtraFields()
 		var { itemType, fields, creators, extra } = Zotero.Utilities.Internal.extractExtraFields(
 			originalExtra,
 			this,
@@ -5774,7 +6341,7 @@ Zotero.Item.prototype.migrateExtraFields = function () {
 Zotero.Item.prototype.getLinkedItem = async function (libraryID, bidirectional) {
 	var item = await this._getLinkedObject(libraryID, bidirectional);
 	if (item) {
-		await item.loadAllData();
+		await Zotero.Items.loadDataTypes([item]);
 	}
 	return item;
 };
@@ -5787,9 +6354,9 @@ Zotero.Item.prototype.getLinkedItem = async function (libraryID, bidirectional) 
  *
  * @return {Promise}
  */
-Zotero.Item.prototype.addLinkedItem = Zotero.Promise.coroutine(function* (item) {
+Zotero.Item.prototype.addLinkedItem = async function (item) {
 	return this._addLinkedObject(item);
-});
+};
 
 
 

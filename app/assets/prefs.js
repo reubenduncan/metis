@@ -6,6 +6,10 @@ pref("javascript.options.showInConsole", true);
 
 // Don't retrieve unrequested links when performing standalone translation
 pref("network.prefetch-next", false);
+// Don't make DNS requests for links in snapshots
+pref("network.dns.disablePrefetch", true);
+// Don't open TCP connection when clicking on a link in a snapshot
+pref("network.http.speculative-parallel-limit", 0);
 
 // Let operations run as long as necessary
 pref("dom.max_chrome_script_run_time", 0);
@@ -49,6 +53,9 @@ pref("dom.disable_open_during_load", true);
 // page elements were loaded over an insecure connection. This doesn't matter if all we're doing is
 // scraping the page, since we don't provide any information to the site.
 pref("security.warn_viewing_mixed", false);
+
+// We do need synchronous XHR
+pref("network.xhr.block_sync_system_requests", false);
 
 // Preferences for add-on discovery
 pref("extensions.getAddons.cache.enabled", false);

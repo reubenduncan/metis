@@ -27,6 +27,7 @@ Zotero.Users = new function () {
 	var _userID;
 	var _libraryID;
 	var _username;
+	var _emails;
 	var _localUserKey;
 	var _users = {};
 	
@@ -43,12 +44,19 @@ Zotero.Users = new function () {
 			_userID = settings.userID;
 			_libraryID = settings.libraryID;
 			_username = settings.username;
+			try {
+				_emails = settings.emails ? JSON.parse(settings.emails) : [];
+			}
+			catch (e) {
+				_emails = [];
+			}
 		}
 		// Clear old values when reinitializing for tests
 		else {
 			_userID = undefined;
 			_libraryID = undefined;
 			_username = undefined;
+			_emails = undefined;
 		}
 		
 		if (settings.localUserKey) {
@@ -61,7 +69,8 @@ Zotero.Users = new function () {
 			
 			_localUserKey = key;
 		}
-		
+
+		_users = {};
 		rows = await Zotero.DB.queryAsync("SELECT userID, name FROM users");
 		for (let row of rows) {
 			_users[row.userID] = row.name;
@@ -69,27 +78,39 @@ Zotero.Users = new function () {
 	};
 	
 	
-	this.getCurrentUserID = function() { return _userID };
-	this.setCurrentUserID = Zotero.Promise.coroutine(function* (val) {
+	this.getCurrentUserID = function () { return _userID };
+	this.setCurrentUserID = async function (val) {
 		val = parseInt(val);
 		if (!(val > 0)) throw new Error("userID must be a positive integer");
 		
 		var sql = "REPLACE INTO settings VALUES ('account', 'userID', ?)";
-		yield Zotero.DB.queryAsync(sql, val);
+		await Zotero.DB.queryAsync(sql, val);
 		_userID = val;
-	});
+	};
 	
 	
 	this.getCurrentUsername = () => _username;
-	this.setCurrentUsername = Zotero.Promise.coroutine(function* (val) {
+	this.setCurrentUsername = async function (val) {
 		if (!val || typeof val != 'string') throw new Error('username must be a non-empty string');
 		
 		var sql = "REPLACE INTO settings VALUES ('account', 'username', ?)";
-		yield Zotero.DB.queryAsync(sql, val);
+		await Zotero.DB.queryAsync(sql, val);
 		_username = val;
-	});
+	};
 	
 	
+	this.getCurrentEmails = function () {
+		return _emails || [];
+	};
+	this.setCurrentEmails = async function (val) {
+		if (!Array.isArray(val)) throw new Error('emails must be an array');
+
+		let sql = "REPLACE INTO settings VALUES ('account', 'emails', ?)";
+		await Zotero.DB.queryAsync(sql, JSON.stringify(val));
+		_emails = val;
+	};
+
+
 	this.getCurrentName = function () {
 		var userID = this.getCurrentUserID();
 		return userID ? this.getName(userID) : '';

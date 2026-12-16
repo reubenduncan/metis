@@ -1,3 +1,4 @@
+general-sentence-separator = { " " }
 general-key-control = Control
 general-key-shift = Shift
 general-key-alt = Alt
@@ -8,74 +9,156 @@ option-or-alt =
         [macos] { general-key-option }
        *[other] { general-key-alt }
     }
+command-or-control =
+    { PLATFORM() ->
+        [macos] { general-key-command }
+       *[other] { general-key-control }
+    }
 return-or-enter =
     { PLATFORM() ->
         [macos] Return
        *[other] Enter
     }
-general-print = Print
-general-remove = Remove
-general-add = Add
-general-remind-me-later = Remind Me Later
-general-dont-ask-again = Don’t Ask Again
-general-choose-file = Choose File...
-general-open-settings = Open Settings
-general-help = Help
-general-tag = Tag
+delete-or-backspace =
+    { PLATFORM() ->
+        [macos] Delete
+       *[other] Backspace
+    }
+-os-name =
+    { PLATFORM() ->
+        [macos] macOS
+        [windows] Windows
+       *[other] Linux
+    }
+general-print = Ispiši
+general-remove = Ukloni
+general-add = Dodaj
+general-remind-me-later = Podsjeti me kasnije
+general-dont-ask-again = Ne pitaj opet
+general-choose-file = Odaberi datoteku...
+general-open-settings = Otvori postavke
+general-settings = Postavke...
+general-help = Pomoć
+general-tag = Oznaka
+general-got-it = Got It
 general-done = Gotovo
-general-view-troubleshooting-instructions = View Troubleshooting Instructions
-general-go-back = Go Back
-citation-style-label = Citation Style:
-language-label = Language:
+general-view-troubleshooting-instructions = Vidi informacije o rješavanju problema
+general-go-back = Idi natrag
+general-accept = Prihvati
+general-cancel = Otkaži
+cancel-button =
+    .label = { general-cancel }
+general-show-in-library = Prikaži u biblioteci
+general-restartApp = Ponovno pokreni { -app-name }
+general-restartInTroubleshootingMode = Restart in Troubleshooting Mode
+general-save = Spremi
+general-clear = Očisti
+clear-button =
+    .label = { general-clear }
+general-update = Ažuriraj
+general-reset-to-default = Reset to Default
+general-back = Natrag
+general-edit = Uredi
+general-cut = Izreži
+general-copy = Kopiraj
+general-paste = Zalijepi
+general-find = Pronađi
+general-delete = Izbriši
+general-insert = Umetni
+general-and = i
+general-et-al = i dr.
+general-previous = Prethodno
+general-next = Sljedeće
+general-learn-more = Saznajte više
+general-more-information = Još informacija
+general-warning = Upozorenje
+general-type-to-continue = Type “{ $text }” to continue.
+general-continue = Nastavi
+general-allow = Allow
+general-always-allow = Always Allow
+general-deny = Deny
+general-red = Crveno
+general-orange = Narančasto
+general-yellow = Žuto
+general-green = Zeleno
+general-teal = Plavozeleno
+general-blue = Plavo
+general-purple = Purpurno
+general-magenta = Magenta
+general-violet = Ljubičasta
+general-maroon = Bordo
+general-gray = Siva
+general-black = Crna
+general-loading = Učitavanje…
+db-checking-integrity = Checking database integrity…
+db-repairing = Repairing database…
+citation-style-label = Stil citiranja:
+language-label = Jezik:
+menu-custom-group-submenu =
+    .label = Više mogućnosti...
 menu-file-show-in-finder =
-    .label = Show in Finder
+    .label = Prikaži u Finderu
 menu-file-show-file =
-    .label = Show File
+    .label = Prikaži datoteku
 menu-file-show-files =
-    .label = Show Files
+    .label = Prikaži datoteke
 menu-print =
     .label = { general-print }
 menu-density =
-    .label = Density
-add-attachment = Add Attachment
-new-note = New Note
+    .label = Gustoća
+add-attachment = Dodaj prilog
+new-note = Nova bilješka
 menu-add-by-identifier =
-    .label = Add by Identifier…
+    .label = Dodaj po identifikatoru...
 menu-add-attachment =
     .label = { add-attachment }
 menu-add-standalone-file-attachment =
-    .label = Add File…
+    .label = Dodaj datoteku...
 menu-add-standalone-linked-file-attachment =
-    .label = Add Link to File…
+    .label = Dodaj poveznicu na datoteku...
 menu-add-child-file-attachment =
-    .label = Attach File…
+    .label = Priloži datoteku...
 menu-add-child-linked-file-attachment =
-    .label = Attach Link to File...
+    .label = Priloži poveznicu na datoteku...
 menu-add-child-linked-url-attachment =
-    .label = Attach Web Link…
+    .label = Dodaj web poveznicu...
 menu-new-note =
     .label = { new-note }
 menu-new-standalone-note =
-    .label = New Standalone Note
+    .label = Nova samostalna bilješka
 menu-new-item-note =
-    .label = New Item Note
+    .label = Nova bilješka stavke
 menu-restoreToLibrary =
-    .label = Restore to Library
+    .label = Vrati iz biblioteke
 menu-deletePermanently =
-    .label = Delete Permanently…
+    .label = Trajno izbriši...
 menu-tools-plugins =
     .label = Plugins
 menu-view-columns-move-left =
     .label = Move Column Left
 menu-view-columns-move-right =
     .label = Move Column Right
+menu-view-hide-context-annotation-rows =
+    .label = Hide Non-Matching Annotations
+menu-view-note-font-size =
+    .label = Veličina slova bilješke
+menu-view-note-tab-font-size =
+    .label = Note Tab Font Size
+menu-show-tabs-menu =
+    .label = Show Tabs Menu
+menu-edit-copy-annotation =
+    .label =
+        { $count ->
+            [one] Copy Annotation
+           *[other] Copy { $count } Annotations
+        }
 main-window-command =
-    .label = Library
+    .label = Biblioteka
 main-window-key =
     .key = L
 zotero-toolbar-tabs-menu =
     .tooltiptext = List all tabs
-filter-collections = Zbirka filtera
+filter-collections = Filtriranje zbirki
 zotero-collections-search =
     .placeholder = { filter-collections }
 zotero-collections-search-btn =
@@ -84,16 +167,124 @@ zotero-tabs-menu-filter =
     .placeholder = Search Tabs
 zotero-tabs-menu-close-button =
     .title = Close Tab
+zotero-toolbar-tabs-scroll-forwards =
+    .title = Scroll forwards
+zotero-toolbar-tabs-scroll-backwards =
+    .title = Scroll backwards
 toolbar-add-attachment =
     .tooltiptext = { add-attachment }
-collections-menu-rename-collection =
-    .label = Rename Collection
-collections-menu-edit-saved-search =
-    .label = Edit Saved Search
+recently-read = Recently Read
+collections-menu-show-recently-read =
+    .label = Show { recently-read }
+item-menu-remove-from-recently-read =
+    .label = Remove from { recently-read }…
+collections-menu-clear-all-last-read =
+    .label = Clear All Last Read Dates…
+recently-read-clear-all-confirm = All Last Read dates in this library will be erased.
+items-section-collections-selected =
+    { $count ->
+        [one] { $count } collection selected
+       *[other] { $count } collections selected
+    }
+items-section-searches-selected =
+    { $count ->
+        [one] { $count } saved search selected
+       *[other] { $count } saved searches selected
+    }
+items-section-sources-selected =
+    { $count ->
+        [one] { $count } source selected
+       *[other] { $count } sources selected
+    }
+items-section-library-collections =
+    { $count ->
+        [one] { $library } ({ $count } collection selected)
+       *[other] { $library } ({ $count } collections selected)
+    }
+items-section-library-searches =
+    { $count ->
+        [one] { $library } ({ $count } saved search selected)
+       *[other] { $library } ({ $count } saved searches selected)
+    }
+items-section-library-sources =
+    { $count ->
+        [one] { $library } ({ $count } source selected)
+       *[other] { $library } ({ $count } sources selected)
+    }
+items-section-library-recently-read = { $library } ({ recently-read })
+items-section-library = { $library }
+collections-menu-rename =
+    .label = Rename
+edit-saved-search = Uredi spremljenu pretragu
+collections-menu-edit-search =
+    .label = Edit Search
+collections-menu-duplicate-search =
+    .label = Duplicate Search
 collections-menu-move-collection =
     .label = Move To
 collections-menu-copy-collection =
     .label = Copy To
+collections-menu-export =
+    .label = Izvoz...
+collections-menu-generate-report =
+    .label = Generate Report…
+collections-menu-create-bibliography =
+    .label = Create Bibliography…
+collections-menu-unsubscribe =
+    .label = Unsubscribe…
+collections-menu-delete =
+    .label =
+        { $count ->
+            [one] Delete Collection…
+           *[other] Delete Collections…
+        }
+collections-menu-delete-with-items =
+    .label =
+        { $count ->
+            [one] Delete Collection and Items…
+           *[other] Delete Collections and Items…
+        }
+collections-menu-delete-search =
+    .label =
+        { $count ->
+            [one] Delete Search…
+           *[other] Delete Searches…
+        }
+collections-delete-title =
+    { $count ->
+        [one] Delete Collection
+       *[other] Delete Collections
+    }
+collections-delete-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection?
+       *[other] Are you sure you want to delete { $count } collections?
+    }
+collections-delete-keep-items =
+    { $count ->
+        [one] Items within this collection will not be deleted.
+       *[other] Items within these collections will not be deleted.
+    }
+collections-delete-with-items-title =
+    { $count ->
+        [one] Delete Collection and Items
+       *[other] Delete Collections and Items
+    }
+collections-delete-with-items-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection and move all items within it to the Trash?
+       *[other] Are you sure you want to delete { $count } collections and move all items within them to the Trash?
+    }
+collections-delete-search-title =
+    { $count ->
+        [one] Delete Search
+       *[other] Delete Searches
+    }
+collections-delete-search-message =
+    { $count ->
+        [one] Are you sure you want to delete this search?
+       *[other] Are you sure you want to delete { $count } searches?
+    }
 item-creator-moveDown =
     .label = Move Down
 item-creator-moveToTop =
@@ -108,6 +299,7 @@ item-menu-viewAttachment =
                     [pdf] PDF
                     [epub] EPUB
                     [snapshot] Snapshot
+                    [note] Note
                    *[other] Attachment
                 }
            *[other]
@@ -115,6 +307,7 @@ item-menu-viewAttachment =
                     [pdf] PDFs
                     [epub] EPUBs
                     [snapshot] Snapshots
+                    [note] Notes
                    *[other] Attachments
                 }
         } { $openIn ->
@@ -123,14 +316,16 @@ item-menu-viewAttachment =
            *[other] { "" }
         }
 item-menu-add-file =
-    .label = File
+    .label = Datoteka
 item-menu-add-linked-file =
     .label = Linked File
 item-menu-add-url =
     .label = Web Link
 item-menu-change-parent-item =
     .label = Change Parent Item…
-view-online = View Online
+item-menu-relate-items =
+    .label = Relate Items
+view-online = Pogledaj na mreži
 item-menu-option-view-online =
     .label = { view-online }
 item-button-view-online =
@@ -146,26 +341,26 @@ reader-use-dark-mode-for-content =
 update-updates-found-intro-minor = An update for { -app-name } is available:
 update-updates-found-desc = It is recommended that you apply this update as soon as possible.
 import-window =
-    .title = Import
+    .title = Uvoz
 import-where-from = Where do you want to import from?
-import-online-intro-title = Introduction
+import-online-intro-title = Uvod
 import-source-file =
     .label = A file (BibTeX, RIS, Zotero RDF, etc.)
 import-source-folder =
     .label = A folder of PDFs or other files
 import-source-online =
     .label = { $targetApp } online import
-import-options = Options
+import-options = Mogućnosti
 import-importing = Importing…
 import-create-collection =
     .label = Place imported collections and items into new collection
 import-recreate-structure =
     .label = Recreate folder structure as collections
-import-fileTypes-header = File Types to Import:
+import-fileTypes-header = Vrste datoteka za uvoz:
 import-fileTypes-pdf =
-    .label = PDFs
+    .label = PDF-ovi
 import-fileTypes-other =
-    .placeholder = Other files by pattern, comma-separated (e.g., *.jpg,*.png)
+    .placeholder = Druge datoteke po šabloni, odvojeno zarezom (npr. *.jpg,*.png)
 import-file-handling = Upravljanje datotekom
 import-file-handling-store =
     .label = Copy files to the { -app-name } storage folder
@@ -174,10 +369,10 @@ import-file-handling-link =
 import-fileHandling-description = Linked files cannot be synced by { -app-name }.
 import-online-new =
     .label = Download new items only; don’t update previously imported items
-import-mendeley-username = Username
-import-mendeley-password = Password
-general-error = Error
-file-interface-import-error = An error occurred while trying to import the selected file. Please ensure that the file is valid and try again.
+import-mendeley-username = Korisničko ime
+import-mendeley-password = Lozinka
+general-error = Greška
+file-interface-import-error = Dogodila se greška tijekom uvoza odabrane datoteke. Provjerite je li datoteka valjana i pokušajte ponovno.
 file-interface-import-complete = Import Complete
 file-interface-items-were-imported =
     { $numItems ->
@@ -200,39 +395,43 @@ import-online-wrong-credentials = Login to { $targetApp } failed. Please re-ente
 import-online-blocked-by-plugin = The import cannot continue with { $plugin } installed. Please disable this plugin and try again.
 import-online-relink-only =
     .label = Relink Mendeley Desktop citations
-import-online-relink-kb = More Information
+import-online-relink-kb = { general-more-information }
 import-online-connection-error = { -app-name } could not connect to { $targetApp }. Please check your internet connection and try again.
+tab-title-multiple-collections = Multiple
 items-table-cell-notes =
     .aria-label =
         { $count ->
             [one] { $count } Note
            *[other] { $count } Notes
         }
+items-column-added-by = Added By
+items-column-modified-by = Modified By
+items-column-last-read = Last Read
 report-error =
-    .label = Report Error...
+    .label = Prijavi grešku...
 rtfScan-wizard =
-    .title = RTF Scan
+    .title = RTF skeniranje
 rtfScan-introPage-description = { -app-name } can automatically extract and reformat citations and insert a bibliography into RTF files. It currently supports citations in variations of the following formats:
-rtfScan-introPage-description2 = To get started, select an RTF input file and an output file below:
+rtfScan-introPage-description2 = Za početak, u nastavku odaberite ulaznu RTF datoteku i izlaznu datoteku:
 rtfScan-input-file = Input File:
 rtfScan-output-file = Output File:
-rtfScan-no-file-selected = No file selected
+rtfScan-no-file-selected = Nije odabrana nijedna datoteka
 rtfScan-choose-input-file =
     .label = { general-choose-file }
     .aria-label = Choose Input File
 rtfScan-choose-output-file =
     .label = { general-choose-file }
     .aria-label = Choose Output File
-rtfScan-intro-page = Introduction
-rtfScan-scan-page = Scanning for Citations
+rtfScan-intro-page = Uvod
+rtfScan-scan-page = Skeniranje citata
 rtfScan-scanPage-description = { -app-name } is scanning your document for citations. Please be patient.
-rtfScan-citations-page = Verify Cited Items
+rtfScan-citations-page = Potvrdi citirane stavke
 rtfScan-citations-page-description = Please review the list of recognized citations below to ensure that { -app-name } has selected the corresponding items correctly. Any unmapped or ambiguous citations must be resolved before proceeding to the next step.
-rtfScan-style-page = Document Formatting
-rtfScan-format-page = Formatting Citations
+rtfScan-style-page = Oblikovanje dokumenta
+rtfScan-format-page = Oblikovanje citata
 rtfScan-format-page-description = { -app-name } is processing and formatting your RTF file. Please be patient.
-rtfScan-complete-page = RTF Scan Complete
-rtfScan-complete-page-description = Your document has now been scanned and processed. Please ensure that it is formatted correctly.
+rtfScan-complete-page = Završeno je RTF skeniranje
+rtfScan-complete-page-description = Vaš dokument je skeniran i obrađen. Provjerite je li ispravno oblikovan.
 rtfScan-action-find-match =
     .title = Select matching item
 rtfScan-action-accept-match =
@@ -241,6 +440,7 @@ runJS-title = Run JavaScript
 runJS-editor-label = Code:
 runJS-run = Run
 runJS-help = { general-help }
+runJS-completed = completed successfully
 runJS-result =
     { $type ->
         [async] Return value:
@@ -252,7 +452,7 @@ bibliography-window =
 bibliography-style-label = { citation-style-label }
 bibliography-locale-label = { language-label }
 bibliography-displayAs-label = Display citations as:
-bibliography-advancedOptions-label = Advanced Options
+bibliography-advancedOptions-label = Napredne mogućnosti
 bibliography-outputMode-label = Output Mode:
 bibliography-outputMode-citations =
     .label =
@@ -262,40 +462,17 @@ bibliography-outputMode-citations =
            *[other] Citations
         }
 bibliography-outputMode-bibliography =
-    .label = Bibliography
+    .label = Bibliografija
 bibliography-outputMethod-label = Output Method:
 bibliography-outputMethod-saveAsRTF =
-    .label = Save as RTF
+    .label = Spremi kao RTF
 bibliography-outputMethod-saveAsHTML =
-    .label = Save as HTML
+    .label = Spremi kao HTML
 bibliography-outputMethod-copyToClipboard =
-    .label = Copy to Clipboard
+    .label = Kopiraj u međuspremnik
 bibliography-outputMethod-print =
-    .label = Print
+    .label = Ispiši
 bibliography-manageStyles-label = Manage Styles…
-integration-docPrefs-window =
-    .title = { -app-name } - Document Preferences
-integration-addEditCitation-window =
-    .title = { -app-name } - Add/Edit Citation
-integration-editBibliography-window =
-    .title = { -app-name } - Edit Bibliography
-integration-editBibliography-add-button =
-    .aria-label = { general-add }
-integration-editBibliography-remove-button =
-    .aria-label = { general-remove }
-integration-editBibliography-editor =
-    .aria-label = Edit reference
--integration-editBibliography-include-uncited = To include an uncited item in your bibliography, select it from the items list and press { general-add }.
--integration-editBibliography-exclude-cited = You can also exclude a cited item by selecting it from the list of references and pressing { general-remove }.
--integration-editBibliography-edit-reference = To change how a reference is formatted, use the text editor.
-integration-editBibliography-wrapper =
-    .aria-label = Edit Bibliography dialog
-    .aria-description =
-        { -integration-editBibliography-include-uncited }
-        { -integration-editBibliography-exclude-cited }
-        { -integration-editBibliography-edit-reference }
-integration-quickFormatDialog-window =
-    .title = { -app-name } - Quick Format Citation
 styleEditor-locatorType =
     .aria-label = Locator type
 styleEditor-locatorInput = Locator input
@@ -304,62 +481,40 @@ styleEditor-locale = { language-label }
 styleEditor-editor =
     .aria-label = Style editor
 styleEditor-preview =
-    .aria-label = Preview
-integration-prefs-displayAs-label = Display Citations As:
-integration-prefs-footnotes =
-    .label = Footnotes
-integration-prefs-endnotes =
-    .label = Endnotes
-integration-prefs-bookmarks =
-    .label = Store citation as bookmarks
-integration-prefs-bookmarks-description = Bookmarks can be shared between Word and LibreOffice, but may cause errors if accidentally modified and cannot be inserted into footnotes.
-integration-prefs-bookmarks-formatNotice =
-    { $show ->
-        [true] The document must be saved as .doc or .docx.
-       *[other] { "" }
-    }
-integration-prefs-automaticCitationUpdates =
-    .label = Automatically update citations
-    .tooltip = Citations with pending updates will be highlighted in the document
-integration-prefs-automaticCitationUpdates-description = Disabling updates can speed up citation insertion in large documents. Click Refresh to update citations manually.
-integration-prefs-automaticJournalAbbeviations =
-    .label = Use MEDLINE journal abbreviations
-integration-prefs-automaticJournalAbbeviations-description = The “Journal Abbr” field will be ignored.
-integration-prefs-exportDocument =
-    .label = Switch to a Different Word Processor…
-integration-error-unable-to-find-winword = { -app-name } could not find a running Word instance.
+    .aria-label = Pretpregled
+stylePreview-generating = Generating previews…
 publications-intro-page = Moje publikacije
 publications-intro = Stavke koje dodate u Moje publikacije bit će prikazane na stranici vašeg profila na zotero.org. Ako odlučite uključiti priložene datoteke, one će biti javno dostupne pod licencom koju navedete. Dodajte samo radove koje ste sami izradili i uključite datoteke samo ako imate prava na njihovu distribuciju i ako to želite.
 publications-include-checkbox-files =
     .label = Uključi datoteke
 publications-include-checkbox-notes =
     .label = Uključi bilješke
-publications-include-adjust-at-any-time = U zbirci Mojih publikacija u bilo kojem trenutku možete prilagoditi što želite prikazati.
+publications-include-adjust-at-any-time = U zbirci „Moje publikacije” u bilo kojem trenutku možete prilagoditi što želite prikazati.
 publications-intro-authorship =
     .label = I created this work.
 publications-intro-authorship-files =
     .label = I created this work and have the rights to distribute included files.
-publications-sharing-page = Odaberite kako se vaš rad može dijeliti
+publications-sharing-page = Odaberite kako se Vaš rad može dijeliti
 publications-sharing-keep-rights-field =
     .label = Keep the existing Rights field
 publications-sharing-keep-rights-field-where-available =
     .label = Keep the existing Rights field where available
-publications-sharing-text = Možete zadržati sva prava na svoj rad, licencirati ga pod licencom Creative Commons ili ga posvetiti javnoj domeni. U svim slučajevima, rad će biti javno dostupan putem zotero.org.
-publications-sharing-prompt = Želite li dopustiti drugima da dijele vaš rad?
+publications-sharing-text = Možete zadržati sva prava na svoj rad, licencirati ga pod licencijom Creative Commons ili ga posvetiti javnoj domeni. U svim slučajevima, rad će biti javno dostupan putem zotero.org.
+publications-sharing-prompt = Želite li dopustiti drugima da dijele Vaš rad?
 publications-sharing-reserved =
     .label = Ne, moj rad objavi samo na zotero.org
 publications-sharing-cc =
-    .label = Da, pod licencom Creative Commons
+    .label = Da, pod licencijom Creative Commons
 publications-sharing-cc0 =
-    .label = Da, i stavi moj rad u javnu domenu
-publications-license-page = Odaberite licencu Creative Commons
-publications-choose-license-text = Licenca Creative Commons dopušta drugima kopiranje i redistribuciju vašeg rada sve dok daju odgovarajuću zaslugu, daju poveznicu na licencu i naznače jesu li napravljene promjene. Dodatni uvjeti mogu se navesti u nastavku.
-publications-choose-license-adaptations-prompt = Dopustiti dijeljenje adaptacije vašeg rada?
+    .label = Da, stavi moj rad u javnu domenu
+publications-license-page = Odaberite licenciju Creative Commons
+publications-choose-license-text = Licencija Creative Commons dopušta drugima kopiranje i redistribuciju Vašeg rada sve dok navedu odgovarajuću zaslugu, daju poveznicu na licenciju i naznače jesu li napravljene promjene. Dodatni uvjeti mogu se navesti u nastavku.
+publications-choose-license-adaptations-prompt = Dopustiti dijeljenje adaptacije Vašeg rada?
 publications-choose-license-yes =
-    .label = Yes
-    .accesskey = Y
+    .label = Da
+    .accesskey = D
 publications-choose-license-no =
-    .label = No
+    .label = Ne
     .accesskey = N
 publications-choose-license-sharealike =
     .label = Da, sve dok drugi jednako dijele
@@ -380,30 +535,32 @@ licenses-cc-by-nc-nd = Creative Commons Attribution-NonCommercial-NoDerivatives 
 licenses-cc-by-nc-sa = Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License
 licenses-cc-more-info = Be sure you have read the Creative Commons <a data-l10n-name="license-considerations">Considerations for licensors</a> before placing your work under a CC license. Note that the license you apply cannot be revoked, even if you later choose different terms or cease publishing the work.
 licenses-cc0-more-info = Be sure you have read the Creative Commons <a data-l10n-name="license-considerations">CC0 FAQ</a> before applying CC0 to your work. Please note that dedicating your work to the public domain is irreversible, even if you later choose different terms or cease publishing the work.
+debug-output-logging-restart-in-troubleshooting-mode-checkbox = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-menuitem =
     .label = Restart in Troubleshooting Mode…
     .accesskey = T
-restart-in-troubleshooting-mode-dialog-title = Restart in Troubleshooting Mode
+restart-in-troubleshooting-mode-dialog-title = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-dialog-description = { -app-name } will restart with all plugins disabled. Some features may not function correctly while Troubleshooting Mode is enabled.
 menu-ui-density =
-    .label = Density
+    .label = Gustoća
 menu-ui-density-comfortable =
-    .label = Comfortable
+    .label = Udobno
 menu-ui-density-compact =
-    .label = Compact
-pane-item-details = Item Details
+    .label = Kompaktno
+pane-item-details = Detalji stavke
 pane-info = Info
-pane-abstract = Abstract
-pane-attachments = Attachments
-pane-notes = Notes
-pane-libraries-collections = Libraries and Collections
-pane-tags = Tags
-pane-related = Related
-pane-attachment-info = Attachment Info
-pane-attachment-preview = Preview
-pane-attachment-annotations = Annotations
+pane-abstract = Sažetak
+pane-attachments = Prilozi
+pane-notes = Bilješke
+pane-note-info = Informacije o bilješci
+pane-libraries-collections = Biblioteke i zbirke
+pane-tags = Oznake
+pane-related = Srodno
+pane-attachment-info = Informacije o prilogu
+pane-attachment-preview = Pretpregled
+pane-attachment-annotations = Anotacije
 pane-header-attachment-associated =
-    .label = Rename associated file
+    .label = Preimenuj povezanu datoteku
 item-details-pane =
     .aria-label = { pane-item-details }
 section-info =
@@ -424,6 +581,7 @@ section-attachments-annotations =
             [one] { $count } Annotation
            *[other] { $count } Annotations
         }
+section-attachments-move-to-trash-message = Are you sure you want to move “{ $title }” to the trash?
 section-notes =
     .label =
         { $count ->
@@ -470,6 +628,8 @@ sidenav-attachments =
     .tooltiptext = { pane-attachments }
 sidenav-notes =
     .tooltiptext = { pane-notes }
+sidenav-note-info =
+    .tooltiptext = { pane-note-info }
 sidenav-attachment-info =
     .tooltiptext = { pane-attachment-info }
 sidenav-attachment-preview =
@@ -484,6 +644,16 @@ sidenav-related =
     .tooltiptext = { pane-related }
 sidenav-main-btn-grouping =
     .aria-label = { pane-item-details }
+sidenav-reorder-up =
+    .label = Move Section Up
+sidenav-reorder-down =
+    .label = Move Section Down
+sidenav-reorder-reset =
+    .label = Reset Section Order
+toggle-item-pane =
+    .tooltiptext = Toggle Item Pane
+toggle-context-pane =
+    .tooltiptext = Toggle Context Pane
 pin-section =
     .label = Pin Section
 unpin-section =
@@ -502,22 +672,24 @@ context-notes-search =
     .placeholder = Search Notes
 context-notes-return-button =
     .aria-label = { general-go-back }
-new-collection = New Collection...
+new-collection = Nova zbirka...
 menu-new-collection =
     .label = { new-collection }
 toolbar-new-collection =
     .tooltiptext = { new-collection }
 new-collection-dialog =
-    .title = New Collection
+    .title = Nova zbirka
     .buttonlabelaccept = Create Collection
-new-collection-name = Name:
+new-collection-name = Naziv:
 new-collection-create-in = Create in:
-attachment-info-title = Title
+show-publications-menuitem =
+    .label = Prikaži Moje publikacije
+attachment-info-title = Naslov
 attachment-info-filename = Naziv datoteke
-attachment-info-accessed = Accessed
-attachment-info-pages = Pages
-attachment-info-modified = Modified
-attachment-info-index = Indexed
+attachment-info-accessed = Pristupljeno
+attachment-info-pages = Stranice
+attachment-info-modified = Izmijenjeno
+attachment-info-index = Indeksirano
 attachment-info-convert-note =
     .label =
         Migrate to { $type ->
@@ -526,7 +698,32 @@ attachment-info-convert-note =
            *[unknown] New
         } Note
     .tooltiptext = Adding notes to attachments is no longer supported, but you can edit this note by migrating it to a separate note.
-attachment-preview-placeholder = No attachment to preview
+section-note-info =
+    .label = { pane-note-info }
+note-info-title = Naslov
+note-info-parent-item = Parent Item
+note-info-parent-item-button =
+    { $hasParentItem ->
+        [true] { $parentItemTitle }
+       *[false] None
+    }
+    .title =
+        { $hasParentItem ->
+            [true] View parent item in library
+           *[false] View note item in library
+        }
+note-info-date-created = Created
+note-info-date-modified = Izmijenjeno
+note-info-size = Veličina
+note-info-word-count = Broj riječi
+note-info-character-count = Broj znakova
+item-title-empty-note = Neimenovana bilješka
+attachment-preview-placeholder = Nema priloga za pretpregled
+attachment-rename-from-parent =
+    .tooltiptext = Rename File to Match Parent Item
+account-log-in = Log In
+account-not-logged-in-text = Log in to your Zotero account to sync your data.
+account-error-login-session-expired = Your login session has expired. Please try again.
 toggle-preview =
     .label =
         { $type ->
@@ -534,37 +731,33 @@ toggle-preview =
             [collapsed] Show
            *[unknown] Toggle
         } Attachment Preview
-quickformat-general-instructions =
-    Use Left/Right Arrow to navigate the items of this citation. { $dialogMenu ->
-        [active] Press Shift-Tab to focus the dialog's menu.
-       *[other] { "" }
-    } Press { return-or-enter } to save edits to this citation. Press Escape to discard the changes and close the dialog.
-quickformat-aria-bubble = This item is included in the citation. Press space bar to customize the item. { quickformat-general-instructions }
-quickformat-aria-input = Type to search for an item to include in this citation. Press Tab to navigate the list of search results. { quickformat-general-instructions }
-quickformat-aria-item = Press { return-or-enter } to add this item to the citation. Press Tab to go back to the search field.
-quickformat-accept =
-    .tooltiptext = Save edits to this citation
-quickformat-locator-type =
-    .aria-label = Locator type
-quickformat-locator-value = Locator
-quickformat-citation-options =
-    .tooltiptext = Show citation options
-insert-note-aria-input = Type to search for a note. Press Tab to navigate the list of results. Press Escape to close the dialog.
-insert-note-aria-item = Press { return-or-enter } to select this note. Press Tab to go back to the search field. Press Escape to close the dialog.
+annotation-image-not-available = [Image not available]
 quicksearch-mode =
     .aria-label = Quick Search mode
 quicksearch-input =
-    .aria-label = Quick Search
+    .aria-label = Brza pretraga
     .placeholder = { $placeholder }
     .aria-description = { $placeholder }
+advanced-search = Napredna pretraga
+menuitem-advanced-search =
+    .label = { advanced-search }
+quicksearch-advanced-search-button =
+    .tooltiptext = { advanced-search }
+    .aria-label = { advanced-search }
+advanced-search-close =
+    .tooltiptext = Close Advanced Search
+advanced-search-expand =
+    .tooltiptext = Expand Advanced Search
+advanced-search-collapse =
+    .tooltiptext = Collapse Advanced Search
 item-pane-header-view-as =
     .label = View As
 item-pane-header-none =
-    .label = None
+    .label = Nema
 item-pane-header-title =
-    .label = Title
+    .label = Naslov
 item-pane-header-titleCreatorYear =
-    .label = Title, Creator, Year
+    .label = Naslov, autor, godina
 item-pane-header-bibEntry =
     .label = Bibliography Entry
 item-pane-header-more-options =
@@ -613,17 +806,67 @@ architecture-win32-warning-message = Switch to 64-bit { -app-name } for the best
 architecture-warning-action = Download 64-bit { -app-name }
 architecture-x64-on-arm64-message = { -app-name } is running in emulated mode. A native version of { -app-name } will run more efficiently.
 architecture-x64-on-arm64-action = Download { -app-name } for ARM64
-first-run-guidance-quickFormat =
-    Type a title, author, and/or year to search for a reference.
-    
-    After you’ve made your selection, click the bubble or select it via the keyboard and press ↓/Space to show citation options such as page number, prefix, and suffix.
-    
-    You can also add a page number directly by including it with your search terms or typing it after the bubble and pressing { return-or-enter }.
 first-run-guidance-authorMenu = { -app-name } lets you specify editors and translators too. You can turn an author into an editor or translator by selecting from this menu.
+first-run-guidance-readAloud = { -app-name } can now read your documents to you using natural-sounding voices.
 advanced-search-remove-btn =
-    .tooltiptext = { general-remove }
+    .tooltiptext = Remove Condition
 advanced-search-add-btn =
-    .tooltiptext = { general-add }
+    .tooltiptext = Add Condition
+advanced-search-group-btn =
+    .tooltiptext = Add Condition Group
+advanced-search-remove-group-btn =
+    .tooltiptext = Remove Group
+advanced-search-ungroup-btn =
+    .tooltiptext = Ungroup Conditions
+advanced-search-result-level-menu =
+    .aria-label = Result type
+advanced-search-result-level-prefix-root =
+    .value = Pronađi
+advanced-search-join-prefix-root =
+    .value = matching
+advanced-search-result-level-any =
+    .label = any items
+advanced-search-result-level-item =
+    .label = top-level items
+advanced-search-result-level-attachment =
+    .label = attachments
+advanced-search-result-level-note =
+    .label = notes
+advanced-search-result-level-annotation =
+    .label = anotacije
+advanced-search-binding-menu =
+    .aria-label = Match against the same item
+advanced-search-binding-separate =
+    .label = separately
+advanced-search-binding-same-attachment =
+    .label = in the same attachment
+advanced-search-binding-same-note =
+    .label = in the same note
+advanced-search-binding-same-annotation =
+    .label = in the same annotation
+advanced-search-of-the-following =
+    .value = of the following
+advanced-search-binding-hint-attachment =
+    .value = These conditions can match separate attachments.
+advanced-search-binding-hint-note =
+    .value = These conditions can match separate notes.
+advanced-search-binding-hint-annotation =
+    .value = These conditions can match separate annotations.
+advanced-search-level-warning-mixed = These conditions cannot all match the same item, so this search will never return results. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-level-warning-unreachable = This search has a condition that cannot apply to the chosen result type. Set the result type to “{ $topLevelItems }” or remove the incompatible condition.
+advanced-search-group-warning-unreachable =
+    A condition here cannot be in the same { $entity ->
+        [attachment] attachment
+        [note] note
+       *[annotation] annotation
+    }. Match these separately or remove the incompatible condition.
+advanced-search-group-warning-mixed = These conditions cannot all match the same item, so this group will never match. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-bind-same-attachment =
+    .label = Match the same attachment
+advanced-search-bind-same-note =
+    .label = Match the same note
+advanced-search-bind-same-annotation =
+    .label = Match the same annotation
 advanced-search-conditions-menu =
     .aria-label = Search condition
     .label = { $label }
@@ -633,11 +876,62 @@ advanced-search-operators-menu =
 advanced-search-condition-input =
     .aria-label = Value
     .label = { $label }
+search-operator-isEmpty = is empty
+search-operator-isNotEmpty = is not empty
+search-conditions-tooltip-fields = Polja:
+search-conditions-collection = Zbirka
+search-conditions-savedSearch = Spremljena pretraga
+search-conditions-itemTypeID = Vrsta stavke
+search-conditions-tag = Oznaka
+search-conditions-numTags = # of Tags
+search-conditions-numNotes = # of Notes
+search-conditions-numAttachments = # of Attachments
+search-conditions-numAnnotations = # of Annotations
+search-conditions-note = Bilješka
+search-conditions-childNote = Podređena bilješka
+search-conditions-creator = Stvoritelj
+search-conditions-thesisType = Vrsta disertacije
+search-conditions-reportType = Vrsta izvješća
+search-conditions-videoRecordingFormat = Format videozapisa
+search-conditions-audioFileType = Vrsta audiodatoteke
+search-conditions-audioRecordingFormat = Format zvučne snimke
+search-conditions-letterType = Vrsta pisma
+search-conditions-interviewMedium = Medij intervjua
+search-conditions-manuscriptType = Vrsta rukopisa
+search-conditions-presentationType = Vrsta prezentacije
+search-conditions-mapType = Vrsta karte
+search-conditions-artworkMedium = Medij umjetničkog rada
+search-conditions-dateModified = Datum izmjene
+search-conditions-fulltextContent = Sadržaj priloga
+search-conditions-programmingLanguage = Programski jezik
+search-conditions-fileTypeID = Vrsta datoteke priloga
+search-conditions-attachmentStorageType = Attachment Storage Type
+search-conditions-lastRead = Attachment Last Read
+search-conditions-annotationText = Tekst anotacija
+search-conditions-annotationComment = Komentar anotacija
+search-conditions-annotationType = Annotation Type
+search-conditions-annotationColor = Annotation Color
+search-conditions-annotationAuthor = Annotation Author
+search-conditions-anyField = Bilo koje polje
+search-conditions-titleCreatorYear = Naslov, autor, godina
+search-conditions-submenu-attachment = Prilog
+search-conditions-submenu-annotation = Anotacija
+search-conditions-short-fulltextContent = Content
+search-conditions-short-fileTypeID = Vrsta datoteke
+search-conditions-short-attachmentStorageType = Storage Type
+search-conditions-short-lastRead = Last Read
+search-conditions-short-annotationText = Text
+search-conditions-short-annotationComment = Comment
+search-conditions-short-annotationType = Vrsta
+search-conditions-short-annotationColor = Color
+search-conditions-short-annotationAuthor = Autor
 find-pdf-files-added =
     { $count ->
         [one] { $count } file added
        *[other] { $count } files added
     }
+select-items-window =
+    .title = Odaberi stavke
 select-items-dialog =
     .buttonlabelaccept = Select
 select-items-convertToStandalone =
@@ -655,15 +949,17 @@ select-items-convertToStandaloneNote =
            *[other] Convert to Standalone Notes
         }
 file-type-webpage = Webpage
-file-type-image = Image
+file-type-image = Slika
 file-type-pdf = PDF
-file-type-audio = Audio
+file-type-audio = Zvuk
 file-type-video = Video
-file-type-presentation = Presentation
-file-type-document = Document
+file-type-presentation = Prezentacija
+file-type-document = Dokument
 file-type-ebook = Ebook
-post-upgrade-message = Learn about the <a data-l10n-name="new-features-link">new features in { -app-name } { $version }</a>
-post-upgrade-density = Choose your preferred layout density:
+attachment-storage-type-storedFile = Stored File
+attachment-storage-type-linkedFile = Linked File
+attachment-storage-type-webLink = Web Link
+post-upgrade-message = You’ve been upgraded to <span data-l10n-name="post-upgrade-appver">{ -app-name } { $version }</span>! Learn about <a data-l10n-name="new-features-link">what’s new</a>.
 post-upgrade-remind-me-later =
     .label = { general-remind-me-later }
 post-upgrade-done =
@@ -671,9 +967,187 @@ post-upgrade-done =
 text-action-paste-and-search =
     .label = Paste and Search
 mac-word-plugin-install-message = Zotero needs access to Word data to install the Word plugin.
+mac-word-plugin-install-folder-message = { -app-name } needs access to Word’s startup folder to install the Word plugin.
 mac-word-plugin-install-action-button =
     .label = Install Word plugin
 mac-word-plugin-install-remind-later-button =
     .label = { general-remind-me-later }
 mac-word-plugin-install-dont-ask-again-button =
     .label = { general-dont-ask-again }
+mac-word-plugin-install-folder-dialog-title = Install the plugin in the Word startup folder
+mac-word-plugin-install-folder-dialog-button = Instaliraj
+mac-word-plugin-install-wrong-folder-selected = The suggested folder must be selected. Please try again without choosing a different folder.
+file-renaming-banner-message = { -app-name } now automatically keeps attachment filenames in sync as you make changes to items.
+file-renaming-banner-documentation-link = { general-learn-more }
+file-renaming-banner-settings-link = { general-settings }
+connector-version-warning = The { -app-name } Connector must be updated to work with this version of { -app-name }.
+userjs-pref-warning = Some { -app-name } settings have been overridden using an unsupported method. { -app-name } will revert them and restart.
+migrate-extra-fields-progress-headline = Updating Items…
+migrate-extra-fields-progress-message = Migrating new fields from Extra field
+fulltext-indexing-progress-title = Indexing
+fulltext-indexing-progress-message = Full-text search results may be incomplete until indexing finishes.
+long-tag-fixer-window-title =
+    .title = Split Tags
+long-tag-fixer-button-dont-split =
+    .label = Don’t Split
+menu-normalize-attachment-titles =
+    .label = Normalize Attachment Titles…
+normalize-attachment-titles-title = Normalize Attachment Titles
+normalize-attachment-titles-text =
+    { -app-name } automatically renames files on disk using parent item metadata, but it uses separate, simpler titles such as “Full Text PDF”, “Preprint PDF”, or “PDF” for primary attachments to keep the items list cleaner and avoid duplicating information.
+    
+    In older versions of { -app-name }, as well as when using certain plugins, attachment titles could be changed unnecessarily to match the filenames.
+    
+    Would you like to update the selected attachments to use simpler titles? Only primary attachments with titles that match the filename will be changed.
+banner-close-button =
+    .aria-label = Dismiss notification
+plugins-blocked-plugin =
+    .message = This plugin has been disabled by { -app-name }.
+data-dir-unsupported-storage = This can happen if the { -app-name } data directory is in a cloud storage folder (OneDrive, Dropbox, etc.) or on a network share.
+login-manager-reset = { -app-name } was unable to read your saved login information, so it has been reset. Please log in again in the { preferences-pane-account } pane of the { -app-name } settings.
+os-keystore-save-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to securely save your credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t securely save your credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to securely save your credentials. Make sure a keyring service is running and try again.
+    }
+os-keystore-read-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to read your saved credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t use { -os-name } Credential Manager to read your saved credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to read your saved credentials. Make sure a keyring service such as GNOME Keyring or KWallet is running and try again.
+    }
+os-keystore-save-unencrypted = { -app-name } can save your credentials unencrypted instead. Anyone with access to your { -app-name } profile folder would then be able to read them.
+os-keystore-save-unencrypted-button = Save Anyway
+os-keystore-migrate-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure your Keychain is accessible and restart { -app-name }.
+        [windows] { -app-name } couldn’t encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Restart { -app-name } and try again.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure a keyring service is running and restart { -app-name }.
+    }
+search-button =
+    .label = Pretraži
+save-search-new-button =
+    .label = Save Search…
+save-search-edit-button =
+    .label = Spremi
+save-search-name-title = Spremi pretraživanje
+save-search-name-message = Enter a name for the saved search:
+saved-search-close-confirmation-title = Editing Saved Search
+saved-search-close-confirmation-body = Do you want to save changes you made to this saved search?
+item-pane-batch-editing-prompt =
+    .aria-label = Batch editing
+item-pane-batch-editing-enable =
+    .label = Edit Multiple Items…
+item-pane-batch-editing-multiple-values-placeholder = Multiple
+item-pane-batch-editing-clear-values = Clear all values
+item-pane-batch-editing-header =
+    { $count ->
+        [one] Editing { $count } item
+       *[other] Editing { $count } items
+    }
+item-pane-batch-editing-done =
+    .label = { general-done }
+undo-action-edit-metadata =
+    { $count ->
+        [one] Edit Metadata
+       *[other] Edit Metadata for { $count } Items
+    }
+undo-action-edit-field =
+    { $count ->
+        [one] Edit of “{ $field }”
+       *[other] Edit of “{ $field }” for { $count } Items
+    }
+undo-action-normalize-attachment-titles = Normalize Attachment Title
+undo-action-trash =
+    { $count ->
+        [one] Trash Item
+       *[other] Trash { $count } Items
+    }
+undo-action-restore-items =
+    { $count ->
+        [one] Restore Item
+       *[other] Restore { $count } Items
+    }
+undo-action-trash-collection =
+    { $count ->
+        [one] Trash Collection
+       *[other] Trash { $count } Collections
+    }
+undo-action-trash-search =
+    { $count ->
+        [one] Trash Saved Search
+       *[other] Trash { $count } Saved Searches
+    }
+undo-action-restore-collection =
+    { $count ->
+        [one] Restore Collection
+       *[other] Restore { $count } Collections
+    }
+undo-action-restore-objects =
+    { $count ->
+        [one] Restore Object
+       *[other] Restore { $count } Objects
+    }
+undo-action-add-to-collection =
+    { $count ->
+        [one] Add to Collection
+       *[other] Add { $count } Items to Collection
+    }
+undo-action-remove-from-collection =
+    { $count ->
+        [one] Remove from Collection
+       *[other] Remove { $count } Items from Collection
+    }
+undo-action-move-to-collection =
+    { $count ->
+        [one] Move to Collection
+       *[other] Move { $count } Items to Collection
+    }
+undo-action-rename-collection = Rename Collection
+undo-action-move-collection = Move Collection
+undo-action-add-tag =
+    { $count ->
+        [one] Add Tag
+       *[other] Add Tag to { $count } Items
+    }
+undo-action-change-tag = Change Tag
+undo-action-split-tag = Split Tag
+undo-action-remove-tag =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove Tag from { $count } Items
+    }
+undo-action-remove-tags-from-item =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove { $count } Tags
+    }
+undo-action-remove-all-tags = Remove All Tags
+undo-action-edit-note = Edit Note
+undo-action-add-creator = Add Creator
+undo-action-remove-creator = Remove Creator
+undo-action-edit-creator = Edit Creator
+undo-action-reorder-creator = Reorder Creator
+undo-action-change-type = Promijenu vrstu stavke
+undo-action-change-parent-item =
+    { $count ->
+        [one] Change Parent Item
+       *[other] Change Parent for { $count } Items
+    }
+undo-action-convert-to-standalone =
+    { $count ->
+        [one] Convert to Standalone
+       *[other] Convert { $count } Items to Standalone
+    }
+undo-action-add-related = Add Related
+undo-action-remove-related = Remove Related
+undo-action-merge-items =
+    { $count ->
+        [one] Merge Item
+       *[other] Merge { $count } Items
+    }
+menu-edit-undo-action = Undo { $action }
+menu-edit-redo-action = Redo { $action }
+local-api-authorize-title = Local API Authorization
+local-api-authorize-text = “{ $appName }”, an application running on your computer, wants to modify your { -app-name } library.

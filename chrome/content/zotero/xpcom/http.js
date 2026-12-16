@@ -2,12 +2,43 @@
  * Functions for performing HTTP requests, both via XMLHTTPRequest and using a hidden browser
  * @namespace
  */
-Zotero.HTTP = new function() {
+Zotero.HTTP = new function () {
+	this.disableErrorRetry = false;
 	var _errorDelayIntervals = [2500, 5000, 10000, 20000, 40000, 60000, 120000, 240000, 300000];
 	var _errorDelayMax = 60 * 60 * 1000; // 1 hour
 
 	var { SecurityInfo } = ChromeUtils.importESModule("resource://gre/modules/SecurityInfo.sys.mjs");
-	
+	var { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+
+
+	/**
+	 * Parse a URI (nsIURI or string), extract any embedded credentials, and
+	 * return the URL as a credential-free string
+	 *
+	 * nsIURI returns the username and password percent-encoded, so we decode them so
+	 * callers can use them directly (e.g., when building a Basic auth header).
+	 *
+	 * @param {nsIURI|String} uri
+	 * @return {{ url: String, username: String|null, password: String|null }}
+	 */
+	function _parseURI(uri) {
+		if (!(uri instanceof Components.interfaces.nsIURI)) {
+			try {
+				uri = Services.io.newURI(uri);
+			}
+			catch (e) {
+				return { url: uri, username: null, password: null };
+			}
+		}
+		let username = uri.username ? decodeURIComponent(uri.username) : null;
+		let password = uri.password ? decodeURIComponent(uri.password) : null;
+		if (username) {
+			uri = uri.mutate().setUserPass('').finalize();
+		}
+		return { url: uri.spec, username, password };
+	}
+
+
 	/**
 	 * Exception returned for unexpected status when promise* is used
 	 * @constructor
@@ -76,7 +107,7 @@ Zotero.HTTP = new function() {
 	 * Exception returned if the browser is offline when promise* is used
 	 * @constructor
 	 */
-	this.BrowserOfflineException = function() {
+	this.BrowserOfflineException = function () {
 		this.message = `Request could not be completed because ${Zotero.appName} is offline`;
 		this.stack = new Error().stack;
 	};
@@ -88,7 +119,7 @@ Zotero.HTTP = new function() {
 	};
 	this.CancelledException.prototype = Object.create(Error.prototype);
 	
-	this.TimeoutException = function(ms) {
+	this.TimeoutException = function (ms) {
 		this.message = "Request timed out" + (ms ? ` after ${ms} ms` : "");
 		this.stack = new Error().stack;
 	};
@@ -111,7 +142,40 @@ Zotero.HTTP = new function() {
 		Zotero.debug("Zotero.HTTP.promise() is deprecated -- use Zotero.HTTP.request()", 2);
 		return this.request.apply(this, arguments);
 	}
-	
+
+
+	// Base for generated userContextIds -- high to avoid collision with Firefox containers
+	var _nextUserContextId = 100000 + Math.floor(Math.random() * 100000);
+
+	/**
+	 * Create an isolated cookie context backed by a unique Mozilla userContextId.
+	 *
+	 * All HTTP requests and HiddenBrowsers that share the same context ID will
+	 * share a separate cookie jar, isolated from the default jar and from other
+	 * contexts. Call dispose() when finished to remove all cookies in the context.
+	 *
+	 * @return {{ id: number, getCookies: (host: string) => nsICookie[], dispose: () => void }}
+	 */
+	this.newCookieContext = function () {
+		let id = _nextUserContextId++;
+		return {
+			id,
+			/**
+			 * @param {string} host
+			 * @return {nsICookie[]}
+			 */
+			getCookies(host) {
+				return Services.cookies.getCookiesFromHost(host, { userContextId: id });
+			},
+			dispose() {
+				Services.cookies.removeCookiesWithOriginAttributes(
+					JSON.stringify({ userContextId: id })
+				);
+			},
+		};
+	};
+
+
 	/**
 	 * Get a promise for a HTTP request
 	 *
@@ -122,8 +186,6 @@ Zotero.HTTP = new function() {
 	 * @param {Object | Headers} [options.headers] - HTTP headers to send with the request
 	 * @param {Boolean} [options.followRedirects = true] - Object of HTTP headers to send with the
 	 *     request
-	 * @param {Zotero.CookieSandbox} [options.cookieSandbox] - The sandbox from which cookies should
-	 *     be taken
 	 * @param {Boolean} [options.debug] - Log response text and status code
 	 * @param {Boolean} [options.noCache] - If set, specifies that the request should not be
 	 *     fulfilled from the cache
@@ -134,89 +196,35 @@ Zotero.HTTP = new function() {
 	 * @param {Function} [options.requestObserver] - Callback to receive XMLHttpRequest after open()
 	 * @param {Function} [options.cancellerReceiver] - Callback to receive a function to cancel
 	 *     the operation
+	 * @param {Function} [options.onAuthorizationHeader]
 	 * @param {String} [options.responseType] - The type of the response. See XHR 2 documentation
 	 *     for legal values
 	 * @param {String} [options.responseCharset] - The charset the response should be interpreted as
 	 * @param {Number[]|false} [options.successCodes] - HTTP status codes that are considered
 	 *     successful, or FALSE to allow all
-	 * @param {Zotero.CookieSandbox} [options.cookieSandbox] - Cookie sandbox object
+	 * @param {Boolean} [options.anon] - Make the request anonymously, without global cookies
+	 * @param {Number} [options.userContextId] - From newCookieContext() for cookie isolation
 	 * @param {Number} [options.timeout = 30000] - Request timeout specified in milliseconds, or 0
 	 *     for no timeout
 	 * @param {Number[]} [options.errorDelayIntervals] - Array of milliseconds to wait before
-	 *     retrying after 5xx error; if unspecified, a default set is used
+	 *     retrying after 429/5xx error; if unspecified, a default set is used
 	 * @param {Number} [options.errorDelayMax = 3600000] - Milliseconds to wait before stopping
-	 *     5xx retries; set to 0 to disable retrying
+	 *     429/5xx retries; set to 0 to disable retrying
+	 * @param {Boolean} [options.noRetryOnThrottle] - Don't retry on 429 or 503 with a
+	 *     Retry-After header; instead, throw UnexpectedStatusException to the caller so it
+	 *     can apply its own throttling (e.g., the sync API client, which pauses an entire
+	 *     batch of concurrent requests). Other 5xx errors (and 503 without Retry-After) are
+	 *     still retried automatically.
 	 * @return {Promise<XMLHttpRequest>} - A promise resolved with the XMLHttpRequest object if the
 	 *     request succeeds or rejected if the browser is offline or a non-2XX status response
 	 *     code is received (or a code not in options.successCodes if provided).
 	 */
 	this.request = async function (method, url, options = {}) {
-		var errorDelayGenerator;
-		
-		while (true) {
-			try {
-				let req = await this._requestInternal(...arguments);
-				return req;
-			}
-			catch (e) {
-				if (e instanceof this.UnexpectedStatusException) {
-					_checkConnection(e.xmlhttp, url);
-					
-					if (e.is5xx()) {
-						Zotero.logError(e);
-						// Check for Retry-After header on 503 and wait the specified amount of time
-						if (e.xmlhttp.status == 503 && await _checkRetry(e.xmlhttp)) {
-							continue;
-						}
-						// Don't retry if errorDelayMax is 0
-						if (options.errorDelayMax === 0) {
-							throw e;
-						}
-						// Automatically retry other 5xx errors by default
-						if (!errorDelayGenerator) {
-							// Keep trying for up to an hour
-							errorDelayGenerator = Zotero.Utilities.Internal.delayGenerator(
-								options.errorDelayIntervals || _errorDelayIntervals,
-								options.errorDelayMax !== undefined
-									? options.errorDelayMax
-									: _errorDelayMax
-							);
-						}
-						let delayPromise = errorDelayGenerator.next().value;
-						let keepGoing;
-						// Provide caller with a callback to cancel while waiting to retry
-						if (options.cancellerReceiver) {
-							let resolve;
-							let reject;
-							let cancelPromise = new Zotero.Promise((res, rej) => {
-								resolve = res;
-								reject = function () {
-									rej(new Zotero.HTTP.CancelledException);
-								};
-							});
-							options.cancellerReceiver(reject);
-							try {
-								keepGoing = await Promise.race([delayPromise, cancelPromise]);
-							}
-							catch (e) {
-								Zotero.debug("Request cancelled");
-								throw e;
-							}
-							resolve();
-						}
-						else {
-							keepGoing = await delayPromise;
-						}
-						if (!keepGoing) {
-							Zotero.logError("Failed too many times");
-							throw e;
-						}
-						continue;
-					}
-				}
-				throw e;
-			}
-		}
+		return _retryOnServerError(
+			() => this._requestInternal(...arguments),
+			url,
+			options
+		);
 	};
 	
 	
@@ -224,18 +232,8 @@ Zotero.HTTP = new function() {
 	 * Most of the logic for request() is here, with request() handling automatic 5xx retries
 	 */
 	this._requestInternal = async function (method, url, options = {}) {
-		if (url instanceof Components.interfaces.nsIURI) {
-			// Extract username and password from URI and undo Mozilla's excessive percent-encoding
-			options.username = url.username || null;
-			if (options.username) {
-				options.username = options.username.replace(/%2E/, '.');
-				options.password = url.password || null;
-				url = url.mutate().setUserPass('').finalize();
-			}
-			
-			url = url.spec;
-		}
-		
+		({ url, username: options.username, password: options.password } = _parseURI(url));
+
 		var dispURL = url;
 		
 		// Add username:******** to display URL
@@ -262,6 +260,12 @@ Zotero.HTTP = new function() {
 			Zotero.debug("HTTP " + method + " " + dispURL);
 		}
 		
+		// Translation framework uses cookieSandbox to hold userContextId number
+		if (typeof options.cookieSandbox === 'number') {
+			options.userContextId = options.cookieSandbox;
+			delete options.cookieSandbox;
+		}
+
 		if (url.startsWith('http') && this.browserIsOffline()) {
 			Zotero.debug(`HTTP ${method} ${dispURL} failed: ${Zotero.appName} is offline`);
 			throw new this.BrowserOfflineException();
@@ -269,8 +273,14 @@ Zotero.HTTP = new function() {
 		
 		var deferred = Zotero.Promise.defer();
 		
-		if (!this.mock || url.startsWith('resource://') || url.startsWith('chrome://')) {
-			var xmlhttp = new XMLHttpRequest();
+		// Use anonymous XMLHttpRequest for requests with embedded credentials (e.g. WebDAV).
+		// All other requests use the Firefox cookie jar unless the caller passed { anon: true }.
+		let mozAnon = !!(options.username || options.anon);
+		if (!this.mock
+				|| options.noMock
+				|| url.startsWith('resource://')
+				|| url.startsWith('chrome://')) {
+			var xmlhttp = new XMLHttpRequest({ mozAnon });
 		}
 		else {
 			var xmlhttp = new this.mock;
@@ -286,6 +296,11 @@ Zotero.HTTP = new function() {
 		}
 		xmlhttp.open(method, url, true, options.username, options.password);
 		
+		// Isolate cookies into a separate jar via userContextId
+		if (options.userContextId && xmlhttp.setOriginAttributes) {
+			xmlhttp.setOriginAttributes({ userContextId: options.userContextId });
+		}
+
 		// Pass the request to a callback
 		if (options.requestObserver) {
 			options.requestObserver(xmlhttp);
@@ -303,6 +318,7 @@ Zotero.HTTP = new function() {
 			isFile = channel instanceof Components.interfaces.nsIFileChannel;
 		var redirectStatus;
 		var redirectLocation;
+		var redirectChannel;
 		if(channel instanceof Components.interfaces.nsIHttpChannelInternal) {
 			channel.forceAllowThirdPartyCookie = true;
 			
@@ -324,18 +340,27 @@ Zotero.HTTP = new function() {
 				channel.loadFlags |= Components.interfaces.nsIRequest.LOAD_BYPASS_CACHE;
 			}
 			
-			// Don't follow redirects
+			let notificationCallbacks = options.notificationCallbacks || {};
 			if (options.followRedirects === false) {
-				channel.notificationCallbacks = {
-					QueryInterface: ChromeUtils.generateQI([Ci.nsIInterfaceRequestor, Ci.nsIChannelEventSync]),
-					getInterface: ChromeUtils.generateQI([Ci.nsIChannelEventSink]),
+				if (notificationCallbacks.asyncOnChannelRedirect) {
+					throw new Error("Can't set asyncOnChannelRedirect and followRedirects = false");
+				}
+				notificationCallbacks = {
+					...notificationCallbacks,
 					asyncOnChannelRedirect: function (oldChannel, newChannel, flags, callback) {
 						redirectStatus = (flags & Ci.nsIChannelEventSink.REDIRECT_PERMANENT) ? 301 : 302;
 						redirectLocation = newChannel.URI.spec;
+						try {
+							redirectChannel = oldChannel.QueryInterface(Ci.nsIHttpChannel);
+						}
+						catch (e) {}
 						oldChannel.cancel(Cr.NS_BINDING_ABORTED);
 						callback.onRedirectVerifyCallback(Cr.NS_BINDING_ABORTED);
 					}
 				};
+			}
+			if (notificationCallbacks) {
+				channel.notificationCallbacks = wrapNotificationCallbacks(notificationCallbacks);
 			}
 		}
 		
@@ -367,28 +392,27 @@ Zotero.HTTP = new function() {
 			}
 		}
 		if (options.debug) {
-			if (headers.has("Zotero-API-Key")) {
-				let dispHeaders = new Zotero.HTTP.CasePreservingHeaders(headers);
-				dispHeaders.set("Zotero-API-Key", "[Not shown]");
-				Zotero.debug(Object.fromEntries(dispHeaders.entries()));
-			}
-			else {
-				Zotero.debug(Object.fromEntries(headers.entries()));
-			}
+			let dispHeaders = new Zotero.HTTP.CasePreservingHeaders(headers);
+			["Zotero-API-Key", "Authorization"].forEach((header) => {
+				if (headers.has(header)) {
+					dispHeaders.set(header, "[Not shown]");
+				}
+			});
+			Zotero.debug(Object.fromEntries(dispHeaders.entries()));
 		}
 		for (var [header, value] of headers) {
 			// Convert numbers to string to make Sinon happy
 			xmlhttp.setRequestHeader(header, value);
 		}
-
-		// Set timeout
+		
+		const defaultTimeout = 30000;
 		if (options.timeout !== 0) {
-			xmlhttp.timeout = options.timeout || 30000;
+			let requestTimeout = options.timeout || defaultTimeout;
+			xmlhttp.timeout = requestTimeout;
+			xmlhttp.ontimeout = function () {
+				deferred.reject(new Zotero.HTTP.TimeoutException(requestTimeout));
+			};
 		}
-
-		xmlhttp.ontimeout = function() {
-			deferred.reject(new Zotero.HTTP.TimeoutException(options.timeout));
-		};
 		
 		// Provide caller with a callback to cancel a request in progress
 		if (options.cancellerReceiver) {
@@ -402,15 +426,20 @@ Zotero.HTTP = new function() {
 			});
 		}
 		
-		xmlhttp.onloadend = async function() {
+		xmlhttp.onloadend = async function () {
 			var status = redirectStatus || xmlhttp.status;
+			var success;
+			
+			if (options.onAuthorizationHeader) {
+				options.onAuthorizationHeader(this.getChannelAuthorization(xmlhttp.channel));
+			}
 			
 			try {
 				if (!status) {
 					let responseStatus = xmlhttp.channel.responseStatus;
 					// If we cancelled a redirect, get the 3xx status from the channel
 					if (responseStatus >= 300 && responseStatus < 400) {
-						status = responseStatus;
+						status = redirectStatus = responseStatus;
 					}
 					// If an invalid HTTP response includes a 4xx or 5xx HTTP response code, swap it
 					// in, since it might be enough info to do what we need (e.g., verify a 404 from
@@ -430,38 +459,44 @@ Zotero.HTTP = new function() {
 			catch (e) {}
 			
 			if (options.successCodes) {
-				var success = options.successCodes.indexOf(status) != -1;
+				success = options.successCodes.indexOf(status) != -1;
 			}
 			// Explicit FALSE means allow any status code
 			else if (options.successCodes === false) {
-				var success = true;
+				success = true;
+			}
+			// If we got a redirect and didn't follow it, consider that a success
+			else if (options.followRedirects === false && redirectStatus) {
+				success = true;
 			}
 			else if(isFile) {
-				var success = status == 200 || status == 0;
+				success = status == 200 || status == 0;
 			}
-			else if (redirectStatus) {
-				var success = true;
-				let channel = xmlhttp.channel;
+			else {
+				success = status >= 200 && status < 300;
+			}
+			
+			// Create a fake XMLHttpRequest object for an unfollowed or canceled redirect,
+			// since the real one won't be accurate
+			if (redirectStatus) {
 				xmlhttp = {
 					status,
 					getResponseHeader: function (header) {
 						if (header.toLowerCase() == 'location') {
 							return redirectLocation;
 						}
-						Zotero.debug("Warning: Attempt to get response header other than Location "
-							+ "for redirect", 2);
+						if (redirectChannel) {
+							return redirectChannel.getResponseHeader(header);
+						}
 						return null;
 					}
 				};
-			}
-			else {
-				var success = status >= 200 && status < 300;
 			}
 			
 			if(success) {
 				Zotero.debug("HTTP " + method + " " + dispURL
 					+ " succeeded with " + status);
-				if (options.debug) {
+				if (options.debug && (xmlhttp.responseType == '' || xmlhttp.responseType == 'text')) {
 					Zotero.debug(xmlhttp.responseText);
 				}
 				
@@ -518,46 +553,258 @@ Zotero.HTTP = new function() {
 			}
 		}.bind(this);
 		
-		if (options.cookieSandbox) {
-			if (xmlhttp instanceof XMLHttpRequest) {
-				options.cookieSandbox.attachToInterfaceRequestor(xmlhttp);
-			}
-			// Mocked XHR in tests
-			else {
-				Zotero.debug("Not a real XMLHttpRequest -- not attaching cookie sandbox", 2);
-			}
-		}
-		
-		// Send binary data
+			// Send binary data
+		let body;
 		if (compressedBody) {
 			let numBytes = compressedBody.length;
 			let ui8Data = new Uint8Array(numBytes);
 			for (let i = 0; i < numBytes; i++) {
 				ui8Data[i] = compressedBody.charCodeAt(i) & 0xff;
 			}
-			xmlhttp.send(ui8Data);
+			body = ui8Data;
 		}
 		// Send regular request
 		else {
-			xmlhttp.send(options.body || null);
+			body = options.body || null;
 		}
+		
+		xmlhttp.send(body);
 		
 		return deferred.promise;
 	};
 	
+	
+	/**
+	 * Create an nsIInterfaceRequestor object based on the callbacks provided
+	 */
+	function wrapNotificationCallbacks(callbacks) {
+		return {
+			QueryInterface: ChromeUtils.generateQI(["nsIInterfaceRequestor"]),
+			
+			getInterface(aIID) {
+				// Handle nsIProgressEventSink (for onProgress, onStatus)
+				if (aIID.equals(Ci.nsIProgressEventSink) && (callbacks.onProgress || callbacks.onStatus)) {
+					return {
+						onProgress: callbacks.onProgress || function () {},
+						onStatus: callbacks.onStatus || function () {},
+					};
+				}
+				
+				// Handle nsIChannelEventSink (for asyncOnChannelRedirect)
+				if (aIID.equals(Ci.nsIChannelEventSink) && callbacks.asyncOnChannelRedirect) {
+					return {
+						asyncOnChannelRedirect: callbacks.asyncOnChannelRedirect,
+					};
+				}
+				
+				throw Components.Exception("No interface available", Cr.NS_ERROR_NO_INTERFACE);
+			}
+		};
+	}
+	
+	
+	/**
+	 * Download a file, streaming the response body directly to disk
+	 *
+	 * Uses fetch() + ReadableStream instead of XMLHttpRequest so that the response body is
+	 * streamed to disk chunk by chunk, avoiding the 2 GB IOUtils.write() limit and reducing
+	 * memory pressure for large files.
+	 *
+	 * @param {nsIURI|String} uri - URL to request
+	 * @param {String} path - Path to save file to
+	 * @param {Object} [options]
+	 * @param {Object|Headers} [options.headers] - HTTP headers to send with the request
+	 * @param {Boolean} [options.noCache] - Bypass the cache
+	 * @param {Number[]|false} [options.successCodes] - HTTP status codes that are considered
+	 *     successful, or FALSE to allow all
+	 * @param {Function} [options.onProgress] - Progress callback (totalBytes, contentLength)
+	 * @param {Function} [options.cancellerReceiver] - Callback to receive a cancel function
+	 * @param {Number} [options.timeout = 30000] - Timeout in milliseconds (connect and
+	 *     inactivity); 0 to disable
+	 * @param {Number[]} [options.errorDelayIntervals] - Retry delay intervals for 5xx errors
+	 * @param {Number} [options.errorDelayMax] - Max time to spend retrying 5xx errors
+	 * @return {Promise<Response>} - A promise for a fetch Response object
+	 */
+	this.download = async function (uri, path, options = {}) {
+		let { url, username, password } = _parseURI(uri);
+
+		if (!/^https?:/.test(url)) {
+			throw new Error("HTTP.download() only supports HTTP(S) URLs -- got " + url);
+		}
+
+		let dispURL = options.displayURL || url;
+		if (username) {
+			dispURL = dispURL.replace(/^(https?:\/\/)/, `$1${username}:********@`);
+		}
+		dispURL = dispURL.replace(/key=[^&]+&?/, "").replace(/\?$/, "");
+
+		Zotero.debug("HTTP GET " + dispURL);
+
+		if (this.browserIsOffline()) {
+			Zotero.debug(`HTTP GET ${dispURL} failed: ${Zotero.appName} is offline`);
+			throw new this.BrowserOfflineException();
+		}
+
+		return _retryOnServerError(
+			() => _downloadInternal(url, path, options, {
+				username, password, dispURL
+			}),
+			url,
+			options
+		);
+	};
+
+
+	/**
+	 * Internal implementation for download() -- streams a file to disk using fetch()
+	 */
+	async function _downloadInternal(url, path, options, ctx) {
+		let defaultTimeout = 30000;
+		let timeout = options.timeout !== 0 ? (options.timeout || defaultTimeout) : 0;
+
+		// AbortController handles both cancellation and timeouts
+		let controller = new AbortController();
+		let inactivityTimerID;
+
+		function resetInactivityTimer() {
+			clearTimeout(inactivityTimerID);
+			if (timeout) {
+				inactivityTimerID = setTimeout(() => {
+					Zotero.warn(`Inactivity timeout for GET ${ctx.dispURL}`
+						+ " -- aborting request");
+					controller.abort();
+				}, timeout);
+			}
+		}
+
+		if (options.cancellerReceiver) {
+			options.cancellerReceiver(() => {
+				controller.abort();
+			});
+		}
+
+		// Build fetch options
+		let fetchOptions = {
+			signal: controller.signal,
+		};
+		if (options.noCache) {
+			fetchOptions.cache = 'no-store';
+		}
+
+		// Build headers
+		let headers = new Zotero.HTTP.CasePreservingHeaders(options.headers || {});
+		if (ctx.username) {
+			// Encode as UTF-8 before base64, since btoa() only accepts code points below 256
+			let bytes = new TextEncoder().encode(ctx.username + ':' + (ctx.password || ''));
+			let encoded = btoa(String.fromCharCode(...bytes));
+			headers.set('Authorization', `Basic ${encoded}`);
+		}
+		fetchOptions.headers = headers;
+
+		// Start the request with a connect timeout
+		let connectTimerID;
+		if (timeout) {
+			connectTimerID = setTimeout(() => {
+				Zotero.warn(`Connect timeout for GET ${ctx.dispURL} -- aborting request`);
+				controller.abort();
+			}, timeout);
+		}
+
+		let response;
+		try {
+			response = await fetch(url, fetchOptions);
+		}
+		catch (e) {
+			clearTimeout(connectTimerID);
+			clearTimeout(inactivityTimerID);
+			if (controller.signal.aborted) {
+				throw new Zotero.HTTP.TimeoutException(timeout);
+			}
+			throw e;
+		}
+		clearTimeout(connectTimerID);
+
+		let status = response.status;
+
+		// Check success
+		let success;
+		if (options.successCodes) {
+			success = options.successCodes.includes(status);
+		}
+		else if (options.successCodes === false) {
+			success = true;
+		}
+		else {
+			success = status >= 200 && status < 300;
+		}
+
+		if (!success) {
+			let msg = "HTTP GET " + ctx.dispURL + " failed with status code " + status;
+			Zotero.debug(msg, 1);
+			throw new Zotero.HTTP.UnexpectedStatusException(response, url, msg);
+		}
+
+		// For non-2xx success (e.g., 404 in successCodes), don't write a file
+		if (status < 200 || status >= 300) {
+			Zotero.debug("HTTP GET " + ctx.dispURL + " finished with " + status);
+			return response;
+		}
+
+		// Stream response body to disk
+		let reader = response.body.getReader();
+		let totalBytes = 0;
+		let contentLength = parseInt(response.headers.get('Content-Length')) || null;
+		let onProgress = options.onProgress;
+
+		try {
+			await IOUtils.write(path, new Uint8Array());
+			while (true) {
+				resetInactivityTimer();
+				let { done, value } = await reader.read();
+				if (done) break;
+				await IOUtils.write(path, value, { mode: 'append' });
+				totalBytes += value.byteLength;
+				if (onProgress) {
+					try {
+						onProgress(totalBytes, contentLength);
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+				}
+			}
+		}
+		catch (e) {
+			clearTimeout(inactivityTimerID);
+			IOUtils.remove(path, { ignoreAbsent: true }).catch(e2 => Zotero.logError(e2));
+			if (controller.signal.aborted) {
+				throw new Zotero.HTTP.TimeoutException(timeout);
+			}
+			throw e;
+		}
+		clearTimeout(inactivityTimerID);
+
+		Zotero.debug("HTTP GET " + ctx.dispURL + " succeeded with " + status);
+		Zotero.debug("Saved " + path + " (" + totalBytes + " byte"
+			+ (totalBytes != 1 ? 's' : '') + ")");
+
+		return response;
+	}
+	
+	
 	/**
 	 * Send an HTTP GET request via XMLHTTPRequest
-	 * 
-	 * @param {nsIURI|String}	url				URL to request
-	 * @param {Function} 		onDone			Callback to be executed upon request completion
-	 * @param {String} 		responseCharset	Character set to force on the response
-	 * @param {Zotero.CookieSandbox} [cookieSandbox] Cookie sandbox object
+	 *
+	 * @param {nsIURI|String} url URL to request
+	 * @param {Function} onDone Callback to be executed upon request completion
+	 * @param {String} responseCharset Character set to force on the response
+	 * @param _unused Removed
 	 * @param {Object} requestHeaders HTTP headers to include with request
 	 * @return {XMLHttpRequest} The XMLHttpRequest object if the request was sent, or
 	 *     false if the browser is offline
 	 * @deprecated Use {@link Zotero.HTTP.request}
 	 */
-	this.doGet = function(url, onDone, responseCharset, cookieSandbox, requestHeaders) {
+	this.doGet = function (url, onDone, responseCharset, _unused, requestHeaders) {
 		if (url instanceof Components.interfaces.nsIURI) {
 			// Don't display password in console
 			var disp = this.getDisplayURI(url);
@@ -599,13 +846,12 @@ Zotero.HTTP = new function() {
 		
 		var useMethodjit = Components.utils.methodjit;
 		/** @ignore */
-		xmlhttp.onreadystatechange = function() {
+		xmlhttp.onreadystatechange = function () {
 			_stateChange(xmlhttp, onDone);
 		};
 		
-		if(cookieSandbox) cookieSandbox.attachToInterfaceRequestor(xmlhttp.getInterface(Components.interfaces.nsIInterfaceRequestor));
 		xmlhttp.send(null);
-		
+
 		return xmlhttp;
 	}
 	
@@ -617,12 +863,11 @@ Zotero.HTTP = new function() {
 	 * @param {Function} onDone Callback to be executed upon request completion
 	 * @param {String} headers Request HTTP headers
 	 * @param {String} responseCharset Character set to force on the response
-	 * @param {Zotero.CookieSandbox} [cookieSandbox] Cookie sandbox object
 	 * @return {XMLHttpRequest} The XMLHttpRequest object if the request was sent, or
 	 *     false if the browser is offline
 	 * @deprecated Use {@link Zotero.HTTP.request}
 	 */
-	this.doPost = function(url, body, onDone, headers, responseCharset, cookieSandbox) {
+	this.doPost = function (url, body, onDone, headers, responseCharset) {
 		if (url instanceof Components.interfaces.nsIURI) {
 			// Don't display password in console
 			var disp = this.getDisplayURI(url);
@@ -682,28 +927,26 @@ Zotero.HTTP = new function() {
 		
 		var useMethodjit = Components.utils.methodjit;
 		/** @ignore */
-		xmlhttp.onreadystatechange = function() {
+		xmlhttp.onreadystatechange = function () {
 			_stateChange(xmlhttp, onDone);
 		};
 		
-		if(cookieSandbox) cookieSandbox.attachToInterfaceRequestor(xmlhttp.getInterface(Components.interfaces.nsIInterfaceRequestor));
 		xmlhttp.send(body);
-		
+
 		return xmlhttp;
 	}
-	
+
 	/**
 	 * Send an HTTP HEAD request via XMLHTTPRequest
 	 *
 	 * @param {String} url URL to request
 	 * @param {Function} onDone Callback to be executed upon request completion
 	 * @param {Object} requestHeaders HTTP headers to include with request
-	 * @param {Zotero.CookieSandbox} [cookieSandbox] Cookie sandbox object
 	 * @return {XMLHttpRequest} The XMLHttpRequest object if the request was sent, or
 	 *     false if the browser is offline
 	 * @deprecated Use {@link Zotero.HTTP.request}
 	 */
-	this.doHead = function(url, onDone, requestHeaders, cookieSandbox) {
+	this.doHead = function (url, onDone, requestHeaders) {
 		if (url instanceof Components.interfaces.nsIURI) {
 			// Don't display password in console
 			var disp = this.getDisplayURI(url);
@@ -741,16 +984,15 @@ Zotero.HTTP = new function() {
 		
 		var useMethodjit = Components.utils.methodjit;
 		/** @ignore */
-		xmlhttp.onreadystatechange = function() {
+		xmlhttp.onreadystatechange = function () {
 			_stateChange(xmlhttp, onDone);
 		};
 		
-		if(cookieSandbox) cookieSandbox.attachToInterfaceRequestor(xmlhttp.getInterface(Components.interfaces.nsIInterfaceRequestor));
 		xmlhttp.send(null);
-		
+
 		return xmlhttp;
 	}
-	
+
 	/**
 	 * Send an HTTP OPTIONS request via XMLHTTPRequest
 	 *
@@ -775,7 +1017,7 @@ Zotero.HTTP = new function() {
 		
 		var useMethodjit = Components.utils.methodjit;
 		/** @ignore */
-		xmlhttp.onreadystatechange = function() {
+		xmlhttp.onreadystatechange = function () {
 			_stateChange(xmlhttp, callback);
 		};
 		xmlhttp.send(null);
@@ -953,84 +1195,68 @@ Zotero.HTTP = new function() {
 	this.triggerProxyAuth = function () {
 		if (!Zotero.Prefs.get("triggerProxyAuthentication")
 				|| Zotero.HTTP.browserIsOffline()) {
-			Zotero.proxyAuthComplete = Zotero.Promise.resolve();
+			Zotero.proxyAuthComplete = Promise.resolve();
 			return false;
 		}
 		
 		var deferred = Zotero.Promise.defer();
 		Zotero.proxyAuthComplete = deferred.promise;
 		
-		Zotero.Promise.try(function () {
+		(async () => {
 			var uris = Zotero.Prefs.get('proxyAuthenticationURLs').split(',');
 			uris = Zotero.Utilities.arrayShuffle(uris);
 			uris.unshift(ZOTERO_CONFIG.PROXY_AUTH_URL);
 			
-			return Zotero.spawn(function* () {
-				for (let i = 0; i <= uris.length; i++) {
-					let uri = uris.shift();
-					if (!uri) {
-						break;
-					}
-					
-					// For non-Zotero URLs, wait for PAC initialization,
-					// in a rather ugly and inefficient manner
-					if (i == 1) {
-						let installed = yield Zotero.Promise.try(_pacInstalled)
-						.then(function (installed) {
-							if (installed) throw true;
-						})
-						.delay(500)
-						.then(_pacInstalled)
-						.then(function (installed) {
-							if (installed) throw true;
-						})
-						.delay(1000)
-						.then(_pacInstalled)
-						.then(function (installed) {
-							if (installed) throw true;
-						})
-						.delay(2000)
-						.then(_pacInstalled)
-						.catch(function () {
-							return true;
-						});
-						if (!installed) {
-							Zotero.debug("No general proxy or PAC file found -- assuming direct connection");
+			for (let i = 0; i <= uris.length; i++) {
+				let uri = uris.shift();
+				if (!uri) {
+					break;
+				}
+				
+				// For non-Zotero URLs, wait for PAC initialization
+				if (i == 1 && !_pacInstalled()) {
+					for (let delayIncrement = 0; delayIncrement < 3; delayIncrement++) {
+						await Zotero.Promise.delay(500 * Math.pow(2, delayIncrement));
+						if (_pacInstalled()) {
 							break;
 						}
 					}
-					
-					let proxyInfo = yield _proxyAsyncResolve(uri);
-					if (proxyInfo) {
-						Zotero.debug("Proxy required for " + uri + " -- making HEAD request to trigger auth prompt");
-						yield Zotero.HTTP.request("HEAD", uri, {
-							foreground: true,
-							noCache: true,
-							isProxyAuthRequest: true
-						})
-						.catch(function (e) {
-							Zotero.logError("Error connecting to proxy -- proxied requests may not work");
-							Zotero.logError(e);
-							
-							// Show error icon at startup
-							e.dialogHeader = Zotero.getString('networkError.errorViaProxy');
-							if (!e.dialogButtonText) {
-								e.dialogButtonText = Zotero.getString('general.moreInformation');
-								e.dialogButtonCallback = () => {
-									Zotero.launchURL('https://www.zotero.org/support/kb/connection_error');
-								};
-							}
-							Zotero.proxyFailure = e;
-						});
+					if (!_pacInstalled()) {
+						Zotero.debug("No general proxy or PAC file found -- assuming direct connection");
 						break;
 					}
-					else {
-						Zotero.debug("Proxy not required for " + uri);
-					}
 				}
-				deferred.resolve();
-			});
-		})
+				
+				let proxyInfo = await _proxyAsyncResolve(uri);
+				if (proxyInfo) {
+					Zotero.debug("Proxy required for " + uri + " -- making HEAD request to trigger auth prompt");
+					await Zotero.HTTP.request("HEAD", uri, {
+						foreground: true,
+						noCache: true,
+						isProxyAuthRequest: true
+					})
+					.catch(function (e) {
+						Zotero.logError("Error connecting to proxy -- proxied requests may not work");
+						Zotero.logError(e);
+						
+						// Show error icon at startup
+						e.dialogHeader = Zotero.getString('networkError.errorViaProxy');
+						if (!e.dialogButtonText) {
+							e.dialogButtonText = Zotero.getString('general.moreInformation');
+							e.dialogButtonCallback = () => {
+								Zotero.launchURL('https://www.zotero.org/support/kb/connection_error');
+							};
+						}
+						Zotero.proxyFailure = e;
+					});
+					break;
+				}
+				else {
+					Zotero.debug("Proxy not required for " + uri);
+				}
+			}
+			deferred.resolve();
+		})()
 		.catch(function (e) {
 			Components.utils.reportError(e);
 			Zotero.debug(e, 1);
@@ -1045,13 +1271,12 @@ Zotero.HTTP = new function() {
 	 * There might be a better way to do this that doesn't require stepping
 	 * through the error log and doing a fragile string comparison.
 	 */
-	_pacInstalled = function () {
+	var _pacInstalled = function () {
 		return Zotero.getErrors(true).some(val => val.indexOf("PAC file installed") == 0)
 	}
 	
 	
-	_proxyAsyncResolve = function (uri) {
-		Components.utils.import("resource://gre/modules/NetUtil.jsm");
+	var _proxyAsyncResolve = function (uri) {
 		var pps = Components.classes["@mozilla.org/network/protocol-proxy-service;1"]
 			.getService(Components.interfaces.nsIProtocolProxyService);
 		var deferred = Zotero.Promise.defer();
@@ -1070,7 +1295,7 @@ Zotero.HTTP = new function() {
 						Components.interfaces.nsIProtocolProxyCallback,
 						Components.interfaces.nsISupports
 					];
-					if (!interfaces.some(function(v) { return iid.equals(v) })) {
+					if (!interfaces.some(function (v) { return iid.equals(v) })) {
 						throw Components.results.NS_ERROR_NO_INTERFACE;
 					}
 					return this;
@@ -1087,6 +1312,9 @@ Zotero.HTTP = new function() {
 	
 	
 	this.getDisplayURI = function (uri, noCredentials) {
+		if (typeof uri == 'string') {
+			uri = NetUtil.newURI(uri);
+		}
 		if (!uri.password) return uri;
 		uri = uri.mutate();
 		if (noCredentials) {
@@ -1119,7 +1347,7 @@ Zotero.HTTP = new function() {
 			return authHeader;
 		}
 		catch (e) {
-			Zotero.debug(e);
+			//Zotero.debug(e);
 			return false;
 		}
 	}
@@ -1130,7 +1358,7 @@ Zotero.HTTP = new function() {
 	 *
 	 * @type Boolean
 	 */
-	this.browserIsOffline = function() { 
+	this.browserIsOffline = function () { 
 		return Services.io.offline;
 	}
 	
@@ -1144,7 +1372,6 @@ Zotero.HTTP = new function() {
 	 * @param {Function} processor - Callback to be executed for each document loaded; if function returns
 	 *     a promise, it's waited for before continuing
 	 * @param {Object} [options]
-	 * @param {Zotero.CookieSandbox} [options.cookieSandbox] - Cookie sandbox object
 	 * @param {Object} [options.headers] - Headers to include in the request
 	 * @return {Promise<Array>} - A promise for an array of results from the processor runs
 	 */
@@ -1154,17 +1381,11 @@ Zotero.HTTP = new function() {
 			Zotero.debug("Zotero.HTTP.processDocuments() now takes only 3 arguments -- update your code");
 			var onDone = arguments[2];
 			var onError = arguments[3];
-			var cookieSandbox = arguments[5];
-		}
-		else if (options instanceof Zotero.CookieSandbox) {
-			Zotero.debug("Zotero.HTTP.processDocuments() now takes an 'options' object for its third parameter -- update your code");
-			var cookieSandbox = options;
 		}
 		else {
-			var cookieSandbox = options.cookieSandbox;
 			var headers = options.headers;
 		}
-		
+
 		if (typeof urls == "string") urls = [urls];
 		var funcs = urls.map(url => () => {
 			return Zotero.HTTP.request(
@@ -1172,7 +1393,6 @@ Zotero.HTTP = new function() {
 				url,
 				{
 					responseType: 'document',
-					cookieSandbox,
 					headers
 				}
 			)
@@ -1303,26 +1523,136 @@ Zotero.HTTP = new function() {
 		);
 	};
 	
-	async function _checkRetry(req) {
-		var retryAfter = req.getResponseHeader("Retry-After");
+	function _getRetryAfter(req) {
+		// req may be an XMLHttpRequest (from request()) or a fetch Response
+		// (from download())
+		var retryAfter = req.headers?.get
+			? req.headers.get("Retry-After")
+			: req.getResponseHeader("Retry-After");
 		if (!retryAfter) {
-			return false;
+			return null;
 		}
 		if (parseInt(retryAfter) != retryAfter) {
 			Zotero.logError(`Invalid Retry-After delay ${retryAfter}`);
+			return null;
+		}
+		return parseInt(retryAfter);
+	}
+
+	async function _checkRetry(req) {
+		var retryAfter = _getRetryAfter(req);
+		if (retryAfter === null) {
 			return false;
 		}
 		Zotero.debug(`Delaying ${retryAfter} seconds for Retry-After`);
 		await Zotero.Promise.delay(retryAfter * 1000);
 		return true;
 	}
-	
-	
+
+
+	/**
+	 * Call `fn` and automatically retry on 429/5xx errors, honoring Retry-After
+	 * for 429 and 503 and falling back to exponential backoff otherwise.
+	 *
+	 * @param {Function} fn - Async function to call (should throw
+	 *     UnexpectedStatusException on failure)
+	 * @param {String} url - URL being requested (for _checkConnection)
+	 * @param {Object} options - Must contain errorDelayIntervals, errorDelayMax,
+	 *     and cancellerReceiver if applicable
+	 * @return {Promise} - Result of fn()
+	 */
+	async function _retryOnServerError(fn, url, options) {
+		var errorDelayGenerator;
+
+		while (true) {
+			try {
+				return await fn();
+			}
+			catch (e) {
+				if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
+					_checkConnection(e.xmlhttp, url);
+
+					// Callers that handle server-signaled throttling themselves
+					// (e.g., to pause a batch of concurrent requests) opt out of
+					// automatic 429 and 503-with-Retry-After retries
+					if (options.noRetryOnThrottle
+							&& (e.status == 429
+								|| (e.status == 503 && _getRetryAfter(e.xmlhttp) !== null))) {
+						throw e;
+					}
+
+					if (e.status == 429 || e.is5xx()) {
+						Zotero.logError(e);
+						// Check for Retry-After header on 429 or 503
+						if ((e.status == 429 || e.status == 503)
+								&& (await _checkRetry(e.xmlhttp))) {
+							continue;
+						}
+						// Don't retry if errorDelayMax is 0
+						if (options.errorDelayMax === 0
+								|| Zotero.HTTP.disableErrorRetry) {
+							throw e;
+						}
+						// Automatically retry other 429/5xx errors by default
+						if (!errorDelayGenerator) {
+							// Keep trying for up to an hour
+							errorDelayGenerator
+								= Zotero.Utilities.Internal.delayGenerator(
+									options.errorDelayIntervals
+										|| _errorDelayIntervals,
+									options.errorDelayMax !== undefined
+										? options.errorDelayMax
+										: _errorDelayMax
+								);
+						}
+						let delayPromise = errorDelayGenerator.next().value;
+						let keepGoing;
+						// Provide caller with a callback to cancel
+						// while waiting to retry
+						if (options.cancellerReceiver) {
+							let resolve;
+							let reject;
+							let cancelPromise = new Zotero.Promise(
+								(res, rej) => {
+									resolve = res;
+									reject = function () {
+										rej(new Zotero.HTTP.CancelledException);
+									};
+								}
+							);
+							options.cancellerReceiver(reject);
+							try {
+								keepGoing = await Promise.race(
+									[delayPromise, cancelPromise]
+								);
+							}
+							catch (e) {
+								Zotero.debug("Request cancelled");
+								throw e;
+							}
+							resolve();
+						}
+						else {
+							keepGoing = await delayPromise;
+						}
+						if (!keepGoing) {
+							Zotero.logError("Failed too many times");
+							throw e;
+						}
+						continue;
+					}
+				}
+				throw e;
+			}
+		}
+	}
+
+
 	/**
 	 * Mimics the window.location/document.location interface, given an nsIURL
 	 * @param {nsIURL} url
 	 */
-	this.Location = function(url) {
+	this.Location = function (url) {
 		this._url = url;
 		this.hash = url.ref ? "#"+url.ref : "";
 		this.host = url.hostPort;
@@ -1334,7 +1664,7 @@ Zotero.HTTP = new function() {
 		this.search = url.query ? "?"+url.query : "";
 	};
 	this.Location.prototype = {
-		"toString":function() {
+		"toString":function () {
 			return this.href;
 		},
 		"__exposedProps__":{
@@ -1354,7 +1684,7 @@ Zotero.HTTP = new function() {
 	 * Mimics an HTMLWindow given an nsIURL
 	 * @param {nsIURL} url
 	 */
-	this.Window = function(url) {
+	this.Window = function (url) {
 		this._url = url;
 		this.top = this;
 		this.location = Zotero.HTTP.Location(url);
@@ -1370,7 +1700,7 @@ Zotero.HTTP = new function() {
 	 * @param {HTMLDocument} doc Document returned by 
 	 * @param {nsIURL|String} url
 	 */
-	this.wrapDocument = function(doc, url) {
+	this.wrapDocument = function (doc, url) {
 		if(typeof url !== "object") {
 			url = Services.io.newURI(url, null, null).QueryInterface(Components.interfaces.nsIURL);
 		}
@@ -1400,7 +1730,7 @@ Zotero.HTTP = new function() {
 			super();
 			if (init) {
 				let iter;
-				if (Array.isArray(init) || init instanceof Headers) {
+				if (Symbol.iterator in init) {
 					iter = init;
 				}
 				else {

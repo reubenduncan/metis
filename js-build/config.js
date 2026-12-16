@@ -5,7 +5,6 @@ const dirs = [
 	'defaults',
 	'test',
 	'test/resource/chai',
-	'test/resource/chai-as-promised',
 	'test/resource/mocha'
 ];
 
@@ -51,16 +50,11 @@ const symlinkFiles = [
 	'!resource/feeds/*.idl',
 	'!chrome/skin/default/zotero/**/*.scss',
 	'!resource/citeproc_rs_wasm.js',
-	// We only need a few Monaco languages
-	'!resource/vs/**/*',
-	'resource/vs/loader.js',
-	'resource/vs/editor/editor.main.{js,css,nls.js}',
-	'resource/vs/base/**/*',
-	'resource/vs/basic-languages/javascript/*.js',
-	'resource/vs/basic-languages/typescript/*.js',
-	'resource/vs/basic-languages/xml/*.js',
-	'resource/vs/language/typescript/*.js',
-	'resource/vs/language/json/*.js',
+	'resource/vs/**/*',
+	// Patched in babel-worker.js
+	'!resource/vs/language/typescript/tsWorker.js',
+	'!resource/monacopilot.mjs',
+	'!resource/monacopilot-core.mjs',
 	'version',
 ];
 
@@ -88,13 +82,6 @@ const browserifyConfigs = [
 			standalone: 'sinon'
 		}
 	},
-	{
-		src: 'node_modules/chai-as-promised/lib/chai-as-promised.js',
-		dest: 'test/resource/chai-as-promised.js',
-		config: {
-			standalone: 'chaiAsPromised'
-		}
-	}
 ];
 
 // exclude mask used for js, copy, symlink and sass tasks
@@ -118,6 +105,9 @@ const jsFiles = [
 	'resource/react-virtualized.js',
 	'resource/SingleFile/lib/single-file.js',
 	'resource/citeproc_rs_wasm.js',
+	'resource/vs/language/typescript/tsWorker.js',
+	'resource/monacopilot.mjs',
+	'resource/monacopilot-core.mjs',
 ];
 
 const scssFiles = [
@@ -129,7 +119,11 @@ const ftlFileBaseNames = [
 	'zotero',
 	'preferences',
 	'scaffold',
-	'reader'
+	'reader',
+	'integration',
+	'note-editor',
+	'schema',
+	'fileRenaming',
 ];
 
 const buildsURL = 'https://zotero-download.s3.amazonaws.com/ci/';

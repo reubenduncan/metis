@@ -1,3 +1,4 @@
+general-sentence-separator = { "" }
 general-key-control = Control
 general-key-shift = Shift
 general-key-alt = Alt
@@ -8,10 +9,26 @@ option-or-alt =
         [macos] { general-key-option }
        *[other] { general-key-alt }
     }
+command-or-control =
+    { PLATFORM() ->
+        [macos] { general-key-command }
+       *[other] { general-key-control }
+    }
 return-or-enter =
     { PLATFORM() ->
         [macos] Return
        *[other] Enter
+    }
+delete-or-backspace =
+    { PLATFORM() ->
+        [macos] Delete
+       *[other] Backspace
+    }
+-os-name =
+    { PLATFORM() ->
+        [macos] macOS
+        [windows] Windows
+       *[other] Linux
     }
 general-print = 列印
 general-remove = 移除
@@ -20,13 +37,65 @@ general-remind-me-later = 稍後提醒我
 general-dont-ask-again = 不要再詢問
 general-choose-file = 選擇檔案……
 general-open-settings = 打開設定
+general-settings = Settings…
 general-help = 說明
 general-tag = 標籤
+general-got-it = Got It
 general-done = 完成
-general-view-troubleshooting-instructions = View Troubleshooting Instructions
-general-go-back = Go Back
+general-view-troubleshooting-instructions = 查看故障排除說明
+general-go-back = 回到上一層
+general-accept = Accept
+general-cancel = 取消
+cancel-button =
+    .label = { general-cancel }
+general-show-in-library = 在文獻庫中顯示
+general-restartApp = Restart { -app-name }
+general-restartInTroubleshootingMode = 以除錯模式重新啟動
+general-save = 儲存
+general-clear = 清除
+clear-button =
+    .label = { general-clear }
+general-update = 更新
+general-reset-to-default = Reset to Default
+general-back = 後退
+general-edit = 編輯
+general-cut = 剪下
+general-copy = 複製
+general-paste = 貼上
+general-find = 尋找
+general-delete = 刪除
+general-insert = 插入
+general-and = 與
+general-et-al = …等
+general-previous = 上一步
+general-next = 下一步
+general-learn-more = 了解更多
+general-more-information = 更多資訊
+general-warning = 警告
+general-type-to-continue = Type “{ $text }” to continue.
+general-continue = 繼續
+general-allow = Allow
+general-always-allow = Always Allow
+general-deny = Deny
+general-red = 紅色
+general-orange = 橘色
+general-yellow = 黃色
+general-green = 綠色
+general-teal = 鴨綠色
+general-blue = 藍色
+general-purple = 紫色
+general-magenta = 洋紅色
+general-violet = 紫羅蘭色
+general-maroon = 栗色
+general-gray = 灰色
+general-black = 黑色
+general-loading = 載入中……
+db-checking-integrity = Checking database integrity…
+db-repairing = Repairing database…
 citation-style-label = 引用文獻樣式:
 language-label = 語言：
+menu-custom-group-submenu =
+    .label = More Options…
 menu-file-show-in-finder =
     .label = 在搜尋器中顯示
 menu-file-show-file =
@@ -66,11 +135,25 @@ menu-deletePermanently =
 menu-tools-plugins =
     .label = 附加元件
 menu-view-columns-move-left =
-    .label = Move Column Left
+    .label = 此欄向左移動
 menu-view-columns-move-right =
-    .label = Move Column Right
+    .label = 此欄向右移動
+menu-view-hide-context-annotation-rows =
+    .label = Hide Non-Matching Annotations
+menu-view-note-font-size =
+    .label = 筆記字型大小
+menu-view-note-tab-font-size =
+    .label = Note Tab Font Size
+menu-show-tabs-menu =
+    .label = Show Tabs Menu
+menu-edit-copy-annotation =
+    .label =
+        { $count ->
+            [one] Copy Annotation
+           *[other] Copy { $count } Annotations
+        }
 main-window-command =
-    .label = Library
+    .label = 文獻庫
 main-window-key =
     .key = L
 zotero-toolbar-tabs-menu =
@@ -84,16 +167,123 @@ zotero-tabs-menu-filter =
     .placeholder = 搜尋分頁
 zotero-tabs-menu-close-button =
     .title = 關閉分頁
+zotero-toolbar-tabs-scroll-forwards =
+    .title = Scroll forwards
+zotero-toolbar-tabs-scroll-backwards =
+    .title = Scroll backwards
 toolbar-add-attachment =
     .tooltiptext = { add-attachment }
-collections-menu-rename-collection =
-    .label = 重命名文獻集
-collections-menu-edit-saved-search =
-    .label = 編輯儲存的搜尋結果
+recently-read = Recently Read
+collections-menu-show-recently-read =
+    .label = Show { recently-read }
+item-menu-remove-from-recently-read =
+    .label = Remove from { recently-read }…
+collections-menu-clear-all-last-read =
+    .label = Clear All Last Read Dates…
+recently-read-clear-all-confirm = All Last Read dates in this library will be erased.
+items-section-collections-selected =
+    { $count ->
+       *[other] 已選擇 { $count } 個文獻集
+    }
+items-section-searches-selected =
+    { $count ->
+        [one] { $count } saved search selected
+       *[other] { $count } saved searches selected
+    }
+items-section-sources-selected =
+    { $count ->
+        [one] { $count } source selected
+       *[other] { $count } sources selected
+    }
+items-section-library-collections =
+    { $count ->
+        [one] { $library } ({ $count } collection selected)
+       *[other] { $library } ({ $count } collections selected)
+    }
+items-section-library-searches =
+    { $count ->
+        [one] { $library } ({ $count } saved search selected)
+       *[other] { $library } ({ $count } saved searches selected)
+    }
+items-section-library-sources =
+    { $count ->
+        [one] { $library } ({ $count } source selected)
+       *[other] { $library } ({ $count } sources selected)
+    }
+items-section-library-recently-read = { $library } ({ recently-read })
+items-section-library = { $library }
+collections-menu-rename =
+    .label = Rename
+edit-saved-search = 編輯儲存的搜尋結果
+collections-menu-edit-search =
+    .label = Edit Search
+collections-menu-duplicate-search =
+    .label = Duplicate Search
 collections-menu-move-collection =
-    .label = Move To
+    .label = 移動到
 collections-menu-copy-collection =
-    .label = Copy To
+    .label = 複製到
+collections-menu-export =
+    .label = 匯出……
+collections-menu-generate-report =
+    .label = Generate Report…
+collections-menu-create-bibliography =
+    .label = Create Bibliography…
+collections-menu-unsubscribe =
+    .label = Unsubscribe…
+collections-menu-delete =
+    .label =
+        { $count ->
+            [one] Delete Collection…
+           *[other] Delete Collections…
+        }
+collections-menu-delete-with-items =
+    .label =
+        { $count ->
+            [one] Delete Collection and Items…
+           *[other] Delete Collections and Items…
+        }
+collections-menu-delete-search =
+    .label =
+        { $count ->
+            [one] Delete Search…
+           *[other] Delete Searches…
+        }
+collections-delete-title =
+    { $count ->
+        [one] Delete Collection
+       *[other] Delete Collections
+    }
+collections-delete-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection?
+       *[other] Are you sure you want to delete { $count } collections?
+    }
+collections-delete-keep-items =
+    { $count ->
+        [one] Items within this collection will not be deleted.
+       *[other] Items within these collections will not be deleted.
+    }
+collections-delete-with-items-title =
+    { $count ->
+        [one] Delete Collection and Items
+       *[other] Delete Collections and Items
+    }
+collections-delete-with-items-message =
+    { $count ->
+        [one] Are you sure you want to delete this collection and move all items within it to the Trash?
+       *[other] Are you sure you want to delete { $count } collections and move all items within them to the Trash?
+    }
+collections-delete-search-title =
+    { $count ->
+        [one] Delete Search
+       *[other] Delete Searches
+    }
+collections-delete-search-message =
+    { $count ->
+        [one] Are you sure you want to delete this search?
+       *[other] Are you sure you want to delete { $count } searches?
+    }
 item-creator-moveDown =
     .label = 移至尾端
 item-creator-moveToTop =
@@ -102,24 +292,26 @@ item-creator-moveUp =
     .label = 往上移
 item-menu-viewAttachment =
     .label =
-        開啟 { $numAttachments ->
+        Open { $numAttachments ->
             [one]
                 { $attachmentType ->
                     [pdf] PDF
                     [epub] EPUB
-                    [snapshot] 快照
-                   *[other] 附件
+                    [snapshot] Snapshot
+                    [note] Note
+                   *[other] Attachment
                 }
            *[other]
                 { $attachmentType ->
                     [pdf] PDFs
                     [epub] EPUBs
-                    [snapshot] 快照
-                   *[other] 附件
+                    [snapshot] Snapshots
+                    [note] Notes
+                   *[other] Attachments
                 }
         } { $openIn ->
-            [tab] 到新分頁
-            [window] 到新視窗
+            [tab] in New Tab
+            [window] in New Window
            *[other] { "" }
         }
 item-menu-add-file =
@@ -129,7 +321,9 @@ item-menu-add-linked-file =
 item-menu-add-url =
     .label = 網頁連結
 item-menu-change-parent-item =
-    .label = Change Parent Item…
+    .label = 變更上層項目...
+item-menu-relate-items =
+    .label = Relate Items
 view-online = 線上檢視
 item-menu-option-view-online =
     .label = { view-online }
@@ -200,21 +394,25 @@ import-online-wrong-credentials = 登入 { $targetApp } 失敗。請重新輸入
 import-online-blocked-by-plugin = 在 { $plugin } 裝著的時候無法繼續匯入，請停用這個附加元件，然後再試一次。
 import-online-relink-only =
     .label = 重新連結Mendeley桌面應用程式引文
-import-online-relink-kb = 更多資訊
+import-online-relink-kb = { general-more-information }
 import-online-connection-error = { -app-name } 無法連結到 { $targetApp }。請檢查您的網路連線後再試一次。
+tab-title-multiple-collections = Multiple
 items-table-cell-notes =
     .aria-label =
         { $count ->
            *[other] { $count } 個筆記
         }
+items-column-added-by = Added By
+items-column-modified-by = Modified By
+items-column-last-read = Last Read
 report-error =
     .label = 回報錯誤…
 rtfScan-wizard =
     .title = RTF 掃描
-rtfScan-introPage-description = { -app-name } can automatically extract and reformat citations and insert a bibliography into RTF files. It currently supports citations in variations of the following formats:
+rtfScan-introPage-description = { -app-name } 可以自動取出並且重新格式化引用文獻，並將參考書目插入 RTF 檔中。目前支援以下引用格式變體：
 rtfScan-introPage-description2 = 要開始的話，在下方選一個 RTF 輸入檔及一個輸出檔：
-rtfScan-input-file = Input File:
-rtfScan-output-file = Output File:
+rtfScan-input-file = 輸入檔案
+rtfScan-output-file = 輸出檔案
 rtfScan-no-file-selected = 未選擇任何檔案
 rtfScan-choose-input-file =
     .label = { general-choose-file }
@@ -233,13 +431,14 @@ rtfScan-format-page-description = { -app-name } 正在處理及格式化你的 R
 rtfScan-complete-page = RTF 掃描完畢
 rtfScan-complete-page-description = 文件已掃描及處理完畢。請確認其格式正確。
 rtfScan-action-find-match =
-    .title = Select matching item
+    .title = 選擇符合的項目
 rtfScan-action-accept-match =
-    .title = Accept this match
+    .title = 接受這個匹配
 runJS-title = 執行 JavaScript
 runJS-editor-label = 程式碼：
 runJS-run = 執行
 runJS-help = { general-help }
+runJS-completed = completed successfully
 runJS-result =
     { $type ->
         [async] 回傳值：
@@ -272,61 +471,16 @@ bibliography-outputMethod-copyToClipboard =
 bibliography-outputMethod-print =
     .label = 列印
 bibliography-manageStyles-label = 管理樣式……
-integration-docPrefs-window =
-    .title = { -app-name } - 文件偏好設定
-integration-addEditCitation-window =
-    .title = { -app-name } - 新增/編輯引用文獻
-integration-editBibliography-window =
-    .title = { -app-name } - 編輯參考文獻表
-integration-editBibliography-add-button =
-    .aria-label = { general-add }
-integration-editBibliography-remove-button =
-    .aria-label = { general-remove }
-integration-editBibliography-editor =
-    .aria-label = Edit reference
--integration-editBibliography-include-uncited = To include an uncited item in your bibliography, select it from the items list and press { general-add }.
--integration-editBibliography-exclude-cited = You can also exclude a cited item by selecting it from the list of references and pressing { general-remove }.
--integration-editBibliography-edit-reference = To change how a reference is formatted, use the text editor.
-integration-editBibliography-wrapper =
-    .aria-label = Edit Bibliography dialog
-    .aria-description =
-        { -integration-editBibliography-include-uncited }
-        { -integration-editBibliography-exclude-cited }
-        { -integration-editBibliography-edit-reference }
-integration-quickFormatDialog-window =
-    .title = { -app-name } - 快速格式化引用文獻
 styleEditor-locatorType =
     .aria-label = 定位符類別
-styleEditor-locatorInput = Locator input
+styleEditor-locatorInput = 定位符輸入
 styleEditor-citationStyle = { citation-style-label }
 styleEditor-locale = { language-label }
 styleEditor-editor =
-    .aria-label = Style editor
+    .aria-label = 樣式編輯器
 styleEditor-preview =
     .aria-label = 預覽
-integration-prefs-displayAs-label = 將引用文獻顯示為:
-integration-prefs-footnotes =
-    .label = 頁末註
-integration-prefs-endnotes =
-    .label = 文末註
-integration-prefs-bookmarks =
-    .label = 引用文獻儲存為書籤
-integration-prefs-bookmarks-description = 在 Word 及 LibreOffice中書籤皆可相互分享，但也可能因為修改意外而產生錯誤；而且啟用此項時，引用文獻無法插入於頁末註或文末註中。
-integration-prefs-bookmarks-formatNotice =
-    { $show ->
-        [true] 必須將該文件儲存為 .doc 或 .docx 格式。
-       *[other] { "" }
-    }
-integration-prefs-automaticCitationUpdates =
-    .label = 自動更新引用文獻
-    .tooltip = 等待更新的引用文獻會突顯於文件中
-integration-prefs-automaticCitationUpdates-description = 於大型文件中，停用更新可加快引用文獻的插入。點擊重新整理可手動更新引用文獻。
-integration-prefs-automaticJournalAbbeviations =
-    .label = 使用 MEDLINE 期刊簡寫
-integration-prefs-automaticJournalAbbeviations-description = 「期刊簡寫」欄會被忽略。
-integration-prefs-exportDocument =
-    .label = 切換至另一文件編輯器……
-integration-error-unable-to-find-winword = { -app-name } could not find a running Word instance.
+stylePreview-generating = Generating previews…
 publications-intro-page = 我的著作
 publications-intro = 您所新增到我的著作中的項目將在 zotero.org 上您的個人頁面中顯示。如果您選擇包含附件檔案，這些檔案將在您所指定的許可協議下開放存取。請僅新增您自己創作的著作，並僅加入您所擁有著作權且願意分享的檔案。
 publications-include-checkbox-files =
@@ -379,10 +533,11 @@ licenses-cc-by-nc-nd = 創用CC 署名-非商業性使用-禁止改作 4.0 國�
 licenses-cc-by-nc-sa = 創用CC 署名-非商業性使用-相同方式分享 4.0 國際協議
 licenses-cc-more-info = 在使用創用CC<a data-l10n-name="license-considerations">許可方注意事項</a>發布作品前，請確保您已閱讀協議。注意，您一旦採用此協議就無法將其撤銷，即便您後來又選擇了其他條款或取消發布此作品。
 licenses-cc0-more-info = 在使用創用CC0 <a data-l10n-name="license-considerations">CC0 FAQ</a>發布作品前，請確保您已閱讀協議。注意，您一旦將作品發佈到了公有領域，就無法撤回決定，即便您後來又選擇了其他條款或取消發布此作品。
+debug-output-logging-restart-in-troubleshooting-mode-checkbox = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-menuitem =
     .label = 以除錯模式重新啟動……
     .accesskey = T
-restart-in-troubleshooting-mode-dialog-title = 以除錯模式重新啟動
+restart-in-troubleshooting-mode-dialog-title = { general-restartInTroubleshootingMode }
 restart-in-troubleshooting-mode-dialog-description = { -app-name } 將重新啟動並停用所有附加元件。啟用除錯模式時，某些功能可能無法正確運作。
 menu-ui-density =
     .label = 密度
@@ -390,11 +545,12 @@ menu-ui-density-comfortable =
     .label = 舒適
 menu-ui-density-compact =
     .label = 緊緻
-pane-item-details = Item Details
+pane-item-details = 項目詳情
 pane-info = 資訊
 pane-abstract = 摘要
 pane-attachments = 附件
 pane-notes = 筆記
+pane-note-info = Note Info
 pane-libraries-collections = 文獻庫及文獻集
 pane-tags = 標籤
 pane-related = 相關
@@ -421,6 +577,7 @@ section-attachments-annotations =
         { $count ->
            *[other] { $count } 個標註
         }
+section-attachments-move-to-trash-message = Are you sure you want to move “{ $title }” to the trash?
 section-notes =
     .label =
         { $count ->
@@ -464,6 +621,8 @@ sidenav-attachments =
     .tooltiptext = { pane-attachments }
 sidenav-notes =
     .tooltiptext = { pane-notes }
+sidenav-note-info =
+    .tooltiptext = { pane-note-info }
 sidenav-attachment-info =
     .tooltiptext = { pane-attachment-info }
 sidenav-attachment-preview =
@@ -478,6 +637,16 @@ sidenav-related =
     .tooltiptext = { pane-related }
 sidenav-main-btn-grouping =
     .aria-label = { pane-item-details }
+sidenav-reorder-up =
+    .label = Move Section Up
+sidenav-reorder-down =
+    .label = Move Section Down
+sidenav-reorder-reset =
+    .label = Reset Section Order
+toggle-item-pane =
+    .tooltiptext = Toggle Item Pane
+toggle-context-pane =
+    .tooltiptext = 切換上下文窗格
 pin-section =
     .label = 固定此章節
 unpin-section =
@@ -506,6 +675,8 @@ new-collection-dialog =
     .buttonlabelaccept = 建立文獻集
 new-collection-name = 名稱：
 new-collection-create-in = 建立到：
+show-publications-menuitem =
+    .label = Show My Publications
 attachment-info-title = 標題
 attachment-info-filename = 檔名
 attachment-info-accessed = 取用
@@ -520,7 +691,32 @@ attachment-info-convert-note =
            *[unknow] 新
         }筆記
     .tooltiptext = 已不再支援對附件新增筆記，但您可以將其遷移到單獨的筆記後編輯此筆記。
+section-note-info =
+    .label = { pane-note-info }
+note-info-title = 標題
+note-info-parent-item = Parent Item
+note-info-parent-item-button =
+    { $hasParentItem ->
+        [true] { $parentItemTitle }
+       *[false] None
+    }
+    .title =
+        { $hasParentItem ->
+            [true] View parent item in library
+           *[false] View note item in library
+        }
+note-info-date-created = Created
+note-info-date-modified = 修改日期
+note-info-size = 大小
+note-info-word-count = Word Count
+note-info-character-count = Character Count
+item-title-empty-note = 未命名的筆記
 attachment-preview-placeholder = 沒有可預覽的附件
+attachment-rename-from-parent =
+    .tooltiptext = Rename File to Match Parent Item
+account-log-in = Log In
+account-not-logged-in-text = Log in to your Zotero account to sync your data.
+account-error-login-session-expired = Your login session has expired. Please try again.
 toggle-preview =
     .label =
         { $type ->
@@ -528,29 +724,25 @@ toggle-preview =
             [collapsed] 顯示
            *[unknown] 切換
         }附件預覽
-quickformat-general-instructions =
-    使用左/右方向鍵切換此引用文獻的項目。{ $dialogMenu ->
-        [active] 按 Shift+Tab 聚焦到對話框選單。
-       *[other] { "" }
-    } 按 { return-or-enter } 儲存對此引用文獻的編輯。按 Esc 鍵放棄更改並關閉對話框。
-quickformat-aria-bubble = 該項目已飽含在引用文獻中。按空白鍵自定義項目。 { quickformat-general-instructions }
-quickformat-aria-input = 輸入以搜尋需要引用的項目。按 T​​ab 切換到搜尋結果。  { quickformat-general-instructions }
-quickformat-aria-item = 按 { return-or-enter } 將此項目新增到引用文獻中。按 T​​ab 回到搜尋欄位。
-quickformat-accept =
-    .tooltiptext = 儲存對此引用文獻的編輯
-quickformat-locator-type =
-    .aria-label = 定位符類別
-quickformat-locator-value = 定位符
-quickformat-citation-options =
-    .tooltiptext = 顯示引用文獻選項
-insert-note-aria-input = 輸入以搜尋筆記。按 T​​ab 切換到結果清單。按 Esc 鍵關閉對話框。
-insert-note-aria-item = 按 { return-or-enter } 選擇此筆記。按 T​​ab 會到搜尋欄位。按 Esc 鍵關閉對話框。
+annotation-image-not-available = [Image not available]
 quicksearch-mode =
     .aria-label = 快速搜尋模式
 quicksearch-input =
     .aria-label = 快速搜尋
     .placeholder = { $placeholder }
     .aria-description = { $placeholder }
+advanced-search = 進階搜尋
+menuitem-advanced-search =
+    .label = { advanced-search }
+quicksearch-advanced-search-button =
+    .tooltiptext = { advanced-search }
+    .aria-label = { advanced-search }
+advanced-search-close =
+    .tooltiptext = Close Advanced Search
+advanced-search-expand =
+    .tooltiptext = Expand Advanced Search
+advanced-search-collapse =
+    .tooltiptext = Collapse Advanced Search
 item-pane-header-view-as =
     .label = 顯示為
 item-pane-header-none =
@@ -602,18 +794,68 @@ locate-library-lookup-no-resolver = 您必須從 { -app-name } 偏好設定的 {
 architecture-win32-warning-message = Switch to 64-bit { -app-name } for the best performance. Your data won’t be affected.
 architecture-warning-action = 下載64位元版本的 { -app-name }
 architecture-x64-on-arm64-message = { -app-name } is running in emulated mode. A native version of { -app-name } will run more efficiently.
-architecture-x64-on-arm64-action = Download { -app-name } for ARM64
-first-run-guidance-quickFormat =
-    輸入標題、作者和/或年份來搜尋參考文獻。
-    
-    選擇項目後，可以點擊氣泡或利用鍵盤按下 ↓/空白建，顯示頁碼、前綴和後綴等引用文獻選項。
-    
-    您也可以直接新增頁碼，於搜尋詞語中包含頁碼，或在氣泡後輸入頁碼並按下 { return-or-enter } 鍵即可。
+architecture-x64-on-arm64-action = 下載 ARM 64位元版本的 { -app-name }
 first-run-guidance-authorMenu = { -app-name } 也允許您指定編輯與譯者。您可以從此選單中選擇，將作者更改為編輯或譯者。
+first-run-guidance-readAloud = { -app-name } can now read your documents to you using natural-sounding voices.
 advanced-search-remove-btn =
-    .tooltiptext = { general-remove }
+    .tooltiptext = Remove Condition
 advanced-search-add-btn =
-    .tooltiptext = { general-add }
+    .tooltiptext = Add Condition
+advanced-search-group-btn =
+    .tooltiptext = Add Condition Group
+advanced-search-remove-group-btn =
+    .tooltiptext = Remove Group
+advanced-search-ungroup-btn =
+    .tooltiptext = Ungroup Conditions
+advanced-search-result-level-menu =
+    .aria-label = Result type
+advanced-search-result-level-prefix-root =
+    .value = 尋找
+advanced-search-join-prefix-root =
+    .value = matching
+advanced-search-result-level-any =
+    .label = any items
+advanced-search-result-level-item =
+    .label = top-level items
+advanced-search-result-level-attachment =
+    .label = attachments
+advanced-search-result-level-note =
+    .label = notes
+advanced-search-result-level-annotation =
+    .label = 標註
+advanced-search-binding-menu =
+    .aria-label = Match against the same item
+advanced-search-binding-separate =
+    .label = separately
+advanced-search-binding-same-attachment =
+    .label = in the same attachment
+advanced-search-binding-same-note =
+    .label = in the same note
+advanced-search-binding-same-annotation =
+    .label = in the same annotation
+advanced-search-of-the-following =
+    .value = of the following
+advanced-search-binding-hint-attachment =
+    .value = These conditions can match separate attachments.
+advanced-search-binding-hint-note =
+    .value = These conditions can match separate notes.
+advanced-search-binding-hint-annotation =
+    .value = These conditions can match separate annotations.
+advanced-search-level-warning-mixed = These conditions cannot all match the same item, so this search will never return results. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-level-warning-unreachable = This search has a condition that cannot apply to the chosen result type. Set the result type to “{ $topLevelItems }” or remove the incompatible condition.
+advanced-search-group-warning-unreachable =
+    A condition here cannot be in the same { $entity ->
+        [attachment] attachment
+        [note] note
+       *[annotation] annotation
+    }. Match these separately or remove the incompatible condition.
+advanced-search-group-warning-mixed = These conditions cannot all match the same item, so this group will never match. Try matching “{ $matchAny }” of them, or set the result type to “{ $topLevelItems }”.
+advanced-search-bind-same-attachment =
+    .label = Match the same attachment
+advanced-search-bind-same-note =
+    .label = Match the same note
+advanced-search-bind-same-annotation =
+    .label = Match the same annotation
 advanced-search-conditions-menu =
     .aria-label = 搜尋條件
     .label = { $label }
@@ -623,26 +865,74 @@ advanced-search-operators-menu =
 advanced-search-condition-input =
     .aria-label = 值
     .label = { $label }
+search-operator-isEmpty = is empty
+search-operator-isNotEmpty = is not empty
+search-conditions-tooltip-fields = 欄位：
+search-conditions-collection = 文獻集
+search-conditions-savedSearch = 儲存的搜尋結果
+search-conditions-itemTypeID = 項目類型
+search-conditions-tag = 標籤
+search-conditions-numTags = # of Tags
+search-conditions-numNotes = # of Notes
+search-conditions-numAttachments = # of Attachments
+search-conditions-numAnnotations = # of Annotations
+search-conditions-note = 筆記
+search-conditions-childNote = 子筆記
+search-conditions-creator = 創作者
+search-conditions-thesisType = 學位論文類
+search-conditions-reportType = 報告類
+search-conditions-videoRecordingFormat = 影音格式
+search-conditions-audioFileType = 音訊檔案類
+search-conditions-audioRecordingFormat = 音訊格式
+search-conditions-letterType = 信件類
+search-conditions-interviewMedium = 訪談媒介類
+search-conditions-manuscriptType = 手稿類
+search-conditions-presentationType = 簡報類
+search-conditions-mapType = 地圖類
+search-conditions-artworkMedium = 藝術作品媒介類
+search-conditions-dateModified = 修改日期
+search-conditions-fulltextContent = 附件內容
+search-conditions-programmingLanguage = 程式語言
+search-conditions-fileTypeID = 附件檔案類型
+search-conditions-attachmentStorageType = Attachment Storage Type
+search-conditions-lastRead = Attachment Last Read
+search-conditions-annotationText = 標註文字
+search-conditions-annotationComment = 標註評論
+search-conditions-annotationType = Annotation Type
+search-conditions-annotationColor = Annotation Color
+search-conditions-annotationAuthor = Annotation Author
+search-conditions-anyField = 任何欄位
+search-conditions-titleCreatorYear = 標題，創作者，年
+search-conditions-submenu-attachment = 附件檔
+search-conditions-submenu-annotation = 標註
+search-conditions-short-fulltextContent = Content
+search-conditions-short-fileTypeID = 檔案類型
+search-conditions-short-attachmentStorageType = Storage Type
+search-conditions-short-lastRead = Last Read
+search-conditions-short-annotationText = Text
+search-conditions-short-annotationComment = Comment
+search-conditions-short-annotationType = 類型
+search-conditions-short-annotationColor = Color
+search-conditions-short-annotationAuthor = 作者
 find-pdf-files-added =
     { $count ->
-        [one] { $count } file added
-       *[other] { $count } files added
+       *[other] 已新增 { $count } 個檔案
     }
+select-items-window =
+    .title = 選取項目
 select-items-dialog =
-    .buttonlabelaccept = Select
+    .buttonlabelaccept = 選擇
 select-items-convertToStandalone =
-    .label = Convert to Standalone
+    .label = 轉換成獨立
 select-items-convertToStandaloneAttachment =
     .label =
         { $count ->
-            [one] Convert to Standalone Attachment
-           *[other] Convert to Standalone Attachments
+           *[other] 轉換成獨立附件
         }
 select-items-convertToStandaloneNote =
     .label =
         { $count ->
-            [one] Convert to Standalone Note
-           *[other] Convert to Standalone Notes
+           *[other] 轉換成獨立筆記
         }
 file-type-webpage = 網頁
 file-type-image = 圖片
@@ -652,18 +942,198 @@ file-type-video = 視訊
 file-type-presentation = 簡報
 file-type-document = 文件
 file-type-ebook = 電子書
-post-upgrade-message = Learn about the <a data-l10n-name="new-features-link">new features in { -app-name } { $version }</a>
-post-upgrade-density = Choose your preferred layout density:
+attachment-storage-type-storedFile = Stored File
+attachment-storage-type-linkedFile = 連結的檔案
+attachment-storage-type-webLink = 網頁連結
+post-upgrade-message = You’ve been upgraded to <span data-l10n-name="post-upgrade-appver">{ -app-name } { $version }</span>! Learn about <a data-l10n-name="new-features-link">what’s new</a>.
 post-upgrade-remind-me-later =
     .label = { general-remind-me-later }
 post-upgrade-done =
     .label = { general-done }
 text-action-paste-and-search =
-    .label = Paste and Search
-mac-word-plugin-install-message = Zotero needs access to Word data to install the Word plugin.
+    .label = 貼上並搜尋
+mac-word-plugin-install-message = Zotero 需要存取 Word 資料來安裝 Word 外掛
+mac-word-plugin-install-folder-message = { -app-name } needs access to Word’s startup folder to install the Word plugin.
 mac-word-plugin-install-action-button =
-    .label = Install Word plugin
+    .label = 安裝 Word 外掛
 mac-word-plugin-install-remind-later-button =
     .label = { general-remind-me-later }
 mac-word-plugin-install-dont-ask-again-button =
     .label = { general-dont-ask-again }
+mac-word-plugin-install-folder-dialog-title = Install the plugin in the Word startup folder
+mac-word-plugin-install-folder-dialog-button = 安裝
+mac-word-plugin-install-wrong-folder-selected = The suggested folder must be selected. Please try again without choosing a different folder.
+file-renaming-banner-message = { -app-name } now automatically keeps attachment filenames in sync as you make changes to items.
+file-renaming-banner-documentation-link = { general-learn-more }
+file-renaming-banner-settings-link = { general-settings }
+connector-version-warning = The { -app-name } Connector must be updated to work with this version of { -app-name }.
+userjs-pref-warning = Some { -app-name } settings have been overridden using an unsupported method. { -app-name } will revert them and restart.
+migrate-extra-fields-progress-headline = Updating Items…
+migrate-extra-fields-progress-message = Migrating new fields from Extra field
+fulltext-indexing-progress-title = Indexing
+fulltext-indexing-progress-message = Full-text search results may be incomplete until indexing finishes.
+long-tag-fixer-window-title =
+    .title = Split Tags
+long-tag-fixer-button-dont-split =
+    .label = Don’t Split
+menu-normalize-attachment-titles =
+    .label = Normalize Attachment Titles…
+normalize-attachment-titles-title = Normalize Attachment Titles
+normalize-attachment-titles-text =
+    { -app-name } automatically renames files on disk using parent item metadata, but it uses separate, simpler titles such as “Full Text PDF”, “Preprint PDF”, or “PDF” for primary attachments to keep the items list cleaner and avoid duplicating information.
+    
+    In older versions of { -app-name }, as well as when using certain plugins, attachment titles could be changed unnecessarily to match the filenames.
+    
+    Would you like to update the selected attachments to use simpler titles? Only primary attachments with titles that match the filename will be changed.
+banner-close-button =
+    .aria-label = Dismiss notification
+plugins-blocked-plugin =
+    .message = This plugin has been disabled by { -app-name }.
+data-dir-unsupported-storage = This can happen if the { -app-name } data directory is in a cloud storage folder (OneDrive, Dropbox, etc.) or on a network share.
+login-manager-reset = { -app-name } was unable to read your saved login information, so it has been reset. Please log in again in the { preferences-pane-account } pane of the { -app-name } settings.
+os-keystore-save-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to securely save your credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t securely save your credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to securely save your credentials. Make sure a keyring service is running and try again.
+    }
+os-keystore-read-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to read your saved credentials. Make sure your Keychain is accessible and try again.
+        [windows] { -app-name } couldn’t use { -os-name } Credential Manager to read your saved credentials. Try again or restart { -app-name }.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to read your saved credentials. Make sure a keyring service such as GNOME Keyring or KWallet is running and try again.
+    }
+os-keystore-save-unencrypted = { -app-name } can save your credentials unencrypted instead. Anyone with access to your { -app-name } profile folder would then be able to read them.
+os-keystore-save-unencrypted-button = Save Anyway
+os-keystore-migrate-failed =
+    { PLATFORM() ->
+        [macos] { -app-name } couldn’t access the { -os-name } Keychain to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure your Keychain is accessible and restart { -app-name }.
+        [windows] { -app-name } couldn’t encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Restart { -app-name } and try again.
+       *[other] { -app-name } couldn’t access your { -os-name } keyring to encrypt your stored credentials. Your credentials remain stored unencrypted on disk. Make sure a keyring service is running and restart { -app-name }.
+    }
+search-button =
+    .label = 搜尋
+save-search-new-button =
+    .label = Save Search…
+save-search-edit-button =
+    .label = 儲存
+save-search-name-title = 儲存搜尋
+save-search-name-message = Enter a name for the saved search:
+saved-search-close-confirmation-title = Editing Saved Search
+saved-search-close-confirmation-body = Do you want to save changes you made to this saved search?
+item-pane-batch-editing-prompt =
+    .aria-label = Batch editing
+item-pane-batch-editing-enable =
+    .label = Edit Multiple Items…
+item-pane-batch-editing-multiple-values-placeholder = Multiple
+item-pane-batch-editing-clear-values = Clear all values
+item-pane-batch-editing-header =
+    { $count ->
+        [one] Editing { $count } item
+       *[other] Editing { $count } items
+    }
+item-pane-batch-editing-done =
+    .label = { general-done }
+undo-action-edit-metadata =
+    { $count ->
+        [one] Edit Metadata
+       *[other] Edit Metadata for { $count } Items
+    }
+undo-action-edit-field =
+    { $count ->
+        [one] Edit of “{ $field }”
+       *[other] Edit of “{ $field }” for { $count } Items
+    }
+undo-action-normalize-attachment-titles = Normalize Attachment Title
+undo-action-trash =
+    { $count ->
+        [one] Trash Item
+       *[other] Trash { $count } Items
+    }
+undo-action-restore-items =
+    { $count ->
+        [one] Restore Item
+       *[other] Restore { $count } Items
+    }
+undo-action-trash-collection =
+    { $count ->
+        [one] Trash Collection
+       *[other] Trash { $count } Collections
+    }
+undo-action-trash-search =
+    { $count ->
+        [one] Trash Saved Search
+       *[other] Trash { $count } Saved Searches
+    }
+undo-action-restore-collection =
+    { $count ->
+        [one] Restore Collection
+       *[other] Restore { $count } Collections
+    }
+undo-action-restore-objects =
+    { $count ->
+        [one] Restore Object
+       *[other] Restore { $count } Objects
+    }
+undo-action-add-to-collection =
+    { $count ->
+        [one] Add to Collection
+       *[other] Add { $count } Items to Collection
+    }
+undo-action-remove-from-collection =
+    { $count ->
+        [one] Remove from Collection
+       *[other] Remove { $count } Items from Collection
+    }
+undo-action-move-to-collection =
+    { $count ->
+        [one] Move to Collection
+       *[other] Move { $count } Items to Collection
+    }
+undo-action-rename-collection = 重命名文獻集
+undo-action-move-collection = Move Collection
+undo-action-add-tag =
+    { $count ->
+        [one] Add Tag
+       *[other] Add Tag to { $count } Items
+    }
+undo-action-change-tag = Change Tag
+undo-action-split-tag = Split Tag
+undo-action-remove-tag =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove Tag from { $count } Items
+    }
+undo-action-remove-tags-from-item =
+    { $count ->
+        [one] Remove Tag
+       *[other] Remove { $count } Tags
+    }
+undo-action-remove-all-tags = Remove All Tags
+undo-action-edit-note = 編輯筆記
+undo-action-add-creator = Add Creator
+undo-action-remove-creator = Remove Creator
+undo-action-edit-creator = Edit Creator
+undo-action-reorder-creator = Reorder Creator
+undo-action-change-type = 改變項目類型
+undo-action-change-parent-item =
+    { $count ->
+        [one] Change Parent Item
+       *[other] Change Parent for { $count } Items
+    }
+undo-action-convert-to-standalone =
+    { $count ->
+        [one] Convert to Standalone
+       *[other] Convert { $count } Items to Standalone
+    }
+undo-action-add-related = Add Related
+undo-action-remove-related = Remove Related
+undo-action-merge-items =
+    { $count ->
+        [one] Merge Item
+       *[other] Merge { $count } Items
+    }
+menu-edit-undo-action = Undo { $action }
+menu-edit-redo-action = Redo { $action }
+local-api-authorize-title = Local API Authorization
+local-api-authorize-text = “{ $appName }”, an application running on your computer, wants to modify your { -app-name } library.

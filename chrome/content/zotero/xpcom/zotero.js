@@ -23,23 +23,23 @@
     ***** END LICENSE BLOCK *****
 */
 
+const { BluebirdShimPromise } = ChromeUtils.importESModule('chrome://zotero/content/xpcom/bluebirdShim.mjs');
+const { ZOTERO_CONFIG } = ChromeUtils.importESModule('resource://zotero/config.mjs');
+
 // Commonly used imports accessible anywhere
 Components.utils.importGlobalProperties(["XMLHttpRequest"]);
-Components.utils.import("resource://zotero/config.js");
 var { OS } = ChromeUtils.importESModule("chrome://zotero/content/osfile.mjs");
 
-const { XPCOMUtils } = ChromeUtils.import("resource://gre/modules/XPCOMUtils.jsm");
-XPCOMUtils.defineLazyModuleGetters(globalThis, {
-	AsyncShutdown: "resource://gre/modules/AsyncShutdown.jsm",
-	AppConstants: "resource://gre/modules/AppConstants.jsm",
+ChromeUtils.defineESModuleGetters(globalThis, {
+	AsyncShutdown: "resource://gre/modules/AsyncShutdown.sys.mjs",
+	AppConstants: "resource://gre/modules/AppConstants.sys.mjs",
 });
 const { CommandLineOptions } = ChromeUtils.importESModule("chrome://zotero/content/modules/commandLineOptions.mjs");
-Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 
 /*
  * Core functions
  */
- (function() {
+(function () {
 	// Privileged (public) methods
 	this.getStorageDirectory = getStorageDirectory;
 	this.debug = debug;
@@ -56,15 +56,15 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		get: () => _startupErrorHandler,
 		enumerable: true,
 		configurable: true
-    });
-    Object.defineProperty(this, 'resourcesDir', {
+	});
+	Object.defineProperty(this, 'resourcesDir', {
 		get: () => {
 			// AChrome is app/chrome
 			return FileUtils.getDir('AChrom', []).parent.parent.path;
 		},
 		enumerable: true,
 		configurable: true
-    });
+	});
 	this.version;
 	this.platform;
 	this.locale;
@@ -72,7 +72,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	this.isMac;
 	this.isWin;
 	this.initialURL; // used by Schema to show the changelog on upgrades
-	this.Promise = require('resource://zotero/bluebird.js');
+	this.Promise = BluebirdShimPromise;
 	
 	this.getMainWindow = function () {
 		return Services.wm.getMostRecentWindow("navigator:browser");
@@ -90,7 +90,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		return windows;
 	};
 	
-	this.getActiveZoteroPane = function() {
+	this.getActiveZoteroPane = function () {
 		var win = Services.wm.getMostRecentWindow("navigator:browser");
 		return win ? win.ZoteroPane : null;
 	};
@@ -156,6 +156,9 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	var _locked = false;
 	var _shutdownListeners = [];
 	var _progressMessage;
+	var _progressDeterminate;
+	var _progressGeneration = 0;
+	var _progressOwner;
 	var _progressMeters;
 	var _progressPopup;
 	var _lastPercentage;
@@ -202,6 +205,11 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		this.initializationPromise = this.initializationDeferred.promise;
 		this.uiReadyDeferred = Zotero.Promise.defer();
 		this.uiReadyPromise = this.uiReadyDeferred.promise;
+		this.uiReadyPromise.then(() => {
+			Zotero.debug("User interface ready in " + (new Date() - _startupTime) + " ms");
+		});
+		this.startupSyncDeferred = Zotero.Promise.defer();
+		this.startupSyncPromise = this.startupSyncDeferred.promise;
 		
 		if (options) {
 			let opts = [
@@ -231,9 +239,6 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		this.isSourceBuild = Zotero.version.includes('SOURCE');
 		
 		// OS platform
-		var win = Components.classes["@mozilla.org/appshell/appShellService;1"]
-			   .getService(Components.interfaces.nsIAppShellService)
-			   .hiddenDOMWindow;
 		var os = Services.appinfo.OS;
 		this.isMac = os == 'Darwin';
 		this.isWin = os == 'WINNT';
@@ -302,7 +307,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 						]
 					)
 					: Zotero.getString('dataDir.notFound', Zotero.clientName);
-				_startupErrorHandler = async function() {
+				_startupErrorHandler = async function () {
 					var ps = Services.prompt;
 					var buttonFlags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
 						+ ps.BUTTON_POS_1 * ps.BUTTON_TITLE_IS_STRING
@@ -371,11 +376,6 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			if (this.skipLoading) {
 				return;
 			}
-			
-			await Zotero.DataDirectory.checkForLostLegacy();
-			if (this.restarting) {
-				return;
-			}
 		}
 		
 		// Make sure data directory isn't in Dropbox, etc.
@@ -388,7 +388,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		}, "quit-application-granted", false);
 		
 		// Register shutdown handler to call Zotero.shutdown()
-		var _shutdownObserver = {observe:function() { Zotero.shutdown().done() }};
+		var _shutdownObserver = {observe:function () { Zotero.shutdown() }};
 		Services.obs.addObserver(_shutdownObserver, "quit-application", false);
 		
 		// Get startup errors
@@ -402,7 +402,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		Services.console.registerListener(ConsoleListener);
 		
 		// Add shutdown listener to remove quit-application observer and console listener
-		this.addShutdownListener(function() {
+		this.addShutdownListener(function () {
 			Services.obs.removeObserver(_shutdownObserver, "quit-application", false);
 			Services.console.unregisterListener(ConsoleListener);
 		});
@@ -421,7 +421,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	/**
 	 * Triggers events when initialization finishes
 	 */
-	this.initComplete = async function() {
+	this.initComplete = async function () {
 		if(Zotero.initialized) return;
 		
 		Zotero.debug("Running initialization callbacks");
@@ -445,10 +445,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	
 	
 	this.uiIsReady = function () {
-		if (this.uiReadyPromise.isPending()) {
-			Zotero.debug("User interface ready in " + (new Date() - _startupTime) + " ms");
-			this.uiReadyDeferred.resolve();
-		}
+		this.uiReadyDeferred.resolve();
 	};
 	
 	
@@ -457,8 +454,8 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	 *
 	 * @return {Promise:Boolean}
 	 */
-	var _initFull = Zotero.Promise.coroutine(function* () {
-		if (!(yield _initDB())) return false;
+	var _initFull = async function () {
+		if (!((await _initDB()))) return false;
 		
 		Zotero.VersionHeader.init();
 		
@@ -467,11 +464,11 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		var restoreFile = OS.Path.join(dataDir, 'restore-from-server');
 		var resetDataDirFile = OS.Path.join(dataDir, 'reset-data-directory');
 		
-		var result = yield Zotero.Promise.all([OS.File.exists(restoreFile), OS.File.exists(resetDataDirFile)]);
+		var result = await Promise.all([OS.File.exists(restoreFile), OS.File.exists(resetDataDirFile)]);
 		if (result.some(r => r)) {
 			[Zotero.restoreFromServer, Zotero.resetDataDir] = result;
 			try {
-				yield Zotero.DB.closeDatabase();
+				await Zotero.DB.closeDatabase();
 				
 				// TODO: better error handling
 				
@@ -484,11 +481,11 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 				if (Zotero.restoreFromServer) {
 					let dbfile = Zotero.DataDirectory.getDatabase();
 					Zotero.debug("Deleting " + dbfile);
-					yield OS.File.remove(dbfile, { ignoreAbsent: true });
+					await OS.File.remove(dbfile, { ignoreAbsent: true });
 					let storageDir = OS.Path.join(dataDir, 'storage');
 					Zotero.debug("Deleting " + storageDir.path);
 					OS.File.removeDir(storageDir, { ignoreAbsent: true }),
-					yield OS.File.remove(restoreFile);
+					await OS.File.remove(restoreFile);
 					Zotero.restoreFromServer = true;
 				}
 				else if (Zotero.resetDataDir) {
@@ -505,7 +502,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 					let lastError;
 					// Delete all files in directory rather than removing directory, in case it's
 					// a symlink
-					yield Zotero.File.iterateDirectory(dataDir, async function (entry) {
+					await Zotero.File.iterateDirectory(dataDir, async function (entry) {
 						// Don't delete some files
 						if (entry.name == 'pipes') {
 							return;
@@ -531,7 +528,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 				}
 				Zotero.debug("Done with reset");
 				
-				if (!(yield _initDB())) return false;
+				if (!((await _initDB()))) return false;
 			}
 			catch (e) {
 				// Restore from backup?
@@ -546,10 +543,16 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		Zotero.DB.addCallback('begin', id => Zotero.Notifier.begin(id));
 		Zotero.DB.addCallback('commit', id => Zotero.Notifier.commit(null, id));
 		Zotero.DB.addCallback('rollback', id => Zotero.Notifier.reset(id));
+
+		// Initialize undo history and add its callbacks to the DB layer
+		Zotero.UndoHistory.init();
+		Zotero.DB.addCallback('begin', id => Zotero.UndoHistory._onTransactionBegin(id));
+		Zotero.DB.addCallback('commit', id => Zotero.UndoHistory._onTransactionCommit(id));
+		Zotero.DB.addCallback('rollback', id => Zotero.UndoHistory._onTransactionRollback(id));
 		
 		try {
 			// Require >=2.1b3 database to ensure proper locking
-			let dbSystemVersion = yield Zotero.Schema.getDBVersion('system');
+			let dbSystemVersion = await Zotero.Schema.getDBVersion('system');
 			if (dbSystemVersion > 0 && dbSystemVersion < 31) {
 				let ps = Services.prompt;
 				var buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
@@ -559,7 +562,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 				var index = ps.confirmEx(
 					null,
 					Zotero.getString('dataDir.incompatibleDbVersion.title'),
-					Zotero.getString('dataDir.incompatibleDbVersion.text'),
+					Zotero.getString('dataDir.incompatibleDbVersion.text', Zotero.appName),
 					buttonFlags,
 					Zotero.getString('general.useDefault'),
 					Zotero.getString('dataDir.chooseNewDataDirectory'),
@@ -581,7 +584,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 				}
 				// Select new data directory
 				else if (index == 1) {
-					let dir = yield Zotero.DataDirectory.choose(true);
+					let dir = await Zotero.DataDirectory.choose(true);
 					if (!dir) {
 						quit = true;
 					}
@@ -597,18 +600,22 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 				throw true;
 			}
 			
+			let upgradeMessageTimeoutID;
 			try {
-				var updated = yield Zotero.Schema.updateSchema({
-					onBeforeUpdate: (options = {}) => {
-						if (options.minor) return;
-						try {
-							Zotero.showZoteroPaneProgressMeter(
-								Zotero.getString('upgrade.status')
-							)
-						}
-						catch (e) {
-							Zotero.logError(e);
-						}
+				await Zotero.Schema.updateSchema({
+					// Show "Upgrading database…" if the upgrade is still running after a short
+					// delay, so that the message doesn't flash during quick upgrades
+					onBeforeUpdate: () => {
+						upgradeMessageTimeoutID = setTimeout(() => {
+							try {
+								Zotero.showZoteroPaneProgressMeter(
+									Zotero.getString('upgrade.status')
+								)
+							}
+							catch (e) {
+								Zotero.logError(e);
+							}
+						}, 500);
 					}
 				});
 			}
@@ -626,7 +633,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 						+ Zotero.getString('startupError.zoteroVersionIsOlder.upgrade',
 							ZOTERO_CONFIG.DOMAIN_NAME);
 					Zotero.startupError = msg;
-					_startupErrorHandler = function() {
+					_startupErrorHandler = function () {
 						var ps = Services.prompt;
 						var buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
 							+ (ps.BUTTON_POS_1) * (ps.BUTTON_TITLE_CANCEL)
@@ -662,93 +669,107 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 					throw e;
 				}
 				
-				let stack = e.stack ? Zotero.Utilities.Internal.filterStack(e.stack) : null;
-				Zotero.startupError = Zotero.getString('startupError.databaseUpgradeError')
-					+ "\n\n"
-					+ (stack || e);
+				// Report the error unless corruption recovery has already started a quit
+				// or restart
+				if (!Zotero.skipLoading) {
+					Zotero.startupError = Zotero.getString('startupError.databaseUpgradeError')
+						+ "\n\n"
+						+ _formatStartupError(e);
+				}
 				throw e;
 			}
+			finally {
+				clearTimeout(upgradeMessageTimeoutID);
+			}
 			
-			const { ZoteroProtocolHandler } = ChromeUtils.import(
-				`chrome://zotero/content/ZoteroProtocolHandler.jsm`
+			const { ZoteroProtocolHandler } = ChromeUtils.importESModule(
+				`chrome://zotero/content/ZoteroProtocolHandler.mjs`
 			);
 			ZoteroProtocolHandler.init();
 
-			const { ZoteroAutoComplete } = ChromeUtils.import(
-				`chrome://zotero/content/zotero-autocomplete.js`
+			const { ZoteroAutoComplete } = ChromeUtils.importESModule(
+				`chrome://zotero/content/zotero-autocomplete.mjs`
 			);
+			
 			ZoteroAutoComplete.init();
 
-			yield Zotero.Users.init();
-			yield Zotero.Libraries.init();
+			const { OptionsAutoComplete } = ChromeUtils.importESModule(
+				`chrome://zotero/content/modules/optionsAutoComplete.mjs`
+			);
 			
-			yield Zotero.ID.init();
-			yield Zotero.ItemTypes.init();
-			yield Zotero.ItemFields.init();
-			yield Zotero.CreatorTypes.init();
-			yield Zotero.FileTypes.init();
-			yield Zotero.CharacterSets.init();
-			yield Zotero.RelationPredicates.init();
+			OptionsAutoComplete.init();
+
+			await Zotero.Users.init();
+			await Zotero.Libraries.init();
 			
-			yield Zotero.Session.init();
+			await Zotero.ID.init();
+			await Zotero.ItemTypes.init();
+			await Zotero.ItemFields.init();
+			await Zotero.CreatorTypes.init();
+			await Zotero.FileTypes.init();
+			await Zotero.CharacterSets.init();
+			await Zotero.RelationPredicates.init();
+			
+			await Zotero.Session.init();
 			
 			Zotero.locked = false;
 			
 			// Initialize various services
-			if(Zotero.Prefs.get("httpServer.enabled")) {
-				Zotero.Server.init();
+			if (Zotero.Prefs.get("httpServer.enabled")) {
+				await Zotero.Server.init();
 			}
 			
-			yield Zotero.Fulltext.init();
+			await Zotero.Fulltext.init();
 			
 			Zotero.Notifier.registerObserver(Zotero.Tags, 'setting', 'tags');
 			
-			yield Zotero.Sync.Data.Local.init();
-			yield Zotero.Sync.Data.Utilities.init();
+			const { registerAutoRenameFileFromParent } = ChromeUtils.importESModule(
+				"chrome://zotero/content/renameFiles.mjs"
+			);
+			registerAutoRenameFileFromParent();
+			
+			await Zotero.Sync.Data.Local.init();
+			await Zotero.Sync.Data.Utilities.init();
 			Zotero.Sync.Storage.Local.init();
+			Zotero.Sync.Storage.FileChangeWatcher.init();
 			Zotero.Sync.Runner = new Zotero.Sync.Runner_Module;
 			Zotero.Sync.EventListeners.init();
 			Zotero.Streamer = new Zotero.Streamer_Module;
 			Zotero.Streamer.init();
 			
 			Zotero.MIMETypeHandler.init();
-			yield Zotero.Proxies.init();
+			await Zotero.Proxies.init();
 			
 			// Initialize keyboard shortcuts
 			Zotero.Keys.init();
 			
 			Zotero.Date.init();
 			Zotero.LocateManager.init();
-			yield Zotero.Collections.init();
-			yield Zotero.Items.init();
-			yield Zotero.Searches.init();
-			yield Zotero.Tags.init();
-			yield Zotero.Creators.init();
-			yield Zotero.Groups.init();
-			yield Zotero.Relations.init();
-			yield Zotero.Retractions.init();
-			yield Zotero.Dictionaries.init();
+			await Zotero.Collections.init();
+			await Zotero.Items.init();
+			await Zotero.Searches.init();
+			await Zotero.Tags.init();
+			await Zotero.Creators.init();
+			await Zotero.Groups.init();
+			await Zotero.Relations.init();
+			await Zotero.Retractions.init();
+			await Zotero.Dictionaries.init();
 			Zotero.Reader.init();
+			Zotero.AttachmentReadObserver.init();
 			
 			// Load all library data except for items, which are loaded when libraries are first
 			// clicked on or if otherwise necessary
-			yield Zotero.Promise.each(
-				Zotero.Libraries.getAll(),
-				library => Zotero.Promise.coroutine(function* () {
-					yield Zotero.SyncedSettings.loadAll(library.libraryID);
-					if (library.libraryType != 'feed') {
-						yield Zotero.Collections.loadAll(library.libraryID);
-						yield Zotero.Searches.loadAll(library.libraryID);
-					}
-				})()
-			);
-			
-			// Migrate fields from Extra that can be moved to item fields after a schema update
-			yield Zotero.Schema.migrateExtraFields();
+			await Array.fromAsync(Zotero.Libraries.getAll(), async (library) => {
+				await Zotero.SyncedSettings.loadAll(library.libraryID);
+				if (library.libraryType != 'feed') {
+					await Zotero.Collections.loadAll(library.libraryID);
+					await Zotero.Searches.loadAll(library.libraryID);
+				}
+			});
 			
 			Zotero.Items.startEmptyTrashTimer();
 			
-			yield Zotero.QuickCopy.init();
+			Zotero.QuickCopy.init();
 			Zotero.addShutdownListener(() => Zotero.QuickCopy.uninit());
 			
 			Zotero.Feeds.init();
@@ -756,29 +777,100 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			
 			Zotero.Schema.schemaUpdatePromise.then(Zotero.purgeDataObjects.bind(Zotero));
 			
+			// Migrate fields from Extra that can be moved to item fields after a schema update
+			//
+			// By default this won't run until after the initial auto-sync, to allow the same
+			// changes from elsewhere to be synced down. To test migration after the online library
+			// has been updated by a previous run, disable auto-sync.
+			Zotero.startupSyncPromise.then(async () => {
+				let progressWin;
+				let itemProgress;
+				// Feed updates (e.g., deleting old items) can interfere with this, so pause them
+				// until we're done
+				let feedPauser = await Zotero.Feeds.pause();
+				let started = new Date();
+				try {
+					await Zotero.Schema.migrateExtraFields({
+						onProgress: ({ progress, progressMax }) => {
+							// Only show the progress window if the migration is still running
+							// after a short delay, so that it doesn't flash for a few items
+							if (!progressWin) {
+								if (new Date() - started < 500) {
+									return;
+								}
+								progressWin = new Zotero.ProgressWindow({
+									closeOnClick: false
+								});
+								progressWin.changeHeadline(
+									Zotero.getString('migrate-extra-fields-progress-headline')
+								);
+								itemProgress = new progressWin.ItemProgress(
+									'journalArticle',
+									Zotero.getString('migrate-extra-fields-progress-message')
+								);
+								progressWin.show();
+							}
+							
+							itemProgress.setProgress(progress / progressMax * 100);
+						}
+					});
+				}
+				catch (e) {
+					Zotero.logError(e);
+					if (itemProgress) {
+						itemProgress.setError();
+					}
+				}
+				finally {
+					feedPauser.resume();
+				}
+				if (progressWin) {
+					progressWin.startCloseTimer(3000);
+				}
+			});
+
+			// Populate normalized search columns after an upgrade. This is local-only derived
+			// data, so we don't need to wait for sync for correctness, but we run after the
+			// initial auto-sync (like the Extra migration) so the backfill doesn't compete with a
+			// large initial download. It's sub-second for typical libraries and chunked so the UI
+			// stays responsive on large ones, and search degrades gracefully until it finishes --
+			// so it runs silently, without a progress window of its own (the full-text content
+			// index shows one for the slower, more visible pass).
+			Zotero.startupSyncPromise.then(async () => {
+				if (Zotero.test) return;
+				try {
+					await Zotero.Schema.populateNormalizedSearchColumns();
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+			});
+
 			return true;
 		}
 		catch (e) {
 			Zotero.logError(e);
-			if (!Zotero.startupError) {
+			// Report a generic error unless a more specific one was set above or corruption
+			// recovery has already started a quit or restart
+			if (!Zotero.startupError && !Zotero.skipLoading) {
 				Zotero.startupError = Zotero.getString('startupError', Zotero.appName) + "\n\n"
 					+ Zotero.getString('db.integrityCheck.reportInForums') + "\n\n"
-					+ e.message ? (e.message + "\n\n" + e.stack) : e;
+					+ _formatStartupError(e);
 			}
 			return false;
 		}
-	});
+	};
 	
 	/**
 	 * Initializes the DB connection
 	 */
-	var _initDB = Zotero.Promise.coroutine(function* (haveReleasedLock) {
+	var _initDB = async function (haveReleasedLock) {
 		// Initialize main database connection
 		Zotero.DB = new Zotero.DBConnection('zotero');
 		
 		try {
 			// Test read access
-			yield Zotero.DB.test();
+			await Zotero.DB.test();
 			
 			let dbfile = Zotero.DataDirectory.getDatabase();
 
@@ -789,6 +881,11 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			// Test write access on Zotero database
 			else if (!Zotero.File.pathToFile(dbfile).isWritable()) {
 				var msg = 'Cannot write to ' + dbfile;
+			}
+			// Shouldn't be reached, since the checks above should catch anything SQLite refuses
+			// to write to, but don't continue with a connection that couldn't be configured
+			else if (Zotero.DB.readOnly) {
+				var msg = dbfile + ' was opened read-only';
 			}
 			else {
 				var msg = false;
@@ -804,16 +901,21 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			}
 		}
 		catch (e) {
+			// If a database corruption handler already resolved the error and initiated a
+			// quit or restart, don't show a startup error
+			if (Zotero.skipLoading) {
+				return false;
+			}
 			if (_checkDataDirAccessError(e)) {}
+			else if (_checkDataDirStorageIOError(e)) {}
 			// Storage busy
 			else if (e.message.includes('2153971713')) {
 				Zotero.startupError = Zotero.getString('startupError.databaseInUse');
 			}
 			else {
-				let stack = e.stack ? Zotero.Utilities.Internal.filterStack(e.stack) : null;
 				Zotero.startupError = Zotero.getString('startupError', Zotero.appName) + "\n\n"
 					+ Zotero.getString('db.integrityCheck.reportInForums') + "\n\n"
-					+ (stack || e);
+					+ _formatStartupError(e);
 			}
 			
 			Zotero.debug(e.toString(), 1);
@@ -823,7 +925,21 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		}
 		
 		return true;
-	});
+	};
+	
+	
+	/**
+	 * Format an error for a startup error message
+	 *
+	 * SpiderMonkey stacks contain only frames, so the message has to be included with them.
+	 *
+	 * @param {Error|*} e
+	 * @return {String|*}
+	 */
+	function _formatStartupError(e) {
+		var stack = e.stack ? Zotero.Utilities.Internal.filterStack(e.stack) : null;
+		return [e.message, stack].filter(x => x).join("\n\n") || e;
+	}
 	
 	
 	function _checkDataDirAccessError(e) {
@@ -856,9 +972,50 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		Zotero.startupError = msg;
 		return true;
 	}
-	
-	
-	this.shutdown = Zotero.Promise.coroutine(function* () {
+
+
+	/**
+	 * Check for an SQLite I/O error when using a custom data directory, which typically means
+	 * the data directory is on a network share or in a cloud storage folder, and offer the user
+	 * a way to reset the data directory to the default location so they can start up without having
+	 * to edit prefs.js manually.
+	 */
+	function _checkDataDirStorageIOError(e) {
+		// NS_ERROR_STORAGE_IOERR (0x80630002)
+		if (e.name != 'NS_ERROR_STORAGE_IOERR' && !e.message.includes('2153971714')) {
+			return false;
+		}
+		// Only handle the case where a custom data directory is in use -- in the default
+		// location, an I/O error is more likely something else (disk issue, antivirus, etc.)
+		// and swapping locations probably won't help.
+		if (Zotero.DataDirectory.dir == Zotero.DataDirectory.defaultDir) {
+			return false;
+		}
+
+		Zotero.startupError = Zotero.getString('dataDir.databaseCannotBeOpened', Zotero.clientName)
+			+ "\n\n"
+			+ Zotero.getString('data-dir-unsupported-storage')
+			+ "\n\n"
+			+ Zotero.getString('dataDir.location', Zotero.DataDirectory.dir);
+
+		_startupErrorHandler = async function () {
+			let index = Zotero.Prompt.confirm({
+				title: Zotero.getString('general.error'),
+				text: Zotero.startupError,
+				button0: Zotero.getString('dataDir.useDefaultLocation'),
+				button1: Zotero.getString('general.quit'),
+			});
+			// Revert to default location
+			if (index == 0) {
+				Zotero.DataDirectory.set(Zotero.DataDirectory.defaultDir);
+				Zotero.Utilities.Internal.quit(true);
+			}
+		};
+		return true;
+	}
+
+
+	this.shutdown = async function () {
 		Zotero.debug("Shutting down Zotero");
 		
 		try {
@@ -875,16 +1032,16 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 					Zotero.logError(e);
 				}
 			}
-			yield Promise.all(shutdownPromises);
+			await Promise.all(shutdownPromises);
 			
 			if (Zotero.DB) {
 				// close DB
-				yield Zotero.DB.closeDatabase(true)
+				await Zotero.DB.closeDatabase(true)
 			}
 		} catch(e) {
 			Zotero.logError(e);
 		}
-	});
+	};
 	
 	
 	this.getProfileDirectory = function () {
@@ -992,6 +1149,9 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	 */
 	this.launchFile = function (file) {
 		file = Zotero.File.pathToFile(file);
+		
+		Zotero.Utilities.Internal.Environment.clearMozillaVariables();
+		
 		try {
 			Zotero.debug("Launching " + file.path);
 			file.launch();
@@ -1058,6 +1218,8 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			args = [filePath];
 		}
 		
+		Zotero.Utilities.Internal.Environment.clearMozillaVariables();
+		
 		// Async, but we don't want to block
 		Zotero.Utilities.Internal.exec(applicationPath, args);
 	};
@@ -1069,7 +1231,9 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	this.launchURL = function (url) {
 		if (!Zotero.Utilities.isHTTPURL(url)) {
 			if (Zotero.Utilities.isHTTPURL(url, true)) {
-				url = 'http://' + url;
+				if (!url.startsWith('x-apple.systempreferences:')) {
+					url = 'http://' + url;
+				}
 			}
 			// Launch non-HTTP URLs
 			else {
@@ -1089,12 +1253,20 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 				if (!found.value) {
 					throw new Error(`Handler not found for '${scheme}' URLs`);
 				}
+				if (!Zotero.isWin) {
+					Zotero.Utilities.Internal.Environment.clearMozillaVariables();
+				}
+				
 				svc.loadURI(Services.io.newURI(url, null, null));
 				return;
 			}
 		}
 		
 		try {
+			if (!Zotero.isWin) {
+				Zotero.Utilities.Internal.Environment.clearMozillaVariables();
+			}
+			
 			var uri = Services.io.newURI(url, null, null);
 			var handler = Components.classes['@mozilla.org/uriloader/external-protocol-service;1']
 							.getService(Components.interfaces.nsIExternalProtocolService)
@@ -1119,6 +1291,8 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 					+ "check extensions.zotero." + pref + " in about:config");
 			}
 			
+			Zotero.Utilities.Internal.Environment.clearMozillaVariables();
+			
 			var proc = Components.classes["@mozilla.org/process/util;1"]
 							.createInstance(Components.interfaces.nsIProcess);
 			proc.init(exec);
@@ -1135,8 +1309,11 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	 * @param {String} uri
 	 * @param {Object} [options]
 	 * @param {Function} [options.onLoad] - Function to run once URI is loaded; passed the loaded document
-	 * @param {Object} [options.cookieSandbox] - Attach a cookie sandbox to the browser
 	 * @param {Boolean} [options.allowJavaScript] - Set to false to disable JavaScript
+	 * @param {Number} [options.userContextId] - To isolate the viewer's cookies
+	 *     into the same jar as a Zotero.HTTP.request or HiddenBrowser using the same ID
+	 * @param {String} [options.customUserAgent] - Override the User-Agent for all requests
+	 *     from this viewer's browsing context
 	 */
 	this.openInViewer = function (uri, options) {
 		if (options && !options.onLoad && typeof options === 'function') {
@@ -1146,7 +1323,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 
 		var viewerWins = Services.wm.getEnumerator("zotero:basicViewer");
 		for (let existingWin of viewerWins) {
-			if (existingWin.viewerOriginalURI === uri) {
+			if (existingWin.viewerOriginalURI === uri && existingWin.viewerUserContextId === options?.userContextId) {
 				existingWin.focus();
 				return existingWin;
 			}
@@ -1387,6 +1564,55 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			return false;
 		}
 	}
+
+	this.isLinux64EmulatedOnArm = function () {
+		if (!this.isLinux) {
+			return false;
+		}
+		
+		// We only check if x86_64 build is running on ARM
+		if (this.arch !== "x86_64") {
+			return false;
+		}
+		
+		try {
+			const { ctypes } = ChromeUtils.importESModule(
+				"resource://gre/modules/ctypes.sys.mjs"
+			);
+			
+			let utsname = ctypes.StructType("utsname", [
+				{ sysname: ctypes.ArrayType(ctypes.char, 65) },
+				{ nodename: ctypes.ArrayType(ctypes.char, 65) },
+				{ release: ctypes.ArrayType(ctypes.char, 65) },
+				{ version: ctypes.ArrayType(ctypes.char, 65) },
+				{ machine: ctypes.ArrayType(ctypes.char, 65) },
+				{ domainname: ctypes.ArrayType(ctypes.char, 65) }
+			]);
+			
+			let libc = ctypes.open("libc.so.6");
+			let unameC = libc.declare(
+				"uname",
+				ctypes.default_abi,
+				ctypes.int,
+				utsname.ptr
+			);
+			
+			let buf = utsname();
+			if (unameC(buf.address()) !== 0) {
+				libc.close();
+				return false;
+			}
+			
+			let machine = buf.machine.readString().trim();	// e.g., "x86_64", "aarch64"
+			libc.close();
+			
+			return ["aarch64", "arm64"].includes(machine.toLowerCase());
+		}
+		catch (e) {
+			Zotero.logError(e);
+			return false;
+		}
+	};
 	
 	/**
 	 * Get versions, platform, etc.
@@ -1420,6 +1646,10 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			os: await this.getOSVersion(),
 			locale: Zotero.locale,
 		};
+		
+		if (Services.appinfo.inSafeMode) {
+			info.safeMode = true;
+		}
 		
 		var extensions = await Zotero.getInstalledExtensions();
 		info.extensions = extensions.join(', ');
@@ -1472,14 +1702,15 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	 * @return {Promise<String[]>} - Promise for an array of extension names and versions
 	 */
 	this.getInstalledExtensions = async function () {
-		var { AddonManager } = ChromeUtils.import("resource://gre/modules/AddonManager.jsm");
+		var { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
 		var installed = await AddonManager.getAllAddons();
 	
-		installed.sort(function(a, b) {
+		installed.sort(function (a, b) {
 			return ((a.appDisabled || a.userDisabled) ? 1 : 0) -
 				((b.appDisabled || b.userDisabled) ? 1 : 0);
 		});
 		var addons = [];
+		var isSafeMode = Services.appinfo.inSafeMode;
 		for (let addon of installed) {
 			if (addon.type == "theme") {
 				continue;
@@ -1487,7 +1718,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			
 			addons.push(addon.name + " (" + addon.version
 				+ (addon.type != 2 ? ", " + addon.type : "")
-				+ ((addon.appDisabled || addon.userDisabled) ? ", disabled" : "")
+				+ ((addon.appDisabled || addon.userDisabled || isSafeMode) ? ", disabled" : "")
 				+ ")");
 		}
 		
@@ -1522,7 +1753,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		return Zotero.Utilities.Internal.getAncestorByTagName(elem, tagName);
 	}
 	
-	this.randomString = function(len, chars) {
+	this.randomString = function (len, chars) {
 		return Zotero.Utilities.randomString(len, chars);
 	}
 	
@@ -1538,16 +1769,12 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		return file;
 	}
 	
-	this.lazy = function(fn) {
+	this.lazy = function (fn) {
 		return Zotero.Utilities.Internal.lazy(fn);
 	}
 	
 	this.serial = function (fn) {
 		return Zotero.Utilities.Internal.serial(fn);
-	}
-	
-	this.spawn = function (generator, thisObject) {
-		return Zotero.Utilities.Internal.spawn(generator, thisObject);
 	}
 	
 	/**
@@ -1556,12 +1783,30 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	 * @param {String} msg
 	 * @param {Boolean} [determinate=false]
 	 * @param {Boolean} [modalOnly=false] - Don't use popup if Zotero pane isn't showing
-	 * @return	void
+	 * @return {Object} - Token that can optionally be passed to
+	 *     restoreZoteroPaneProgressMeter() to restore the previous display state, for callers
+	 *     that might be interrupting another operation's progress display. Callers that own
+	 *     the display can ignore it and clear with hideZoteroPaneOverlays() as usual.
 	 */
 	this.showZoteroPaneProgressMeter = function (msg, determinate, icon, modalOnly) {
+		// Capture the previous display state and owner so that the caller can restore them
+		// with restoreZoteroPaneProgressMeter()
+		var token = {
+			owner: ++_progressGeneration,
+			previousOwner: _progressOwner,
+			locked: this.locked,
+			message: _progressMessage,
+			determinate: _progressDeterminate,
+			percentage: _lastPercentage
+		};
+		_progressOwner = token.owner;
 		// If msg is undefined, keep any existing message. If false/null/"", clear.
 		// The message is also cleared when the meters are hidden.
 		_progressMessage = msg = (msg === undefined ? _progressMessage : msg) || "";
+		_progressDeterminate = determinate;
+		// The new meter starts at 0 if determinate and empty otherwise, so a first update
+		// that matches the previous meter's state shouldn't be suppressed
+		_lastPercentage = determinate ? 0 : null;
 		var currentWindow = Services.wm.getMostRecentWindow("navigator:browser");
 		var enumerator = Services.wm.getEnumerator("navigator:browser");
 		var progressMeters = [];
@@ -1612,7 +1857,36 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		}
 		this.locked = true;
 		_progressMeters = progressMeters;
+		return token;
 	}
+
+
+	/**
+	 * Restore the progress display to its state before a showZoteroPaneProgressMeter() call,
+	 * using the object returned by that call. Does nothing if the display has been changed
+	 * again since then, in which case the newer operation owns it. Restores ownership to the
+	 * previous owner, so nested tokens can be restored in reverse order.
+	 */
+	this.restoreZoteroPaneProgressMeter = function (token) {
+		if (!token || token.owner != _progressOwner) {
+			return;
+		}
+		if (!token.locked) {
+			this.hideZoteroPaneOverlays();
+			return;
+		}
+		this.showZoteroPaneProgressMeter(token.message || null, token.determinate);
+		// Hand the display back to the previous owner rather than keeping the owner id
+		// minted by the call above
+		_progressOwner = token.previousOwner;
+		// Restore the meter position, which showZoteroPaneProgressMeter() reset
+		_lastPercentage = token.percentage;
+		if (token.determinate && token.percentage !== null && token.percentage !== undefined) {
+			for (let pm of _progressMeters) {
+				pm.setAttribute('value', token.percentage);
+			}
+		}
+	};
 	
 	
 	/**
@@ -1641,6 +1915,9 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 			}
 		}
 		_lastPercentage = percentage;
+		// Updating with or without a percentage switches the meter between determinate and
+		// indeterminate, so keep the recorded mode accurate for restoration
+		_progressDeterminate = percentage !== null;
 	}
 	
 	
@@ -1661,18 +1938,21 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 		if (_progressPopup) {
 			_progressPopup.close();
 		}
-		
+
+		_progressGeneration++;
+		_progressOwner = null;
 		_progressMessage = null;
+		_progressDeterminate = null;
+		_lastPercentage = null;
 		_progressMeters = [];
 		_progressPopup = null;
-		_lastPercentage = null;
 	}
 	
 	
 	/**
 	 * Adds a listener to be called when Zotero shuts down (even if Firefox is not shut down)
 	 */
-	this.addShutdownListener = function(listener) {
+	this.addShutdownListener = function (listener) {
 		_shutdownListeners.push(listener);
 	}
 	
@@ -1707,30 +1987,29 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	/*
 	 * Clear entries that no longer exist from various tables
 	 */
-	this.purgeDataObjects = Zotero.Promise.coroutine(function* () {
+	this.purgeDataObjects = async function () {
 		var d = new Date();
 		
-		yield Zotero.DB.executeTransaction(async function () {
-			return Zotero.Creators.purge();
-		});
-		yield Zotero.DB.executeTransaction(async function () {
+		await Zotero.Creators.purge();
+		await Zotero.DB.executeTransaction(async function () {
 			return Zotero.Tags.purge();
 		});
-		yield Zotero.Fulltext.purgeUnusedWords();
-		yield Zotero.DB.executeTransaction(async function () {
-			return Zotero.Items.purge();
-		});
+		// Items.purge() below resets the pref
+		if (Zotero.Prefs.get('purge.items')) {
+			await Zotero.FullText.purgeOrphanedContent();
+		}
+		await Zotero.Items.purge();
 		// DEBUG: this might not need to be permanent
 		//yield Zotero.DB.executeTransaction(async function () {
 		//	return Zotero.Relations.purge();
 		//});
 		
 		Zotero.debug("Purged data tables in " + (new Date() - d) + " ms");
-	});
+	};
 	
 	
 	this.reloadDataObjects = function () {
-		return Zotero.Promise.all([
+		return Promise.all([
 			Zotero.Collections.reloadAll(),
 			Zotero.Creators.reloadAll(),
 			Zotero.Items.reloadAll()
@@ -1741,7 +2020,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	/**
 	 * Brings Zotero Standalone to the foreground
 	 */
-	this.activateStandalone = function() {
+	this.activateStandalone = function () {
 		var uri = Services.io.newURI('zotero://select', null, null);
 		var handler = Components.classes['@mozilla.org/uriloader/external-protocol-service;1']
 					.getService(Components.interfaces.nsIExternalProtocolService)
@@ -1819,7 +2098,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 					Zotero.getString("standalone.rootWarning.exit"),
 					Zotero.getString("standalone.rootWarning.continue"),
 					null, null, {}) == 0) {
-				Components.utils.import("resource://gre/modules/ctypes.jsm");
+				const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
 				var exit = Zotero.IPC.getLibc().declare("exit", ctypes.default_abi,
 					                                    ctypes.void_t, ctypes.int);
 				// Zap cache files
@@ -1863,7 +2142,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
 	var ConsoleListener = {
 		"QueryInterface":ChromeUtils.generateQI([Components.interfaces.nsIConsoleMessage,
 			Components.interfaces.nsISupports]),
-		"observe":function(msg) {
+		"observe":function (msg) {
 			if(!_shouldKeepError(msg)) return;
 			if(_recentErrors.length === ERROR_BUFFER_SIZE) _recentErrors.shift();
 			_recentErrors.push(msg);
@@ -1878,7 +2157,7 @@ Services.scriptloader.loadSubScript("resource://zotero/polyfill.js");
  *
  * Actions are configured in ZoteroPane.handleKeyPress()
  */
-Zotero.Keys = new function() {
+Zotero.Keys = new function () {
 	this.init = init;
 	this.windowInit = windowInit;
 	this.getCommand = getCommand;
@@ -1954,6 +2233,10 @@ Zotero.Keys = new function() {
  * @namespace
  */
 Zotero.VersionHeader = {
+	_plainUAHosts: new Set(),
+	_uaAppSuffixRe: null,
+	_uaFirefoxComponent: null,
+
 	init: function () {
 		this.register();
 		Zotero.addShutdownListener(this.unregister);
@@ -1975,11 +2258,13 @@ Zotero.VersionHeader = {
 			}
 			else {
 				// Use "Firefox/[version]" in user agent if not a proxy check or file sync request
-				let s3RE = /(zoteroproxycheck|zoterofilestorage(test)?)\.s3\.(us-east-1\.)?amazonaws\.com/;
+				let s3RE = /(zoteroproxycheck|zoterofilestorage(test)?)\.s3\.(us-east-1\.)?amazonaws\.com|files\.zotero\.net/;
 				let isAppNameDomain = s3RE.test(domain);
 				if (!isAppNameDomain) {
 					let ua = channel.getRequestHeader('User-Agent');
-					ua = this.update(ua);
+					ua = this.update(ua, {
+						mode: this._plainUAHosts.has(domain) ? 'plain' : 'full',
+					});
 					channel.setRequestHeader('User-Agent', ua, false);
 				}
 			}
@@ -1990,29 +2275,56 @@ Zotero.VersionHeader = {
 	},
 	
 	/**
-	 * Replace Zotero/[version] with Firefox/[version] in the default user agent
+	 * Register a host that needs the "Zotero/[version]" component stripped
+	 * from its requests' UA. Currently this is only used for hosts that we
+	 * handle Cloudflare Turnstile challenges on; Turnstile won't pass with
+	 * Zotero/ in the UA string, and future requests need the same UA as the
+	 * one that passed Turnstile, so we have to override for all requests to
+	 * the host.
 	 *
-	 * @param {String} ua - User Agent
-	 * @param {String} [testAppName] - App name to look for (necessary in tests, which are
-	 *     currently run in Firefox)
+	 * @param {string} host
 	 */
-	update: function (ua, testAppName) {
+	registerPlainUAHost: function (host) {
+		this._plainUAHosts.add(host);
+	},
+
+	/**
+	 * @param {String} ua
+	 * @param {'full' | 'plain'} [mode='full'] If 'full', add Firefox/[version] to the default user agent. If 'plain', remove
+	 * 		Zotero/[version] instead.
+	 * @return {String}
+	 */
+	update: function (ua, { mode = 'full' } = {}) {
 		var info = Services.appinfo;
-		var appName = testAppName || info.name;
-		
-		var pos = ua.indexOf(appName + '/');
-		var appPart = ua.substr(pos);
-		
-		// Default UA (not a faked UA from the connector
-		if (pos != -1) {
-			ua = ua.slice(0, pos) + `Firefox/${info.platformVersion.match(/^\d+/)[0]}.0`;
-			// To fix cloudflare bot detection. rv frozen to avoid some websites
-			// detecting us as IE11. See https://bugzilla.mozilla.org/show_bug.cgi?id=1806690
-			// For some reason we are note getting this from the Firefox base.
-			ua = ua.replace('rv:115', 'rv:109');
+		if (!this._uaAppSuffixRe) {
+			this._uaAppSuffixRe = new RegExp(`\\s*${info.name}/\\S+`);
+			this._uaFirefoxComponent = `Firefox/${info.platformVersion.match(/^\d+/)[0]}.0`;
 		}
-		
+		if (mode === 'plain') {
+			ua = ua.replace(this._uaAppSuffixRe, '');
+			if (!/\bFirefox\//.test(ua)) {
+				ua += ` ${this._uaFirefoxComponent}`;
+			}
+		}
+		else {
+			let pos = ua.indexOf(info.name + '/');
+			// Default UA (not a faked UA from the connector)
+			if (pos != -1) {
+				ua = ua.substring(0, pos) + `${this._uaFirefoxComponent} ` + ua.substring(pos);
+			}
+		}
 		return ua;
+	},
+
+	/**
+	 * Plain Firefox UA, without the "Zotero/[version]" suffix.
+	 *
+	 * @return {String}
+	 */
+	getPlainFirefoxUA: function () {
+		var ua = Cc["@mozilla.org/network/protocol;1?name=http"]
+			.getService(Ci.nsIHttpProtocolHandler).userAgent;
+		return this.update(ua, { mode: 'plain' });
 	},
 	
 	unregister: function () {
@@ -2045,16 +2357,31 @@ Zotero.DragDrop = {
 			let ids = dt.getData('zotero/item').split(",").map(id => parseInt(id));
 			dragData.data = ids;
 		}
+		else if (dt.types.includes('zotero/search')) {
+			dragData.dataType = 'zotero/search';
+			let ids = dt.getData('zotero/search').split(",").map(id => parseInt(id));
+			dragData.data = ids;
+		}
 		else {
 			if (dt.types.includes('application/x-moz-file')) {
 				dragData.dataType = 'application/x-moz-file';
 				var files = [];
-				for (var i=0; i<len; i++) {
+				for (var i = 0; i < len; i++) {
 					var file = dt.mozGetDataAt("application/x-moz-file", i);
 					if (!file) {
 						continue;
 					}
 					file.QueryInterface(Components.interfaces.nsIFile);
+					if (Zotero.isMac && /%[0-9A-F]{2}/.test(file.path) && !file.exists()) {
+						// On macOS, Firefox reads a file URL from `public.file-url`,
+						// constructs an NSURL from it, then gets its unescaped path using
+						// stringByReplacingPercentEscapesUsingEncoding:
+						//   https://searchfox.org/mozilla-central/rev/fcfb558f/widget/cocoa/nsCocoaUtils.mm#1668-1673
+						// But that function uses a strict URI parser that chokes on things
+						// like errant brackets in the file path, and when it chokes, the
+						// URI is left escaped. Unescape it ourselves.
+						file = Zotero.File.pathToFile(decodeURIComponent(file.path));
+					}
 					// Don't allow folder drag
 					if (file.isDirectory()) {
 						continue;
@@ -2064,15 +2391,11 @@ Zotero.DragDrop = {
 				dragData.data = files;
 			}
 			// This isn't an else because on Linux a link drag contains an empty application/x-moz-file too
-			if (!dragData.data || !dragData.data.length) {
-				if (dt.types.includes('text/x-moz-url')) {
-					dragData.dataType = 'text/x-moz-url';
-					var urls = [];
-					for (var i=0; i<len; i++) {
-						var url = dt.getData("text/x-moz-url").split("\n")[0];
-						urls.push(url);
-					}
-					dragData.data = urls;
+			if ((!dragData.data || !dragData.data.length) && dt.types.includes('text/x-moz-url')) {
+				let uri = Services.io.newURI(dt.getData('text/x-moz-url').split("\n")[0]);
+				if (uri.schemeIs('file')) {
+					dragData.dataType = 'application/x-moz-file';
+					dragData.data = [uri.QueryInterface(Ci.nsIFileURL).file];
 				}
 			}
 		}
@@ -2104,7 +2427,7 @@ Zotero.DragDrop = {
 /*
  * Implements nsIWebProgressListener
  */
-Zotero.WebProgressFinishListener = function(onFinish) {
+Zotero.WebProgressFinishListener = function (onFinish) {
 	var _request;
 	var _finished = false;
 	
@@ -2112,7 +2435,7 @@ Zotero.WebProgressFinishListener = function(onFinish) {
 		return _request;
 	};
 	
-	this.onStateChange = function(wp, req, stateFlags, status) {
+	this.onStateChange = function (wp, req, stateFlags, status) {
 		//Zotero.debug('onStateChange: ' + stateFlags);
 		if (stateFlags & Components.interfaces.nsIWebProgressListener.STATE_STOP
 				&& stateFlags & Components.interfaces.nsIWebProgressListener.STATE_IS_NETWORK
@@ -2147,27 +2470,27 @@ Zotero.WebProgressFinishListener = function(onFinish) {
 		}
 	}
 	
-	this.onProgressChange = function(wp, req, curSelfProgress, maxSelfProgress, curTotalProgress, maxTotalProgress) {
+	this.onProgressChange = function (wp, req, curSelfProgress, maxSelfProgress, curTotalProgress, maxTotalProgress) {
 		//Zotero.debug('onProgressChange');
 		//Zotero.debug('Current: ' + curTotalProgress);
 		//Zotero.debug('Max: ' + maxTotalProgress);
 	}
 	
-	this.onLocationChange = function(wp, req, location) {}
-	this.onSecurityChange = function(wp, req, stateFlags, status) {}
-	this.onStatusChange = function(wp, req, status, msg) {}
+	this.onLocationChange = function (wp, req, location) {}
+	this.onSecurityChange = function (wp, req, stateFlags, status) {}
+	this.onStatusChange = function (wp, req, status, msg) {}
 }
 
 /*
  * Saves or loads JSON objects.
  */
-Zotero.JSON = new function() {
-	this.serialize = function(arg) {
+Zotero.JSON = new function () {
+	this.serialize = function (arg) {
 		Zotero.debug("WARNING: Zotero.JSON.serialize() is deprecated; use JSON.stringify()");
 		return JSON.stringify(arg);
 	}
 	
-	this.unserialize = function(arg) {
+	this.unserialize = function (arg) {
 		Zotero.debug("WARNING: Zotero.JSON.unserialize() is deprecated; use JSON.parse()");
 		return JSON.parse(arg);
 	}

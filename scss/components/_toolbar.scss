@@ -1,8 +1,10 @@
+$toolbar-padding-inline: 8px;
+
 .toolbar {
 	height: $height-toolbar !important; /* Hard-code this to fix toolbar icon compression on Linux */
 	min-height: $height-toolbar; /* Needed to prevent squashing by stretched tag selector */
 	margin: 0;
-	padding: 0px 8px 0px 8px;
+	padding: 0 $toolbar-padding-inline;
 	min-width: 1px;
 }
 
@@ -21,7 +23,7 @@
 		-moz-window-dragging: no-drag;
 	}
 
-	@include macOS-inactive-opacity;
+	@include inactive-opacity;
 }
 
 #zotero-layout-switcher .zotero-toolbar {
@@ -122,9 +124,28 @@
 	margin-top: 1px;
 }
 
+#zotero-tb-toggle-item-pane-stacked {
+	// Hidden except in Stacked mode
+	display: none;
+}
+
+#main-window.stacked #zotero-toolbar-item-tree {
+	padding-inline-end: 0;
+	
+	#zotero-tb-toggle-item-pane-stacked { // Keep nested for specificity
+		display: flex;
+		margin-inline-start: 9px;
+	}
+}
+
 toolbox {
 	@media (-moz-platform: linux) {
 		background: Menu;
 		appearance: initial;
 	}
+}
+
+#zotero-toolbar-collection-tree {
+	// fx140: override default toolbar color on linux
+	background: var(--material-sidepane);
 }

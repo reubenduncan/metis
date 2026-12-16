@@ -5,8 +5,8 @@ const getCopy = require('./copy');
 const getJS = require('./js');
 const getSass = require('./sass');
 const getSymlinks = require('./symlinks');
-const getPDFReader = require('./pdf-reader');
-const getPDFWorker = require('./pdf-worker');
+const getReader = require('./reader');
+const getDocumentWorker = require('./document-worker');
 const getZoteroNoteEditor = require('./note-editor');
 const { formatDirsForMatcher, getSignatures, writeSignatures, cleanUp, onSuccess, onError} = require('./utils');
 const { dirs, symlinkDirs, copyDirs, symlinkFiles, jsFiles, scssFiles, ignoreMask } = require('./config');
@@ -36,8 +36,8 @@ if (require.main === module) {
 				...scssFiles.map(scf => getSass(scf, { ignore: ignoreMask }, signatures)),
 				getSymlinks(symlinks, { nodir: true, ignore: ignoreMask }, signatures),
 				getSymlinks(symlinkDirs, { ignore: ignoreMask }, signatures),
-				getPDFReader(signatures),
-				getPDFWorker(signatures),
+				getReader(signatures),
+				getDocumentWorker(signatures),
 				getZoteroNoteEditor(signatures)
 			]);
 

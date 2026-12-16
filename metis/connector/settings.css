@@ -1,0 +1,16 @@
+:root {font:16px/1.45 system-ui,sans-serif;background:#f5f6f1;color:#1b352c;color-scheme:light}
+main {max-width:36rem;margin:6vh auto;padding:1.5rem}
+h1 {font-size:1.8rem}
+form {display:grid;gap:1rem}
+label {display:grid;gap:.3rem}
+input {font:inherit;padding:.45rem .65rem;border:1px solid #8b9c91;border-radius:.3rem}
+button {font:inherit;padding:.45rem .8rem;background:#1b553d;color:white;border:1px solid transparent;border-radius:.3rem}
+button:focus-visible,input:focus-visible {outline:2px solid #175739;outline-offset:3px}
+#active-connection {overflow-wrap:anywhere}
+#pending,#recoverable-pdfs {border-top:1px solid #a2b0a6;margin-top:1.5rem}
+#captures,#pdf-recoveries {padding:0;list-style:none}
+:is(#captures,#pdf-recoveries) li {display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.75rem 0;border-bottom:1px solid #c2cec5}
+:is(#captures,#pdf-recoveries) li span {min-width:0;overflow-wrap:anywhere}
+:is(#captures,#pdf-recoveries) small {display:block}
+.capture-actions {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.35rem}
+button:disabled {opacity:.65}

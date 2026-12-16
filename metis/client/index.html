@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Metis · Library</title>
+  <link rel="stylesheet" href="/library.css">
+  <script type="module" src="/library.mjs"></script>
+</head>
+<body>
+  <header><a href="/">Metis</a><span id="libraryLocation">Research library</span><a id="desktopReferenceLink" hidden>Open in Metis Desktop</a><button id="desktopWorkspaceButton" hidden>Library connection</button><button id="disconnect" hidden>Disconnect</button></header>
+  <main>
+    <section id="connection">
+      <h1>Open your library</h1>
+      <form id="connect">
+        <label>Library ID <input id="scope" required spellcheck="false" autocomplete="off"></label>
+        <label>Access token <input id="token" type="password" required autocomplete="off"></label>
+        <button>Open library</button>
+        <button id="institutionSignIn" type="button" hidden>Sign in with your institution</button>
+      </form>
+    </section>
+    <template id="desktopWorkspaceTemplate"><dialog id="desktopWorkspace" aria-labelledby="desktopWorkspaceHeading">
+      <div class="heading"><h2 id="desktopWorkspaceHeading">Connect to a shared library</h2><button id="closeDesktopWorkspace">Close</button></div>
+      <form id="desktopWorkspaceForm">
+        <label>Server address <input id="desktopOrigin" type="url" required autocomplete="off" spellcheck="false" placeholder="https://library.example.org"></label>
+        <label>Shared library ID <input id="desktopLibrary" required autocomplete="off" spellcheck="false"></label>
+        <label>Shared library access token <input id="desktopToken" type="password" autocomplete="off"></label>
+        <label><input id="desktopRemember" type="checkbox" checked> Remember this connection</label>
+        <button id="connectDesktopWorkspace">Open shared library</button>
+        <button id="connectDesktopInstitution" type="button">Sign in with your institution</button>
+        <button id="useDesktopLocal" type="button" hidden>Use local library</button>
+      </form>
+      <p id="desktopWorkspaceStatus" role="status"></p>
+    </dialog></template>
+    <template id="zoteroImportTemplate"><dialog id="zoteroImport" aria-labelledby="zoteroImportHeading">
+      <div class="heading"><h2 id="zoteroImportHeading">Import Zotero library</h2><button id="closeZoteroImport">Close</button></div>
+      <p>Choose a copy of zotero.sqlite from a backup made with Zotero closed. Keep its storage folder beside the database.</p>
+      <button id="chooseZoteroSource">Choose Zotero database</button>
+      <p id="zoteroSourcePath" hidden></p>
+      <form id="zoteroImportForm" hidden>
+        <fieldset id="zoteroImportOptions">
+          <label>Source library <select id="zoteroSourceLibrary"></select></label>
+          <details>
+            <summary>Profile identity and linked files</summary>
+            <label>Source profile UUID <input id="zoteroOrigin" required maxlength="36" spellcheck="false" autocomplete="off"
+              aria-describedby="zoteroOriginHint"></label>
+            <p id="zoteroOriginHint">Reuse this UUID when importing another copy of the same Zotero profile.</p>
+            <div class="zotero-folder">
+              <button id="chooseZoteroLinkedRoot" type="button">Choose linked files folder</button>
+              <button id="clearZoteroLinkedRoot" type="button" hidden>Clear folder</button>
+              <span id="zoteroLinkedRootPath"></span>
+            </div>
+            <div id="zoteroMappings"></div>
+            <button id="addZoteroMapping" type="button">Add folder mapping</button>
+          </details>
+          <div class="zotero-import-actions"><button id="previewZoteroImport">Preview import</button><button id="runZoteroImport">Import library</button></div>
+        </fieldset>
+      </form>
+      <button id="cancelZoteroImport" type="button" hidden>Cancel import</button>
+      <p id="zoteroImportStatus" role="status"></p>
+      <ul id="zoteroImportIssues"></ul>
+      <template id="zoteroMappingRow">
+        <fieldset class="zotero-mapping"><legend>Relocated linked files</legend>
+          <label>Recorded absolute folder <input data-recorded required maxlength="2048" spellcheck="false" autocomplete="off"></label>
+          <div class="zotero-folder"><button data-choose type="button">Choose current folder</button><button data-remove type="button">Remove mapping</button>
+            <span data-folder></span></div>
+        </fieldset>
+      </template>
+    </dialog></template>
+    <template id="desktopResearchTemplate"><dialog id="desktopResearch" aria-labelledby="desktopResearchHeading">
+      <div class="heading"><h2 id="desktopResearchHeading">Local model settings</h2><button id="closeDesktopResearch">Close</button></div>
+      <form id="desktopResearchForm" hidden>
+        <label>Completion endpoint <input id="desktopModelEndpoint" type="url" required maxlength="2048" autocomplete="off"
+          spellcheck="false" placeholder="http://127.0.0.1:11434/v1/chat/completions"></label>
+        <label>Model name <input id="desktopModelName" required maxlength="200" autocomplete="off" spellcheck="false"></label>
+        <label>Reasoning effort <select id="desktopModelReasoningEffort" aria-describedby="desktopModelReasoningHint">
+          <option value="">Provider default</option><option value="none">None</option><option value="minimal">Minimal</option>
+          <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+          <option value="xhigh">Extra high</option><option value="max">Maximum</option>
+        </select></label>
+        <small id="desktopModelReasoningHint">Choose an effort supported by your model.</small>
+        <label>API key (optional) <input id="desktopModelKey" type="password" autocomplete="new-password" maxlength="4096"
+          aria-describedby="desktopModelKeyHint"></label>
+        <small id="desktopModelKeyHint"></small>
+        <label id="desktopClearModelKeyLabel" hidden><input id="desktopClearModelKey" type="checkbox"> Remove saved API key</label>
+        <div class="library-actions"><button id="saveDesktopModel">Save model</button><button id="removeDesktopModel" type="button" hidden>Remove model</button></div>
+      </form>
+      <p id="desktopResearchStatus" role="status"></p>
+    </dialog></template>
+    <p id="hostedOffline" role="status" hidden>Showing saved library data. Pending edits will sync when the server reconnects.</p>
+    <section id="queuedEdits" aria-labelledby="queuedHeading" hidden>
+      <div class="heading"><h2 id="queuedHeading">Pending reference edits</h2><button id="syncEdits" hidden>Retry sync</button></div>
+      <p id="queueStatus" role="status"></p>
+      <ul id="editQueue"></ul>
+    </section>
+    <section id="queuedNotes" aria-labelledby="queuedNotesHeading" hidden>
+      <div class="heading"><h2 id="queuedNotesHeading">Pending shared notes</h2><button id="syncNotes" hidden>Retry note sync</button></div>
+      <p id="noteQueueStatus" role="status"></p>
+      <ul id="noteQueue"></ul>
+    </section>
+    <section id="queuedAnnotations" aria-labelledby="queuedAnnotationsHeading" hidden>
+      <div class="heading"><h2 id="queuedAnnotationsHeading">Pending PDF annotations</h2><button id="syncAnnotations" hidden>Retry annotation sync</button></div>
+      <ul id="annotationQueue"></ul>
+    </section>
+    <section id="queuedUploads" aria-labelledby="queuedUploadsHeading" hidden>
+      <div class="heading"><h2 id="queuedUploadsHeading">Pending PDF uploads</h2><button id="syncUploads" hidden>Retry PDF uploads</button></div>
+      <ul id="uploadQueue"></ul>
+    </section>
+    <section id="queuedPackages" aria-labelledby="queuedPackagesHeading" hidden>
+      <div class="heading"><h2 id="queuedPackagesHeading">Pending reference packages</h2><button id="syncPackages" hidden>Retry package imports</button></div>
+      <ul id="packageQueue"></ul>
+    </section>
+    <section id="queuedCollections" aria-labelledby="queuedCollectionsHeading" hidden>
+      <div class="heading"><h2 id="queuedCollectionsHeading">Pending collection changes</h2><button id="syncCollections" hidden>Retry collection sync</button></div>
+      <ul id="collectionQueue"></ul>
+    </section>
+    <section id="workspace" hidden>
+      <div class="heading"><h1 id="workspaceHeading">Library</h1><div class="library-actions"><button id="manageCollections" hidden>Manage collections</button><button id="discover">Discover sources</button><button id="openResearchWorkspace">Research workspace</button><button id="openBibliography">Bibliography</button><button id="openDuplicates">Duplicates</button><button id="openCitationTransfer">Relink citations</button><button id="openReferenceLink">Open reference link</button><button id="team" hidden>Team access</button><button id="trashView" aria-pressed="false">Trash</button><button id="openPdfImport" hidden>Import PDF</button><button id="new">Add reference</button></div></div>
+      <dialog id="pdfImportDialog" aria-labelledby="pdfImportHeading">
+        <div class="heading"><h2 id="pdfImportHeading">Import PDF</h2><button id="closePdfImport" type="button">Close</button></div>
+        <form id="pdfImportForm">
+          <label>PDF to import <input id="pdfImportFile" type="file" accept="application/pdf,.pdf" required></label>
+          <button id="submitPdfImport">Create reference</button>
+        </form>
+        <p id="pdfImportStatus" role="status"></p>
+      </dialog>
+      <dialog id="referenceLinkDialog" aria-labelledby="referenceLinkHeading">
+        <div class="heading"><h2 id="referenceLinkHeading">Reference link</h2><button id="closeReferenceLink" type="button">Close</button></div>
+        <form id="referenceLinkForm">
+          <label>Link <input id="referenceLinkField" required maxlength="8192" spellcheck="false" autocomplete="off"></label>
+          <button id="resolveReferenceLink">Open in this library</button>
+        </form>
+        <p id="referenceLinkStatus" role="status"></p>
+      </dialog>
+      <dialog id="readerDialog" aria-labelledby="readerTitle">
+        <header class="reader-header">
+          <h2 id="readerTitle"></h2><button id="closeReader">Close reader</button>
+        </header>
+        <div class="reader-toolbar">
+          <button id="previousPage" aria-label="Previous page">‹</button>
+          <form id="readerPageForm"><label for="readerPage">Page</label><input id="readerPage" type="number" min="1" value="1"><span id="readerPageTotal"></span></form>
+          <button id="nextPage" aria-label="Next page">›</button>
+          <label for="readerZoom">Zoom</label><select id="readerZoom"><option value="fit">Fit width</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select>
+          <button id="copyPageLink" type="button" hidden>Copy PDF page link</button>
+          <button id="readerOfflinePdf" type="button" hidden>Keep offline</button>
+        </div>
+        <div class="reader-layout">
+          <div id="readerScroll" tabindex="0" aria-label="PDF page">
+            <div id="readerSheet">
+              <canvas id="readerCanvas" aria-hidden="true"></canvas>
+              <div id="readerHighlights" aria-hidden="true"></div>
+              <div id="readerEvidenceMarks" aria-hidden="true"></div>
+              <div id="readerText" class="textLayer" aria-label="Page text"></div>
+            </div>
+          </div>
+          <aside id="readerAnnotations" aria-labelledby="readerAnnotationsHeading">
+            <section id="readerEvidence" aria-labelledby="readerEvidenceHeading" hidden>
+              <h3 id="readerEvidenceHeading">Cited passage</h3>
+              <blockquote id="readerEvidenceQuote"></blockquote>
+              <p id="readerEvidenceStatus" role="status"></p>
+            </section>
+            <h3 id="readerAnnotationsHeading">Page annotations</h3>
+            <div id="readerAnnotationActions" hidden>
+              <button id="highlightSelection" disabled>Highlight selection</button>
+              <button id="addPageNote">Add page note</button>
+            </div>
+            <form id="annotationForm" hidden>
+              <blockquote id="annotationQuote" hidden></blockquote>
+              <label>Comment <textarea id="annotationComment" maxlength="10000" rows="4"></textarea></label>
+              <button>Save annotation</button><button id="cancelAnnotation" type="button">Cancel</button>
+            </form>
+            <p id="readerStatus" role="status"></p>
+            <ul id="annotationList"></ul>
+            <button id="moreAnnotations" hidden>Load more annotations</button>
+          </aside>
+        </div>
+      </dialog>
+      <dialog id="researchDialog" aria-labelledby="researchWorkspaceHeading">
+        <div class="heading"><h2 id="researchWorkspaceHeading">Research workspace</h2>
+          <div class="library-actions"><button id="openDesktopResearch" hidden>Local model settings</button><button id="closeResearchWorkspace">Close</button></div>
+        </div>
+        <form id="workspaceResearchForm" hidden>
+          <div><label for="workspaceResearchMode">Task</label> <select id="workspaceResearchMode">
+            <option value="analyse">Analyse</option><option value="summarise">Summarise</option>
+            <option value="find">Find passages</option><option value="parse">Extract fields</option><option value="extract">Extract text</option>
+          </select></div>
+          <div id="workspaceSourcePicker"><label for="workspaceSourceMode">Sources</label> <select id="workspaceSourceMode">
+            <option value="pinned">Pinned PDFs</option><option value="indexed">Search indexed PDFs</option>
+          </select></div>
+          <div id="workspacePinnedPdfs">
+            <p id="researchSourcesEmpty">Add PDFs from reference details to analyse them together.</p>
+            <ul id="researchSources"></ul>
+          </div>
+          <label id="workspacePdfQueryLabel" hidden>PDF search terms <input id="workspacePdfQuery" type="search" maxlength="300"></label>
+          <label id="workspaceResearchQuestionLabel">Research question <textarea id="workspaceResearchQuestion" rows="2" maxlength="2000"></textarea></label>
+          <button id="startWorkspaceResearch" disabled>Run research</button>
+        </form>
+        <p id="workspaceResearchStatus" role="status"></p>
+        <p id="workspaceResearchConnection" role="status"></p>
+        <div class="research-columns">
+          <section aria-labelledby="researchHistoryHeading">
+            <div class="heading"><h3 id="researchHistoryHeading">Shared history</h3><button id="refreshResearchJobs">Refresh</button></div>
+            <p id="researchHistoryEmpty" hidden>No research jobs yet.</p>
+            <ul id="researchHistory"></ul>
+            <button id="moreResearchJobs" hidden>Load older jobs</button>
+          </section>
+          <section id="researchJobDetails" aria-labelledby="researchJobTitle" hidden>
+            <h3 id="researchJobTitle"></h3>
+            <p id="researchJobQuestion"></p>
+            <p id="researchJobSearch" hidden></p>
+            <p id="researchJobSources"></p>
+            <p id="researchJobState" role="status"></p>
+            <button id="cancelWorkspaceResearch" hidden>Cancel job</button>
+            <button id="retryWorkspaceResearch" hidden>Retry job</button>
+            <button id="reviewWorkspaceMetadata" hidden>Review extracted fields</button>
+            <ol id="workspaceFindings" class="research-findings"></ol>
+          </section>
+        </div>
+      </dialog>
+      <dialog id="metadataReviewDialog" aria-labelledby="metadataReviewHeading">
+        <div class="heading"><h2 id="metadataReviewHeading">Review extracted fields</h2><button id="closeMetadataReview">Close</button></div>
+        <div id="metadataReviewSourceLabel"><label for="metadataReviewSource">Reference</label> <select id="metadataReviewSource"></select></div>
+        <p id="metadataReviewReference"></p>
+        <form id="metadataReviewForm">
+          <fieldset id="metadataReviewFields" aria-label="Field proposals"></fieldset>
+          <button id="approveMetadata" disabled>Approve selected fields</button>
+        </form>
+        <p id="metadataReviewStatus" role="status"></p>
+      </dialog>
+      <dialog id="bibliographyDialog" aria-labelledby="bibliographyHeading">
+        <div class="heading"><h2 id="bibliographyHeading">Bibliography</h2><button id="closeBibliography">Close</button></div>
+        <label>Export format <select id="bibliographyFormat">
+          <option value="json">CSL JSON</option><option value="ris">RIS</option><option value="bibtex">BibTeX</option>
+        </select></label>
+        <button id="exportBibliography">Export library as CSL JSON</button>
+        <form id="bibliographyImport" hidden>
+          <label>Bibliography file <input id="bibliographyFile" type="file" accept=".json,.ris,.bib,.bibtex,application/json,text/plain" required></label>
+          <button id="importBibliography">Import bibliography</button>
+        </form>
+        <form id="referencePackageImport" hidden>
+          <label>Reference package ZIP <input id="referencePackageFile" type="file" accept=".zip,application/zip" required></label>
+          <button id="importReferencePackage">Import reference package</button>
+        </form>
+        <p id="bibliographyStatus" role="status"></p>
+        <details id="bibliographyReport" hidden>
+          <summary id="bibliographyReportSummary">Conversion issues</summary>
+          <ul id="bibliographyIssues"></ul>
+        </details>
+      </dialog>
+      <dialog id="duplicatesDialog" aria-labelledby="duplicatesHeading">
+        <div class="heading"><h2 id="duplicatesHeading">Duplicates</h2><button id="closeDuplicates">Close</button></div>
+        <label for="duplicateKind">Match by</label> <select id="duplicateKind">
+          <option value="doi">DOI</option><option value="isbn">Book ISBN</option><option value="url">Web link</option>
+        </select>
+        <p id="duplicateStatus" role="status"></p>
+        <div class="duplicate-columns">
+          <section aria-label="Matching groups">
+            <p id="duplicateEmpty" hidden>No matches for this identifier type.</p>
+            <ul id="duplicateGroups"></ul>
+            <button id="moreDuplicateGroups" hidden>More groups</button>
+          </section>
+          <section id="duplicateComparison" aria-labelledby="duplicateComparisonHeading" hidden>
+            <h3 id="duplicateComparisonHeading">Matching references</h3>
+            <p id="keepDuplicateHint" hidden>Choose the reference to keep. Archiving sends the other copy to Trash and redirects its citations.</p>
+            <ul id="duplicateMembers"></ul>
+            <p id="duplicateResolved" hidden>One active reference remains.</p>
+            <button id="moreDuplicateMembers" hidden>More references</button>
+          </section>
+        </div>
+      </dialog>
+      <dialog id="citationTransferDialog" aria-labelledby="citationTransferHeading">
+        <div class="heading"><h2 id="citationTransferHeading">Relink citations</h2><button id="closeCitationTransfer">Close</button></div>
+        <form id="citationTransferForm">
+          <label>Citation markers, one per line <textarea id="citationMarkers" rows="4" required spellcheck="false"></textarea></label>
+          <button>Relink markers</button>
+        </form>
+        <p id="citationTransferStatus" role="status"></p>
+        <button id="copyLinkedMarkers" hidden>Copy updated markers</button>
+        <details id="relinkedBibliography" hidden>
+          <summary>Bibliography</summary>
+          <ul id="relinkedEntries"></ul>
+        </details>
+      </dialog>
+      <dialog id="collectionDialog" aria-labelledby="collectionHeading">
+        <div class="heading"><h2 id="collectionHeading">Manage collections</h2><button id="closeCollections">Close</button></div>
+        <form id="collectionForm">
+          <label for="collectionRecord">Collection to edit</label><select id="collectionRecord"><option value="">New collection</option></select>
+          <label>Name <input id="collectionName" required maxlength="240"></label>
+          <label for="collectionParent">Parent collection</label><select id="collectionParent"><option value="">No parent</option></select>
+          <div><button>Save collection</button> <button id="deleteCollection" type="button" hidden>Delete collection</button></div>
+        </form>
+        <p id="collectionStatus" role="status"></p>
+      </dialog>
+      <dialog id="discoveryDialog" aria-labelledby="discoveryHeading">
+        <div class="heading"><h2 id="discoveryHeading">Discover sources</h2><button id="closeDiscovery">Close</button></div>
+        <form id="findSources">
+          <label>DOI or bibliographic query <input id="sourceQuery" required maxlength="500"></label>
+          <button id="searchCatalogues">Search catalogues</button>
+        </form>
+        <form id="askSources" hidden>
+          <label>Research question <textarea id="discoveryQuestion" required rows="2" maxlength="2000" aria-describedby="discoveryDataUse"></textarea></label>
+          <p id="discoveryDataUse">Your question goes to the configured model. The catalogues receive the search terms it generates.</p>
+          <button id="searchQuestion">Find sources for my question</button>
+          <button id="cancelDiscovery" type="button" hidden>Cancel search</button>
+        </form>
+        <p id="discoveryStatus" role="status"></p>
+        <details id="discoverySearches" hidden><summary>Search terms</summary><ul id="discoveryTerms"></ul></details>
+        <ul id="discoveryResults"></ul>
+      </dialog>
+      <dialog id="teamDialog" aria-labelledby="teamHeading">
+        <div class="heading"><h2 id="teamHeading">Team access</h2><button id="closeTeam">Close</button></div>
+        <details id="agentConnection">
+          <summary>Agent connection</summary>
+          <label>API origin <input id="agentOrigin" readonly></label>
+          <label>Library UUID <input id="agentLibrary" readonly></label>
+          <label id="agentMcpLabel" hidden>MCP endpoint <input id="agentMcpEndpoint" readonly></label>
+        </details>
+        <details id="researchPolicy">
+          <summary>Research policy</summary>
+          <form id="researchPolicyForm" hidden>
+            <label for="inferenceAccess">Inference provider</label>
+            <select id="inferenceAccess">
+              <option value="configured">Installation provider</option>
+              <option value="local">Loopback provider only</option>
+              <option value="disabled">Disable inference</option>
+            </select>
+            <label><input id="externalDiscovery" type="checkbox"> Allow external source discovery</label>
+            <label>Daily inference request limit <input id="dailyRequests" type="number" min="0" max="1000000" step="1" placeholder="Installation limit"></label>
+            <p id="inferenceUsage"></p>
+            <button>Save research policy</button>
+          </form>
+          <p id="researchPolicyStatus" role="status"></p>
+        </details>
+        <form id="addMember">
+          <label>Credential label <input id="memberName" required maxlength="120"></label>
+          <label for="memberRole">Role</label><select id="memberRole"><option value="reader">Reader</option><option value="editor">Editor</option><option value="capture">Browser capture</option></select>
+          <label id="memberSubjectLabel" hidden>Institutional account subject (optional) <input id="memberSubject" maxlength="255" spellcheck="false" autocomplete="off"></label>
+          <button>Create credential</button>
+        </form>
+        <label id="issuedCredential" hidden>Copy this token now <input id="issuedToken" readonly></label>
+        <p id="teamStatus" role="status"></p>
+        <ul id="memberList"></ul>
+      </dialog>
+      <div class="panes">
+        <section aria-label="References">
+          <div class="list-filters">
+            <label for="collectionFilter">Collection</label><select id="collectionFilter"><option value="">All references</option></select>
+            <label>Filter by tag <input type="search" id="tagFilter" maxlength="150"></label>
+          </div>
+          <label for="searchMode">Search in</label><select id="searchMode"><option value="titles">Titles</option><option value="metadata">Reference details</option><option value="pdf">PDF text</option></select>
+          <label id="searchLabel" for="search">Search titles</label>
+          <input id="search" type="search" maxlength="500" autocomplete="off">
+          <div id="itemsViewport" hidden>
+            <div id="resultMeasure" aria-hidden="true"></div>
+            <ul id="items" role="grid" aria-label="Search results"></ul>
+          </div>
+          <button id="more" aria-controls="items" hidden>Load more</button>
+        </section>
+        <article id="inspector" aria-label="Reference details" hidden>
+          <button id="backToResults" type="button">Back to results</button>
+          <h2 id="detail"></h2>
+          <p id="catalogueEvidence" hidden></p>
+          <button id="copyReferenceLink" type="button" hidden>Copy reference link</button>
+          <p id="referencePresence" role="status" hidden></p>
+          <button id="openRetainedReference" type="button" hidden>Open retained reference</button>
+          <button id="setTrash" type="button" hidden>Move to Trash</button>
+          <form id="edit">
+            <label>Title <input id="title" data-field="title" required></label>
+            <label>CSL item type <input id="type" data-field="type" required list="types"></label>
+            <datalist id="types"></datalist>
+            <details class="reference-fields">
+              <summary>Creators</summary>
+              <div class="creator-groups" data-creator-groups>
+                <fieldset data-creators="author"><legend>Authors</legend><div data-names></div><button type="button" data-add>Add author</button></fieldset>
+                <fieldset data-creators="editor"><legend>Editors</legend><div data-names></div><button type="button" data-add>Add editor</button></fieldset>
+                <fieldset data-creators="translator"><legend>Translators</legend><div data-names></div><button type="button" data-add>Add translator</button></fieldset>
+              </div>
+              <div class="creator-role-picker" data-creator-picker hidden>
+                <div>
+                  <label for="creatorRole">Creator role</label>
+                  <select id="creatorRole" data-creator-role><option value="">Choose a role</option></select>
+                </div>
+                <button type="button" data-add-role disabled>Add creator</button>
+              </div>
+              <template id="creatorGroup">
+                <fieldset><legend></legend><div data-names></div><button type="button" data-add></button></fieldset>
+              </template>
+              <template id="creatorRow">
+                <fieldset class="creator-entry">
+                  <legend></legend>
+                  <label>Name type <select data-name-type><option value="person">Person</option><option value="literal">Single name or organization</option></select></label>
+                  <label data-literal hidden>Name <input data-name="literal"></label>
+                  <div data-person>
+                    <div class="metadata-grid">
+                      <label>Given name <input data-name="given"></label>
+                      <label>Family name <input data-name="family"></label>
+                    </div>
+                    <details>
+                      <summary>Suffix and particles</summary>
+                      <div class="metadata-grid">
+                        <label>Suffix <input data-name="suffix"></label>
+                        <label>Dropping particle <input data-name="dropping-particle"></label>
+                        <label>Non-dropping particle <input data-name="non-dropping-particle"></label>
+                      </div>
+                    </details>
+                  </div>
+                  <div class="creator-actions">
+                    <button type="button" data-up>Move up</button>
+                    <button type="button" data-down>Move down</button>
+                    <button type="button" data-remove>Remove</button>
+                  </div>
+                </fieldset>
+              </template>
+            </details>
+            <details class="reference-fields">
+              <summary>Bibliographic details</summary>
+              <div class="metadata-grid">
+                <label>Publication title <input data-field="container-title"></label>
+                <label>Series title <input data-field="collection-title"></label>
+                <label>Publisher <input data-field="publisher"></label>
+                <label>Publisher place <input data-field="publisher-place"></label>
+                <label>Publication date <input data-field="issued" data-date placeholder="YYYY-MM-DD"></label>
+                <label>Original publication date <input data-field="original-date" data-date placeholder="YYYY-MM-DD"></label>
+                <label>Accessed date <input data-field="accessed" data-date placeholder="YYYY-MM-DD"></label>
+                <label>Edition <input data-field="edition"></label>
+                <label>Volume <input data-field="volume"></label>
+                <label>Issue <input data-field="issue"></label>
+                <label>Pages <input data-field="page"></label>
+                <label>Chapter number <input data-field="chapter-number"></label>
+                <label>Event title <input data-field="event-title"></label>
+                <label>Event venue <input data-field="event-place"></label>
+                <label>Authority or court <input data-field="authority"></label>
+                <label>Jurisdiction <input data-field="jurisdiction"></label>
+                <label>Medium <input data-field="medium"></label>
+                <label>Language <input data-field="language"></label>
+                <label>Number <input data-field="number"></label>
+                <label>Version <input data-field="version"></label>
+                <label>Genre <input data-field="genre"></label>
+              </div>
+            </details>
+            <details class="reference-fields">
+              <summary>Identifiers and link</summary>
+              <div class="metadata-grid">
+                <label>DOI <input data-field="DOI" spellcheck="false"></label>
+                <label>ISBN <input data-field="ISBN" spellcheck="false"></label>
+                <label>ISSN <input data-field="ISSN" spellcheck="false"></label>
+                <label>URL <input data-field="URL" spellcheck="false"></label>
+              </div>
+            </details>
+            <label>Tags, one per line <textarea id="tags" data-field="tags" rows="3"></textarea></label>
+            <button id="saveReference">Save reference</button>
+            <p id="editStatus" role="status" hidden></p>
+            <div id="editConflict" hidden>
+              <p>These fields changed while you were editing.</p>
+              <ul id="conflictFields"></ul>
+              <button id="useDraft" type="button">Use my values</button>
+              <button id="reloadReference" type="button">Discard draft and load current reference</button>
+            </div>
+          </form>
+          <section id="itemCollections" aria-labelledby="itemCollectionsHeading" hidden>
+            <h3 id="itemCollectionsHeading">Collections</h3>
+            <ul id="collectionMemberships"></ul>
+            <form id="addToCollection">
+              <label for="membershipTarget">Add to collection</label>
+              <select id="membershipTarget" required><option value="">Choose a collection</option></select>
+              <button>Add reference to collection</button>
+            </form>
+          </section>
+          <section id="source"><h3>Attachments</h3><ul id="files"></ul>
+            <form id="attachPdf" hidden>
+              <label>PDF file <input id="pdfFile" type="file" accept=".pdf,application/pdf" required></label>
+              <button>Attach PDF</button>
+            </form>
+            <div id="pmcPdfs" hidden>
+              <button id="lookupPmcPdfs" type="button">Find PDFs in PubMed Central</button>
+              <p id="pmcPdfStatus" role="status" hidden></p>
+              <ul id="pmcPdfVersions"></ul>
+            </div>
+            <div id="arxivPdf" hidden>
+              <form id="arxivLookup">
+                <label>arXiv version (optional) <input id="arxivVersion" type="number" min="1" max="999999"></label>
+                <button>Find arXiv PDF</button>
+              </form>
+              <p id="arxivPdfStatus" role="status" hidden></p>
+              <ul id="arxivPdfResult"></ul>
+            </div>
+            <div id="referencePackageControls" hidden>
+              <label><input id="exportPackageArchivedPdfs" type="checkbox"> Include PDFs from archived duplicates</label>
+              <label><input id="exportPackageAnnotations" type="checkbox"> Include PDF annotations</label>
+              <button id="exportReferencePackage" type="button">Export reference package</button>
+            </div>
+            <button id="cite">Generate APA citation</button><output id="citation"></output>
+            <details id="portableCitation" hidden>
+              <summary>Portable citation marker</summary>
+              <label>Marker <textarea id="citationMarker" rows="2" readonly spellcheck="false"></textarea></label>
+              <button id="copyCitationMarker">Copy marker</button>
+            </details>
+          </section>
+          <section id="research" hidden>
+            <h3>Source analysis</h3>
+            <form id="researchForm">
+              <label>PDF <select id="researchFile"></select></label>
+              <div><label for="researchMode">Task</label><select id="researchMode">
+                <option value="summarise">Summarise</option><option value="find">Find passages</option>
+                <option value="parse">Extract fields</option><option value="analyse">Analyse</option>
+                <option value="extract">Extract text</option>
+              </select></div>
+              <label id="researchQuestionLabel">Research question <input id="researchQuestion" maxlength="2000"></label>
+              <button id="runResearch">Run analysis</button>
+              <button id="pinResearchPdf" type="button">Add PDF to research workspace</button>
+            </form>
+            <p id="researchState" role="status"></p>
+            <button id="cancelResearch" hidden>Cancel analysis</button>
+            <button id="reviewInlineMetadata" hidden>Review extracted fields</button>
+            <ol id="findings" class="research-findings"></ol>
+          </section>
+          <section id="importedEvidence" aria-labelledby="importedEvidenceHeading" hidden>
+            <h3 id="importedEvidenceHeading">Imported notes and annotations</h3>
+            <div id="importedEvidenceList"></div>
+          </section>
+          <section id="notes" hidden>
+            <label for="note">Shared note</label>
+            <textarea id="note" rows="5"></textarea>
+            <span id="noteStatus" role="status"></span>
+          </section>
+        </article>
+      </div>
+    </section>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>

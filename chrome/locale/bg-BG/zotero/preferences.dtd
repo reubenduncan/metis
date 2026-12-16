@@ -48,9 +48,6 @@
 <!ENTITY zotero.preferences.prefpane.sync "Синхронизиране">
 <!ENTITY zotero.preferences.sync.username "Потребителско име:">
 <!ENTITY zotero.preferences.sync.password "Парола:">
-<!ENTITY zotero.preferences.sync.syncServer "Синхронизиране на данни">
-<!ENTITY zotero.preferences.sync.setUpSync "Настройване на синхронизирането">
-<!ENTITY zotero.preferences.sync.unlinkAccount "Прекратяване на връзката с акаунта...">
 <!ENTITY zotero.preferences.sync.createAccount "Регистрация">
 <!ENTITY zotero.preferences.sync.lostPassword "Загубена парола?">
 <!ENTITY zotero.preferences.sync.syncAutomatically "Автоматично синхронизиране">
@@ -60,13 +57,11 @@
 <!ENTITY zotero.preferences.sync.fileSyncing "Синхронизиране на файловете">
 <!ENTITY zotero.preferences.sync.fileSyncing.url "URL:">
 <!ENTITY zotero.preferences.sync.fileSyncing.myLibrary "Синхронизиране на прикачените файлове в Моята Библиотека с">
-<!ENTITY zotero.preferences.sync.fileSyncing.groups "Синхронизиране на прекачените файлове в груповите библиотеки с хранилището на Зотеро.">
+
 <!ENTITY zotero.preferences.sync.fileSyncing.download "Изтегляне на файлове">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.atSyncTime "по време на синхронизирането">
 <!ENTITY zotero.preferences.sync.fileSyncing.download.onDemand "когато бъдат необходими">
 <!ENTITY zotero.preferences.sync.fileSyncing.verifyServer "Потвърждаване на сървъра">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos1 "Използвайки хранилището на Зотеро, Вие се съгласявате с неговите">
-<!ENTITY zotero.preferences.sync.fileSyncing.tos2 "правила и условия">
 <!ENTITY zotero.preferences.sync.librariesToSync "Библиотеки за синхронизиране">
 <!ENTITY zotero.preferences.sync.librariesToSync.button "Изберете библиотеки...">
 <!ENTITY zotero.preferences.sync.librariesToSync.sync "Синхронизиране">
@@ -118,7 +113,6 @@
 
 <!ENTITY zotero.preferences.prefpane.cite "Цитиране">
 <!ENTITY zotero.preferences.cite.wordProcessors "Текстови процесори / редактори">
-<!ENTITY zotero.preferences.cite.wordProcessors.useClassicAddCitationDialog "Използване на класически &quot;Добавяне на бележка&quot; диалогов прозорец">
 <!ENTITY zotero.preferences.styleEditor "Редактор на стилове">
 <!ENTITY zotero.preferences.stylePreview "Визуализиране на стил">
 
@@ -126,7 +120,6 @@
 <!ENTITY zotero.preferences.cite.styles.styleManager.title "Заглавие">
 <!ENTITY zotero.preferences.cite.styles.styleManager.updated "Обновено">
 <!ENTITY zotero.preferences.cite.styles.styleManager.csl "CSL">
-<!ENTITY zotero.preferences.export.getAdditionalStyles "Изтегляне на допълнителни стилове">
 
 <!ENTITY zotero.preferences.keys.saveToZotero "Запазване в Зотеро (икона в адресната лента)">
 <!ENTITY zotero.preferences.keys.focusLibrariesPane "Фокусиране на панел Библиотеки">
@@ -197,6 +190,5 @@
 <!ENTITY zotero.preferences.dbMaintenance.integrityCheck "Проверка на цялостта на базата дани">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslatorsAndStyles "Нулиране на настройките за стилове и тези на програмите, извлиащи данни от интернет страници...">
 <!ENTITY zotero.preferences.dbMaintenance.resetTranslators "Нулиране на настройките на програмите, извличащи данни от интернет страници...">
-<!ENTITY zotero.preferences.dbMaintenance.resetStyles "Нулиране на настройките за стилове">
 
 <!ENTITY zotero.preferences.configEditor "Редактор на конфигурационния файл">

@@ -24,6 +24,11 @@
 */
 
 {
+	const { ItemPaneSectionElementBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneSectionElementBase.mjs",
+		{ global: "current" }
+	);
+
 	class PreviewRenderAbortError extends Error {
 		constructor() {
 			super("AttachmentPreview render aborted");
@@ -45,6 +50,7 @@
 
 			this._item = null;
 			this._reader = null;
+			this._initializePromise = Zotero.Promise.defer();
 			this._previewInitializePromise = Zotero.Promise.defer();
 			this._nextPreviewInitializePromise = Zotero.Promise.defer();
 
@@ -63,6 +69,12 @@
 			 * @type {number}
 			 */
 			this._lastRenderID = null;
+
+			/**
+			 * The task UID of the last processed task
+			 * @type {string}
+			 */
+			this._lastTaskUID = null;
 
 			/**
 			 * Whether a task is currently awaiting to be processed
@@ -102,7 +114,10 @@
 			this._resizeOb = new ResizeObserver(this._handleResize.bind(this));
 		}
 
-		content = MozXULElement.parseXULToFragment(`
+		// Do not define content here to avoid eager loading of reader
+		content = null;
+
+		lazyContent = MozXULElement.parseXULToFragment(`
 			<browser id="preview"
 				tooltip="iframeTooltip"
 				type="content"
@@ -217,12 +232,28 @@
 			this.addEventListener("keypress", this._handleKeypress);
 			this.setAttribute("data-preview-type", "unknown");
 			this._notifierID = Zotero.Notifier.registerObserver(this, ["item"], "attachmentPreview");
-			this._prefObserver = Zotero.Prefs.registerObserver("reader.contentDarkMode", this._handleContentDarkModeChange);
-			this._handleContentDarkModeChange(Zotero.Prefs.get("reader.contentDarkMode"));
+
+			// Lazy load content
+			if (this.innerHTML === "") {
+				let content = document.importNode(this.lazyContent, true);
+				this.append(content);
+				// Block any tasks until readers are initialized
+				Promise.all([
+					this._previewInitializePromise.promise,
+					this._nextPreviewInitializePromise.promise
+				]).then(() => {
+					this._initializePromise.resolve();
+				});
+			}
 		}
 
 		destroy() {
-			this._reader?.uninit();
+			try {
+				this._reader?.uninit();
+			}
+			catch (e) {
+				this._debug("Error uninitializing reader", e);
+			}
 			this._resizeOb.disconnect();
 			this.removeEventListener("DOMContentLoaded", this._handleReaderLoad);
 			this.removeEventListener("mouseenter", this.updateGoto);
@@ -237,7 +268,7 @@
 
 		notify(event, type, ids, extraData) {
 			if (!this.item) return;
-			if (this.isReaderType && this._reader) {
+			if (this.isReaderType && this._reader && this._reader._internalReader) {
 				// Following chrome/content/zotero/xpcom/reader.js
 				if (event === "delete") {
 					let disappearedIDs = this._reader.annotationItemIDs.filter(x => ids.includes(x));
@@ -298,6 +329,56 @@
 			await this._processTask();
 		}
 
+		async deferredDiscard(timeout = 3000) {
+			return new Promise((resolve) => {
+				let currentTaskUID = this._lastTaskUID;
+				this._debug(`Deferred discard called, current task: ${this._lastTaskUID}, timeout: ${timeout}ms`);
+				setTimeout(async () => {
+					if (!this.initialized) {
+						resolve(false);
+						return;
+					}
+					if (this._lastTaskUID === currentTaskUID) {
+						this._debug(`Deferred discard executing, no new task queued`);
+						await this.discard();
+						resolve(true);
+						return;
+					}
+					this._debug(`Deferred discard aborted, new task queued: ${this._lastTaskUID}, current task: ${currentTaskUID}`);
+					resolve(false);
+				}, timeout);
+			});
+		}
+
+		/**
+		 * Update the last task UID to keep the preview alive. This prevents deferred discard when
+		 * the preview is still in use. Useful when the preview moves out of view but later enters
+		 * the view again before the discard timeout.
+		 */
+		async keepAlive() {
+			if (!this._lastTaskUID || this._isProcessingTask) {
+				return;
+			}
+			let newUID = `${Date.now()}-${Math.random()}`;
+			this._lastTaskUID = newUID;
+		}
+
+		/**
+		 * Clear all pending tasks and reset processing states.
+		 */
+		_clearPendingTasks() {
+			try {
+				this._lastTask = null;
+				this._isProcessingTask = false;
+				this._isRendering = false;
+				this._isDiscarding = false;
+			}
+			catch (e) {
+				// Ignore errors during cleanup to prevent cascading failures
+				this._debug(`Error during task cleanup: ${e.message}`);
+			}
+		}
+
 		/**
 		 * Process the most recent task
 		 * @returns {Promise<void>}
@@ -307,6 +388,8 @@
 				this._debug("No task to process or already waiting for a processing task");
 				return;
 			}
+
+			await this._initializePromise.promise;
 
 			this._isWaitingForTask = true;
 
@@ -327,6 +410,7 @@
 			}
 
 			let uid = task.uid;
+			this._lastTaskUID = uid;
 			
 			this._isWaitingForTask = false;
 			this._isProcessingTask = true;
@@ -339,13 +423,18 @@
 
 			this._debug(`Processing task ${task.type} (${uid})`);
 
-			switch (task.type) {
-				case "render":
-					await Promise.race([this._processRender(task.data), Zotero.Promise.delay(3000)]);
-					break;
-				case "discard":
-					await Promise.race([this._processDiscard(task.data), Zotero.Promise.delay(3000)]);
-					break;
+			try {
+				switch (task.type) {
+					case "render":
+						await Promise.race([this._processRender(task.data), Zotero.Promise.delay(3000)]);
+						break;
+					case "discard":
+						await Promise.race([this._processDiscard(task.data), Zotero.Promise.delay(3000)]);
+						break;
+				}
+			}
+			catch (e) {
+				this._debug(`Task ${task.type} (${uid}) failed: ${e}`);
 			}
 			
 			this._isProcessingTask = false;
@@ -369,6 +458,12 @@
 			}
 
 			this._debug(`Rendering item ${itemID}, previewType: ${previewType}`);
+
+			// Capture the current task UID to detect zombie renders.
+			// When _processTask's Promise.race times out, this render continues
+			// as a zombie while a new task starts. The new task changes
+			// _lastTaskUID, so the zombie can detect it's outdated.
+			let taskUID = this._lastTaskUID;
 
 			this._isRendering = true;
 			let success = false;
@@ -408,7 +503,11 @@
 				}
 			}
 			finally {
-				this.setPreviewStatus(success ? "success" : "fail");
+				// Only update status if this is still the current task,
+				// not a zombie from a timed-out Promise.race
+				if (this._lastTaskUID === taskUID) {
+					this.setPreviewStatus(success ? "success" : "fail");
+				}
 				this._isRendering = false;
 
 				this._debug(`Render processed, item ${itemID} ${success ? "succeeded" : "failed"}`);
@@ -444,13 +543,23 @@
 				try {
 					_reader.uninit();
 				}
-				catch (e) {}
+				catch {}
 			}
 			this._id("preview")?.remove();
 			// Make previously loaded next-preview be current preview browser
 			let nextPreview = this._id("next-preview");
 			if (nextPreview) {
 				nextPreview.id = "preview";
+				// If the browser's document is already loaded, resolve the promise
+				// immediately. After the rename, its DOMContentLoaded would match
+				// "preview" instead of "next-preview", so the normal handler might
+				// not resolve this. We must check that readyState is "interactive"
+				// or "complete" (not just that contentWindow exists) because
+				// contentWindow can exist before DOMContentLoaded fires.
+				let readyState = nextPreview.contentDocument?.readyState;
+				if (readyState === "interactive" || readyState === "complete") {
+					this._nextPreviewInitializePromise.resolve();
+				}
 			}
 			this._debug("Preview discarded");
 
@@ -546,10 +655,10 @@
 		 */
 		async _renderReader(itemID) {
 			this.setPreviewStatus("loading");
-			// This only need to be awaited during first load
+			// This only need to be awaited during first load.
+			// _initializePromise (awaited in _processTask) already ensures both
+			// preview and next-preview are ready on first load.
 			await this._previewInitializePromise.promise;
-			// This should be awaited in the following refreshes
-			await this._nextPreviewInitializePromise.promise;
 
 			this._tryAbortRender(itemID);
 
@@ -578,7 +687,7 @@
 
 		async _renderMedia() {
 			this.setPreviewStatus("loading");
-			let mediaLoadPromise = new Zotero.Promise.defer();
+			let mediaLoadPromise = Zotero.Promise.defer();
 			let mediaID = `${this.previewType}-preview`;
 			let media = this._id(mediaID);
 			// Create media element when needed to avoid unnecessarily loading libs like libavcodec, libvpx, etc.
@@ -604,6 +713,13 @@
 		_handleReaderLoad(event) {
 			if (this._id("preview")?.contentWindow?.document === event.target) {
 				this._previewInitializePromise.resolve();
+				// If there is no next-preview element, this preview was likely
+				// a next-preview promoted by _processDiscard before its
+				// DOMContentLoaded fired. Resolve that promise too so
+				// _processDiscard doesn't hang awaiting it.
+				if (!this._id("next-preview")) {
+					this._nextPreviewInitializePromise.resolve();
+				}
 			}
 			else if (this._id("next-preview")?.contentWindow?.document === event.target) {
 				this._nextPreviewInitializePromise.resolve();
@@ -651,10 +767,6 @@
 			!scaleRatio && (scaleRatio = defaultSize);
 			this.style.setProperty("--width-height-ratio", scaleRatio);
 		}
-
-		_handleContentDarkModeChange = (useDarkMode) => {
-			this.querySelector(".btn-container").classList.toggle("dark", useDarkMode);
-		};
 
 		_id(id) {
 			return this.querySelector(`#${id}`);

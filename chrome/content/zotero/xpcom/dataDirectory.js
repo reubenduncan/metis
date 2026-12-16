@@ -53,7 +53,7 @@ Zotero.DataDirectory = {
 	_warnOnUnsafeLocation: true,
 	
 	
-	init: Zotero.Promise.coroutine(function* () {
+	init: async function () {
 		var dataDir;
 		var dbFilename = this.getDatabaseFilename();
 		// Handle directory specified on command line
@@ -73,7 +73,7 @@ Zotero.DataDirectory = {
 				}
 				
 				// Require parent directory to exist
-				if (!(yield OS.File.exists(PathUtils.parent(dir)))) {
+				if (!((await OS.File.exists(PathUtils.parent(dir))))) {
 					throw `Parent directory of -datadir ${dir} not found`;
 				}
 				
@@ -113,8 +113,8 @@ Zotero.DataDirectory = {
 				let migrationMarker = OS.Path.join(prefVal, this.MIGRATION_MARKER);
 				let dbFile = OS.Path.join(prefVal, dbFilename);
 				
-				if ((yield OS.File.exists(migrationMarker)) && !(yield OS.File.exists(dbFile))) {
-					let contents = yield Zotero.File.getContentsAsync(migrationMarker);
+				if (((await OS.File.exists(migrationMarker))) && !((await OS.File.exists(dbFile)))) {
+					let contents = await Zotero.File.getContentsAsync(migrationMarker);
 					try {
 						let { sourceDir } = JSON.parse(contents);
 						dataDir = OS.Path.normalize(sourceDir);
@@ -139,7 +139,7 @@ Zotero.DataDirectory = {
 				}
 			}
 			
-			if (!(yield OS.File.exists(dataDir)) && dataDir != this.defaultDir) {
+			if (!((await OS.File.exists(dataDir))) && dataDir != this.defaultDir) {
 				// If set to a legacy directory that doesn't exist, forget about it and just use the
 				// new default location, which will either exist or be created below. The most likely
 				// cause of this is a migration, so don't bother looking in other-app profiles.
@@ -161,13 +161,13 @@ Zotero.DataDirectory = {
 			try {
 				if (dataDir != this.defaultDir
 						&& this.isLegacy(dataDir)
-						&& (yield OS.File.exists(OS.Path.join(this.defaultDir, 'move-to-old')))) {
+						&& ((await OS.File.exists(OS.Path.join(this.defaultDir, 'move-to-old'))))) {
 					let newPath = this.defaultDir + '-Old';
-					if (yield OS.File.exists(newPath)) {
+					if (await OS.File.exists(newPath)) {
 						newPath += "-1";
 					}
-					yield Zotero.File.moveDirectory(this.defaultDir, newPath);
-					yield OS.File.remove(OS.Path.join(newPath, 'move-to-old'));
+					await Zotero.File.moveDirectory(this.defaultDir, newPath);
+					await OS.File.remove(OS.Path.join(newPath, 'move-to-old'));
 				}
 			}
 			catch (e) {
@@ -177,26 +177,18 @@ Zotero.DataDirectory = {
 		// New installation of 5.0+ with no data directory specified, so check all the places the data
 		// could be
 		else {
-			let useProfile = false;
-			let useFirefoxProfile = false;
-			let useFirefoxProfileCustom = false;
-			let dataDirNamedAfterProfile = false;
-			
 			dataDir = this.defaultDir;
-			
-			Zotero.fxProfileAccessError = false;
 			
 			// If there's already a profile pointing to the default location, use a different
 			// data directory named after the profile, as long as one either doesn't exist yet or
 			// one does and it contains a database
 			try {
-				if ((yield Zotero.Profile.findOtherProfilesUsingDataDirectory(dataDir, false)).length) {
+				if (((await Zotero.Profile.findOtherProfilesUsingDataDirectory(dataDir))).length) {
 					let profileName = PathUtils.filename(Zotero.Profile.dir).match(/[^.]+\.(.+)/)[1];
 					let newDataDir = this.defaultDir + ' ' + profileName;
-					if (!(yield OS.File.exists(newDataDir))
-							|| (yield OS.File.exists(OS.Path.join(newDataDir, dbFilename)))) {
+					if (!((await OS.File.exists(newDataDir)))
+							|| ((await OS.File.exists(OS.Path.join(newDataDir, dbFilename))))) {
 						dataDir = newDataDir;
-						dataDirNamedAfterProfile = true;
 					}
 				}
 			}
@@ -206,7 +198,7 @@ Zotero.DataDirectory = {
 			
 			// Check for ~/Zotero/zotero.sqlite
 			let dbFile = OS.Path.join(dataDir, dbFilename);
-			if (yield OS.File.exists(dbFile)) {
+			if (await OS.File.exists(dbFile)) {
 				Zotero.debug("Using data directory " + dataDir);
 				this._cache(dataDir);
 				
@@ -216,135 +208,17 @@ Zotero.DataDirectory = {
 				return dataDir;
 			}
 			
-			// Check for <profile dir>/zotero/zotero.sqlite
-			let profileSubdirModTime;
+			// Check for <profile dir>/zotero/zotero.sqlite (Zotero Standalone <5.0)
 			try {
 				let dir = OS.Path.join(Zotero.Profile.dir, this.legacyDirName);
 				let dbFile = OS.Path.join(dir, dbFilename);
-				profileSubdirModTime = new Date((yield IOUtils.stat(dbFile)).lastModified);
-				Zotero.debug(`Database found at ${dbFile}, last modified ${profileSubdirModTime}`);
+				let mtime = new Date(((await IOUtils.stat(dbFile))).lastModified);
+				Zotero.debug(`Database found at ${dbFile}, last modified ${mtime}`);
 				dataDir = dir;
-				useProfile = true;
 			}
 			catch (e) {
 				if (e.name != 'NotFoundError') {
 					throw e;
-				}
-			}
-			
-			//
-			// Check Firefox directory
-			//
-			if (!dataDirNamedAfterProfile) {
-				// Get default profile in Firefox dir
-				let defProfile;
-				let profilesDir = Zotero.Profile.getOtherAppProfilesDir();
-				let profilesParent = profilesDir ? PathUtils.parent(profilesDir) : null;
-				if (profilesParent) {
-					Zotero.debug("Looking for Firefox profile in " + profilesParent);
-					try {
-						defProfile = yield Zotero.Profile.getDefaultInProfilesDir(profilesParent);
-					}
-					catch (e) {
-						Zotero.debug("An error occurred locating the Firefox profile; "
-							+ "not attempting to migrate from Zotero for Firefox");
-						Zotero.logError(e);
-						Zotero.fxProfileAccessError = true;
-					}
-				}
-				if (defProfile) {
-					let profileDir = defProfile[0];
-					Zotero.debug("Found default profile at " + profileDir);
-					
-					// Read in prefs
-					let prefsFile = OS.Path.join(profileDir, "prefs.js");
-					if (yield OS.File.exists(prefsFile)) {
-						let prefs = yield Zotero.Profile.readPrefsFromFile(prefsFile);
-						
-						// Check for data dir pref
-						if (prefs['extensions.zotero.dataDir'] && prefs['extensions.zotero.useDataDir']) {
-							Zotero.debug(`Found custom dataDir of ${prefs['extensions.zotero.dataDir']}`);
-							let nsIFile;
-							try {
-								nsIFile = Components.classes["@mozilla.org/file/local;1"]
-									.createInstance(Components.interfaces.nsIFile);
-								nsIFile.persistentDescriptor = prefs['extensions.zotero.dataDir'];
-							}
-							catch (e) {
-								Zotero.logError(e);
-								if (!useProfile) {
-									let msg = "Persistent descriptor in extensions.zotero.dataDir "
-										+ "did not resolve";
-									Zotero.debug(msg, 1);
-									throw new DOMException(msg, 'NotFoundError');
-								}
-							}
-							try {
-								let dbFile = OS.Path.join(nsIFile.path, dbFilename);
-								let mtime = new Date((yield IOUtils.stat(dbFile)).lastModified);
-								Zotero.debug(`Database found at ${dbFile}, last modified ${mtime}`);
-								// If custom location has a newer DB, use that
-								if (!useProfile || mtime > profileSubdirModTime) {
-									dataDir = nsIFile.path;
-									useFirefoxProfileCustom = true;
-									useProfile = false;
-								}
-							}
-							catch (e) {
-								Zotero.logError(e);
-								// If we have a DB in the Zotero profile and get an error trying to
-								// access the custom location in Firefox, use the Zotero profile, since
-								// there's at least some chance it's right. Otherwise, throw an error.
-								if (!useProfile) {
-									// The error message normally gets the path from the pref, but
-									// we got it from the prefs file, so include it here
-									e.dataDir = nsIFile.path;
-									throw e;
-								}
-								Zotero.fxProfileAccessError = true;
-							}
-						}
-						// If no custom dir specified, check for a subdirectory
-						else {
-							try {
-								let dir = OS.Path.join(profileDir, this.legacyDirName);
-								let dbFile = OS.Path.join(dir, dbFilename);
-								let mtime = new Date((yield IOUtils.stat(dbFile)).lastModified);
-								Zotero.debug(`Database found at ${dbFile}, last modified ${mtime}`);
-								// If newer than Zotero profile directory, use this one
-								if (!useProfile || mtime > profileSubdirModTime) {
-									dataDir = dir;
-									useFirefoxProfile = true;
-									useProfile = false;
-								}
-							}
-							// Legacy subdirectory doesn't exist or there was a problem accessing it, so
-							// just fall through to default location
-							catch (e) {
-								if (e.name != 'NotFoundError') {
-									Zotero.logError(e);
-									Zotero.fxProfileAccessError = true;
-								}
-							}
-						}
-						
-						// If using data directory from Zotero for Firefox, transfer those prefs, because
-						// the fact that that DB was more recent and wasn't set in the Zotero profile prefs
-						// means that they were using Firefox.
-						if (useFirefoxProfile || useFirefoxProfileCustom) {
-							for (let key in prefs) {
-								if (key.substr(0, ZOTERO_CONFIG.PREF_BRANCH.length) === ZOTERO_CONFIG.PREF_BRANCH
-										&& key !== "extensions.zotero.firstRun2") {
-									Zotero.Prefs.set(key.substr(ZOTERO_CONFIG.PREF_BRANCH.length), prefs[key]);
-								}
-							}
-							
-							// If data directory setting was transferred, use that
-							if (Zotero.Prefs.get('useDataDir')) {
-								return this.init();
-							}
-						}
-					}
 				}
 			}
 			
@@ -353,7 +227,7 @@ Zotero.DataDirectory = {
 		
 		Zotero.debug("Using data directory " + dataDir);
 		try {
-			yield Zotero.File.createDirectoryIfMissingAsync(dataDir);
+			await Zotero.File.createDirectoryIfMissingAsync(dataDir);
 		}
 		catch (e) {
 			// TEMP: OS.Constants.Win.ERROR_ACCESS_DENIED no longer available, but we should
@@ -386,7 +260,7 @@ Zotero.DataDirectory = {
 						null, null, {}
 					);
 					if (index == 0) {
-						let changed = yield Zotero.DataDirectory.choose(true);
+						let changed = await Zotero.DataDirectory.choose(true);
 						if (!changed) {
 							Zotero.Utilities.Internal.quit();
 						}
@@ -413,7 +287,7 @@ Zotero.DataDirectory = {
 						Zotero.Utilities.Internal.quit();
 					}
 					else if (index == 2) {
-						let changed = yield Zotero.DataDirectory.choose(true);
+						let changed = await Zotero.DataDirectory.choose(true);
 						if (!changed) {
 							Zotero.Utilities.Internal.quit();
 							return;
@@ -424,7 +298,7 @@ Zotero.DataDirectory = {
 			}
 		}
 		this._cache(dataDir);
-	}),
+	},
 	
 	
 	_cache: function (dir) {
@@ -468,7 +342,7 @@ Zotero.DataDirectory = {
 				fp.init(win, Zotero.getString('dataDir.selectDir'), fp.modeGetFolder);
 				fp.displayDirectory = this._dir ? this._dir : PathUtils.parent(this.defaultDir);
 				fp.appendFilters(fp.filterAll);
-				if (await fp.show() == fp.returnOK) {
+				if ((await fp.show()) == fp.returnOK) {
 					let file = Zotero.File.pathToFile(fp.file);
 					let dialogText = '';
 					let dialogTitle = '';
@@ -599,7 +473,7 @@ Zotero.DataDirectory = {
 			fp.init(win, Zotero.getString('dataDir.selectNewDir', Zotero.clientName), fp.modeGetFolder);
 			fp.displayDirectory = this.dir;
 			fp.appendFilters(fp.filterAll);
-			if (await fp.show() == fp.returnOK) {
+			if ((await fp.show()) == fp.returnOK) {
 				let file = Zotero.File.pathToFile(fp.file);
 				
 				if (file.directoryEntries.hasMoreElements()) {
@@ -620,7 +494,7 @@ Zotero.DataDirectory = {
 	},
 	
 	
-	checkForUnsafeLocation: Zotero.Promise.coroutine(function* (path) {
+	checkForUnsafeLocation: async function (path) {
 		if (!this._warnOnUnsafeLocation || !Zotero.Prefs.get('warnOnUnsafeDataDir')) {
 			return;
 		}
@@ -645,7 +519,7 @@ Zotero.DataDirectory = {
 
 			// Yes - display dialog.
 			if (index == 0) {
-				yield this.choose(true);
+				await this.choose(true);
 			}
 			else if (index == 2) {
 				Zotero.launchURL('https://www.zotero.org/support/kb/data_directory_in_cloud_storage_folder');
@@ -654,7 +528,7 @@ Zotero.DataDirectory = {
 				Zotero.Prefs.set('warnOnUnsafeDataDir', false);
 			}
 		}
-	}),
+	},
 	
 	
 	isLegacy: function (dir) {
@@ -667,16 +541,16 @@ Zotero.DataDirectory = {
 	},
 	
 	
-	isNewDirOnDifferentDrive: Zotero.Promise.coroutine(function* (oldDir, newDir) {
+	isNewDirOnDifferentDrive: async function (oldDir, newDir) {
 		var filename = 'zotero-migration.tmp';
 		var tmpFile = OS.Path.join(Zotero.getTempDirectory().path, filename);
-		yield Zotero.File.putContentsAsync(tmpFile, ' ');
+		await Zotero.File.putContentsAsync(tmpFile, ' ');
 		var testPath = OS.Path.normalize(OS.Path.join(newDir, '..', filename));
 		try {
 			// Attempt moving the marker with noCopy
-			yield OS.File.move(tmpFile, testPath, { noCopy: true });
+			await OS.File.move(tmpFile, testPath, { noCopy: true });
 		} catch(e) {
-			yield OS.File.remove(tmpFile);
+			await OS.File.remove(tmpFile);
 			
 			if (e instanceof OS.File.Error) {
 				if (e.unixErrno != undefined && e.unixErrno == ChromeUtils.getLibcConstants().EXDEV) {
@@ -690,9 +564,9 @@ Zotero.DataDirectory = {
 			}
 			throw e;
 		}
-		yield OS.File.remove(testPath);
+		await OS.File.remove(testPath);
 		return false;
-	}),
+	},
 	
 	
 	isStorageDirectory: async function (dir) {
@@ -717,110 +591,6 @@ Zotero.DataDirectory = {
 		}
 		
 		return oldPath === OS.Path.normalize(dir);
-	},
-	
-	
-	// TODO: Remove after 5.0 upgrades
-	checkForLostLegacy: async function () {
-		var currentDir = this.dir;
-		if (currentDir != this.defaultDir) return;
-		if (Zotero.Prefs.get('ignoreLegacyDataDir.auto') || Zotero.Prefs.get('ignoreLegacyDataDir.explicit')) return;
-		try {
-			let profilesDir = Zotero.Profile.getOtherAppProfilesDir();
-			let profilesParent = profilesDir ? PathUtils.parent(profilesDir) : null;
-			if (!profilesParent) {
-				return;
-			}
-			Zotero.debug("Looking for Firefox profile in " + profilesParent);
-			
-			// get default profile
-			var defProfile;
-			try {
-				defProfile = await Zotero.Profile.getDefaultInProfilesDir(profilesParent);
-			}
-			catch (e) {
-				Zotero.logError(e);
-				return;
-			}
-			if (!defProfile) {
-				return;
-			}
-			let profileDir = defProfile[0];
-			Zotero.debug("Found default profile at " + profileDir);
-			
-			let dir;
-			let mtime;
-			try {
-				dir = OS.Path.join(profileDir, this.legacyDirName);
-				let dbFile = OS.Path.join(dir, this.getDatabaseFilename());
-				let info = await IOUtils.stat(dbFile);
-				if (info.size < 1200000) {
-					Zotero.debug(`Legacy database is ${info.size} bytes -- ignoring`);
-					Zotero.Prefs.set('ignoreLegacyDataDir.auto', true);
-					return;
-				}
-				mtime = new Date(info.lastModified);
-				if (mtime < new Date(2017, 6, 1)) {
-					Zotero.debug(`Legacy database was last modified on ${mtime.toString()} -- ignoring`);
-					Zotero.Prefs.set('ignoreLegacyDataDir.auto', true);
-					return;
-				}
-				Zotero.debug(`Legacy database found at ${dbFile}, last modified ${mtime}`);
-			}
-			catch (e) {
-				Zotero.Prefs.set('ignoreLegacyDataDir.auto', true);
-				if (e.name == 'NotFoundError') {
-					return;
-				}
-				throw e;
-			}
-			
-			let ps = Services.prompt;
-			let buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
-				+ (ps.BUTTON_POS_1) * (ps.BUTTON_TITLE_CANCEL)
-				+ (ps.BUTTON_POS_2) * (ps.BUTTON_TITLE_IS_STRING);
-			let dontAskAgain = {};
-			let index = ps.confirmEx(null,
-				"Other Data Directory Found",
-				"Zotero found a previous data directory within your Firefox profile, "
-					+ `last modified on ${mtime.toLocaleDateString()}. `
-					+ "If items or files are missing from Zotero that were present in Zotero for Firefox, "
-					+ "your previous data directory may not have been properly migrated to the new default location "
-					+ `in ${this.defaultDir}.\n\n`
-					+ `Do you wish to continue using the current data directory or switch to the previous one?\n\n`
-					+ `If you switch, your current data directory will be moved to ${this.defaultDir + '-Old'}, `
-					+ `and the previous directory will be migrated to ${this.defaultDir}.`,
-				buttonFlags,
-				"Use Current Directory",
-				null,
-				"Switch to Previous Directory",
-				"Don\u0027t ask me again",
-				dontAskAgain
-			);
-			if (index == 1) {
-				return;
-			}
-			if (dontAskAgain.value) {
-				Zotero.Prefs.set('ignoreLegacyDataDir.explicit', true);
-			}
-			if (index == 0) {
-				return;
-			}
-			
-			// Switch to previous directory
-			this.set(dir);
-			// Set a marker to rename the current ~/Zotero directory
-			try {
-				await Zotero.File.putContentsAsync(OS.Path.join(this.defaultDir, 'move-to-old'), '');
-			}
-			catch (e) {
-				Zotero.logError(e);
-			}
-			Zotero.Utilities.Internal.quit(true);
-		}
-		catch (e) {
-			Zotero.logError(e);
-		}
 	},
 	
 	
@@ -876,14 +646,14 @@ Zotero.DataDirectory = {
 	 * @param {String} targetDir - Target directory, which may be the same; except in tests, this is
 	 *     the default data directory
 	 */
-	checkForMigration: Zotero.Promise.coroutine(function* (dataDir, newDir) {
+	checkForMigration: async function (dataDir, newDir) {
 		if (!this.canMigrate(dataDir)) {
 			return false;
 		}
 		
 		let migrationMarker = OS.Path.join(dataDir, this.MIGRATION_MARKER);
 		try {
-			var exists = yield OS.File.exists(migrationMarker)
+			var exists = await OS.File.exists(migrationMarker)
 		}
 		catch (e) {
 			Zotero.logError(e);
@@ -894,7 +664,7 @@ Zotero.DataDirectory = {
 			
 			// Skip automatic migration if there's a non-empty directory at the new location
 			// TODO: Notify user
-			if ((yield OS.File.exists(newDir)) && !(yield Zotero.File.directoryIsEmpty(newDir))) {
+			if (((await OS.File.exists(newDir))) && !((await Zotero.File.directoryIsEmpty(newDir)))) {
 				Zotero.debug(`${newDir} exists and is non-empty -- skipping migration`);
 				return false;
 			}
@@ -902,7 +672,7 @@ Zotero.DataDirectory = {
 		
 		// Skip migration if new dir on different drive and prompt
 		try {
-			if (yield this.isNewDirOnDifferentDrive(dataDir, newDir)) {
+			if (await this.isNewDirOnDifferentDrive(dataDir, newDir)) {
 				Zotero.debug(`New dataDir ${newDir} is on a different drive from ${dataDir} -- skipping migration`);
 				Zotero.DataDirectory.newDirOnDifferentDrive = true;
 				
@@ -921,11 +691,11 @@ Zotero.DataDirectory = {
 		// If there are other profiles pointing to the old directory, make sure we can edit the prefs.js
 		// file before doing anything, or else we risk orphaning a 4.0 installation
 		try {
-			let otherProfiles = yield Zotero.Profile.findOtherProfilesUsingDataDirectory(dataDir);
+			let otherProfiles = await Zotero.Profile.findOtherProfilesUsingDataDirectory(dataDir);
 			// 'touch' each prefs.js file to make sure we can access it
 			for (let dir of otherProfiles) {
 				let prefsFile = OS.Path.join(dir, "prefs.js");
-				yield IOUtils.setModificationTime(prefsFile);
+				await IOUtils.setModificationTime(prefsFile);
 			}
 		}
 		catch (e) {
@@ -938,7 +708,7 @@ Zotero.DataDirectory = {
 		}
 		
 		if (automatic) {
-			yield this.markForMigration(dataDir, true);
+			await this.markForMigration(dataDir, true);
 		}
 		
 		let sourceDir;
@@ -948,7 +718,7 @@ Zotero.DataDirectory = {
 		// Check whether this is an automatic or manual migration
 		let contents;
 		try {
-			contents = yield Zotero.File.getContentsAsync(migrationMarker);
+			contents = await Zotero.File.getContentsAsync(migrationMarker);
 			({ sourceDir, automatic } = JSON.parse(contents));
 		}
 		catch (e) {
@@ -992,7 +762,7 @@ Zotero.DataDirectory = {
 			Zotero.logError(e);
 		}
 		try {
-			errors = yield this.migrate(oldDir, newDir, partial, progressHandler);
+			errors = await this.migrate(oldDir, newDir, partial, progressHandler);
 		}
 		catch (e) {
 			// Complete failure (failed to create new directory, copy marker, or move database)
@@ -1004,7 +774,7 @@ Zotero.DataDirectory = {
 				+ e
 				+ "\n\n"
 				+ Zotero.getString(`dataDir.migration.failure.full.${mode}.text2`, Zotero.appName);
-			yield this.fullMigrationFailurePrompt(oldDir, newDir, error);
+			await this.fullMigrationFailurePrompt(oldDir, newDir, error);
 			
 			// Clear status line from progress meter
 			try {
@@ -1048,15 +818,15 @@ Zotero.DataDirectory = {
 			else if (index == 2) {
 				try {
 					let firstEntry;
-					yield Zotero.File.iterateDirectory(oldDir, function (entry, index, iterator) {
+					await Zotero.File.iterateDirectory(oldDir, function (entry, index, iterator) {
 						firstEntry = entry;
 						iterator.close();
 					});
 					if (firstEntry) {
-						yield Zotero.File.reveal(firstEntry.path);
+						await Zotero.File.reveal(firstEntry.path);
 					}
 					// Focus the database file in the new directory
-					yield Zotero.File.reveal(OS.Path.join(newDir, this.getDatabaseFilename()));
+					await Zotero.File.reveal(OS.Path.join(newDir, this.getDatabaseFilename()));
 				}
 				catch (e) {
 					Zotero.logError(e);
@@ -1067,10 +837,10 @@ Zotero.DataDirectory = {
 				return;
 			}
 		}
-	}),
+	},
 	
 	
-	fullMigrationFailurePrompt: Zotero.Promise.coroutine(function* (oldDir, newDir, error) {
+	fullMigrationFailurePrompt: async function (oldDir, newDir, error) {
 		let ps = Services.prompt;
 		let buttonFlags = (ps.BUTTON_POS_0) * (ps.BUTTON_TITLE_IS_STRING)
 			+ (ps.BUTTON_POS_1) * (ps.BUTTON_TITLE_IS_STRING);
@@ -1086,11 +856,11 @@ Zotero.DataDirectory = {
 			null, null, {}
 		);
 		if (index == 0) {
-			yield Zotero.File.reveal(oldDir);
+			await Zotero.File.reveal(oldDir);
 			Zotero.skipLoading = true;
 			Zotero.Utilities.Internal.quitZotero();
 		}
-	}),
+	},
 	
 	
 	/**
@@ -1104,7 +874,7 @@ Zotero.DataDirectory = {
 	 * @param {String} newDir
 	 * @return {Error[]}
 	 */
-	migrate: Zotero.Promise.coroutine(function* (oldDir, newDir, partial) {
+	migrate: async function (oldDir, newDir, partial) {
 		var dbName = this.getDatabaseFilename();
 		var errors = [];
 		
@@ -1113,12 +883,12 @@ Zotero.DataDirectory = {
 			Zotero.logError(e);
 		}
 		
-		if (!(yield OS.File.exists(oldDir))) {
+		if (!((await OS.File.exists(oldDir)))) {
 			Zotero.debug(`Old directory ${oldDir} doesn't exist -- nothing to migrate`);
 			try {
 				let newMigrationMarker = OS.Path.join(newDir, this.MIGRATION_MARKER);
 				Zotero.debug("Removing " + newMigrationMarker);
-				yield OS.File.remove(newMigrationMarker);
+				await OS.File.remove(newMigrationMarker);
 			}
 			catch (e) {
 				Zotero.logError(e);
@@ -1135,7 +905,7 @@ Zotero.DataDirectory = {
 		
 		// Create the new directory
 		if (!partial) {
-			yield IOUtils.makeDirectory(
+			await IOUtils.makeDirectory(
 				newDir,
 				{
 					ignoreExisting: false,
@@ -1147,8 +917,8 @@ Zotero.DataDirectory = {
 		// Copy marker
 		let oldMarkerFile = OS.Path.join(oldDir, this.MIGRATION_MARKER);
 		// Marker won't exist on subsequent attempts after partial failure
-		if (yield OS.File.exists(oldMarkerFile)) {
-			yield OS.File.copy(oldMarkerFile, OS.Path.join(newDir, this.MIGRATION_MARKER));
+		if (await OS.File.exists(oldMarkerFile)) {
+			await OS.File.copy(oldMarkerFile, OS.Path.join(newDir, this.MIGRATION_MARKER));
 		}
 		
 		// Update the data directory setting first so that a failure immediately after the move won't
@@ -1159,7 +929,7 @@ Zotero.DataDirectory = {
 		if (!partial) {
 			Zotero.debug("Moving " + dbName);
 			try {
-				yield OS.File.move(OS.Path.join(oldDir, dbName), OS.Path.join(newDir, dbName));
+				await OS.File.move(OS.Path.join(oldDir, dbName), OS.Path.join(newDir, dbName));
 			}
 			// If moving the database failed, revert to the old data directory and clear marker files
 			catch (e) {
@@ -1171,14 +941,14 @@ Zotero.DataDirectory = {
 					this.set(oldDir);
 				}
 				try {
-					yield OS.File.remove(oldMarkerFile, { ignoreAbsent: true });
+					await OS.File.remove(oldMarkerFile, { ignoreAbsent: true });
 				}
 				catch (e) {
 					Zotero.logError(e);
 				}
 				try {
-					yield OS.File.remove(OS.Path.join(newDir, this.MIGRATION_MARKER));
-					yield OS.File.removeEmptyDir(newDir);
+					await OS.File.remove(OS.Path.join(newDir, this.MIGRATION_MARKER));
+					await OS.File.removeEmptyDir(newDir);
 				}
 				catch (e) {
 					Zotero.logError(e);
@@ -1191,13 +961,13 @@ Zotero.DataDirectory = {
 		// If the migration is interrupted after this, it can be continued later based on the migration
 		// marker in the new directory.
 		try {
-			yield OS.File.remove(OS.Path.join(oldDir, this.MIGRATION_MARKER));
+			await OS.File.remove(OS.Path.join(oldDir, this.MIGRATION_MARKER));
 		}
 		catch (e) {
 			addError(e);
 		}
 		
-		errors = errors.concat(yield Zotero.File.moveDirectory(
+		errors = errors.concat(await Zotero.File.moveDirectory(
 			oldDir,
 			newDir,
 			{
@@ -1216,7 +986,7 @@ Zotero.DataDirectory = {
 			try {
 				let newMigrationMarker = OS.Path.join(newDir, this.MIGRATION_MARKER);
 				Zotero.debug("Removing " + newMigrationMarker);
-				yield OS.File.remove(newMigrationMarker);
+				await OS.File.remove(newMigrationMarker);
 				
 				Zotero.debug("Migration successful");
 			}
@@ -1227,10 +997,10 @@ Zotero.DataDirectory = {
 		
 		// Update setting in other profiles that point to this data directory
 		try {
-			let otherProfiles = yield Zotero.Profile.findOtherProfilesUsingDataDirectory(oldDir);
+			let otherProfiles = await Zotero.Profile.findOtherProfilesUsingDataDirectory(oldDir);
 			for (let dir of otherProfiles) {
 				try {
-					yield Zotero.Profile.updateProfileDataDirectory(dir, oldDir, newDir);
+					await Zotero.Profile.updateProfileDataDirectory(dir, oldDir, newDir);
 				}
 				catch (e) {
 					Zotero.logError("Error updating " + OS.Path.join(dir.path, "prefs.js"));
@@ -1243,7 +1013,7 @@ Zotero.DataDirectory = {
 		}
 		
 		return errors;
-	}),
+	},
 	
 	
 	getDatabaseFilename: function (name) {

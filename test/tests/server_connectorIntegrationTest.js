@@ -28,7 +28,8 @@ describe("Connector HTTP Integration Server", function () {
 					`${serverURL}/execCommand`,
 					{
 						headers: {
-							"Content-Type": "application/json"
+							"Content-Type": "application/json",
+							"X-Zotero-Connector-API-Version": "2"
 						},
 						body: JSON.stringify({
 							command: "addEditCitation",
@@ -52,7 +53,7 @@ describe("Connector HTTP Integration Server", function () {
 	describe('/connector/document/respond', function () {
 		it('should pass along the request body via HTTPIntegrationClient', async function () {
 			try {
-				Zotero.HTTPIntegrationClient.deferredResponse = new Zotero.Promise.defer();
+				Zotero.HTTPIntegrationClient.deferredResponse = Zotero.Promise.defer();
 
 				let postBody = { outputFormat: 'html' };
 				Zotero.HTTP.request(
@@ -60,7 +61,8 @@ describe("Connector HTTP Integration Server", function () {
 					`${serverURL}/respond`,
 					{
 						headers: {
-							"Content-Type": "application/json"
+							"Content-Type": "application/json",
+							"X-Zotero-Connector-API-Version": "2"
 						},
 						body: JSON.stringify(postBody),
 					},

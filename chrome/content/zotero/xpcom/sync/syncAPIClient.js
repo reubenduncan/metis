@@ -50,19 +50,22 @@ Zotero.Sync.APIClient.prototype = {
 	UPLOAD_TIMEOUT: 120000,
 	
 	
-	getKeyInfo: Zotero.Promise.coroutine(function* (options={}) {
+	getKeyInfo: async function (options={}) {
 		var uri = this.baseURL + "keys/current";
+		if (options.includeEmails) {
+			uri += "?includeEmails=1";
+		}
 		let opts = {};
 		Object.assign(opts, options);
 		opts.successCodes = [200, 403, 404];
-		var xmlhttp = yield this.makeRequest("GET", uri, opts);
+		var xmlhttp = await this.makeRequest("GET", uri, opts);
 		if (xmlhttp.status == 403) {
 			return false;
 		}
 		var json = this._parseJSON(xmlhttp.responseText);
 		delete json.key;
 		return json;
-	}),
+	},
 	
 	
 	/**
@@ -70,13 +73,13 @@ Zotero.Sync.APIClient.prototype = {
 	 *
 	 * Note: This is the version for group metadata, not library data.
 	 */
-	getGroupVersions: Zotero.Promise.coroutine(function* (userID) {
+	getGroupVersions: async function (userID) {
 		if (!userID) throw new Error("User ID not provided");
 		
 		var uri = this.baseURL + "users/" + userID + "/groups?format=versions";
-		var xmlhttp = yield this.makeRequest("GET", uri);
+		var xmlhttp = await this.makeRequest("GET", uri);
 		return this._parseJSON(xmlhttp.responseText);
-	}),
+	},
 	
 	/**
 	 * Get group metadata for userID
@@ -84,35 +87,35 @@ Zotero.Sync.APIClient.prototype = {
 	 * @param {Integer} userID
 	 * @return {Object} - Group metadata response
 	 */	
-	getGroups: Zotero.Promise.coroutine(function* (userID) {
+	getGroups: async function (userID) {
 		if (!userID) throw new Error("User ID not provided");
 		
 		var uri = this.baseURL + "users/" + userID + "/groups";
-		return yield this.getPaginatedResults(
+		return await this.getPaginatedResults(
 			uri,
 			(previous, xmlhttp, restart) => [...previous, ...this._parseJSON(xmlhttp.responseText)],
 			[]
 		);
-	}),
+	},
 	
 	
 	/**
 	 * @param {Integer} groupID
 	 * @return {Object|false} - Group metadata response, or false if group not found
 	 */
-	getGroup: Zotero.Promise.coroutine(function* (groupID) {
+	getGroup: async function (groupID) {
 		if (!groupID) throw new Error("Group ID not provided");
 		
 		var uri = this.baseURL + "groups/" + groupID;
-		var xmlhttp = yield this.makeRequest("GET", uri, { successCodes: [200, 404] });
+		var xmlhttp = await this.makeRequest("GET", uri, { successCodes: [200, 404] });
 		if (xmlhttp.status == 404) {
 			return false;
 		}
 		return this._parseJSON(xmlhttp.responseText);
-	}),
+	},
 	
 	
-	getSettings: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, since) {
+	getSettings: async function (libraryType, libraryTypeID, since) {
 		var params = {
 			libraryType: libraryType,
 			libraryTypeID: libraryTypeID,
@@ -130,7 +133,7 @@ Zotero.Sync.APIClient.prototype = {
 				"If-Modified-Since-Version": since
 			};
 		}
-		var xmlhttp = yield this.makeRequest("GET", uri, options);
+		var xmlhttp = await this.makeRequest("GET", uri, options);
 		if (xmlhttp.status == 304) {
 			return false;
 		}
@@ -138,14 +141,14 @@ Zotero.Sync.APIClient.prototype = {
 			libraryVersion: this._getLastModifiedVersion(xmlhttp),
 			settings: this._parseJSON(xmlhttp.responseText)
 		};
-	}),
+	},
 	
 	
 	/**
 	 * @return {Object|false} - An object with 'libraryVersion' and a 'deleted' object, or
 	 *     false if 'since' is earlier than the beginning of the delete log
 	 */
-	getDeleted: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, since) {
+	getDeleted: async function (libraryType, libraryTypeID, since) {
 		var params = {
 			target: "deleted",
 			libraryType: libraryType,
@@ -153,7 +156,7 @@ Zotero.Sync.APIClient.prototype = {
 			since: since || 0
 		};
 		var uri = this.buildRequestURI(params);
-		var xmlhttp = yield this.makeRequest("GET", uri, { successCodes: [200, 409] });
+		var xmlhttp = await this.makeRequest("GET", uri, { successCodes: [200, 409] });
 		if (xmlhttp.status == 409) {
 			Zotero.debug(`'since' value '${since}' is earlier than the beginning of the delete log`);
 			return false;
@@ -162,7 +165,7 @@ Zotero.Sync.APIClient.prototype = {
 			libraryVersion: this._getLastModifiedVersion(xmlhttp),
 			deleted: this._parseJSON(xmlhttp.responseText)
 		};
-	}),
+	},
 	
 	
 	getKeys: async function (libraryType, libraryTypeID, queryParams) {
@@ -207,7 +210,7 @@ Zotero.Sync.APIClient.prototype = {
 	 * @return {Promise<Object>|false} - Object with 'libraryVersion' and 'results', or false if
 	 *     nothing changed since specified library version
 	 */
-	getVersions: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, objectType, queryParams) {
+	getVersions: async function (libraryType, libraryTypeID, objectType, queryParams) {
 		var objectTypePlural = Zotero.DataObjectUtilities.getObjectTypePlural(objectType);
 		
 		var params = {
@@ -235,7 +238,7 @@ Zotero.Sync.APIClient.prototype = {
 		var options = {
 			successCodes: [200, 304]
 		};
-		var xmlhttp = yield this.makeRequest("GET", uri, options);
+		var xmlhttp = await this.makeRequest("GET", uri, options);
 		if (xmlhttp.status == 304) {
 			return false;
 		}
@@ -247,7 +250,7 @@ Zotero.Sync.APIClient.prototype = {
 			libraryVersion: libraryVersion,
 			versions: this._parseJSON(xmlhttp.responseText)
 		};
-	}),
+	},
 	
 	
 	/**
@@ -330,7 +333,30 @@ Zotero.Sync.APIClient.prototype = {
 	},
 	
 	
-	uploadSettings: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, libraryVersion, settings) {
+	deleteSettings: async function (libraryType, libraryTypeID, libraryVersion, keys) {
+		let params = {
+			target: 'settings',
+			libraryType: libraryType,
+			libraryTypeID: libraryTypeID
+		};
+		let baseURI = this.buildRequestURI(params);
+		let sep = baseURI.includes('?') ? '&' : '?';
+		let xmlhttp = await this.makeRequest("DELETE",
+			baseURI + sep + 'settingKey=' + keys.map(encodeURIComponent).join(','),
+			{
+				headers: {
+					"If-Unmodified-Since-Version": libraryVersion
+				},
+				successCodes: [204, 412],
+				timeout: this.UPLOAD_TIMEOUT,
+			}
+		);
+		this._check412(xmlhttp);
+		return this._getLastModifiedVersion(xmlhttp);
+	},
+
+
+	uploadSettings: async function (libraryType, libraryTypeID, libraryVersion, settings) {
 		var method = "POST";
 		var objectType = "setting";
 		var objectTypePlural = "settings";
@@ -348,20 +374,23 @@ Zotero.Sync.APIClient.prototype = {
 		};
 		var uri = this.buildRequestURI(params);
 		
-		var xmlhttp = yield this.makeRequest(method, uri, {
+		var xmlhttp = await this.makeRequest(method, uri, {
 			headers: {
 				"Content-Type": "application/json",
 				"If-Unmodified-Since-Version": libraryVersion
 			},
 			body: json,
-			successCodes: [204, 412]
+			successCodes: [200, 204, 412]
 		});
 		this._check412(xmlhttp);
-		return this._getLastModifiedVersion(xmlhttp);
-	}),
+		return {
+			libraryVersion: this._getLastModifiedVersion(xmlhttp),
+			results: xmlhttp.status == 200 ? this._parseJSON(xmlhttp.responseText) : null
+		};
+	},
 	
 	
-	uploadObjects: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, method, libraryVersion, objectType, objects) {
+	uploadObjects: async function (libraryType, libraryTypeID, method, libraryVersion, objectType, objects) {
 		if (method != 'POST' && method != 'PATCH') {
 			throw new Error("Invalid method '" + method + "'");
 		}
@@ -381,7 +410,7 @@ Zotero.Sync.APIClient.prototype = {
 		};
 		var uri = this.buildRequestURI(params);
 		
-		var xmlhttp = yield this.makeRequest(method, uri, {
+		var xmlhttp = await this.makeRequest(method, uri, {
 			headers: {
 				"Content-Type": "application/json",
 				"If-Unmodified-Since-Version": libraryVersion
@@ -395,10 +424,10 @@ Zotero.Sync.APIClient.prototype = {
 			libraryVersion: this._getLastModifiedVersion(xmlhttp),
 			results: this._parseJSON(xmlhttp.responseText)
 		};
-	}),
+	},
 	
 	
-	uploadDeletions: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, libraryVersion, objectType, keys) {
+	uploadDeletions: async function (libraryType, libraryTypeID, libraryVersion, objectType, keys) {
 		var objectTypePlural = Zotero.DataObjectUtilities.getObjectTypePlural(objectType);
 		
 		Zotero.debug(`Uploading ${keys.length} ${objectType} deletion`
@@ -418,7 +447,7 @@ Zotero.Sync.APIClient.prototype = {
 			params[objectType + "Key"] = keys.join(",");
 		}
 		var uri = this.buildRequestURI(params);
-		var xmlhttp = yield this.makeRequest("DELETE", uri, {
+		var xmlhttp = await this.makeRequest("DELETE", uri, {
 			headers: {
 				"If-Unmodified-Since-Version": libraryVersion
 			},
@@ -427,10 +456,10 @@ Zotero.Sync.APIClient.prototype = {
 		});
 		this._check412(xmlhttp);
 		return this._getLastModifiedVersion(xmlhttp);
-	}),
+	},
 	
 	
-	getFullTextVersions: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, since) {
+	getFullTextVersions: async function (libraryType, libraryTypeID, since) {
 		var params = {
 			libraryType: libraryType,
 			libraryTypeID: libraryTypeID,
@@ -444,22 +473,22 @@ Zotero.Sync.APIClient.prototype = {
 		// TODO: Use pagination
 		var uri = this.buildRequestURI(params);
 		
-		var xmlhttp = yield this.makeRequest("GET", uri);
+		var xmlhttp = await this.makeRequest("GET", uri);
 		return {
 			libraryVersion: this._getLastModifiedVersion(xmlhttp),
 			versions: this._parseJSON(xmlhttp.responseText)
 		};
-	}),
+	},
 	
 	
-	getFullTextForItem: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, itemKey) {
+	getFullTextForItem: async function (libraryType, libraryTypeID, itemKey) {
 		var params = {
 			libraryType: libraryType,
 			libraryTypeID: libraryTypeID,
 			target: `items/${itemKey}/fulltext`
 		};
 		var uri = this.buildRequestURI(params);
-		var xmlhttp = yield this.makeRequest("GET", uri, { successCodes: [200, 404] });
+		var xmlhttp = await this.makeRequest("GET", uri, { successCodes: [200, 404] });
 		if (xmlhttp.status == 404) {
 			return false;
 		}
@@ -471,17 +500,17 @@ Zotero.Sync.APIClient.prototype = {
 			version: this._getLastModifiedVersion(xmlhttp),
 			data: this._parseJSON(xmlhttp.responseText)
 		};
-	}),
+	},
 	
 	
-	setFullTextForItems: Zotero.Promise.coroutine(function* (libraryType, libraryTypeID, libraryVersion, data) {
+	setFullTextForItems: async function (libraryType, libraryTypeID, libraryVersion, data) {
 		var params = {
 			libraryType: libraryType,
 			libraryTypeID: libraryTypeID,
 			target: "fulltext"
 		};
 		var uri = this.buildRequestURI(params);
-		var xmlhttp = yield this.makeRequest(
+		var xmlhttp = await this.makeRequest(
 			"POST",
 			uri,
 			{
@@ -500,10 +529,10 @@ Zotero.Sync.APIClient.prototype = {
 			libraryVersion: this._getLastModifiedVersion(xmlhttp),
 			results: this._parseJSON(xmlhttp.responseText)
 		};
-	}),
+	},
 	
 	
-	createAPIKeyFromCredentials: Zotero.Promise.coroutine(function* (username, password) {
+	createAPIKeyFromCredentials: async function (username, password) {
 		var body = JSON.stringify({
 			username,
 			password,
@@ -527,7 +556,7 @@ Zotero.Sync.APIClient.prototype = {
 			"Content-Type": "application/json"
 		};
 		var uri = this.baseURL + "keys";
-		var response = yield this.makeRequest("POST", uri, {
+		var response = await this.makeRequest("POST", uri, {
 			body, headers, successCodes: [201, 403], noAPIKey: true
 		});
 		if (response.status == 403) {
@@ -540,15 +569,217 @@ Zotero.Sync.APIClient.prototype = {
 		}
 
 		return json;
-	}),
+	},
+
+
+	createLoginSession: async function (userID) {
+		let body = userID ? JSON.stringify({ userID }) : undefined;
+		let headers = {};
+		if (body) {
+			headers["Content-Type"] = "application/json";
+		}
+		let uri = this.baseURL + "keys/sessions";
+		let response = await this.makeRequest("POST", uri, {
+			body, headers, successCodes: [201], noAPIKey: true
+		});
+		return this._parseJSON(response.responseText);
+	},
+
+
+	checkLoginSession: async function (token) {
+		let uri = this.baseURL + "keys/sessions/" + encodeURIComponent(token);
+		let response = await this.makeRequest("GET", uri, {
+			successCodes: [200, 404, 410], noAPIKey: true
+		});
+		if (response.status == 404) {
+			throw new Error("Login session not found");
+		}
+		if (response.status == 410) {
+			let e = new Error("Login session expired");
+			e.expired = true;
+			throw e;
+		}
+		return this._parseJSON(response.responseText);
+	},
+
+
+	cancelLoginSession: async function (token) {
+		let uri = this.baseURL + "keys/sessions/" + encodeURIComponent(token);
+		await this.makeRequest("DELETE", uri, {
+			successCodes: [204, 404, 409], noAPIKey: true
+		});
+	},
 
 
 	// Deletes current API key
-	deleteAPIKey: Zotero.Promise.coroutine(function* () {
-		yield this.makeRequest("DELETE", this.baseURL + "keys/current");
-	}),
-	
-	
+	deleteAPIKey: async function () {
+		await this.makeRequest("DELETE", this.baseURL + "keys/current");
+	},
+
+
+	async getReadAloudVoices() {
+		let url = this.baseURL + "tts/voices";
+		let params = new URLSearchParams();
+		params.set("lang", Services.locale.appLocaleAsBCP47);
+		params.set("version", "1");
+		let uri = url + "?" + params;
+		let noAPIKey = !this.apiKey;
+		try {
+			let xmlhttp = await this.makeRequest("GET", uri, {
+				responseType: "json",
+				noAPIKey,
+				errorDelayMax: 8000,
+			});
+
+			let standardCreditsRemaining = noAPIKey ? null : parseInt(xmlhttp.getResponseHeader('Zotero-TTS-Standard-Credits-Remaining'));
+			if (isNaN(standardCreditsRemaining)) {
+				standardCreditsRemaining = null;
+			}
+			let premiumCreditsRemaining = noAPIKey ? null : parseInt(xmlhttp.getResponseHeader('Zotero-TTS-Premium-Credits-Remaining'));
+			if (isNaN(premiumCreditsRemaining)) {
+				premiumCreditsRemaining = null;
+			}
+
+			let devMode = xmlhttp.getResponseHeader('Zotero-TTS-Dev') === '1';
+
+			return {
+				voices: xmlhttp.response ?? {},
+				standardCreditsRemaining,
+				premiumCreditsRemaining,
+				devMode,
+			};
+		}
+		catch (e) {
+			Zotero.logError(e);
+
+			let error;
+			if (e instanceof Zotero.HTTP.BrowserOfflineException) {
+				error = 'network';
+			}
+			else {
+				error = 'unknown';
+			}
+			return {
+				error,
+				standardCreditsRemaining: null,
+				premiumCreditsRemaining: null,
+			};
+		}
+	},
+
+
+	async getReadAloudAudio(segment, voiceID) {
+		let method;
+		let url;
+		let options = {
+			// Could be audio bytes or a JSON { audioURL, timestamps } object
+			// Inspect the Content-Type before parsing
+			responseType: "arraybuffer",
+			errorDelayMax: 8000,
+		};
+		if (segment === 'sample') {
+			method = "GET";
+			let params = new URLSearchParams();
+			params.set('voice', voiceID);
+			params.set('timestamps', '1');
+			url = this.baseURL + "tts/sample?" + params;
+			options.noAPIKey = true;
+		}
+		else {
+			method = "POST";
+			url = this.baseURL + "tts/speak";
+			options.headers = {
+				"Content-Type": "application/json",
+			};
+			options.body = JSON.stringify({
+				voice: voiceID,
+				text: segment.text,
+				timestamps: 1,
+			});
+		}
+		try {
+			let xmlhttp = await this.makeRequest(method, url, options);
+			let contentType = xmlhttp.getResponseHeader('Content-Type') || '';
+			let cacheControl = xmlhttp.getResponseHeader('Cache-Control') || '';
+			let noStore = /(?:^|,)\s*no-store\s*(?:,|$)/i.test(cacheControl);
+			if (contentType.includes('application/json')) {
+				let json = JSON.parse(new TextDecoder().decode(xmlhttp.response));
+				let audioResponse = await Zotero.HTTP.request('GET', json.audioURL, {
+					responseType: "blob",
+					errorDelayMax: 8000,
+				});
+				return { audio: audioResponse.response, timestamps: json.timestamps, noStore };
+			}
+			return { audio: new Blob([xmlhttp.response], { type: contentType }), noStore };
+		}
+		catch (e) {
+			Zotero.logError(e);
+
+			let error;
+			if (e instanceof Zotero.HTTP.UnexpectedStatusException && e.status === 402) {
+				let body = null;
+				try {
+					body = new TextDecoder().decode(e.xmlhttp.response);
+				}
+				catch {
+					// Ignore
+				}
+				error = body === 'daily_limit_exceeded' ? 'daily-limit-exceeded' : 'quota-exceeded';
+			}
+			else if (e instanceof Zotero.HTTP.BrowserOfflineException) {
+				error = 'network';
+			}
+			else {
+				error = 'unknown';
+			}
+			return {
+				audio: null,
+				error,
+			};
+		}
+	},
+
+
+	async getReadAloudCreditsRemaining() {
+		let uri = this.baseURL + "tts/credits";
+		try {
+			let xmlhttp = await this.makeRequest("GET", uri, {
+				responseType: "json",
+				errorDelayMax: 8000,
+			});
+			return {
+				standardCreditsRemaining: xmlhttp.response.standardCreditsRemaining ?? null,
+				premiumCreditsRemaining: xmlhttp.response.premiumCreditsRemaining ?? null,
+			};
+		}
+		catch (e) {
+			Zotero.debug('Failed to fetch credits');
+			Zotero.logError(e);
+			return { standardCreditsRemaining: null, premiumCreditsRemaining: null };
+		}
+	},
+
+
+	async resetReadAloudCredits() {
+		let uri = this.baseURL + "tts/reset";
+		try {
+			let xmlhttp = await this.makeRequest("POST", uri, {
+				responseType: "json",
+				errorDelayMax: 8000,
+			});
+			return {
+				standardCreditsRemaining: xmlhttp.response.standardCreditsRemaining ?? null,
+				premiumCreditsRemaining: xmlhttp.response.premiumCreditsRemaining ?? null,
+			};
+		}
+		catch (e) {
+			Zotero.debug('Failed to reset credits');
+			Zotero.logError(e);
+			return { standardCreditsRemaining: null, premiumCreditsRemaining: null };
+		}
+	},
+
+
 	buildRequestURI: function (params) {
 		var uri = this.baseURL;
 		
@@ -604,7 +835,7 @@ Zotero.Sync.APIClient.prototype = {
 		for (let index in queryParams) {
 			let value = queryParams[index];
 			if (Array.isArray(value)) {
-				value.forEach(function(v, i) {
+				value.forEach(function (v, i) {
 					queryParamsArray.push(encodeURIComponent(index) + '=' + encodeURIComponent(v));
 				});
 			}
@@ -629,7 +860,7 @@ Zotero.Sync.APIClient.prototype = {
 	},
 	
 	
-	makeRequest: Zotero.Promise.coroutine(function* (method, uri, options = {}) {
+	makeRequest: async function (method, uri, options = {}) {
 		if (!this.apiKey && !options.noAPIKey) {
 			throw new Error('API key not set');
 		}
@@ -653,20 +884,24 @@ Zotero.Sync.APIClient.prototype = {
 		let opts = {}
 		Object.assign(opts, options);
 		opts.headers = this.getHeaders(options.headers);
-		opts.noCache = true;
+		opts.noCache = !options.cache;
 		opts.foreground = !options.background;
+		opts.anon = true;
 		opts.responseType = options.responseType || 'text';
 		if (options.body && options.body.length >= this.MIN_GZIP_SIZE
 				&& Zotero.Prefs.get('sync.server.compressData')) {
 			opts.compressBody = true;
 		}
 		opts.cancellerReceiver = this.cancellerReceiver;
-		
+		// Handle 429 and Retry-After ourselves so we can pause the entire batch
+		// of concurrent sync requests, not just retry the one that failed
+		opts.noRetryOnThrottle = true;
+
 		var tries = 0;
 		while (true) {
-			var result = yield this.caller.start(Zotero.Promise.coroutine(function* () {
+			var result = await this.caller.start(async function () {
 				try {
-					var xmlhttp = yield Zotero.HTTP.request(method, uri, opts);
+					var xmlhttp = await Zotero.HTTP.request(method, uri, opts);
 					this._checkBackoff(xmlhttp);
 					this.rateDelayPosition = 0;
 					return xmlhttp;
@@ -674,7 +909,8 @@ Zotero.Sync.APIClient.prototype = {
 				catch (e) {
 					tries++;
 					if (e instanceof Zotero.HTTP.UnexpectedStatusException) {
-						if (this._check429(e.xmlhttp)) {
+						if (this._check429(e.xmlhttp)
+								|| (e.xmlhttp.status == 503 && this._checkRetry(e.xmlhttp))) {
 							// Return false to keep retrying request
 							return false;
 						}
@@ -684,13 +920,13 @@ Zotero.Sync.APIClient.prototype = {
 					}
 					throw e;
 				}
-			}.bind(this)));
+			}.bind(this));
 			
 			if (result) {
 				return result;
 			}
 		}
-	}),
+	},
 	
 	
 	/**
@@ -705,12 +941,12 @@ Zotero.Sync.APIClient.prototype = {
 	 * @param {mixed} initialValue
 	 * @return {mixed} - The reduced value
 	 */
-	getPaginatedResults: Zotero.Promise.coroutine(function* (initialURL, reducer, initialValue) {
+	getPaginatedResults: async function (initialURL, reducer, initialValue) {
 		let url = initialURL;
 		let accumulator;
 		let restart = false;
 		while (true) {
-			let xmlhttp = yield this.makeRequest("GET", url);
+			let xmlhttp = await this.makeRequest("GET", url);
 			accumulator = reducer(
 				accumulator === undefined ? initialValue : accumulator,
 				xmlhttp,
@@ -733,7 +969,7 @@ Zotero.Sync.APIClient.prototype = {
 			}
 		}
 		return accumulator;
-	}),
+	},
 	
 	
 	/**

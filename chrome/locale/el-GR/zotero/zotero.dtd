@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "Περισσότερα">
 <!ENTITY zotero.toolbar.lookup.label "Προσθήκη στοιχείου/ων μέσω Ταυτότητας">
 <!ENTITY zotero.toolbar.removeItem.label "Απομάκρυνση στοιχείου...">
-<!ENTITY zotero.toolbar.newLibrary.label "Νέα βιβλιοθήκη">
 <!ENTITY zotero.toolbar.newGroup "Νέα ομάδα...">
 <!ENTITY zotero.toolbar.newSubcollection.label "Νέα δευτερεύουσα συλλογή...">
-<!ENTITY zotero.toolbar.newSavedSearch.label "Νέα αποθηκευμένη αναζήτηση...">
 <!ENTITY zotero.toolbar.emptyTrash.label "Άδειασμα κάδου ανακύκλωσης...">
 <!ENTITY zotero.toolbar.tagSelector.label "Εμφάνιση/Απόκρυψη επιλογέα ετικετών">
 <!ENTITY zotero.toolbar.actions.label "Ενέργειες">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "Εισαγωγή από την προσωρινή μνήμη">
 <!ENTITY zotero.toolbar.export.label "Εξαγωγή βιβλιοθήκης...">
 <!ENTITY zotero.toolbar.rtfScan.label "Σάρωση RTF">
-<!ENTITY zotero.toolbar.timeline.label "Δημιουργία χρονοδιαγράμματος">
 <!ENTITY zotero.toolbar.preferences.label "Προτιμήσεις...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "Υποστήριξη και Τεκμηρίωση">
 <!ENTITY zotero.toolbar.about.label "Σχετικά με το Zotero">
-<!ENTITY zotero.toolbar.advancedSearch "Προχωρημένη αναζήτηση">
 <!ENTITY zotero.toolbar.openURL.label "Εντοπισμός">
 <!ENTITY zotero.toolbar.openURL.tooltip "Αναζήτηση μέσα από την τοπική βιβλιοθήκη σας">
 
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "Προτιμήσεις εγγράφου">
 <!ENTITY zotero.integration.addEditCitation.title "Προσθήκη/Επεξεργασία Παραπομπής">
 <!ENTITY zotero.integration.editBibliography.title "Επεξεργασία Βιβλιογραφίας">
-<!ENTITY zotero.integration.quickFormatDialog.title "Παραπομπή γρήγορης μορφής">
 
 <!ENTITY zotero.progress.title "Πρόοδος">
 

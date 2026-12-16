@@ -1,31 +1,16 @@
 preferences-window =
     .title = { -app-name } 設定
-preferences-appearance-title = Appearance and Language
+preferences-appearance-title = 外觀和語言
 preferences-auto-recognize-files =
     .label = 自動為 PDF 檔與電子書取得屬性資料
 preferences-file-renaming-title = 文件重新命名
-preferences-file-renaming-intro = { -app-name } 根據父項目的屬性資料(標題、作者等)自動重新命名下載的檔案。您也可以選擇自動重新命名本機新增的檔案。
-preferences-file-renaming-auto-rename-files =
-    .label = 自動重新命名本機新增的檔案
-preferences-file-renaming-file-types = Rename files of these types:
-preferences-file-renaming-file-type-pdf =
-    .label = { file-type-pdf }
-preferences-file-renaming-file-type-epub =
-    .label = { file-type-ebook }
-preferences-file-renaming-file-type-image =
-    .label = { file-type-image }
-preferences-file-renaming-file-type-audio =
-    .label = { file-type-audio }
-preferences-file-renaming-file-type-video =
-    .label = { file-type-video }
-preferences-file-renaming-customize-button =
-    .label = 自定義檔案名稱格式……
-preferences-file-renaming-format-title = 檔案名稱格式
-preferences-file-renaming-format-instructions = 您可以自定義檔案名稱模式，{ -app-name } 根據此模式從父項目屬性資料重新命名附件檔案。
-preferences-file-renaming-format-instructions-example = 例如，模板中的“{ $example }”將替換為父項目的標題，並在第50個字元處截斷。
-preferences-file-renaming-format-instructions-more = 請參閱<label data-l10n-name="file-renaming-format-help-link">文件</label>以獲得更多資訊。
-preferences-file-renaming-format-template = 檔案名稱模板：
-preferences-file-renaming-format-preview = 預覽:
+preferences-file-renaming-intro = { -app-name } can automatically rename files based on the details of the parent item (title, author, etc.) and keep the filenames in sync as you make changes. Downloaded files are always initially named based on the parent item.
+preferences-file-renaming-configure-button =
+    .label = Configure File Renaming…
+preferences-attachment-titles-title = Attachment Titles
+preferences-attachment-titles-intro = Attachment titles are <label data-l10n-name="wiki-link">different from filenames</label>. To support some workflows, { -app-name } can show filenames instead of attachment titles in the items list.
+preferences-attachment-titles-show-filenames =
+    .label = Show attachment filenames in the items list
 preferences-reader-title = 閱讀器
 preferences-reader-open-epubs-using = 開啟 EPUBs 使用
 preferences-reader-open-snapshots-using = 開啟網頁快照使用
@@ -36,6 +21,17 @@ preferences-reader-auto-disable-tool =
 preferences-reader-ebook-font = Ebook字體:
 preferences-reader-ebook-hyphenate =
     .label = 啟用自動連字
+preferences-read-aloud-title = Read Aloud
+preferences-read-aloud-highlight-granularity = Highlight current
+preferences-read-aloud-highlight-granularity-paragraph =
+    .label = paragraph
+preferences-read-aloud-highlight-granularity-sentence =
+    .label = sentence
+preferences-read-aloud-highlight-granularity-word =
+    .label = word
+preferences-note-title = 筆記
+preferences-note-open-in-new-window =
+    .label = Open notes in new windows instead of tabs
 preferences-color-scheme = 配色方案:
 preferences-color-scheme-auto =
     .label = 自動
@@ -56,27 +52,94 @@ preferences-quickCopy-minus =
 preferences-quickCopy-plus =
     .aria-label = { general-add }
     .label = { $label }
-preferences-styleManager-delete-button =
-    .tooltiptext = 刪除所選樣式
-    .aria-label = { general-remove }
-    .label = { $label }
-preferences-styleManager-add-button =
+preferences-styleManager-intro = { -app-name } can generate citations and bibliographies in over 10,000 citation styles. Add styles here to make them available when selecting styles throughout { -app-name }.
+preferences-styleManager-get-additional-styles =
+    .label = Get Additional Styles…
+preferences-styleManager-restore-default =
+    .label = Restore Default Styles…
+preferences-styleManager-add-from-file =
     .tooltiptext = 從檔案新增一個樣式
-    .aria-label = { general-add }
-    .label = { $label }
+    .label = Add from File…
+preferences-styleManager-remove = Press { delete-or-backspace } to remove this style.
+preferences-citation-dialog = Citation Dialog
+preferences-citation-dialog-mode = Citation Dialog Mode:
+preferences-citation-dialog-mode-last-used =
+    .label = Last Used
+preferences-citation-dialog-mode-list =
+    .label = List Mode
+preferences-citation-dialog-mode-library =
+    .label = Library Mode
 preferences-advanced-enable-local-api =
     .label = 允許此電腦上的其他應用程式與 { -app-name } 通訊
 preferences-advanced-local-api-available = Available at <code data-l10n-name="url">{ $url }</span>
-preferences-advanced-server-disabled = The { -app-name } HTTP server is disabled.
+preferences-advanced-local-api-clear-authorizations =
+    .label = Clear Write Authorizations
+preferences-advanced-server-disabled = { -app-name } 的 HTTP 伺服器已停止。
 preferences-advanced-server-enable-and-restart =
-    .label = Enable and Restart
+    .label = 啟用並重新啟動
 preferences-advanced-language-and-region-title = 語言與區域
 preferences-advanced-enable-bidi-ui =
     .label = 啟用雙向文字編輯應用程式
+preferences-advanced-data-dir =
+    .value = Data Directory:
 preferences-advanced-reset-data-dir =
     .label = Revert to Default Location…
 preferences-advanced-custom-data-dir =
-    .label = Use Custom Location…
+    .label = 使用自訂位置...
 preferences-advanced-default-data-dir =
-    .value = (Default: { $directory })
-    .aria-label = Default location
+    .value = （預設： { $directory } ）
+    .aria-label = 預設位置
+preferences-pane-account = Account
+-preferences-sync-data-syncing = 資料同步
+preferences-sync-data-syncing-groupbox =
+    .aria-label = { -preferences-sync-data-syncing }
+preferences-sync-data-syncing-heading = { -preferences-sync-data-syncing }
+preferences-sync-data-syncing-description = Log in with your { -app-name } account to sync your data between devices, collaborate with others, and more.
+preferences-sync-settings-heading = 同步
+preferences-sync-settings-intro = { -app-name } can sync your library data and files across devices. <label data-l10n-name="sync-link">Learn more</label>
+preferences-sync-reset-heading = Sync Reset
+preferences-sync-fileSyncing-groups =
+    .label = Sync attachment files in group libraries using { -app-name } Storage
+preferences-sync-fileSyncing-tos = By using { -app-name } Storage, you agree to become bound by its <label data-l10n-name="terms-link">terms and conditions</label>.
+preferences-account-log-out =
+    .label = Log Out…
+preferences-sync-reset-restore-to-server-body = { -app-name } will replace “{ $libraryName }” on { $domain } with data from this computer.
+preferences-sync-reset-restore-to-server-deleted-items-text =
+    { $remoteItemsDeletedCount } { $remoteItemsDeletedCount ->
+        [one] item
+       *[other] items
+    } in the online library will be permanently deleted.
+preferences-sync-reset-restore-to-server-remaining-items-text =
+    { general-sentence-separator }{ $localItemsCount ->
+        [0] The library on this computer and the online library will be empty.
+        [one] 1 item will remain on this computer and in the online library.
+       *[other] { $localItemsCount } items will remain on this computer and in the online library.
+    }
+preferences-sync-reset-restore-to-server-checkbox-label =
+    { $remoteItemsDeletedCount ->
+        [one] Delete 1 item
+       *[other] Delete { $remoteItemsDeletedCount } items
+    }
+preferences-sync-reset-restore-to-server-confirmation-text = delete online library
+preferences-sync-reset-restore-to-server-yes = 換掉線上文獻庫中的資料
+preferences-account-log-in =
+    .label = Log In
+preferences-account-waiting-for-login =
+    .value = Waiting for login…
+preferences-account-cancel-button =
+    .label = { general-cancel }
+preferences-account-logged-out-status =
+    .value = (logged out)
+preferences-account-email-label =
+    .value = Email:
+preferences-account-switch-accounts =
+    .label = Switch Accounts…
+preferences-account-switch-text = Switching to a different account will remove all { -app-name } data on this computer. Before continuing, make sure all data and files you wish to keep have been synced with the “{ $username }” account or you have a backup of your { -app-name } data directory.
+preferences-account-switch-confirmation-text = remove local data
+preferences-account-switch-accept = Remove Data and Restart
+fulltext-index-status-indexing = Indexing { $indexed } of { $total }…
+fulltext-index-status-complete = Search index is up to date
+fulltext-stats-attachments-indexed = Attachments indexed:
+fulltext-stats-partially-indexed = Partially indexed:
+fulltext-stats-not-available = Full-text content or file not available:
+fulltext-stats-notes-indexed = Notes indexed:

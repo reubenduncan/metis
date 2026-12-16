@@ -43,8 +43,8 @@ Zotero_Ingester_Interface_SelectItems.init = function () {
 		() => Zotero_Ingester_Interface_SelectItems.acceptSelection());
 
 	// Set font size from pref
-	var sbc = document.getElementById('zotero-select-items-container');
-	Zotero.UIProperties.registerRoot(sbc);
+	var dialog = document.querySelector('dialog');
+	Zotero.UIProperties.registerRoot(dialog);
 	
 	this.io = window.arguments[0];
 	var listbox = document.getElementById("zotero-selectitems-links");
@@ -61,11 +61,13 @@ Zotero_Ingester_Interface_SelectItems.init = function () {
 			title = item;
 		}
 
-		let itemNode = document.createXULElement("richlistitem");
 		let checkbox = document.createXULElement("checkbox");
 		checkbox.checked = checked;
 		checkbox.label = title;
-		itemNode.setAttribute("value", i);
+		checkbox.setAttribute('native', 'true');
+
+		let itemNode = document.createXULElement("richlistitem");
+		itemNode.value = i;
 		itemNode.append(checkbox);
 		itemNode.addEventListener('click', (event) => {
 			if (event.target == itemNode) {

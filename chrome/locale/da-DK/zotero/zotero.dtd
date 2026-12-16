@@ -79,10 +79,8 @@
 <!ENTITY zotero.toolbar.moreItemTypes.label "Mere">
 <!ENTITY zotero.toolbar.lookup.label "Tilføj element(er) ud fra identifikator">
 <!ENTITY zotero.toolbar.removeItem.label "Fjern ...">
-<!ENTITY zotero.toolbar.newLibrary.label "Nyt bibliotek">
 <!ENTITY zotero.toolbar.newGroup "Ny Gruppe ...">
 <!ENTITY zotero.toolbar.newSubcollection.label "Ny delsamling">
-<!ENTITY zotero.toolbar.newSavedSearch.label "Ny gemt Søgning ...">
 <!ENTITY zotero.toolbar.emptyTrash.label "Tøm papirkurv">
 <!ENTITY zotero.toolbar.tagSelector.label "Vis/skjul søgning på mærker">
 <!ENTITY zotero.toolbar.actions.label "Handlinger">
@@ -90,11 +88,9 @@
 <!ENTITY zotero.toolbar.importFromClipboard "Hent fra udklipsholder">
 <!ENTITY zotero.toolbar.export.label "Eksportér bibliotek...">
 <!ENTITY zotero.toolbar.rtfScan.label "RTF Scan">
-<!ENTITY zotero.toolbar.timeline.label "Opret tidslinie">
 <!ENTITY zotero.toolbar.preferences.label "Indstillinger...">
 <!ENTITY zotero.toolbar.supportAndDocumentation "Support og dokumentation">
 <!ENTITY zotero.toolbar.about.label "Om Zotero">
-<!ENTITY zotero.toolbar.advancedSearch "Avanceret søgning">
 <!ENTITY zotero.toolbar.openURL.label "Find">
 <!ENTITY zotero.toolbar.openURL.tooltip "Find gennem dit lokale bibliotek">
 
@@ -135,7 +131,7 @@
 <!ENTITY zotero.tagSelector.assignColor "Tilknyt farve...">
 <!ENTITY zotero.tagSelector.renameTag "Omdøb mærket ...">
 <!ENTITY zotero.tagSelector.deleteTag "Slet mærket...">
-<!ENTITY zotero.tagSelector.splitTag "Split…">
+<!ENTITY zotero.tagSelector.splitTag "Split...">
 
 <!ENTITY zotero.tagColorChooser.title "Vælg en farve og placering">
 <!ENTITY zotero.tagColorChooser.color "Farve:">
@@ -169,7 +165,6 @@
 <!ENTITY zotero.integration.docPrefs.title "Dokumentindstillinger">
 <!ENTITY zotero.integration.addEditCitation.title "Tilføj/rediger reference">
 <!ENTITY zotero.integration.editBibliography.title "Rediger referenceliste">
-<!ENTITY zotero.integration.quickFormatDialog.title "Hurtigformater referencer">
 
 <!ENTITY zotero.progress.title "Fremdrift">
 

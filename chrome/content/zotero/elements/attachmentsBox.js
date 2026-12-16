@@ -26,6 +26,11 @@
 "use strict";
 
 {
+	const { ItemPaneSectionElementBase } = ChromeUtils.importESModule(
+		"chrome://zotero/content/elements/itemPaneSectionElementBase.mjs",
+		{ global: "current" }
+	);
+
 	class AttachmentsBox extends ItemPaneSectionElementBase {
 		content = MozXULElement.parseXULToFragment(`
 			<collapsible-section data-l10n-id="section-attachments" data-pane="attachments" extra-buttons="add">
@@ -47,8 +52,6 @@
 		_body = null;
 
 		_preview = null;
-
-		_lastPreviewRenderId = "";
 
 		_discardPreviewTimeout = 60000;
 
@@ -116,20 +119,10 @@
 			this._addPopup = this.querySelector('.add-popup');
 			
 			let [addFile, addLink, addWebLink] = this._addPopup.children;
-			this._addPopup.addEventListener('popupshowing', () => {
-				let canAddAny = this.item?.isRegularItem() && this.item.library.editable;
-				addFile.disabled = addLink.disabled = !(canAddAny && this.item.library.filesEditable);
-				addWebLink.disabled = !canAddAny;
-			});
-			addFile.addEventListener('command', () => {
-				ZoteroPane.addAttachmentFromDialog(false, this.item.id);
-			});
-			addLink.addEventListener('command', () => {
-				ZoteroPane.addAttachmentFromDialog(true, this.item.id);
-			});
-			addWebLink.addEventListener('command', () => {
-				ZoteroPane.addAttachmentFromURI(true, this.item.id);
-			});
+			this._addPopup.addEventListener('popupshowing', this._handleAddPopupShowing);
+			addFile.addEventListener('command', this._handleAddFile);
+			addLink.addEventListener('command', this._handleAddLink);
+			addWebLink.addEventListener('command', this._handleAddWebLink);
 			
 			this.usePreview = Zotero.Prefs.get('showAttachmentPreview');
 
@@ -144,8 +137,25 @@
 		}
 
 		destroy() {
-			this._section?.removeEventListener('add', this._handleAdd);
+			if (this._preview) {
+				this._preview._clearPendingTasks();
+				this._preview.discard?.();
+			}
+			this._preview?.remove();
+			delete this._preview;
+
 			Zotero.Notifier.unregisterObserver(this._notifierID);
+
+			this._section?.removeEventListener('add', this._handleAdd);
+			if (this._addPopup) {
+				this._addPopup.removeEventListener('popupshowing', this._handleAddPopupShowing);
+				let [addFile, addLink, addWebLink] = this._addPopup.children;
+				addFile?.removeEventListener('command', this._handleAddFile);
+				addLink?.removeEventListener('command', this._handleAddLink);
+				addWebLink?.removeEventListener('command', this._handleAddWebLink);
+			}
+			
+			this._section?._contextMenu?.removeEventListener('popupshowing', this._handleContextMenu);
 		}
 
 		notify(action, type, ids) {
@@ -200,9 +210,18 @@
 			if (this._isAlreadyRendered("async")) {
 				if (this._previewDiscarded) {
 					this._previewDiscarded = false;
-					this.previewElem.render();
+					// Only re-render preview if conditions allow it
+					// This prevents creating preview DOM when box is invisible
+					if (this.initialized && this._renderStage === "final") {
+						let attachment = await this._getPreviewAttachment();
+						if (attachment && this.usePreview && (!this._attachmentIDs.length || this._section?.open)) {
+							this.previewElem.render();
+						}
+					}
 				}
-				this._lastPreviewRenderId = `${Date.now()}-${Math.random()}`;
+				else {
+					this.previewElem.keepAlive();
+				}
 				return;
 			}
 			this._renderStage = "final";
@@ -218,16 +237,17 @@
 		}
 
 		discard() {
-			if (!this._preview) return;
-			let lastPreviewRenderId = this._lastPreviewRenderId;
-			setTimeout(() => {
-				if (!this._asyncRendering && this._lastPreviewRenderId === lastPreviewRenderId) {
-					this._preview?.discard();
+			if (!this._preview) {
+				return;
+			}
+
+			this._preview.deferredDiscard(this._discardPreviewTimeout).then((success) => {
+				if (success) {
 					this._previewDiscarded = true;
 				}
-			}, this._discardPreviewTimeout);
+			});
 		}
-		
+
 		updateCount() {
 			if (!this._item?.isRegularItem()) {
 				return;
@@ -262,12 +282,11 @@
 				// Skip only when the section is manually collapsed (when there's attachment),
 				// This is necessary to ensure the rendering of the first added attachment
 				// because the section is force-collapsed if no attachment.
-				|| (this._attachmentIDs.length && !this._section.open)) {
+				|| (this._attachmentIDs.length && !this._section?.open)) {
 				return;
 			}
 			this.previewElem.item = attachment;
 			await this.previewElem.render();
-			this._lastPreviewRenderId = `${Date.now()}-${Math.random()}`;
 		}
 
 		async _getPreviewAttachment() {
@@ -291,6 +310,25 @@
 		_handleAdd = (event) => {
 			this._section.open = true;
 			this._addPopup.openPopup(event.detail.button, 'after_end');
+		};
+
+		_handleAddPopupShowing = () => {
+			let canAddAny = this.item?.isRegularItem() && this.item.library.editable;
+			let [addFile, addLink, addWebLink] = this._addPopup.children;
+			addFile.disabled = addLink.disabled = !(canAddAny && this.item.library.filesEditable);
+			addWebLink.disabled = !canAddAny;
+		};
+
+		_handleAddFile = () => {
+			ZoteroPane.addAttachmentFromDialog(false, this.item.id);
+		};
+
+		_handleAddLink = () => {
+			ZoteroPane.addAttachmentFromDialog(true, this.item.id);
+		};
+
+		_handleAddWebLink = () => {
+			ZoteroPane.addAttachmentFromURI(true, this.item.id);
 		};
 
 		_handleTogglePreview = () => {
@@ -320,6 +358,7 @@
 			let hidden = !this.inTrash && attachment.deleted;
 			row.attachment = attachment;
 			row.hidden = hidden;
+			row.editable = this.editable;
 		}
 
 		async _updateAttachmentIDs() {

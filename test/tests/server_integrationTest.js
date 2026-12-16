@@ -20,11 +20,17 @@ describe("MacOS Integration Server", function () {
 				await Zotero.HTTP.request(
 					'GET',
 					`${serverURL}/macWordCommand?agent=httpTest&command=httpTestCommand&document=docName&templateVersion=-1`,
+					{
+						headers: {
+							'User-Agent': 'MacWord2016'
+						}
+					}
 				);
 				
 				assert.isTrue(stub.calledOnce);
-				assert.isTrue(stub.firstCall.calledWithExactly('httpTest', 'httpTestCommand', 'docName', '-1'));
-			} finally {
+				assert.deepEqual(stub.firstCall.args, ['httpTest', 'httpTestCommand', 'docName', '-1']);
+			}
+			finally {
 				stub.restore();
 			}
 		});
