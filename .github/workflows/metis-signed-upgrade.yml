@@ -87,7 +87,7 @@ jobs:
           container=$(docker run -d --rm --publish 127.0.0.1::5432 --env POSTGRES_DB=metis \
             --env POSTGRES_USER=metis --env POSTGRES_PASSWORD=metis_local_test postgres:17)
           printf 'METIS_RELEASE_DB_CONTAINER=%s\n' "$container" >> "$GITHUB_ENV"
-          for attempt in {1..30}; do
+          for _ in {1..30}; do
             if docker exec "$container" pg_isready -h 127.0.0.1 -U metis -d metis; then
               address=$(docker port "$container" 5432/tcp)
               printf 'DATABASE_URL=postgresql://metis:metis_local_test@%s/metis\n' "$address" >> "$GITHUB_ENV"
